@@ -863,7 +863,13 @@ export class ConsoleShell extends LitElement {
       !location.hash &&
       !params.has('sessionId') &&
       !params.has('view') &&
-      ['/console/runs', '/console/sessions'].includes(location.pathname)
+      (['/console/runs', '/console/sessions'].includes(location.pathname) ||
+        // Trackers, a tracker and Set up review draw their own titles.
+        /^\/console\/(flows\/)?trackers(\/[^/]+)?\/?$/.test(
+          location.pathname
+        ) ||
+        (location.pathname === '/console/flows/new' &&
+          params.get('setup') === 'reviews'))
     ) {
       this._initialListFocus = true;
       this._pendingFocusPath = location.pathname;
@@ -1929,6 +1935,18 @@ export class ConsoleShell extends LitElement {
       ) {
         return root.shadowRoot?.querySelector<HTMLElement>('h1') ?? null;
       }
+      // Trackers, a tracker and Set up review render their own title in the
+      // new frame.
+      if (
+        this._newFrame &&
+        root instanceof Element &&
+        (root.tagName === 'TRACKER-WORK' || root.tagName === 'REVIEW-SETUP')
+      )
+        return (
+          root.shadowRoot?.querySelector<HTMLElement>(
+            'header h1, #review-title'
+          ) ?? null
+        );
       // These two hosts render native titles. Keep any row or dialog the
       // leaf has already focused, including a restored history anchor.
       if (

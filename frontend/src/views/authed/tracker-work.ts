@@ -228,6 +228,18 @@ const styles = [
     select option {
       background: var(--console-surface-raised);
     }
+    .hook.summary .short {
+      display: none;
+    }
+    label.inline {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--sl-spacing-x-small);
+      white-space: nowrap;
+    }
+    .missing .btn {
+      margin-inline-start: var(--sl-spacing-x-small);
+    }
     input,
     textarea {
       width: 100%;
@@ -554,6 +566,30 @@ const styles = [
       .tracker .meta {
         display: inline;
       }
+      /* One line for the name and one for its facts; the badge keeps only
+         its count ("0 of 44") and the sentence stays for screen readers. */
+      .tracker .grow a {
+        min-width: 0;
+        max-width: 100%;
+      }
+      .tracker .name,
+      .tracker .sub {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .row .hook.summary .short {
+        display: inline;
+      }
+      .row .hook.summary .long {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
       .row .name {
         font-size: var(--console-text-body);
       }
@@ -644,13 +680,46 @@ function chip(value: string, text?: string): TemplateResult {
   >`;
 }
 
+/**
+ * One badge for a tracker's hooks. All verified is green, none verified on a
+ * tracker with repositories is amber, a partial count stays neutral. On a
+ * phone the badge drops its words and keeps "0 of 44"; the full sentence
+ * stays the accessible name.
+ */
 function hookSummary(row: WorkItem): TemplateResult {
-  const label = !row.projects
+  const projects = Number(row.projects) || 0;
+  const label = !projects
     ? 'Hooks: no projects'
     : row.verified == null
       ? 'Hooks: count unavailable'
-      : `Hooks: ${row.verified} of ${row.projects} verified`;
-  return chip(row.state, label);
+      : `Hooks: ${row.verified} of ${projects} verified`;
+  const short = !projects
+    ? 'No projects'
+    : row.verified == null
+      ? 'Unknown'
+      : `${row.verified} of ${projects}`;
+  const variant =
+    row.state === 'disconnected' || row.state === 'manual'
+      ? 'warning'
+      : projects && row.verified === projects
+        ? 'success'
+        : projects && row.verified === 0
+          ? 'warning'
+          : 'neutral';
+  return html`<sl-badge
+    class="chip hook summary"
+    pill
+    variant=${variant}
+    data-state=${row.state}
+    title=${label}
+    ><span class="long">${label}</span
+    ><span class="short" aria-hidden="true">${short}</span></sl-badge
+  >`;
+}
+
+/** "Open projects" leads to the tracker's repositories, unconfirmed first. */
+function projectsHref(id: string): string {
+  return root + '/' + id + '?sort=attention';
 }
 
 // The router replaces the leaf when the tab changes. Carry only the intended
@@ -676,7 +745,7 @@ function connectionStatus(row: WorkItem): string {
   return [
     row.authorization_state &&
       authorizationStatus(row.authorization_state).text,
-    validationStatus({ ...row, is_valid: !!row.is_valid }).text,
+    validationStatus({ ...row, is_valid: !!row.is_valid }, true).text,
     row.token_expiry_status === 'expired' && 'Token expired',
   ]
     .filter(Boolean)
@@ -689,6 +758,14 @@ function time(value?: string): unknown {
         >${formatRelativeTime(value)}</time
       >`
     : 'Not yet';
+}
+
+/** Name a tracker once: "GitHub · GitHub - example" repeats the provider. */
+export function trackerName(provider: string, name: string): string {
+  if (!name || name === provider) return provider;
+  // "Bitbucket - example" under "Bitbucket Cloud" already names it.
+  const word = provider.split(' ')[0]!.toLowerCase();
+  return name.toLowerCase().startsWith(word) ? name : provider + ' · ' + name;
 }
 function textInput(e: Event): string {
   return (e.target as HTMLInputElement).value;
@@ -717,7 +794,10 @@ export class TrackerWork extends LitElement {
   @state() private since = this.params.get('since') || '';
   @state() private outcome = this.params.get('resolution') || 'unresolved';
   @state() private score = this.params.get('threshold') || '';
-  @state() private filters = false;
+  /** A link such as "Open projects" carries its sort: show it, not hide it. */
+  @state() private filters = !!(
+    this.params.get('sort') || this.params.get('status')
+  );
   /** List or cards for Trackers, remembered like today's Trackers page. */
   @state() private cards = loadViewMode(TRACKER_VIEW_KEY) === 'cards';
   @state() private prompt = '';
@@ -726,6 +806,8 @@ export class TrackerWork extends LitElement {
   @state() private error = '';
   @state() private notice = '';
   @state() private denied = false;
+  /** The tracker does not exist for this account: retrying cannot help. */
+  @state() private missing = false;
   @state() private expanded = '';
   @state() private busy = false;
   @state() private grant?: BitbucketConnectionStatus | JiraConnectionStatus;
@@ -757,13 +839,26 @@ export class TrackerWork extends LitElement {
   private get windowed(): ConsoleWindowedList<WorkItem> | null {
     return this.renderRoot.querySelector('section console-windowed-list');
   }
+  private headingAnnounced = false;
   protected updated(): void {
     if (!this.isConnected) return;
+    if (!this.headingAnnounced && this.renderRoot.querySelector('header h1')) {
+      // The frame moves focus to the title on a full load or a page change.
+      this.headingAnnounced = true;
+      this.dispatchEvent(
+        new CustomEvent('console-view-heading-ready', {
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
     if (this.page === 'tracker') {
       document.title = pageTitle(
-        this.denied || (this.error && !this.detail)
-          ? 'Tracker unavailable'
-          : this.detail?.name || 'Tracker'
+        this.missing
+          ? 'Tracker not found'
+          : this.denied || (this.error && !this.detail)
+            ? 'Tracker unavailable'
+            : this.detail?.name || 'Tracker'
       );
       if (this.cache && this.active && tabDestinations.has(this.cache)) {
         const destination = tabDestinations.get(this.cache);
@@ -902,6 +997,7 @@ export class TrackerWork extends LitElement {
   private loadDetail(): void {
     if (!this.cache || !this.active) return;
     this.error = '';
+    this.missing = false;
     const result = readDetail(
       this.cache,
       this.tracker,
@@ -923,6 +1019,7 @@ export class TrackerWork extends LitElement {
           this.detail = undefined;
           this.grant = this.manual = undefined;
           this.denied = code === 401 || code === 403;
+          this.missing = !this.issue && (code === 404 || code === 422);
         }
         this.error = this.issue
           ? 'Issue unavailable on this tracker.'
@@ -1317,6 +1414,118 @@ export class TrackerWork extends LitElement {
       state: result.subscription,
       subscription: result.subscription,
     });
+    this.refresh();
+  }
+  private confirming = false;
+  /**
+   * Count and confirm outside the busy state, so the button stays enabled
+   * and Escape can return focus to it.
+   */
+  private async confirmMissing(
+    row: WorkItem,
+    trigger?: HTMLElement
+  ): Promise<void> {
+    if (!can('edit_trackers') || !this.cache || this.busy || this.confirming)
+      return;
+    this.confirming = true;
+    this.notice = '';
+    try {
+      const missing = await this.missingCount(row, trigger);
+      if (missing && this.active)
+        await this.run(() => this.checkMissing(row, missing));
+    } catch {
+      if (this.active) this.notice = 'Could not count missing hooks. Refresh.';
+    } finally {
+      this.confirming = false;
+    }
+  }
+  /** How many to check, after consent; 0 when nothing or cancelled. */
+  private async missingCount(
+    row: WorkItem,
+    trigger?: HTMLElement
+  ): Promise<number> {
+    const id = row.id;
+    const count = await workRequest<{ matched: number }>(
+      '/work/trackers?tracker_id=' +
+        id +
+        '&projects=true&state=pending&count=true',
+      this.lifetime.signal
+    );
+    if (!this.active) return 0;
+    const missing = count.matched;
+    if (!missing) {
+      this.notice =
+        'No repository is missing a hook registration. Registered hooks are verified when their first event arrives.';
+      return 0;
+    }
+    const provider = providers[row.tracker_type] || 'the provider';
+    if (
+      !(await confirmDialog({
+        signal: this.lifetime.signal,
+        returnFocusOnCancel: trigger,
+        title:
+          'Check ' +
+          missing +
+          (missing === 1 ? ' missing hook?' : ' missing hooks?'),
+        message:
+          'Preloop asks ' +
+          provider +
+          ' to register a hook on each repository with no registration on record.',
+        detail:
+          'Verified, registered, provider-managed, manual and refused hooks are not changed. A registration does not prove delivery: a hook is verified when its first event arrives.',
+        confirmLabel: 'Check missing hooks',
+      }))
+    )
+      return 0;
+    return this.active && can('edit_trackers') ? missing : 0;
+  }
+  /**
+   * Ask the provider for hooks only where none is on record. The server walks
+   * the unconfirmed repositories in batches of ten and never touches
+   * verified, registered, provider-managed, manual or refused hooks. Nothing
+   * here claims delivery.
+   */
+  private async checkMissing(row: WorkItem, missing: number): Promise<void> {
+    const id = row.id;
+    const outcomes: Record<string, number> = {};
+    let after: string | null = null;
+    let checked = 0;
+    let failed = false;
+    for (;;) {
+      this.notice = `Checking missing hooks… ${checked} of ${missing}`;
+      const batch: {
+        checked: number;
+        outcomes: Record<string, number>;
+        after: string | null;
+        remaining: number;
+        failed: boolean;
+      } = await workRequest('/work/trackers/' + id + '/hooks', undefined, {
+        after,
+      });
+      if (!this.active) return;
+      checked += batch.checked;
+      for (const [state, n] of Object.entries(batch.outcomes))
+        outcomes[state] = (outcomes[state] || 0) + n;
+      after = batch.after;
+      failed = batch.failed;
+      if (failed || !batch.remaining || !batch.checked) break;
+    }
+    const words: Record<string, string> = {
+      registered: 'registered, waiting for an event',
+      provider: 'provider-managed',
+      manual: 'need manual setup',
+      denied: 'refused',
+      pending: 'still unconfirmed',
+    };
+    const parts = Object.entries(outcomes)
+      .filter(([, n]) => n)
+      .map(([state, n]) => n + ' ' + (words[state] || state));
+    this.notice =
+      (failed
+        ? `The provider stopped answering after ${checked} of ${missing}. Checked repositories keep their result; try again later.`
+        : `Checked ${checked} of ${missing}.`) +
+      (parts.length ? ' ' + parts.join(', ') + '.' : '') +
+      ' Hooks are verified when their first event arrives.';
     this.refresh();
   }
   private edit(id: string): void {
@@ -1904,10 +2113,34 @@ export class TrackerWork extends LitElement {
     </nav>`;
   }
   private actions(id: string): unknown {
+    const onProjects = this.page === 'tracker' && this.listing === 'projects';
     return html`<div class="actions">
-      ${can('edit_trackers') ? html`<button @click=${() => this.edit(id)}>Edit connection</button><a class="btn" href=${root + '/' + id}>Check hooks</a>` : nothing}
+      ${can('edit_trackers') ? html`<button @click=${() => this.edit(id)}>Edit connection</button>` : nothing}
+      ${onProjects ? nothing : html`<a class="btn" href=${projectsHref(id)}>Open projects</a>`}
+      ${this.page === 'tracker' && !onProjects ? this.checkMissingButton() : nothing}
       ${can('delete_trackers') ? html`<button class="plain" ?disabled=${this.busy} @click=${() => this.run(() => this.disconnect(id))}>Disconnect</button>` : nothing}
     </div>`;
+  }
+  /** Shown only where a batch can help: some repositories are not verified. */
+  private checkMissingButton(): unknown {
+    const row = this.detail;
+    if (
+      !can('edit_trackers') ||
+      !row ||
+      row.state === 'disconnected' ||
+      needsReconnect(row) ||
+      !Number(row.projects) ||
+      row.verified === Number(row.projects)
+    )
+      return nothing;
+    return html`<button
+      class="check-missing"
+      ?disabled=${this.busy}
+      @click=${(event: Event) =>
+        void this.confirmMissing(row, event.currentTarget as HTMLElement)}
+    >
+      Check missing hooks
+    </button>`;
   }
   private headerAction(): unknown {
     if (this.denied) return nothing;
@@ -1957,6 +2190,7 @@ export class TrackerWork extends LitElement {
             >
               ${needsReconnect(this.detail) ? 'Reconnect' : 'Sync now'}
             </button>
+            ${this.tab === 'projects' ? this.checkMissingButton() : nothing}
             ${
               this.tab === 'projects'
                 ? html`<button
@@ -1987,7 +2221,9 @@ export class TrackerWork extends LitElement {
     return html`${this.page !== 'trackers' ? html`<div class="crumb"><a href=${root}>Trackers</a><sl-icon name="chevron-right"></sl-icon>${this.issue ? 'Issue' : this.analysis ? 'Issues' : 'Tracker'}</div>` : nothing}
       <header>
         <div class="grow">
-          <h1 tabindex="-1">${row?.title || row?.name || heading}</h1>
+          <h1 tabindex="-1">
+            ${this.missing ? 'Tracker not found' : row?.title || row?.name || heading}
+          </h1>
           <div class="sub">
             ${
               this.issue && row
@@ -2144,7 +2380,7 @@ export class TrackerWork extends LitElement {
                               >
                                 ${selectable({ '': 'All kinds', ...providers }, this.provider)}
                               </select>
-                              <label
+                              <label class="inline"
                                 >Synced since
                                 <input
                                   type="date"
@@ -2181,15 +2417,17 @@ export class TrackerWork extends LitElement {
                               </select>`
                           : nothing
                       }
-                      <select
-                        aria-label="Sort by"
-                        @change=${(e: Event) => {
-                          this.sort = textInput(e);
-                          this.change();
-                        }}
+                      <label class="inline"
+                        >Sort
+                        <select
+                          @change=${(e: Event) => {
+                            this.sort = textInput(e);
+                            this.change();
+                          }}
+                        >
+                          ${selectable({ name: 'Name', '-name': 'Name descending', state: 'State', ...(trackers ? { provider: 'Provider', '-provider': 'Provider descending', validation: 'Failed checks first', '-validation': 'Passed checks first', '-sync': 'Last sync', sync: 'Oldest sync', '-checked': 'Last checked', checked: 'Oldest check', '-projects': 'Most projects', projects: 'Fewest projects' } : this.listing === 'projects' ? { attention: 'Unconfirmed first', group: 'Organization and group', '-sync': 'Last sync' } : { '-updated': 'Latest first' }) }, this.sort || (trackers || this.listing === 'projects' ? 'name' : '-updated'))}
+                        </select></label
                       >
-                        ${selectable({ name: 'Name', '-name': 'Name descending', state: 'State', ...(trackers ? { provider: 'Provider', '-provider': 'Provider descending', validation: 'Failed checks first', '-validation': 'Passed checks first', '-sync': 'Last sync', sync: 'Oldest sync', '-checked': 'Last checked', checked: 'Oldest check', '-projects': 'Most projects', projects: 'Fewest projects' } : this.listing === 'projects' ? { group: 'Organization and group', '-sync': 'Last sync' } : { '-updated': 'Latest first' }) }, this.sort || (trackers || this.listing === 'projects' ? 'name' : '-updated'))}
-                      </select>
                       <button @click=${() => this.clear()}>
                         Clear filters
                       </button>`
@@ -2289,7 +2527,7 @@ export class TrackerWork extends LitElement {
   }
   private trackerRow(row: WorkItem): TemplateResult {
     const label = providers[row.tracker_type] || row.tracker_type;
-    const name = row.name === label ? label : label + ' · ' + row.name;
+    const name = trackerName(label, row.name);
     const duplicate = this.rows.some(
       (other) =>
         other.id !== row.id &&
@@ -2304,7 +2542,7 @@ export class TrackerWork extends LitElement {
             href=${root + '/' + row.id}
             @pointerenter=${() => this.warm(row.id)}
             @focus=${() => this.warm(row.id)}
-            ><span class="name">${name}</span>
+            ><span class="name" title=${name}>${name}</span>
             <span class="sub"
               >${needsReconnect(row) ? 'Reconnect · ' : nothing}${row.example || row.host || 'Waiting for sync'}
               ${reference ? ' · ' + reference.slice(0, 8) : ''}<span
@@ -2334,10 +2572,11 @@ export class TrackerWork extends LitElement {
                 ${row.host} · ${row.projects} projects · Created
                 ${time(row.created_at)}
               </p>
+              <p>${connectionStatus(row)} · ${time(row.last_validation)}</p>
               <p>
-                ${connectionStatus(row)} · ${time(row.last_validation)} · Hook
-                check ${time(row.checked_at)} · Last event
-                ${time(row.delivered_at)}
+                ${row.checked_at ? html`Hooks checked ${time(row.checked_at)}` : 'Hooks not checked yet'}
+                ·
+                ${row.delivered_at ? html`Last event ${time(row.delivered_at)}` : 'No hook receipt yet'}
               </p>
               ${row.token_expires_at ? html`<p>Token expiry · ${row.token_expires_at}</p>` : nothing}
               ${this.actions(row.id)}
@@ -2828,7 +3067,20 @@ export class TrackerWork extends LitElement {
             Ask an admin for access.
           </p>`
         : html`${this.notice ? html`<p role="status" class="notice">${this.notice}</p>` : nothing}
-          ${this.error ? html`<p role="alert">${this.error} <button @click=${() => this.loadDetail()}>Retry</button></p>` : nothing}
+          ${
+            this.missing
+              ? html`<p role="alert" class="missing">
+                  This tracker does not exist in this account. It may have been
+                  disconnected, or the address is wrong.
+                  <a class="btn" href=${root}>Back to Trackers</a>
+                </p>`
+              : this.error
+                ? html`<p role="alert">
+                    ${this.error}
+                    <button @click=${() => this.loadDetail()}>Retry</button>
+                  </p>`
+                : nothing
+          }
           ${
             this.error && !this.detail
               ? nothing

@@ -15,6 +15,7 @@ import './tracker-work';
 import '../../components/add-tracker-modal';
 import { callerPath, readDetail, root, safeSubject } from './tracker-work-data';
 import type { AddTrackerModal } from '../../components/add-tracker-modal';
+import { trackerName } from './tracker-work';
 import type { TrackerWork } from './tracker-work';
 
 describe('Tracker work in the new console', () => {
@@ -275,7 +276,7 @@ describe('Tracker work in the new console', () => {
       html`<tracker-work tracker="example" page="tracker"></tracker-work>`
     );
     await waitUntil(() => !!button(page, 'Reconnect'));
-    expect(page.shadowRoot!.textContent).to.contain('Last check failed');
+    expect(page.shadowRoot!.textContent).to.contain('Connection read failed');
     expect(page.shadowRoot!.textContent).to.contain('Hooks: 1 of 1 verified');
     expect(button(page, 'Sync now')).to.be.undefined;
   });
@@ -298,8 +299,8 @@ describe('Tracker work in the new console', () => {
     refuse();
     await waitUntil(() => !!page.shadowRoot!.querySelector('[role=alert]'));
     expect(!!page.shadowRoot!.querySelector('nav, .primary')).to.be.false;
-    expect(button(page, 'Retry')).to.exist;
-    expect(document.title).to.contain('Tracker unavailable');
+    expect(button(page, 'Retry')).to.be.undefined;
+    expect(document.title).to.contain('Tracker not found');
   });
 
   it('connects scoped hook totals, repository evidence and keyboard tabs', async () => {
@@ -521,6 +522,261 @@ describe('Tracker work in the new console', () => {
     const again = await mount();
     await waitUntil(() => shows(again, '.row.tracker-card'));
     localStorage.removeItem('preloop.trackers.view_mode');
+  });
+
+  it('names a missing tracker, links back and offers no retry', async () => {
+    history.replaceState({}, '', root + '/gone');
+    request.callsFake(async () =>
+      json({ detail: 'Tracker unavailable.' }, 404)
+    );
+    const page = await fixture<TrackerWork>(
+      html`<tracker-work tracker="gone" page="tracker"></tracker-work>`
+    );
+    const ui = page.shadowRoot!;
+    await waitUntil(() => !!ui.querySelector('[role=alert]'));
+    expect(ui.querySelector('h1')!.textContent).to.contain('Tracker not found');
+    expect(ui.querySelector('[role=alert]')!.textContent).to.contain(
+      'does not exist in this account'
+    );
+    const back = ui.querySelector<HTMLAnchorElement>('.missing a')!;
+    expect(back.textContent).to.contain('Back to Trackers');
+    expect(back.getAttribute('href')).to.equal(root);
+    expect(button(page, 'Retry')).to.be.undefined;
+    expect(!!ui.querySelector('nav, .primary')).to.be.false;
+    expect(document.title).to.contain('Tracker not found');
+    page.remove();
+    // A server failure is different: retrying can help there.
+    request.callsFake(async () => json({}, 503));
+    const failed = await fixture<TrackerWork>(
+      html`<tracker-work tracker="other" page="tracker"></tracker-work>`
+    );
+    await waitUntil(() => !!button(failed, 'Retry'));
+    expect(failed.shadowRoot!.textContent).not.to.contain('Tracker not found');
+  });
+
+  it('says where row details go and keeps connection reads apart from hooks', async () => {
+    request.callsFake(async (url: string) =>
+      String(url).includes('count=true')
+        ? json({ matched: 2, total: 2 })
+        : json({
+            items: [
+              {
+                ...rows[0],
+                name: 'GitHub - example',
+                projects: 44,
+                verified: 0,
+                is_valid: true,
+                last_validation: '2026-01-01T00:00:00Z',
+              },
+              {
+                ...rows[1],
+                name: 'Example',
+                state: 'verified',
+                projects: 4,
+                verified: 4,
+                checked_at: '2026-01-01T00:00:00Z',
+              },
+            ],
+          })
+    );
+    const page = await fixture<TrackerWork>(
+      html`<tracker-work page="trackers"></tracker-work>`
+    );
+    const lines = () => [
+      ...(page
+        .shadowRoot!.querySelector('console-windowed-list')
+        ?.shadowRoot?.querySelectorAll('tracker-work-line') ?? []),
+    ];
+    await waitUntil(() => lines().length === 2);
+    const [first, second] = lines().map((line) => line.shadowRoot!);
+    expect(first.querySelector('.name')!.textContent).to.equal(
+      'GitHub - example'
+    );
+    expect(second.querySelector('.name')!.textContent).to.equal(
+      'GitHub · Example'
+    );
+    const badge = (ui: ShadowRoot) => ui.querySelector('sl-badge.summary')!;
+    expect(badge(first).getAttribute('variant')).to.equal('warning');
+    expect(badge(first).querySelector('.short')!.textContent).to.equal(
+      '0 of 44'
+    );
+    expect(badge(first).querySelector('.long')!.textContent).to.equal(
+      'Hooks: 0 of 44 verified'
+    );
+    expect(badge(second).getAttribute('variant')).to.equal('success');
+    first.querySelector<HTMLButtonElement>('button.plain')!.click();
+    await waitUntil(() => !!first.querySelector('.expanded'));
+    const details = first.querySelector('.expanded')!.textContent!;
+    expect(details).to.contain('Connection read passed');
+    expect(details).to.contain('Hooks not checked yet');
+    expect(details).to.contain('No hook receipt yet');
+    expect(details).not.to.contain('Last check passed');
+    const open = first.querySelector<HTMLAnchorElement>('.actions a')!;
+    expect(open.textContent!.trim()).to.equal('Open projects');
+    expect(open.getAttribute('href')).to.equal(
+      root + '/tracker-0?sort=attention'
+    );
+    expect(first.textContent).not.to.contain('Check hooks');
+    // The list never checks hooks for a row on its own.
+    expect(request.getCalls().some((c) => String(c.args[0]).includes('/hooks')))
+      .to.be.false;
+    const sort = page.shadowRoot!.querySelector('button[aria-label=Filters]');
+    (sort as HTMLButtonElement).click();
+    await page.updateComplete;
+    const labels = [
+      ...page.shadowRoot!.querySelectorAll<HTMLLabelElement>('label.inline'),
+    ].map((label) => label.textContent!.replace(/\s+/g, ' ').trim());
+    expect(labels.some((label) => label.startsWith('Sort'))).to.be.true;
+    expect(labels.some((label) => label.startsWith('Synced since'))).to.be.true;
+  });
+
+  it('opens projects unconfirmed first and checks only missing hooks after consent', async () => {
+    history.replaceState({}, '', root + '/example?sort=attention');
+    const posts: unknown[] = [];
+    let pending = 12;
+    request.callsFake(async (url: string, init?: RequestInit) => {
+      const address = new URL(String(url), location.origin);
+      if (init?.method === 'POST' && address.pathname.endsWith('/hooks')) {
+        const body = JSON.parse(String(init.body));
+        posts.push(body);
+        const checked = Math.min(10, pending);
+        pending -= checked;
+        return json({
+          checked,
+          outcomes:
+            posts.length === 1
+              ? { registered: 9, denied: 1 }
+              : { registered: checked },
+          after: 'p' + posts.length,
+          remaining: pending,
+          failed: false,
+        });
+      }
+      if (address.searchParams.get('count') === 'true')
+        return json(
+          address.searchParams.get('state') === 'pending'
+            ? { matched: 12, total: 44 }
+            : { matched: 44, total: 44 }
+        );
+      if (address.searchParams.get('projects') === 'true')
+        return json({
+          items: [{ id: 'api', name: 'api', state: 'pending' }],
+        });
+      return json({
+        items: [{ ...rows[0], id: 'example', projects: 44, verified: 30 }],
+      });
+    });
+    const page = await fixture<TrackerWork>(
+      html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+    );
+    const ui = page.shadowRoot!;
+    await waitUntil(() => !!button(page, 'Check missing hooks'));
+    const reads = request.getCalls().map((c) => String(c.args[0]));
+    expect(
+      reads.some(
+        (u) => u.includes('projects=true') && u.includes('sort=attention')
+      )
+    ).to.be.true;
+    const select = [...ui.querySelectorAll('label.inline select')].find((s) =>
+      s.closest('label')!.textContent!.includes('Sort')
+    ) as HTMLSelectElement;
+    expect(select.value).to.equal('attention');
+    expect(select.selectedOptions[0].textContent).to.equal('Unconfirmed first');
+    // No Open projects link while already on Projects.
+    expect(
+      [...ui.querySelectorAll('a')].some((a) =>
+        a.textContent!.includes('Open projects')
+      )
+    ).to.be.false;
+    button(page, 'Check missing hooks')!.click();
+    const dialog = () => document.querySelector('confirm-dialog')?.shadowRoot;
+    await waitUntil(() => !!dialog()?.querySelector('.detail'));
+    expect(dialog()!.textContent).to.contain('Check 12 missing hooks?');
+    expect(dialog()!.textContent).to.contain(
+      'Verified, registered, provider-managed, manual and refused hooks are not changed'
+    );
+    expect(posts).to.be.empty;
+    dialog()!
+      .querySelector<HTMLElement>('[data-testid=confirm-dialog-confirm]')!
+      .click();
+    await waitUntil(() => ui.textContent!.includes('Checked 12 of 12'));
+    expect(posts).to.deep.equal([{ after: null }, { after: 'p1' }]);
+    const notice = ui.querySelector('.notice')!.textContent!;
+    expect(notice).to.contain('11 registered, waiting for an event');
+    expect(notice).to.contain('1 refused');
+    expect(notice).to.contain('verified when their first event arrives');
+    expect(notice).not.to.match(/delivered|posted/i);
+  });
+
+  it('cancels the missing-hook check without a write, and hides it without the grant', async () => {
+    history.replaceState({}, '', root + '/example?tab=connection');
+    request.callsFake(async (url: string) =>
+      String(url).includes('count=true')
+        ? json({ matched: 3, total: 3 })
+        : json({
+            items: [{ ...rows[0], id: 'example', projects: 3, verified: 0 }],
+          })
+    );
+    const page = await fixture<TrackerWork>(
+      html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+    );
+    await waitUntil(() => !!button(page, 'Check missing hooks'));
+    const open = [...page.shadowRoot!.querySelectorAll('a')].find((a) =>
+      a.textContent!.includes('Open projects')
+    )!;
+    expect(open.getAttribute('href')).to.equal(
+      root + '/example?sort=attention'
+    );
+    button(page, 'Check missing hooks')!.click();
+    const dialog = () => document.querySelector('confirm-dialog')?.shadowRoot;
+    await waitUntil(() => !!dialog()?.querySelector('.detail'));
+    dialog()!.querySelector<HTMLElement>('sl-button.cancel')!.click();
+    await waitUntil(() => !(page as any).busy);
+    expect(
+      request
+        .getCalls()
+        .some((c) => (c.args[1] as RequestInit | undefined)?.method === 'POST')
+    ).to.be.false;
+    page.remove();
+    enable(['view_trackers']);
+    const viewer = await fixture<TrackerWork>(
+      html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+    );
+    await waitUntil(() =>
+      viewer.shadowRoot!.textContent!.includes('Hooks: 0 of 3 verified')
+    );
+    expect(button(viewer, 'Check missing hooks')).to.be.undefined;
+    expect(
+      [...viewer.shadowRoot!.querySelectorAll('a')].some((a) =>
+        a.textContent!.includes('Open projects')
+      )
+    ).to.be.true;
+  });
+
+  it('names a tracker once, without repeating its provider', () => {
+    expect(trackerName('GitHub', 'GitHub - example-org')).to.equal(
+      'GitHub - example-org'
+    );
+    expect(trackerName('Bitbucket Cloud', 'Bitbucket - example')).to.equal(
+      'Bitbucket - example'
+    );
+    expect(trackerName('GitLab', 'Example')).to.equal('GitLab · Example');
+    expect(trackerName('Jira', 'Jira')).to.equal('Jira');
+    expect(trackerName('Jira', '')).to.equal('Jira');
+  });
+
+  it('announces its title once so the frame can focus it', async () => {
+    const ready = sinon.spy();
+    document.addEventListener('console-view-heading-ready', ready);
+    const page = await fixture<TrackerWork>(
+      html`<tracker-work page="trackers"></tracker-work>`
+    );
+    await waitUntil(() => ready.called);
+    page.requestUpdate();
+    await page.updateComplete;
+    document.removeEventListener('console-view-heading-ready', ready);
+    expect(ready.callCount).to.equal(1);
+    expect(page.shadowRoot!.querySelector('header h1')).to.exist;
   });
 
   it('does not request data without access', async () => {

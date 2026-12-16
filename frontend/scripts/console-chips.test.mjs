@@ -107,6 +107,8 @@ const UNVERIFIED_ALLOWANCE = {
   'views/authed/settings/webhooks-view.ts': 2,
   'views/authed/tracker-detail-view.ts': 2,
   'views/authed/tracker-issue-view.ts': 1,
+  // hookSummary: success, warning or neutral from verified hook counts.
+  'views/authed/tracker-work.ts': 1,
 };
 
 /** Screens moved onto the tinted pill: every badge on them is a pill. */

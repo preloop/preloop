@@ -86,6 +86,7 @@ CONSOLE_HOT_PATHS: tuple[tuple[str, str], ...] = (
     ("POST", "/api/v1/mcp-servers/{server_id}/impact"),
     ("POST", "/api/v1/work/link"),
     ("POST", "/api/v1/work/resolve"),
+    ("POST", "/api/v1/work/trackers/{tracker_id}/hooks"),
     ("POST", "/api/v1/work/trackers/{tracker_id}/hooks/{project_id}"),
     ("GET", "/api/v1/version"),
 )

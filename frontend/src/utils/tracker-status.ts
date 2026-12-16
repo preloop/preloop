@@ -28,16 +28,29 @@ export interface TrackerStatus {
   validation_message?: string | null;
 }
 
-export function validationStatus(tracker: TrackerStatus) {
+/**
+ * The validation check reads the connection. It says nothing about hooks, so
+ * the new console names it as a connection read; the classic page keeps its
+ * words.
+ */
+export function validationStatus(tracker: TrackerStatus, read = false) {
   if (tracker.is_valid)
-    return { text: 'Last check passed', variant: 'success' };
+    return {
+      text: read ? 'Connection read passed' : 'Last check passed',
+      variant: 'success',
+    };
   if (tracker.last_validation || tracker.validation_message)
-    return { text: 'Last check failed', variant: 'danger' };
+    return {
+      text: read ? 'Connection read failed' : 'Last check failed',
+      variant: 'danger',
+    };
   return {
     text:
       tracker.auth_type?.toLowerCase() === 'managed_oauth'
         ? 'Not synced yet'
-        : 'Not yet checked',
+        : read
+          ? 'Connection not read yet'
+          : 'Not yet checked',
     variant: 'neutral',
   };
 }

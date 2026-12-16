@@ -664,6 +664,42 @@ def visible_project_ids(db: Session, account_id: Any, org_id: Any) -> set[Any]:
     return {row.id for row in rows}
 
 
+def missing_hook_projects(
+    db: Session, account_id: Any, tracker_id: Any, *, after: Any, limit: int
+) -> tuple[list[models.Project], int]:
+    """Return the next visible repositories without any registration on record.
+
+    "Missing" matches the Unconfirmed filter: no receipt, or a receipt whose
+    subscription is empty or still pending. Verified, registered,
+    provider-managed, manual and refused hooks are never selected, so a batch
+    check cannot change them. Ordering by ID with ``after`` lets a caller walk
+    the set once even when a repository stays unconfirmed after its check.
+
+    Args:
+        db: Database session.
+        account_id: Owner of the tracker.
+        tracker_id: Tracker whose repositories are checked.
+        after: Last repository ID already handled, or None to start.
+        limit: Largest number of repositories to return.
+
+    Returns:
+        The next repositories and how many missing ones follow ``after`` in all.
+    """
+    p, h = models.Project, models.TrackerHookReceipt
+    query = (
+        visible_projects(db, account_id)
+        .filter(models.Tracker.id == tracker_id)
+        .outerjoin(h, and_(h.project_id == p.id, h.tracker_id == models.Tracker.id))
+        .filter(
+            h.delivered_at.is_(None),
+            or_(h.subscription.is_(None), h.subscription == "pending"),
+        )
+    )
+    if after:
+        query = query.filter(p.id > after)
+    return query.order_by(p.id).limit(limit).all(), query.count()
+
+
 def work_page(
     query: Query,
     *,
@@ -778,7 +814,24 @@ def tracker_work(
                 o.name, p.meta_data["project_name"].as_string().nullslast()
             )
         stable = p.id
-        orders = {"name": name, "state": status, "sync": o.last_polling_update}
+        # Unconfirmed first, then hooks that need a person, then registered
+        # without an event, then verified. Name keeps each group stable.
+        attention = case(
+            (status == "pending", 0),
+            (status.in_(["manual", "denied"]), 1),
+            (status == "verified", 3),
+            else_=2,
+        )
+        if sort.lstrip("-") == "attention" and not count:
+            query = query.order_by(
+                attention.desc() if sort.startswith("-") else attention.asc()
+            )
+        orders = {
+            "name": name,
+            "state": status,
+            "sync": o.last_polling_update,
+            "attention": name,
+        }
     else:
         summary = (
             visible.with_entities(
