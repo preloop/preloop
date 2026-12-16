@@ -1,0 +1,776 @@
+import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
+import sinon from 'sinon';
+import { Router } from '../router';
+import {
+  actionResults,
+  addActionsFor,
+  clearFindCache,
+  findGroups,
+  normalizeFindText,
+  pageResults,
+  rankFindLabel,
+  searchAgents,
+  NO_MATCH,
+  FIND_DEBOUNCE_MS,
+  type ConsoleAddMenu,
+  type ConsoleFindDialog,
+  type FindResult,
+  type ObjectSearch,
+} from './console-launchers';
+import './console-launchers';
+import {
+  navigationFoot,
+  navigationTree,
+  type NavAccess,
+} from './console-navigation';
+
+/** Find and Add of the new console frame (issue #3235). */
+
+const ALL_PERMISSIONS = new Set([
+  'view_agents',
+  'manage_agents',
+  'view_users',
+  'view_teams',
+  'invite_users',
+  'view_tools',
+  'create_mcp_servers',
+  'view_ai_models',
+  'create_ai_models',
+  'view_policies',
+  'manage_policies',
+  'view_flows',
+  'create_flows',
+  'view_trackers',
+  'manage_trackers',
+  'view_runtime_sessions',
+  'view_audit_logs',
+  'view_cost',
+]);
+
+function access(permissions: Iterable<string> = ALL_PERMISSIONS): NavAccess {
+  const held = new Set(permissions);
+  return {
+    can: (wanted) => wanted.some((p) => held.has(p)),
+    feature: (name) =>
+      ['user_management', 'team_management', 'policies_console'].includes(name),
+    capability: () => false,
+    fleetAllowed: false,
+    superuser: false,
+    ciSetup: false,
+  };
+}
+
+function launchers(a: NavAccess) {
+  const tree = navigationTree(a);
+  const foot = navigationFoot(a);
+  const actions = addActionsFor(a, tree, foot);
+  return { tree, foot, actions, pages: pageResults(tree, foot) };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe('plain-text matching', () => {
+  it('normalizes with NFKC, case folding and collapsed space', () => {
+    expect(normalizeFindText('  Ｉｎｖｉｔｅ   A\tPerson ')).to.equal(
+      'invite a person'
+    );
+  });
+
+  it('ranks exact, phrase, word prefix, then all tokens', () => {
+    expect(rankFindLabel('agents', 'Agents')).to.equal(0);
+    expect(
+      rankFindLabel('invite tom@example.com', 'Invite a person', ['invite'])
+    ).to.equal(1);
+    expect(rankFindLabel('pers', 'Invite a person')).to.equal(2);
+    expect(rankFindLabel('person invite', 'Invite a person')).to.equal(3);
+    expect(rankFindLabel('zebra', 'Invite a person')).to.equal(NO_MATCH);
+    expect(rankFindLabel('', 'Agents')).to.equal(NO_MATCH);
+  });
+
+  it('matches accented text by its own letters', () => {
+    expect(rankFindLabel('café', 'Café reports')).to.equal(2);
+  });
+
+  it('lists permitted pages before any words, and groups in fixed order', () => {
+    const { pages, actions } = launchers(access());
+    const empty = findGroups('', pages, actionResults(actions));
+    expect(empty.map((g) => g.label)).to.eql(['Pages']);
+    const groups = findGroups('flow', pages, actionResults(actions), [
+      {
+        kind: 'object',
+        id: 'agent:1',
+        label: 'Flow bot',
+        detail: 'Agent',
+        icon: 'robot',
+        href: '/console/agents/1',
+      },
+    ]);
+    expect(groups.map((g) => g.label)).to.eql(['Pages and objects', 'Actions']);
+    expect(groups[0].results.map((r) => r.label)).to.include('Flow bot');
+    expect(groups[1].results.map((r) => r.label)).to.eql(['New flow']);
+  });
+
+  it('keeps duplicate names apart by id and drops exact duplicates', () => {
+    const row = (id: string): FindResult => ({
+      kind: 'object',
+      id,
+      label: 'Same',
+      detail: 'Agent',
+      icon: 'robot',
+      href: `/console/agents/${id}`,
+    });
+    const groups = findGroups('same', [], [], [row('b'), row('a'), row('a')]);
+    expect(groups[0].results.map((r) => r.id)).to.eql(['a', 'b']);
+  });
+});
+
+describe('Add descriptors', () => {
+  it('offers every permitted launcher in tree order with its existing form', () => {
+    const { actions } = launchers(access());
+    expect(actions.map((a) => [a.label, a.place, a.href])).to.eql([
+      ['Add an agent', 'Agents', '/console/agents'],
+      ['Invite a person', 'People', '/console/people/invitations'],
+      ['Connect a server', 'Tools', '/console/tools'],
+      ['Add a model', 'Models', '/console/models'],
+      ['Write a rule', 'Rules', '/console/rules/edit'],
+      ['New flow', 'Flows', '/console/flows/new'],
+      ['Connect a tracker', 'Flows', '/console/flows/trackers'],
+    ]);
+  });
+
+  it('needs both the creation permission and the page that holds the form', () => {
+    const readOnly = [...ALL_PERMISSIONS].filter(
+      (p) =>
+        !p.startsWith('create_') &&
+        !p.startsWith('manage_') &&
+        p !== 'invite_users'
+    );
+    expect(launchers(access(readOnly)).actions).to.eql([]);
+    // Creation without the page: nothing to open.
+    expect(
+      launchers(access(['create_flows', 'create_ai_models'])).actions
+    ).to.eql([]);
+    expect(
+      launchers(access(['view_ai_models', 'create_ai_models'])).actions.map(
+        (a) => a.id
+      )
+    ).to.eql(['model.create']);
+  });
+
+  it('only finds pages of the permitted tree', () => {
+    const { pages } = launchers(access(['view_ai_models']));
+    const hrefs = pages.map((p) => p.href);
+    expect(hrefs).to.include('/console/models');
+    expect(hrefs).to.not.include('/console/agents');
+    expect(hrefs).to.not.include('/console/audit');
+  });
+});
+
+describe('console-find-dialog', () => {
+  let go: sinon.SinonStub;
+
+  beforeEach(() => {
+    go = sinon.stub(Router, 'go').returns(true);
+    clearFindCache();
+  });
+
+  afterEach(async () => {
+    go.restore();
+    clearFindCache();
+    await setViewport({ width: 1280, height: 800 });
+  });
+
+  async function render(search: ObjectSearch | null = null, a = access()) {
+    const { pages, actions } = launchers(a);
+    const el = await fixture<ConsoleFindDialog>(
+      html`<console-find-dialog
+        .pages=${pages}
+        .actions=${actionResults(actions)}
+        .search=${search}
+        scope="u1:acc1"
+      ></console-find-dialog>`
+    );
+    return el;
+  }
+
+  const root = (el: ConsoleFindDialog) => el.shadowRoot!;
+  const input = (el: ConsoleFindDialog) =>
+    root(el).querySelector('input.words') as HTMLInputElement;
+  const options = (el: ConsoleFindDialog) => [
+    ...root(el).querySelectorAll<HTMLElement>('[role="option"]'),
+  ];
+
+  async function type(el: ConsoleFindDialog, words: string) {
+    const field = input(el);
+    field.value = words;
+    field.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+  }
+
+  function key(el: ConsoleFindDialog, k: string) {
+    input(el).dispatchEvent(
+      new KeyboardEvent('keydown', { key: k, bubbles: true })
+    );
+  }
+
+  it('opens from its trigger as a labelled modal with focus in the combobox', async () => {
+    const el = await render();
+    const trigger = root(el).querySelector(
+      'button.trigger'
+    ) as HTMLButtonElement;
+    expect(trigger.textContent).to.contain('Find or ask');
+    trigger.click();
+    await waitUntil(() => el.isOpen);
+    await el.updateComplete;
+    const dialog = root(el).querySelector('dialog')!;
+    expect(dialog.open).to.equal(true);
+    expect(dialog.getAttribute('aria-labelledby')).to.exist;
+    expect(root(el).activeElement).to.equal(input(el));
+    expect(input(el).getAttribute('role')).to.equal('combobox');
+  });
+
+  it('opens with Cmd/Ctrl+K pressed anywhere on the page', async () => {
+    const el = await render();
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'K', ctrlKey: true, bubbles: true })
+    );
+    await waitUntil(() => el.isOpen, 'Find did not open');
+    el.close();
+    el.remove();
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true })
+    );
+    expect(el.isOpen).to.equal(false);
+  });
+
+  it('opens the same dialog from focus() (Cmd/Ctrl+K and the phone bar)', async () => {
+    const el = await render();
+    el.focus();
+    await waitUntil(() => el.isOpen);
+  });
+
+  it('shows plain results with no model and no Ask', async () => {
+    const el = await render();
+    await el.open();
+    await type(el, 'invite');
+    const text = root(el).textContent!;
+    expect(text).to.contain('Invite a person');
+    expect(text).to.not.contain('Ask the Preloop agent');
+    expect(text).to.not.contain('Preloop agent');
+    expect(root(el).querySelector('footer')!.textContent).to.not.contain('Ask');
+  });
+
+  it('moves the active option with the arrows and opens it with Enter', async () => {
+    const el = await render();
+    await el.open();
+    await type(el, 'flow');
+    const first = options(el)[0];
+    expect(first.getAttribute('aria-selected')).to.equal('true');
+    expect(input(el).getAttribute('aria-activedescendant')).to.equal(first.id);
+    key(el, 'ArrowDown');
+    await el.updateComplete;
+    const second = options(el)[1];
+    expect(second.getAttribute('aria-selected')).to.equal('true');
+    key(el, 'Enter');
+    await el.updateComplete;
+    expect(go.calledOnceWith(second.dataset.href)).to.equal(true);
+    expect(el.isOpen).to.equal(false);
+  });
+
+  it('opens an action as its existing form and never writes', async () => {
+    const fetchSpy = sinon.spy(window, 'fetch');
+    try {
+      const el = await render();
+      await el.open();
+      await type(el, 'invite tom@example.com');
+      const action = options(el).find((o) => o.dataset.kind === 'action')!;
+      expect(action.textContent).to.contain('Invite a person');
+      action.click();
+      expect(go.calledOnceWith('/console/people/invitations')).to.equal(true);
+      const apiCalls = fetchSpy
+        .getCalls()
+        .map((c) => String(c.args[0]))
+        .filter((url) => url.includes('/api/'));
+      expect(apiCalls).to.eql([]);
+    } finally {
+      fetchSpy.restore();
+    }
+  });
+
+  it('disables the primary without a selection and says so', async () => {
+    const el = await render();
+    await el.open();
+    await type(el, 'qqqqzzzz');
+    const primary = root(el).querySelector(
+      'button.primary'
+    ) as HTMLButtonElement;
+    expect(primary.disabled).to.equal(true);
+    expect(root(el).textContent).to.contain('No matching page or action');
+  });
+
+  it('closes with Escape, keeps the page and returns focus', async () => {
+    const el = await render();
+    const trigger = root(el).querySelector(
+      'button.trigger'
+    ) as HTMLButtonElement;
+    trigger.click();
+    await waitUntil(() => el.isOpen);
+    await type(el, 'agents');
+    key(el, 'Escape');
+    await el.updateComplete;
+    expect(el.isOpen).to.equal(false);
+    expect(go.called).to.equal(false);
+    expect(root(el).activeElement).to.equal(trigger);
+  });
+
+  it('treats returned names as text, never markup', async () => {
+    const search: ObjectSearch = async () => [
+      {
+        kind: 'object',
+        id: 'agent:x',
+        label: '<img src=x onerror=alert(1)>Bot',
+        detail: 'Agent',
+        icon: 'robot',
+        href: '/console/agents/x',
+      },
+    ];
+    const el = await render(search);
+    await el.open();
+    await type(el, 'bot');
+    await waitUntil(() => options(el).some((o) => o.dataset.kind === 'object'));
+    expect(root(el).querySelector('[role="listbox"] img')).to.equal(null);
+  });
+
+  it('merges scoped server matches after local ones, debounced, latest only', async () => {
+    const seen: string[] = [];
+    const search: ObjectSearch = async (q) => {
+      seen.push(q);
+      // The earlier query answers last.
+      await sleep(q === 'ag' ? 80 : 5);
+      return [
+        {
+          kind: 'object',
+          id: `agent:${q}`,
+          label: `Agent ${q}`,
+          detail: 'Agent',
+          icon: 'robot',
+          href: `/console/agents/${q}`,
+        },
+      ];
+    };
+    const el = await render(search);
+    await el.open();
+    await type(el, 'ag');
+    // Local pages paint at once, with a reserved row for the server.
+    expect(options(el).map((o) => o.textContent)).to.satisfy((t: string[]) =>
+      t.some((x) => x!.includes('Agents'))
+    );
+    expect(root(el).querySelector('[data-testid="find-server-row"]')).to.exist;
+    await sleep(FIND_DEBOUNCE_MS + 20);
+    await type(el, 'agent');
+    await sleep(FIND_DEBOUNCE_MS + 150);
+    await el.updateComplete;
+    const objects = options(el).filter((o) => o.dataset.kind === 'object');
+    expect(objects.map((o) => o.dataset.href)).to.eql([
+      '/console/agents/agent',
+    ]);
+    expect(seen).to.include('agent');
+  });
+
+  it('keeps the words and offers Retry when server matches fail', async () => {
+    let fail = true;
+    const search: ObjectSearch = async () => {
+      if (fail) throw new Error('offline');
+      return [];
+    };
+    const el = await render(search);
+    await el.open();
+    await type(el, 'agents');
+    await waitUntil(() =>
+      root(el).querySelector('[data-testid="find-server-error"]')
+    );
+    expect(root(el).textContent).to.contain('More results could not load.');
+    // Local matches stay usable.
+    expect(options(el).length).to.be.greaterThan(0);
+    fail = false;
+    (root(el).querySelector('button.retry') as HTMLElement).click();
+    await sleep(FIND_DEBOUNCE_MS + 30);
+    await el.updateComplete;
+    expect(input(el).value).to.equal('agents');
+    expect(
+      root(el).querySelector('[data-testid="find-server-error"]')
+    ).to.equal(null);
+  });
+
+  it('forgets matches of the previous account before showing the next', async () => {
+    let calls = 0;
+    const search: ObjectSearch = async () => {
+      calls++;
+      return [
+        {
+          kind: 'object',
+          id: 'agent:old',
+          label: 'Old account bot',
+          detail: 'Agent',
+          icon: 'robot',
+          href: '/console/agents/old',
+        },
+      ];
+    };
+    const el = await render(search);
+    await el.open();
+    await type(el, 'bot');
+    await waitUntil(() => options(el).some((o) => o.dataset.kind === 'object'));
+    el.scope = 'u1:acc2';
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(input(el).value).to.equal('');
+    expect(root(el).textContent).to.not.contain('Old account bot');
+    // Typing again asks the server again: nothing came from the old cache.
+    calls = 0;
+    let painted = false;
+    const field = input(el);
+    field.value = 'bot';
+    field.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    painted = root(el).textContent!.includes('Old account bot');
+    expect(painted).to.equal(false);
+    await waitUntil(() => calls === 1);
+  });
+
+  it('forgets cached matches on sign-in change', async () => {
+    const search: ObjectSearch = async () => [
+      {
+        kind: 'object',
+        id: 'agent:1',
+        label: 'Cached bot',
+        detail: 'Agent',
+        icon: 'robot',
+        href: '/console/agents/1',
+      },
+    ];
+    const el = await render(search);
+    await el.open();
+    await type(el, 'bot');
+    await waitUntil(() => options(el).some((o) => o.dataset.kind === 'object'));
+    await type(el, '');
+    window.dispatchEvent(new CustomEvent('auth-change'));
+    await type(el, 'bot');
+    // No cache hit: the object row is not painted before the server answers.
+    expect(options(el).some((o) => o.dataset.kind === 'object')).to.equal(
+      false
+    );
+  });
+
+  for (const [width, full] of [
+    [390, true],
+    [820, false],
+    [1280, false],
+    [1440, false],
+  ] as const) {
+    it(`lays out at ${width} px (${full ? 'full screen' : 'centred'})`, async () => {
+      await setViewport({ width, height: 800 });
+      const el = await render();
+      await el.open();
+      await type(el, 'a');
+      const box = root(el).querySelector('dialog')!.getBoundingClientRect();
+      if (full) {
+        expect(Math.round(box.width)).to.equal(width);
+        const close = root(el).querySelector('header button') as HTMLElement;
+        expect(close.getBoundingClientRect().height).to.be.at.least(44);
+      } else {
+        expect(box.width).to.be.at.most(560);
+        expect(Math.round(box.left + box.width / 2)).to.be.closeTo(
+          width / 2,
+          2
+        );
+      }
+      expect(box.right).to.be.at.most(width);
+    });
+  }
+});
+
+describe('agent name search', () => {
+  it('reads the scoped agents list and links each agent', async () => {
+    const stub = sinon.stub(window, 'fetch').resolves(
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'a 1',
+              display_name: 'Review bot',
+              agent_kind: 'claude_code',
+            },
+          ],
+          total: 1,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    localStorage.setItem('accessToken', 'test-access-token');
+    try {
+      const rows = await searchAgents('review', new AbortController().signal);
+      const url = String(stub.firstCall.args[0]);
+      expect(url).to.contain('/agents?');
+      expect(url).to.contain('query=review');
+      expect(rows).to.have.length(1);
+      expect(rows[0]).to.include({
+        kind: 'object',
+        label: 'Review bot',
+        href: '/console/agents/a%201',
+      });
+      expect(rows[0].detail.startsWith('Agent · ')).to.equal(true);
+      expect(rows[0].detail).to.not.contain('_');
+    } finally {
+      stub.restore();
+      localStorage.removeItem('accessToken');
+    }
+  });
+});
+
+describe('console-add-menu', () => {
+  let go: sinon.SinonStub;
+
+  beforeEach(() => {
+    go = sinon.stub(Router, 'go').returns(true);
+  });
+
+  afterEach(async () => {
+    go.restore();
+    await setViewport({ width: 1280, height: 800 });
+  });
+
+  async function render(a = access()) {
+    const { actions } = launchers(a);
+    return fixture<ConsoleAddMenu>(
+      html`<console-add-menu .actions=${actions}></console-add-menu>`
+    );
+  }
+
+  const root = (el: ConsoleAddMenu) => el.shadowRoot!;
+  const items = (el: ConsoleAddMenu) => [
+    ...root(el).querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ];
+
+  async function open(el: ConsoleAddMenu) {
+    (root(el).querySelector('button.add') as HTMLElement).click();
+    await el.updateComplete;
+    await el.updateComplete;
+  }
+
+  it('hides the trigger when nothing is addable', async () => {
+    const el = await render(access(['view_agents']));
+    expect(root(el).querySelector('button.add')).to.equal(null);
+  });
+
+  it('lists each launcher with its name and place, focus on the first', async () => {
+    const el = await render();
+    await open(el);
+    expect(
+      root(el).querySelector('[role="menu"]')!.getAttribute('aria-label')
+    ).to.equal('Add');
+    expect(
+      items(el).map(
+        (i) =>
+          `${i.querySelector('.label')!.textContent} ${i.querySelector('.meta')!.textContent}`
+      )
+    ).to.eql([
+      'Add an agent Agents',
+      'Invite a person People',
+      'Connect a server Tools',
+      'Add a model Models',
+      'Write a rule Rules',
+      'New flow Flows',
+      'Connect a tracker Flows',
+    ]);
+    expect(root(el).activeElement).to.equal(items(el)[0]);
+  });
+
+  it('moves with arrows, jumps by typing, closes with Escape to the trigger', async () => {
+    const el = await render();
+    await open(el);
+    const menu = root(el).querySelector('[role="menu"]') as HTMLElement;
+    const press = (k: string) =>
+      (root(el).activeElement as HTMLElement).dispatchEvent(
+        new KeyboardEvent('keydown', { key: k, bubbles: true, composed: true })
+      );
+    press('ArrowDown');
+    expect(root(el).activeElement).to.equal(items(el)[1]);
+    press('w');
+    expect((root(el).activeElement as HTMLElement).dataset.id).to.equal(
+      'rule.create'
+    );
+    press('End');
+    expect(root(el).activeElement).to.equal(items(el)[6]);
+    press('ArrowDown');
+    expect(root(el).activeElement).to.equal(items(el)[0]);
+    press('Escape');
+    await el.updateComplete;
+    expect(menu.isConnected).to.equal(false);
+    expect(root(el).activeElement).to.equal(
+      root(el).querySelector('button.add')
+    );
+  });
+
+  it('opens the existing form for each launcher and closes', async () => {
+    const el = await render();
+    const expected = launchers(access()).actions.map((a) => a.href);
+    for (let i = 0; i < expected.length; i++) {
+      await open(el);
+      items(el)[i].click();
+      await el.updateComplete;
+      expect(go.lastCall.args[0]).to.equal(expected[i]);
+      expect(root(el).querySelector('[role="menu"]')).to.equal(null);
+    }
+  });
+
+  it('closes on a tap outside', async () => {
+    const el = await render();
+    await open(el);
+    document.body.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true })
+    );
+    await el.updateComplete;
+    expect(root(el).querySelector('[role="menu"]')).to.equal(null);
+  });
+
+  for (const width of [390, 820, 1280, 1440]) {
+    it(`fits the menu inside ${width} px with reachable rows`, async () => {
+      await setViewport({ width, height: 800 });
+      const el = await fixture<ConsoleAddMenu>(
+        html`<div style="display:flex;justify-content:flex-end;width:100%">
+          <console-add-menu
+            .actions=${launchers(access()).actions}
+          ></console-add-menu>
+        </div>`
+      ).then((wrap) => wrap.querySelector('console-add-menu')!);
+      await open(el);
+      const box = root(el)
+        .querySelector('[role="menu"]')!
+        .getBoundingClientRect();
+      expect(box.left).to.be.at.least(0);
+      expect(box.right).to.be.at.most(width);
+      if (width < 768) {
+        expect(items(el)[0].getBoundingClientRect().height).to.be.at.least(44);
+      }
+    });
+  }
+});
+
+describe('launchers in the console shell', () => {
+  let fetchStub: sinon.SinonStub;
+
+  beforeEach(async () => {
+    const { resetConsolePreferencesForTest } =
+      await import('../utils/console-preferences');
+    const { invalidateApiCaches } = await import('../api');
+    resetConsolePreferencesForTest();
+    (window as any).BRAND_CONFIG = {
+      name: 'Preloop',
+      domain: 'example.com',
+      company: { legal_name: 'Example', address: '', city: '' },
+      branding: {
+        logo_light: '/logo.svg',
+        logo_dark: '/logo-dark.svg',
+        favicon: '/favicon.ico',
+        primary_color: '#000',
+        gradient_product: '',
+        gradient_ai: '',
+      },
+      social: { twitter: '', linkedin: '', instagram: '' },
+    };
+    invalidateApiCaches();
+    localStorage.setItem('accessToken', 'test-access-token');
+    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const body = url.endsWith('/api/v1/features')
+        ? { plugins: [], features: { policies_console: true } }
+        : url.endsWith('/api/v1/auth/users/me')
+          ? {
+              id: 'u1',
+              account_id: 'acc1',
+              username: 'test',
+              email: 'test@example.com',
+              email_verified: true,
+              permissions: null,
+            }
+          : url.startsWith('/api/v1/flows/executions') ||
+              url.startsWith('/api/v1/approval-requests') ||
+              url.endsWith('/api/v1/trackers')
+            ? []
+            : {};
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    window.history.replaceState({}, '', '/console/rules');
+  });
+
+  afterEach(async () => {
+    fetchStub.restore();
+    const { resetConsolePreferencesForTest } =
+      await import('../utils/console-preferences');
+    resetConsolePreferencesForTest();
+    localStorage.removeItem('accessToken');
+    window.history.replaceState({}, '', '/');
+    await setViewport({ width: 1280, height: 800 });
+  });
+
+  async function mount(newFrame: boolean) {
+    const { setNewConsole } = await import('../utils/console-preferences');
+    await import('../views/authed/console-shell');
+    if (newFrame) setNewConsole(true);
+    const el = await fixture<HTMLElement>(
+      html`<console-shell><div>child</div></console-shell>`
+    );
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('slot:not([name])'),
+      'outlet ready'
+    );
+    return el;
+  }
+
+  const findIn = (el: HTMLElement) =>
+    el.shadowRoot!.querySelector('console-find-dialog');
+
+  it('opens Find with Cmd/Ctrl+K', async () => {
+    const el = await mount(true);
+    await waitUntil(() => findIn(el));
+    el.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true })
+    );
+    await waitUntil(() => findIn(el)!.isOpen, 'Find did not open');
+    findIn(el)!.close();
+  });
+
+  it('opens the same Find from the phone bar', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await mount(true);
+    await waitUntil(() => findIn(el));
+    const bar = el.shadowRoot!.querySelector('console-bottom-bar')!;
+    await (bar as any).updateComplete;
+    const button = [...bar.shadowRoot!.querySelectorAll('button')].find((b) =>
+      b.textContent!.includes('Find or ask')
+    )!;
+    button.click();
+    await waitUntil(() => findIn(el)!.isOpen, 'Find did not open');
+    expect(
+      el.shadowRoot!.querySelectorAll('console-find-dialog')
+    ).to.have.length(1);
+    // Visible and full screen, though the top bar hides Find's field here.
+    const dialog = findIn(el)!.shadowRoot!.querySelector('dialog')!;
+    expect(Math.round(dialog.getBoundingClientRect().width)).to.equal(390);
+    const trigger = findIn(el)!.shadowRoot!.querySelector('button.trigger')!;
+    expect(getComputedStyle(trigger).display).to.equal('none');
+    findIn(el)!.close();
+  });
+
+  it('mounts Add and Find only in the new frame', async () => {
+    const old = await mount(false);
+    expect(findIn(old)).to.equal(null);
+    expect(old.shadowRoot!.querySelector('console-add-menu')).to.equal(null);
+  });
+});

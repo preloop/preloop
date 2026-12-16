@@ -350,8 +350,10 @@ export class ConsoleHeader extends LitElement {
         padding: 0 8px;
         gap: 6px;
       }
+      /* Find hides its own field here; its dialog must still open from
+         the phone bar, so the slot itself stays rendered. */
       :host([new-frame]) ::slotted([slot='find']) {
-        display: none;
+        width: auto;
       }
     }
     .frame-hint {
