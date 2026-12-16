@@ -331,7 +331,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(view.shadowRoot!.querySelector('.group-note')).to.equal(null);
   });
 
-  for (const width of [390, 1280]) {
+  for (const width of [390, 820, 1280]) {
     it(`reserves the grouped controls during separate count reads at ${width}px`, async () => {
       await setViewport({ width, height: 900 });
       localStorage.removeItem('preloop.console.flows.group');
@@ -358,6 +358,8 @@ describe('Grouped Flows and retirement on the new console', () => {
       expect(
         view.shadowRoot!.querySelector('list-toolbar')!.getClientRects()
       ).to.have.length(0);
+      const count = header.shadowRoot!.querySelector('[part=count]')!;
+      const countTop = count.getBoundingClientRect().top;
       finishSize(json([], 200, '500'));
       await waitUntil(() =>
         groups(view)?.shadowRoot?.querySelector('button.toggle')
@@ -365,6 +367,7 @@ describe('Grouped Flows and retirement on the new console', () => {
       const root = groupRoot(view);
       const first = root.querySelector('.group[data-anchor]')!;
       const top = first.getBoundingClientRect().top;
+      expect(count.getBoundingClientRect().top).to.equal(countTop);
       const selected = root.querySelector('.selected-count')!;
       const left = selected.getBoundingClientRect().left;
       expect(selectedText(root)).to.contain('0 selected');

@@ -624,18 +624,23 @@ export class FlowsView extends LitElement {
         .preset-dialog .flow-header {
           flex-wrap: wrap;
         }
+        /* Align the count with the first row as the page links appear. */
+        .paged:not([flat])::part(count) {
+          align-self: flex-start;
+          line-height: var(--hit);
+        }
         @media (max-width: 767px) {
           .paged::part(toolbar) {
             position: relative;
           }
-          .paged:not([grouped])::part(count) {
+          .paged[flat]::part(count) {
             position: absolute;
             bottom: var(--sl-spacing-small);
             right: 0;
             min-width: 0;
           }
           /* Only the table has a sort row beside which to put the count. */
-          .paged[grouped] .flow-tools {
+          .paged:not([flat]) .flow-tools {
             flex: 1 1 0;
           }
           .page-links {
@@ -644,7 +649,7 @@ export class FlowsView extends LitElement {
           .group-note {
             flex: 1 1 100%;
           }
-          .paged[grouped]::part(count) {
+          .paged:not([flat])::part(count) {
             min-width: 10ch;
           }
           .page-actions {
@@ -2644,7 +2649,7 @@ export class FlowsView extends LitElement {
       !pager.countFailed;
     return html`<console-route-skeleton
         class="paged"
-        ?grouped=${grouped}
+        ?flat=${!grouped && !choosing}
         @focusin=${warmDecision}
         @pointerover=${warmDecision}
         .shape=${{ ...shape, columns: choosing ? shape.columns : undefined, tools: undefined, filters: [] }}
