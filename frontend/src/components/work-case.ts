@@ -135,6 +135,13 @@ export class WorkCase extends LitElement {
         line-height: 1.25;
         margin: 0 0 6px;
         overflow-wrap: anywhere;
+        /* A case title is a sentence; two lines keep the facts and tabs on
+           the first screen. The full text stays in the title attribute. */
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+        overflow: hidden;
       }
       h1:focus {
         outline: none;
@@ -562,7 +569,7 @@ export class WorkCase extends LitElement {
       ${crumb}
       <header>
         <div>
-          <h1 tabindex="-1">
+          <h1 tabindex="-1" title=${this.heading || nothing}>
             ${this.heading || html`${this.kind === 'run' ? 'Run' : this.kind === 'approval' ? 'Approval' : 'Session'} ${this.stroke()}`}
           </h1>
           <div

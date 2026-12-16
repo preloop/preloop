@@ -143,6 +143,55 @@ describe('Flows shared list behind the personal switch', () => {
     expect(sorts.join(',')).not.to.match(/cost|tokens/);
   });
 
+  it('reads status, type and range from the address and writes them back', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/flows?status=paused,bogus&range=7d&keep=1#row-3'
+    );
+    const view = await mount(cache);
+    const state = view as unknown as {
+      filters: { statuses: string[]; presets: string[] };
+      range: string;
+    };
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/flows/summary'))
+    );
+    expect(state.filters.statuses).to.deep.equal(['paused']);
+    expect(state.range).to.equal('week');
+    const summary = fetchStub
+      .getCalls()
+      .map((call) => new URL(String(call.args[0]), location.origin))
+      .find((url) => url.pathname.endsWith('/flows/summary'))!;
+    expect(summary.searchParams.getAll('status').join(',')).to.contain(
+      'paused'
+    );
+    // The unknown value leaves the address; others and the anchor stay.
+    await view.updateComplete;
+    const first = new URLSearchParams(location.search);
+    expect(first.get('status')).to.equal('paused');
+    expect(first.get('range')).to.equal('7d');
+    expect(first.get('keep')).to.equal('1');
+    expect(location.hash).to.equal('#row-3');
+
+    state.filters = { ...state.filters, statuses: ['failing', 'draft'] };
+    state.range = 'month';
+    await view.updateComplete;
+    const params = new URLSearchParams(location.search);
+    expect(params.get('status')).to.equal('failing,draft');
+    expect(params.has('range')).to.equal(false);
+    expect(params.get('keep')).to.equal('1');
+    expect(location.hash).to.equal('#row-3');
+
+    state.filters = { ...state.filters, statuses: [], presets: ['custom'] };
+    await view.updateComplete;
+    const last = new URLSearchParams(location.search);
+    expect([...last.keys()].sort()).to.deep.equal(['keep', 'type']);
+    expect(last.get('type')).to.equal('custom');
+  });
+
   it('distinguishes an empty account from a list still loading', async () => {
     page = async () => response([]);
     const view = await mount(cache);

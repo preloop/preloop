@@ -327,6 +327,9 @@ describe('Tracker work in the new console', () => {
         items: [{ ...rows[0], id: 'example', projects: 2, verified: 1 }],
       });
     });
+    let ready = 0;
+    const heard = () => ready++;
+    document.addEventListener('console-view-heading-ready', heard);
     const page = await fixture<TrackerWork>(
       html`<tracker-work tracker="example" page="tracker"></tracker-work>`
     );
@@ -344,6 +347,9 @@ describe('Tracker work in the new console', () => {
       'Registered, no event received yet'
     );
     expect(document.title).to.contain('Example');
+    // A full load tells the frame once that the title exists to focus.
+    document.removeEventListener('console-view-heading-ready', heard);
+    expect(ready).to.equal(1);
     const tabs = ui.querySelectorAll<HTMLElement>('[role=tab]');
     expect(tabs).to.have.length(4);
     tabs[0].focus();

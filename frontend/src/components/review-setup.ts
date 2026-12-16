@@ -3,6 +3,8 @@ import { readStatus } from '../console-read-cache';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import { enterConsolePage, pressConsoleLink } from '../console-transition';
 import './what-this-allows';
+import './cost-days';
+import { replaceListFilters } from '../utils/list-filter-url';
 import { currentConsoleSession } from '../console-session';
 import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 /**
@@ -1907,6 +1909,21 @@ export class ReviewSetup extends LitElement {
   }
 }
 
+/** The cost range a flow address names (`?cost_days=7|30|90`), else 30. */
+function ranged30(): number {
+  const days = Number(new URLSearchParams(location.search).get('cost_days'));
+  return [7, 30, 90].includes(days) ? days : 30;
+}
+
+/** The reader's IANA zone, so cost days match their calendar. */
+function readerZone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Words for the cost of a reviewer, never an invented exact average. */
 export function costSentence(cost: ReviewCost): string {
   const money = formatUsd;
@@ -2037,7 +2054,8 @@ export class ReviewCostCard extends LitElement {
   private controller?: AbortController;
 
   protected willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('flowId') || changed.has('days')) {
+    if (changed.has('ranged') && this.ranged) this.days = ranged30();
+    if (changed.has('flowId') || changed.has('days') || changed.has('ranged')) {
       this.cost = null;
       if (this.flowId) void this.load();
     }
@@ -2053,6 +2071,11 @@ export class ReviewCostCard extends LitElement {
         @change=${(event: Event) => {
           this.cost = null;
           this.days = Number((event.target as HTMLSelectElement).value);
+          // The range is part of the flow's address, so reload and a
+          // shared link keep it; other parameters and the anchor stay.
+          replaceListFilters({
+            cost_days: this.days === 30 ? null : String(this.days),
+          });
         }}
       >
         ${[7, 30, 90].map(
@@ -2078,6 +2101,7 @@ export class ReviewCostCard extends LitElement {
     const session = currentConsoleSession();
     const flow = this.flowId;
     const days = this.days;
+    const tz = this.ranged ? readerZone() : undefined;
     const current = () =>
       !controller.signal.aborted &&
       this.isConnected &&
@@ -2094,10 +2118,11 @@ export class ReviewCostCard extends LitElement {
       this.cost = null;
     });
     try {
-      const load = (signal: AbortSignal) => readReviewCost(flow, days, signal);
+      const load = (signal: AbortSignal) =>
+        readReviewCost(flow, days, signal, tz);
       const read = session
         ? session.cache.read(
-            { resource: 'flow.cost', filters: { flow, days } },
+            { resource: 'flow.cost', filters: { flow, days, tz: tz ?? '' } },
             load,
             controller.signal
           )
@@ -2200,7 +2225,7 @@ export class ReviewCostCard extends LitElement {
       }
       ${
         cost
-          ? html`${this.ranged ? this.metrics(cost) : html`<p>${costSentence(cost)}</p>`}
+          ? html`${this.ranged ? html`${this.metrics(cost)}<cost-days .cost=${cost}></cost-days>` : html`<p>${costSentence(cost)}</p>`}
               <p class="meta receipts">
                 ${link('First posted', cost.first_posted)}
                 ${later ? link('Latest posted', cost.latest_posted) : nothing}
