@@ -152,6 +152,15 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
       () => tracker,
       () => Router.go(path)
     );
+  if (
+    /^\/console\/runtime-sessions\/[^/]+$/.test(legacy) &&
+    !path.endsWith('/worker-results')
+  ) {
+    return consoleLoadingRenderer(
+      () => ({ heading: 'Session', reader: true }),
+      () => Router.go(path + location.search + location.hash)
+    );
+  }
   if (sessionsPath(path)) {
     // Fetch the collection alongside the route host. A failed import will
     // be retried by the host, which owns the in-place retry UI.

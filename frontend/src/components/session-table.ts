@@ -3,6 +3,7 @@ import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { ConsoleWindowedList, type ConsoleRow } from './console-windowed-list';
+import { pressConsoleLink } from '../console-transition';
 import type { SessionRow } from '../session-reader-api';
 import { sessionTitle } from '../utils/session-title';
 import { openSessionWindow, sessionHref } from '../utils/session-window';
@@ -112,6 +113,7 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
           class="subject"
           href=${item.href}
           title=${item.name}
+          @pointerdown=${pressConsoleLink}
           @focus=${warm}
           @pointerenter=${warm}
         >
@@ -160,6 +162,7 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
           ? html`<td class="excerpt">
               <a
                 href=${sessionHref(row.id, row.match_id)}
+                @pointerdown=${pressConsoleLink}
                 @focus=${warm}
                 @pointerenter=${warm}
                 >${row.excerpt.replace(/<\/?mark>/g, '')}</a
@@ -338,6 +341,10 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
         align-items: stretch;
         color: var(--console-link-color);
         text-decoration: none;
+      }
+      .subject.pending,
+      .excerpt a.pending {
+        background: var(--console-hover-tint);
       }
       .subject::after {
         position: absolute;

@@ -235,6 +235,12 @@ describe('Runners grouped behind the personal switch', () => {
     )!;
     trigger.click();
     await waitUntil(() => root.querySelector('.menu-list'));
+    expect(
+      getComputedStyle(trigger.closest('.member')!).contentVisibility
+    ).to.equal('visible');
+    expect(getComputedStyle(trigger.closest('.card')!).overflow).to.equal(
+      'visible'
+    );
     return {
       trigger,
       item: [

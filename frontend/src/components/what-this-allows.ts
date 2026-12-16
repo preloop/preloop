@@ -207,6 +207,7 @@ export class WhatThisAllows extends LitElement {
   @property({ attribute: false }) invitee: PlannedAccess | null = null;
   @property() subjectName = '';
   @property({ attribute: false }) toolSetId = '';
+  @property({ attribute: false }) keyBinding = false;
   @property({ attribute: false }) proposed: SetInput | null = null;
   @property({ type: Boolean }) assign = false;
   @property({ attribute: false }) samples: AccessSample[] | null = null;
@@ -411,6 +412,7 @@ export class WhatThisAllows extends LitElement {
       'toolSetId',
       'proposed',
       'assign',
+      'keyBinding',
       'samples',
     ];
     if (!inputs.some((key) => changed.has(key))) return;
@@ -422,6 +424,7 @@ export class WhatThisAllows extends LitElement {
       this.toolSetId,
       this.proposed,
       this.assign,
+      this.keyBinding,
       this.samples,
     ]);
     if (key === this.inputKey) return;
@@ -438,6 +441,7 @@ export class WhatThisAllows extends LitElement {
     if (this.toolSetId) body.tool_set_id = this.toolSetId;
     if (this.proposed) body.proposed = this.proposed;
     if (this.assign) body.assign = true;
+    if (this.keyBinding) body.key_binding = true;
     return body;
   }
 
@@ -721,6 +725,7 @@ export class WhatThisAllows extends LitElement {
                 .toolSetId=${this.toolSetId}
                 .proposed=${this.proposed}
                 .assign=${this.assign}
+                .keyBinding=${this.keyBinding}
               ></effective-access-preview>
             </div>`
           : nothing

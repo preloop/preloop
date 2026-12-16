@@ -99,6 +99,14 @@ describe('work-case', () => {
       'slot[name="reader"]'
     )!;
     expect(slot.assignedElements()[0]!.id).to.equal('reader');
+    el.loading = true;
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelectorAll('[data-skeleton-row]')
+    ).to.have.length(3);
+    el.loading = false;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-skeleton-row]')).to.equal(null);
     expect(
       el.shadowRoot!.querySelector('[data-testid="record-line"]')!.textContent
     ).to.include('Kept 365 days');

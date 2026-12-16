@@ -1501,7 +1501,9 @@ def _review_tracker(db: Session, current_user: User, tracker_id: uuid.UUID) -> A
     """Load a usable pull request tracker of the caller's account."""
     from preloop.models.crud import crud_tracker
 
-    tracker = crud_tracker.get(db, id=tracker_id, account_id=current_user.account_id)
+    tracker = crud_tracker.get(
+        db, id=tracker_id, account_id=str(current_user.account_id)
+    )
     if tracker is None:
         raise HTTPException(status_code=404, detail="Tracker not found")
     kind = getattr(tracker.tracker_type, "value", tracker.tracker_type)
@@ -1604,7 +1606,7 @@ def read_review_coverage(
     kind = str(getattr(tracker.tracker_type, "value", tracker.tracker_type)).lower()
     events = _review_events(kind, trigger)
     preset = _review_preset(db, current_user)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for pid in project_id[:REVIEW_COVERAGE_LIMIT]:
         project = _review_project(db, current_user, tracker, pid)
         if project is None:
@@ -1712,7 +1714,7 @@ def enable_review(
     if project is None:
         raise HTTPException(status_code=404, detail="Repository not found")
     model = crud_ai_model.get(
-        db, id=body.ai_model_id, account_id=current_user.account_id
+        db, id=body.ai_model_id, account_id=str(current_user.account_id)
     )
     if (
         model is None
@@ -1773,17 +1775,15 @@ def enable_review(
         agent_config=preset.agent_config,
         git_clone_config=preset.git_clone_config,
         timeout_seconds=preset.timeout_seconds,
-        webhook_config={
-            "supersede_on_update": (preset.webhook_config or {}).get(
-                "supersede_on_update"
-            )
+        webhook_config=schemas.WebhookConfig(
+            supersede_on_update=(preset.webhook_config or {}).get("supersede_on_update")
             is True
-        },
+        ),
         allowed_mcp_servers=["preloop-mcp"],
         allowed_mcp_tools=tools,
         trigger_event_source=str(tracker.id),
-        trigger_organization_id=str(project.organization_id),
-        trigger_project_ids=[str(project.id)],
+        trigger_organization_id=uuid.UUID(str(project.organization_id)),
+        trigger_project_ids=[uuid.UUID(str(project.id))],
         trigger_event_types=events,
         runner_pool="server",
         ai_model_id=model.id,
@@ -1875,8 +1875,8 @@ def read_review_receipts(
     if flow.trigger_event_source and _is_uuid(flow.trigger_event_source):
         tracker = crud_tracker.get(
             db,
-            id=uuid.UUID(flow.trigger_event_source),
-            account_id=current_user.account_id,
+            id=uuid.UUID(str(flow.trigger_event_source)),
+            account_id=str(current_user.account_id),
         )
         if tracker is not None:
             provider = str(getattr(tracker.tracker_type, "value", tracker.tracker_type))
@@ -5736,7 +5736,7 @@ async def retry_flow_execution(
     )
     # Get the original execution
     original = crud_flow_execution.get(
-        db=db, id=execution_id, account_id=current_user.account_id
+        db=db, id=execution_id, account_id=str(current_user.account_id)
     )
     if not original:
         raise HTTPException(status_code=404, detail="Execution not found")
@@ -5744,7 +5744,9 @@ async def retry_flow_execution(
     _require_terminal(original)
 
     # Verify the flow still exists
-    flow = crud_flow.get(db=db, id=original.flow_id, account_id=current_user.account_id)
+    flow = crud_flow.get(
+        db=db, id=str(original.flow_id), account_id=current_user.account_id
+    )
     if not flow:
         raise HTTPException(
             status_code=404,
@@ -5934,11 +5936,13 @@ def _repair_context(
 ) -> tuple[Any, Any]:
     """Load the original run and its flow inside the caller's scope."""
     original = crud_flow_execution.get(
-        db=db, id=execution_id, account_id=current_user.account_id
+        db=db, id=execution_id, account_id=str(current_user.account_id)
     )
     if not original:
         raise HTTPException(status_code=404, detail="Execution not found")
-    flow = crud_flow.get(db=db, id=original.flow_id, account_id=current_user.account_id)
+    flow = crud_flow.get(
+        db=db, id=str(original.flow_id), account_id=current_user.account_id
+    )
     if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
         raise HTTPException(
             status_code=404,
@@ -5955,7 +5959,9 @@ def _validate_repair_changes(
         raise HTTPException(status_code=422, detail="Enter the prompt text.")
     if "ai_model_id" in changes:
         model = crud_ai_model.get(
-            db, id=uuid.UUID(changes["ai_model_id"]), account_id=current_user.account_id
+            db,
+            id=uuid.UUID(changes["ai_model_id"]),
+            account_id=str(current_user.account_id),
         )
         if not model:
             raise HTTPException(
@@ -6414,8 +6420,8 @@ def read_flow_review_cost(
     if flow.trigger_event_source and _is_uuid(flow.trigger_event_source):
         tracker = crud_tracker.get(
             db,
-            id=uuid.UUID(flow.trigger_event_source),
-            account_id=current_user.account_id,
+            id=uuid.UUID(str(flow.trigger_event_source)),
+            account_id=str(current_user.account_id),
         )
         if tracker is not None:
             provider = str(getattr(tracker.tracker_type, "value", tracker.tracker_type))

@@ -2,6 +2,7 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
+import { consoleRouteLoadingRenderer } from '../../console-loading';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { router } from '../../router';
@@ -199,6 +200,26 @@ describe('session-case-view', () => {
     expect(frame(el)!.facts).to.include('Est. $0.0123');
   });
 
+  it('shows a session skeleton while the case module loads without a session read', async () => {
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    const parent = await fixture<HTMLElement>(html`<div></div>`);
+    const cancel = consoleRouteLoadingRenderer.pending({
+      parent,
+      pathname: '/console/sessions/' + ID,
+      atOutlet: false,
+    });
+    await waitUntil(() =>
+      parent
+        .querySelector('console-route-skeleton')
+        ?.shadowRoot?.querySelector('[data-skeleton-row]')
+    );
+    const root = parent.querySelector('console-route-skeleton')!.shadowRoot!;
+    expect(root.querySelector('h1')!.textContent).to.equal('Session');
+    expect(root.querySelector('.case-chain')).to.equal(null);
+    expect(resolves).to.equal(0);
+    cancel();
+  });
+
   it('reads one authorized summary and never the session list', async () => {
     await mount();
     const calls = (window.fetch as sinon.SinonStub).getCalls();
@@ -371,6 +392,29 @@ describe('session-case-view', () => {
     shadow(el, '[data-testid="open-requests"]')!.click();
     await waitUntil(() => !!shadow(el, 'preloop-session-observer'));
     expect(shadow(el, 'session-live-transcript')).to.equal(null);
+  });
+
+  it('restores a request link and clears it when switching to another session of the same agent', async () => {
+    const el = await mount('?mode=live&replay=timeline&turn=t1');
+    await waitUntil(() => shadow(el, 'preloop-session-observer'));
+    await waitUntil(() => shadow(el, 'talk-composer'));
+    const link = shadow(el, '[data-testid="case-open-window"]')!;
+    expect(link.getAttribute('href')).to.include('turn=t1');
+    expect(link.getAttribute('href')).to.include('replay=timeline');
+    shadow(el, 'preloop-session-observer')!.dispatchEvent(
+      new CustomEvent('case-live')
+    );
+    await waitUntil(() => shadow(el, 'session-live-transcript'));
+    expect(location.search).not.to.include('replay=');
+    const next = ID.slice(0, -1) + '2';
+    summary = () =>
+      json(
+        row({ id: next, runtime_session_id: next, title: 'Second session' })
+      );
+    el.onAfterEnter({ params: { sessionId: next }, search: '?mode=live' });
+    await waitUntil(() => frame(el)?.heading.includes('Second session'));
+    await waitUntil(() => shadow(el, 'talk-composer'));
+    expect(shadow(el, 'preloop-session-observer')).to.equal(null);
   });
 
   it('says the session is unavailable and discards it on lost access', async () => {

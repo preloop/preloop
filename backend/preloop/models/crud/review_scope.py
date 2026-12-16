@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_
+from sqlalchemy import func, literal, or_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -259,7 +259,7 @@ def posted_review_cost(
             execution.flow_id == flow_id,
             models.Flow.account_id == account_id,
             execution.status != "SKIPPED",
-            execution.start_time >= since,
+            execution.start_time >= literal(since),
         )
         .subquery()
     )

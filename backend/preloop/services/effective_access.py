@@ -64,6 +64,7 @@ class ProposedSet:
     read_only: bool
     members: set[tool_sets.Member]
     rules: dict[tool_sets.Member, str]
+    key_binding: bool = False
 
 
 @dataclass(frozen=True)
@@ -234,9 +235,12 @@ def _resolve_subject(
 
 
 def _assign(
-    sources: list[tool_sets.AssignmentSource], kind: SubjectKind, set_id: UUID
+    sources: list[tool_sets.AssignmentSource], kind: SubjectKind, proposal: ProposedSet
 ) -> list[tool_sets.AssignmentSource]:
-    """Replace the direct assignment only. An invitee joins as a member."""
+    """Key limits intersect every assignment. A principal edit replaces one."""
+    set_id = proposal.tool_set_id
+    if proposal.key_binding:
+        return [tool_sets.AssignmentSource("client", "Proposed key", set_id), *sources]
     direct: Literal["member", "agent", "client"] = (
         "member" if kind == "invitee" else kind
     )
@@ -488,7 +492,7 @@ def preview_access(
         )
     )
     if proposal is not None and assign_proposal:
-        sources = _assign(sources, subject_kind, proposal.tool_set_id)
+        sources = _assign(sources, subject_kind, proposal)
     surface = _surface(db, account_id, sources, proposal)
     names = tool_sets.set_names(db, account_id, {s.tool_set_id for s in sources})
     if proposal is not None:
@@ -499,6 +503,8 @@ def preview_access(
             "Rules that name a specific person apply once they have joined."
         )
     direct_kind = "member" if subject_kind == "invitee" else subject_kind
+    if proposal and proposal.key_binding:
+        direct_kind = "client"
     has_direct = any(s.source == direct_kind for s in sources)
     assignments = [
         {
@@ -508,7 +514,11 @@ def preview_access(
             "tool_set_name": names.get(s.tool_set_id, ""),
             "inherited": s.source != direct_kind,
             "proposed": invitee_sources is not None
-            or bool(proposal and proposal.tool_set_id == s.tool_set_id),
+            or bool(
+                proposal
+                and proposal.tool_set_id == s.tool_set_id
+                and (not proposal.key_binding or s.source == "client")
+            ),
         }
         for s in sources
     ]
@@ -521,6 +531,8 @@ def preview_access(
     else:
         set_action, set_name, set_rule = surface.decision(server_id, tool_name)
         source = "direct assignment" if has_direct else "inherited assignment"
+        if proposal and proposal.key_binding:
+            source = "key and caller limits"
         stages.append(
             Stage(
                 "tool_set",
@@ -899,7 +911,7 @@ def preview_samples(
         )
         principals = [subject_id.partition(":")[0]]
     if proposal is not None and assign_proposal:
-        sources = _assign(sources, subject_kind, proposal.tool_set_id)
+        sources = _assign(sources, subject_kind, proposal)
     surface = _surface(db, account_id, sources, proposal)
     inventory = access_samples.inventory(db, account_id)
     picks = choose_samples(

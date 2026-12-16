@@ -1291,10 +1291,10 @@ def list_ai_model_runtime_sessions(
         end_date=end_date,
         limit=limit,
         offset=offset,
-        **({"owner_user_id": str(own)} if own else {}),
+        owner_user_id=str(own) if own else None,
     )
     if own:
-        return restrict_session_list(db, current_user, result)
+        restrict_session_list(db, current_user, result)
     return result
 
 

@@ -361,7 +361,7 @@ export class IssueKey extends LitElement {
         ${
           session &&
           this.access === 'write' &&
-          (!agent || this.agent) &&
+          (!agent || (this.agent && this.setId)) &&
           hasPermission(session.permissions, 'manage_account')
             ? html`
                 ${keyed(
@@ -375,6 +375,7 @@ export class IssueKey extends LitElement {
                         ? this.agent
                         : session.cache.scope.effectivePerson,
                     }}
+                    .keyBinding=${!!this.setId}
                     .assign=${!!this.setId}
                     .toolSetId=${this.setId}
                   ></what-this-allows>`
@@ -384,8 +385,8 @@ export class IssueKey extends LitElement {
                 >
                   <summary>Try a tool call</summary>
                   <p>
-                    Check the caller’s rules with sample arguments. The key can
-                    only narrow that access. No tool will run.
+                    Check the caller’s rules and key limits with sample
+                    arguments. No tool will run.
                   </p>
                   ${
                     this.sample
@@ -395,6 +396,7 @@ export class IssueKey extends LitElement {
                             <effective-access-preview
                               .fixedCaller=${true}
                               .subject=${{ kind: agent ? 'agent' : 'member', id: agent ? this.agent : session.cache.scope.effectivePerson }}
+                              .keyBinding=${!!this.setId}
                               .assign=${!!this.setId}
                               .toolSetId=${this.setId}
                             ></effective-access-preview>

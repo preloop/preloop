@@ -23,10 +23,11 @@ from sqlalchemy import (
     true,
     union,
 )
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Row
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 from sqlalchemy.orm import (
+    Query,
     Session,
     contains_eager,
     defer,
@@ -872,7 +873,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             FlowExecution.result,
             FlowExecution.start_time,
         )
-        base = (
+        base: Query[Any] = (
             db.query(*columns)
             .join(Flow, Flow.id == FlowExecution.flow_id)
             .filter(
@@ -6508,7 +6509,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         """
         if not flow_ids:
             return {}
-        rows = (
+        rows: list[Row[Any, int]] = (
             db.query(FlowExecution.flow_id, func.count(FlowExecution.id))
             .filter(
                 FlowExecution.flow_id.in_(flow_ids),

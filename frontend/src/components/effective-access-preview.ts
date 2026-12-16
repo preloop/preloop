@@ -339,6 +339,7 @@ export class EffectiveAccessPreview extends LitElement {
   @property({ attribute: false }) toolName = '';
   @property({ attribute: false }) arguments: Record<string, unknown> = {};
   /** Unsaved settings for `toolSetId`; validated by the server like a save. */
+  @property({ attribute: false }) keyBinding = false;
   @property({ attribute: false }) proposed: SetInput | null = null;
   /** Preview the subject as directly assigned to `toolSetId`. */
   @property({ attribute: false }) assign = false;
@@ -613,6 +614,7 @@ export class EffectiveAccessPreview extends LitElement {
       this.arguments,
       this.proposed,
       this.assign,
+      this.keyBinding,
     ]);
     this.changedDraft = key !== this.inputKey;
     if (!this.changedDraft) return;
@@ -734,6 +736,7 @@ export class EffectiveAccessPreview extends LitElement {
             tool_set_id: saved ? null : this.toolSetId || null,
             proposed: saved ? null : this.proposed,
             assign: !saved && this.assign,
+            ...(!saved && this.keyBinding ? { key_binding: true } : {}),
           }),
         }
       );

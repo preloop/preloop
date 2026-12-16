@@ -222,8 +222,6 @@ export class SessionCaseView extends LitElement {
   @state() private agent: ManagedAgentSummary | null = null;
   @state() private optimize = false;
   @state() private playing = false;
-  /** Live opened the full request log; the observer mounts only then. */
-  @state() private requestsOpen = false;
   /** This window claimed control by sending; cleared on release. */
   @state() private claimed = false;
   @state() private sentHere = false;
@@ -371,6 +369,9 @@ export class SessionCaseView extends LitElement {
     this.loading = true;
     this.error = '';
     this.noAccess = false;
+    this.agentFor = '';
+    this.playing = false;
+    this.releasing = false;
     this.claimed = false;
     this.sentHere = false;
     this.controlError = '';
@@ -407,14 +408,16 @@ export class SessionCaseView extends LitElement {
       (hint) => this.onHint(hint),
       () => this.refresh()
     );
+    const generation = this.generation;
     void getFeatures()
       .then((features) => {
+        if (generation !== this.generation) return;
         this.optimize = features.features?.session_optimization === true;
         if (!this.optimize && this.query.mode === 'optimize')
           this.selectMode('live');
       })
       .catch(() => {
-        this.optimize = false;
+        if (generation === this.generation) this.optimize = false;
       });
     this.load();
   }
@@ -441,7 +444,7 @@ export class SessionCaseView extends LitElement {
     if (read.hit) this.apply(read.hit.value);
     read.refresh.then(
       (row) => {
-        if (generation !== this.generation) return;
+        if (generation !== this.generation || reads.signal.aborted) return;
         this.apply(row);
       },
       (error: unknown) => {
@@ -477,14 +480,17 @@ export class SessionCaseView extends LitElement {
 
   private async loadAgent(row: SessionRow): Promise<void> {
     const permissions = currentConsoleSession()?.permissions ?? null;
-    if (
-      !row.agent_id ||
-      !hasPermission(permissions, 'control_managed_agent') ||
-      this.agentFor === row.agent_id
-    ) {
+    if (!row.agent_id || !hasPermission(permissions, 'control_managed_agent')) {
+      this.agentFor = '';
+      this.agent = null;
       void this.focusOnAdmission();
       return;
     }
+    if (this.agentFor === row.agent_id) {
+      if (this.agent) void this.focusOnAdmission();
+      return;
+    }
+    this.agent = null;
     this.agentFor = row.agent_id;
     const generation = this.generation;
     try {
@@ -492,9 +498,13 @@ export class SessionCaseView extends LitElement {
         include: [],
         lightweight: true,
       });
-      if (generation === this.generation) this.agent = agent;
+      if (generation !== this.generation || this.agentFor !== row.agent_id)
+        return;
+      this.agent = agent;
     } catch {
-      if (generation === this.generation) this.agent = null;
+      if (generation !== this.generation || this.agentFor !== row.agent_id)
+        return;
+      this.agentFor = '';
     }
     void this.focusOnAdmission();
   }
@@ -503,8 +513,10 @@ export class SessionCaseView extends LitElement {
   private async focusOnAdmission(): Promise<void> {
     if (!this.query.compose || this.composeFocused || !this.row) return;
     if (this.query.mode !== 'live') return;
+    const generation = this.generation;
     this.composeFocused = true;
     await this.updateComplete;
+    if (generation !== this.generation || !this.isConnected) return;
     if (this.composer && !this.reason) this.composer.focusInput();
     else this.reasonEl?.focus();
     const url = new URL(location.href);
@@ -557,32 +569,40 @@ export class SessionCaseView extends LitElement {
   };
 
   private async release(): Promise<void> {
-    if (!this.composer || this.releasing) return;
+    const composer = this.composer;
+    if (!composer || this.releasing) return;
     this.releasing = true;
     this.controlError = '';
-    const ok = await this.composer.release();
+    const generation = this.generation;
+    const ok = await composer.release();
+    if (generation !== this.generation) return;
     this.releasing = false;
+    if (this.composer !== composer) return;
     // The talk-control-changed event already refreshed and broadcast.
     if (!ok)
       this.controlError =
-        this.composer.lastControlError || 'Release failed. Try again.';
+        composer.lastControlError || 'Release failed. Try again.';
   }
 
   private async stop(): Promise<void> {
-    if (!this.composer) return;
+    const composer = this.composer;
+    if (!composer) return;
     this.controlError = '';
-    const ok = await this.composer.interrupt();
+    const generation = this.generation;
+    const ok = await composer.interrupt();
+    if (generation !== this.generation || this.composer !== composer) return;
     if (!ok)
       this.controlError =
-        this.composer.lastControlError || 'Stop failed. Try again.';
+        composer.lastControlError || 'Stop failed. Try again.';
   }
 
-  private selectMode(mode: SessionMode): void {
-    if (mode === this.query.mode) return;
-    this.query = { ...this.query, mode, requests: false };
+  private selectMode(mode: SessionMode, requests = false): void {
+    if (mode === this.query.mode && requests === this.query.requests) return;
+    this.query = { ...this.query, mode, requests };
     const url = new URL(location.href);
     url.searchParams.set('mode', mode);
-    url.searchParams.delete('replay');
+    if (requests) url.searchParams.set('replay', 'timeline');
+    else url.searchParams.delete('replay');
     history.replaceState(history.state, '', url);
     if (mode !== 'replay') this.playing = false;
   }
@@ -671,6 +691,7 @@ export class SessionCaseView extends LitElement {
               href=${sessionCaseHref(this.sessionId, {
                 mode: this.query.mode,
                 turn: this.query.turn,
+                requests: this.query.requests,
               })}
               target="_blank"
               rel="opener"
@@ -683,11 +704,15 @@ export class SessionCaseView extends LitElement {
                 aria-label=${'Open ' + (row ? sessionTitle(row) : 'session') + ' in window'}
                 href=${sessionCaseHref(this.sessionId, {
                   mode: this.query.mode,
+                  turn: this.query.turn,
+                  requests: this.query.requests,
                   popup: true,
                 })}
                 @click=${(event: MouseEvent) =>
                   openSessionWindow(event, account, this.sessionId, {
                     mode: this.query.mode,
+                    turn: this.query.turn,
+                    requests: this.query.requests,
                   })}
                 ><sl-icon name="window-plus"></sl-icon>Open in window</a
               >`
@@ -733,7 +758,7 @@ export class SessionCaseView extends LitElement {
       !this.claimed && row?.control.controller !== 'you' && !this.sentHere;
     return html`<div class="reader" slot="reader">
       ${
-        row?.runtime_session_id && live && !this.requestsOpen
+        row?.runtime_session_id && live && !this.query.requests
           ? html`<session-live-transcript
               .sessionId=${row.runtime_session_id}
               .turnId=${this.query.turn}
@@ -745,7 +770,7 @@ export class SessionCaseView extends LitElement {
                 class="link"
                 data-testid="open-requests"
                 @click=${() => {
-                  this.requestsOpen = true;
+                  this.selectMode('live', true);
                 }}
               >
                 Requests
@@ -754,7 +779,7 @@ export class SessionCaseView extends LitElement {
           : nothing
       }
       ${
-        row?.runtime_session_id && (!live || this.requestsOpen)
+        row?.runtime_session_id && (!live || this.query.requests)
           ? html`<preloop-session-observer
               layout="full"
               hideSidebar
@@ -766,6 +791,7 @@ export class SessionCaseView extends LitElement {
               .selectedSessionId=${row.runtime_session_id}
               .focusTurnId=${this.query.turn}
               .caseMode=${this.query.mode}
+              @case-live=${() => this.selectMode('live')}
               defaultReplayMode="conversation"
               .features=${{
                 summaries: true,

@@ -314,6 +314,37 @@ describe('Settings in the new console', () => {
         !!block!.shadowRoot?.querySelector('li[data-tool="server/list_items"]')
     );
     expect(block!.shadowRoot!.textContent).not.to.contain('Test a call');
+    el.sets = [
+      {
+        id: 'limited',
+        enabled: true,
+        name: 'Limited',
+        slug: 'limited',
+        description: '',
+        members: [],
+        include_builtins: false,
+        bound_callers: [],
+      },
+    ];
+    await el.updateComplete;
+    const set = root.querySelector<HTMLSelectElement>(
+      'sl-select[label="Tool set"]'
+    )!;
+    set.value = 'limited';
+    set.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() => samples.length === 2);
+    expect(samples[1]).to.eql({
+      subject: { kind: 'member', id: 'member' },
+      tool_set_id: 'limited',
+      assign: true,
+      key_binding: true,
+    });
+    scope.value = 'read';
+    scope.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(root.querySelector('what-this-allows')).not.to.exist;
+    expect(root.textContent).to.contain('Read access covers discovery only.');
+    expect(samples).to.have.length(2);
   });
 
   it('shows pending stops, starts with no selection and resumes only the reviewed gateway', async () => {

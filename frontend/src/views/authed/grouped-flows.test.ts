@@ -251,6 +251,10 @@ describe('Grouped Flows and retirement on the new console', () => {
       const items = [
         ...row.querySelectorAll<HTMLElement>('[role=menuitem]'),
       ].map((item) => item.textContent!.trim());
+      expect(getComputedStyle(row).contentVisibility).to.equal('visible');
+      expect(getComputedStyle(row.closest('.card')!).overflow).to.equal(
+        'visible'
+      );
       // Escape closes the menu and returns focus to its button.
       row
         .querySelector('.menu-list')!

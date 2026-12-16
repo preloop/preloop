@@ -557,7 +557,7 @@ describe('console placement', () => {
     ).to.deep.equal(['Delivery', 'Compliance']);
   });
 
-  it('drops every optional alias on reload without its plugin', async () => {
+  it('keeps self-service access but drops plugin-only aliases on reload', async () => {
     await router.setRoutes(
       [
         {
@@ -573,7 +573,9 @@ describe('console placement', () => {
       await router.render(target);
       const tag =
         outlet.querySelector('console-shell')?.firstElementChild?.localName;
-      if (capability === 'fleet_coverage')
+      if (path === 'people/access')
+        expect(tag, target).to.equal('access-grants-view');
+      else if (capability === 'fleet_coverage')
         expect(tag, target).to.equal('dashboard-view');
       else if (path === 'governance' || path === 'reports/weekly-review')
         expect(tag, target).to.equal('policies-view');

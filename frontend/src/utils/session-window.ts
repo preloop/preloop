@@ -36,6 +36,7 @@ export interface SessionLinkOptions {
   turn?: string | null;
   /** Window chrome: no sidebar, top or bottom bar. */
   popup?: boolean;
+  requests?: boolean;
   /** Focus the Live composer once the case admits it (old Talk links). */
   compose?: boolean;
 }
@@ -51,6 +52,8 @@ export function sessionCaseHref(
   const params = new URLSearchParams();
   if (options.popup) params.set('window', '1');
   params.set('mode', options.mode ?? 'live');
+  if (options.requests && (!options.mode || options.mode === 'live'))
+    params.set('replay', 'timeline');
   const turn = validTurnId(options.turn);
   if (turn) params.set('turn', turn);
   if (options.compose) params.set('compose', '1');
@@ -99,13 +102,12 @@ export function parseSessionCaseQuery(search: string): SessionCaseQuery {
   const raw = params.get('mode');
   const replay = params.get('replay');
   let mode: SessionMode = 'live';
-  let requests = false;
+  const requests = (!raw || raw === 'live') && replay === 'timeline';
   let compose = params.get('compose') === '1';
   if (raw === 'replay' || raw === 'optimize' || raw === 'live') mode = raw;
   else if (raw === 'talk') compose = true;
   else if (!raw && replay) {
     if (replay === 'replay' || replay === 'optimize') mode = replay;
-    else if (replay === 'timeline') requests = true;
   }
   return {
     mode,
@@ -195,7 +197,7 @@ export function openSessionWindow(
   event: MouseEvent,
   account: string,
   id: string,
-  options: Pick<SessionLinkOptions, 'mode' | 'turn'> = {}
+  options: Pick<SessionLinkOptions, 'mode' | 'turn' | 'requests'> = {}
 ): SessionWindowOutcome {
   if (
     event.defaultPrevented ||
