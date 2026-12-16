@@ -127,6 +127,10 @@ export class AgentApproval extends LitElement {
     }
     a {
       color: var(--console-link-color);
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
     }
   `;
 

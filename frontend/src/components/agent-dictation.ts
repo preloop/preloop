@@ -76,7 +76,12 @@ export class AgentDictation extends LitElement {
         border-radius: var(--console-card-radius);
         background: var(--console-surface-raised);
         color: inherit;
+        font-size: var(--console-text-body);
         box-shadow: var(--console-raised-shadow);
+      }
+      dialog[open] {
+        display: flex;
+        flex-direction: column;
       }
       @media (max-width: 767px) {
         dialog {
@@ -107,6 +112,8 @@ export class AgentDictation extends LitElement {
         border-top: 1px solid var(--console-hairline);
       }
       .body {
+        flex: 1;
+        overflow-y: auto;
         padding: 16px;
         min-height: 160px;
       }
