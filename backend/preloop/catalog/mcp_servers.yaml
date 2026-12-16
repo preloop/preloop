@@ -38,16 +38,6 @@
 # example calls where an absent amount means the full amount.
 
 servers:
-  - id: vercel
-    name: Vercel
-    description: Projects, deployments and analytics. Sign-in requires a public HTTPS client metadata document.
-    url: https://mcp.vercel.com/
-    auth_type: oauth
-    suggested_prefix: vercel
-    docs_url: https://vercel.com/docs/mcp/vercel-mcp
-    match:
-      hosts: [mcp.vercel.com]
-
   - id: cloudflare
     name: Cloudflare
     description: Search the Cloudflare API and execute requests against it.

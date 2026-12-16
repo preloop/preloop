@@ -1063,7 +1063,6 @@ async def test_vercel_oauth(
     from pathlib import Path
     from urllib.parse import parse_qs, urlsplit
 
-    from preloop.services.mcp_catalog import get_catalog_server
     from preloop.services.upstream_mcp_oauth import (
         OAuthRedirectRejectedError,
         authorization_url,
@@ -1112,8 +1111,6 @@ async def test_vercel_oauth(
     del routes[CLIENT_URL]
     with pytest.raises(OAuthRedirectRejectedError):
         await configure_client({}, metadata, CALLBACK, http)
-    entry = get_catalog_server("vercel")
-    assert entry and entry.url == origin + "/" and entry.auth_type == "oauth"
 
 
 @pytest.mark.asyncio
