@@ -271,7 +271,9 @@ export class ConsoleWindowedList<
           );
           const root = row?.querySelector('.compound > *')?.shadowRoot ?? row;
           root
-            ?.querySelector<HTMLElement>('a, button:not([disabled]), input')
+            ?.querySelector<HTMLElement>(
+              'a, button:not([disabled]), input, summary, [data-row-focus]'
+            )
             ?.focus({ preventScroll: true });
         });
       });

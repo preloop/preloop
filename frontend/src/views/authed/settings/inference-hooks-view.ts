@@ -2,7 +2,14 @@ import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { getFeatures, getUserProfile } from '../../../api';
+import {
+  currentConsoleSession,
+  consoleSessionReady,
+} from '../../../console-session';
+import { settingsBadge, settingsStyles } from './settings-sections';
+import { settingsPager, settingsRows } from './settings-list';
+import type { ConsolePager } from '../../../console-paging';
+import { ApiError, getFeatures, getUserProfile } from '../../../api';
 import { hasCapability } from '../../../capabilities';
 import { hasPermission } from '../../../permissions';
 import { ConsoleStatus } from '../../../controllers/console-status';
@@ -21,6 +28,13 @@ import {
 import '../../../components/view-header';
 import '../../../components/permission-denied';
 import consoleStyles from '../../../styles/console-styles.css?inline';
+
+interface HookSummary {
+  id: string;
+  tenant: string;
+  enabled: boolean;
+  callbacks?: number;
+}
 
 const emptyConfig = (): InferenceHookConfig => ({
   expected_tenant_id: '',
@@ -53,6 +67,7 @@ export class InferenceHooksView extends LitElement {
   private generation = 0;
 
   static styles = [
+    settingsStyles,
     unsafeCSS(consoleStyles),
     css`
       :host {
@@ -168,14 +183,62 @@ export class InferenceHooksView extends LitElement {
     `,
   ];
 
-  connectedCallback(): void {
+  private release?: () => void;
+  private directory?: ConsolePager<HookSummary>;
+  @state() private failed = false;
+
+  private loadDirectory(): void {
+    const session = currentConsoleSession();
+    if (!session?.enabled || this.directory || !this.canManage || !this.active)
+      return;
+    this.directory = settingsPager<
+      HookSummary,
+      {
+        items: (Pick<
+          InferenceHookIntegration,
+          'integration_id' | 'expected_tenant_id' | 'enabled'
+        > & { callback_count?: number })[];
+      }
+    >(session.cache, {
+      resource: 'inference-hooks',
+      path: '/anthropic/inference-hooks',
+      project: (data) =>
+        data.items.map((item) => ({
+          id: item.integration_id,
+          tenant: item.expected_tenant_id,
+          enabled: item.enabled,
+          callbacks: item.callback_count,
+        })),
+      changed: () => this.requestUpdate(),
+      missing: () => {
+        this.directory?.disconnect();
+        this.directory = undefined;
+        this.requestUpdate();
+      },
+    });
+    void this.directory.refresh();
+  }
+
+  async connectedCallback(): Promise<void> {
     super.connectedCallback();
+    const generation = this.generation;
+    const session = await consoleSessionReady();
+    if (!this.isConnected || generation !== this.generation) return;
+    if (session?.enabled) this.release = session.cache.onDispose(this.clear);
     void this.checkAccess();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.release?.();
+    this.clear();
+  }
+
+  private clear = (): void => {
     this.generation++;
+    this.directory?.disconnect();
+    this.directory = undefined;
+    this.busy = this.loading = this.failed = false;
     this.clearSecrets();
     this.active = false;
     this.canManage = false;
@@ -184,7 +247,7 @@ export class InferenceHooksView extends LitElement {
     this.config = emptyConfig();
     this.error = '';
     this.notice = '';
-  }
+  };
 
   private clearSecrets(): void {
     this.renderRoot
@@ -199,21 +262,37 @@ export class InferenceHooksView extends LitElement {
     try {
       const features = await getFeatures();
       if (!this.isConnected || generation !== this.generation) return false;
+      this.failed = false;
       this.active = hasCapability(
         features.features,
         'anthropic_inference_hooks'
       );
       if (!this.active) {
-        this.clearSecrets();
+        this.fresh();
+        this.directory?.disconnect();
+        this.directory = undefined;
         return false;
       }
       const profile = await getUserProfile();
       if (!this.isConnected || generation !== this.generation) return false;
       this.canManage = hasPermission(profile.permissions, 'manage_policies');
-      if (!this.canManage) this.clearSecrets();
+      if (!this.canManage) this.fresh();
+      if (
+        features.features.anthropic_inference_hooks_list === true &&
+        this.canManage
+      )
+        this.loadDirectory();
+      else {
+        this.directory?.disconnect();
+        this.directory = undefined;
+      }
       return this.canManage;
     } catch {
-      if (generation === this.generation) this.active = false;
+      if (generation === this.generation) {
+        this.active = false;
+        this.failed = true;
+        this.fresh();
+      }
       return false;
     } finally {
       if (generation === this.generation) this.loading = false;
@@ -261,7 +340,8 @@ export class InferenceHooksView extends LitElement {
 
   private async operation(
     action: () => Promise<InferenceHookIntegration>,
-    message: string
+    message: string,
+    expectedId?: string
   ): Promise<void> {
     if (this.busy) return;
     this.busy = true;
@@ -269,9 +349,28 @@ export class InferenceHooksView extends LitElement {
     this.notice = '';
     const generation = this.generation;
     try {
-      if (!(await this.checkAccess()) || !this.isConnected) return;
+      if (
+        !(await this.checkAccess()) ||
+        !this.isConnected ||
+        generation !== this.generation
+      )
+        return;
       const result = await action();
       if (!this.isConnected || generation !== this.generation) return;
+      if (
+        expectedId &&
+        expectedId.toLowerCase() !== result.integration_id.toLowerCase()
+      ) {
+        this.fresh();
+        throw new Error('Integration unavailable.');
+      }
+      if (!expectedId && this.directory) {
+        currentConsoleSession()?.cache.invalidate(
+          'inference-hooks',
+          'inference-hooks.count'
+        );
+        void this.directory.refresh();
+      }
       this.integration = result;
       this.config = {
         expected_tenant_id: result.expected_tenant_id,
@@ -287,21 +386,34 @@ export class InferenceHooksView extends LitElement {
       let notice = message;
       try {
         await this.refreshHealth(result.integration_id, generation);
-      } catch {
-        notice = `${message} Health could not be read; use Refresh health.`;
+      } catch (error) {
+        if (error instanceof ApiError && [401, 403].includes(error.status))
+          throw error;
+        notice = `${message} Health could not be read. Use Refresh health.`;
       }
       if (generation !== this.generation) return;
       this.notice = notice;
       this.accessibilityStatus.announce(notice);
     } catch (error) {
+      if (generation !== this.generation) return;
+      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+        this.fresh();
+        if (error.status !== 404) {
+          this.canManage = false;
+          this.directory?.disconnect();
+          this.directory = undefined;
+        }
+      }
       if (generation === this.generation)
         this.error =
           error instanceof Error
             ? error.message
             : 'The integration request failed.';
     } finally {
-      this.clearSecrets();
-      if (generation === this.generation) this.busy = false;
+      if (generation === this.generation) {
+        this.clearSecrets();
+        this.busy = false;
+      }
     }
   }
 
@@ -311,8 +423,31 @@ export class InferenceHooksView extends LitElement {
   ): Promise<void> {
     this.health = null;
     const health = await readInferenceHookHealth(id);
-    if (this.isConnected && generation === this.generation)
+    if (
+      this.isConnected &&
+      generation === this.generation &&
+      health.integration_id === id
+    )
       this.health = health;
+  }
+
+  private openHook(id: string): void {
+    if (this.busy) return;
+    const generation = this.generation;
+    if (this.directory && this.integration?.integration_id !== id) this.fresh();
+    void this.operation(
+      () => readInferenceHook(id),
+      'Integration loaded.',
+      id
+    ).then(async () => {
+      await this.updateComplete;
+      if (
+        this.directory &&
+        generation === this.generation &&
+        this.integration?.integration_id === id
+      )
+        this.renderRoot.querySelector<HTMLElement>('#config-title')?.focus();
+    });
   }
 
   private save(): void {
@@ -364,6 +499,9 @@ export class InferenceHooksView extends LitElement {
     if (this.loading && isNewConsole())
       return html`<view-header headerText="Inference hooks"></view-header
         ><sl-skeleton></sl-skeleton>`;
+    if (this.failed && isNewConsole())
+      return html`<p role="alert">Could not check inference hook access.</p>
+        <button @click=${this.checkAccess}>Retry</button>`;
     if (this.loading || !this.active) return nothing;
     if (!this.canManage)
       return html`<permission-denied
@@ -400,6 +538,29 @@ export class InferenceHooksView extends LitElement {
         ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
         <section aria-labelledby="lookup-title">
           <h2 id="lookup-title">Open an integration</h2>
+          ${
+            this.directory
+              ? settingsRows(
+                  this.directory,
+                  'integrations',
+                  'No integrations yet.',
+                  (row) =>
+                    html` <div class="entry">
+                      <button
+                        ?disabled=${this.busy}
+                        @click=${() => this.openHook(row.id)}
+                      >
+                        ${row.tenant}
+                      </button>
+                      ${settingsBadge(row.enabled ? 'Enabled' : 'Disabled', row.enabled ? 'success' : 'neutral')}
+                      <small
+                        >${row.callbacks === undefined ? 'Health unknown' : row.callbacks + ' callbacks'}
+                        · Coverage unverified</small
+                      >
+                    </div>`
+                )
+              : nothing
+          }
           <label
             >Integration UUID<input
               name="integration-id"
@@ -409,7 +570,7 @@ export class InferenceHooksView extends LitElement {
           <div class="actions">
             <button
               ?disabled=${this.busy}
-              @click=${() => void this.operation(() => readInferenceHook(this.inputValue('integration-id')), 'Integration loaded.')}
+              @click=${() => this.openHook(this.inputValue('integration-id'))}
             >
               Load integration</button
             ><button ?disabled=${this.busy} @click=${this.fresh}>
@@ -418,7 +579,7 @@ export class InferenceHooksView extends LitElement {
           </div>
         </section>
         <section aria-labelledby="config-title">
-          <h2 id="config-title">
+          <h2 id="config-title" tabindex="-1">
             ${this.integration ? 'Review configuration' : 'Create disabled configuration'}
           </h2>
           <p class="muted">
@@ -539,7 +700,7 @@ export class InferenceHooksView extends LitElement {
                   </p>
                   <button
                     ?disabled=${this.busy}
-                    @click=${() => void this.operation(() => readInferenceHook(this.integration!.integration_id), 'Health refreshed.')}
+                    @click=${() => void this.operation(() => readInferenceHook(this.integration!.integration_id), 'Health refreshed.', this.integration!.integration_id)}
                   >
                     Refresh health
                   </button>
