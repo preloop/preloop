@@ -1,4 +1,15 @@
 import '../../../components/view-header';
+import './ci-directory';
+import {
+  currentConsoleSession,
+  consoleSessionReady,
+  consoleSessionResolving,
+  type ConsoleSession,
+} from '../../../console-session';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../../utils/console-preferences';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { parseUTCDate } from '../../../utils/date';
 import { confirmDialog } from '../../../components/confirm-dialog';
@@ -51,11 +62,52 @@ export class CiIdentitiesView extends LitElement {
   protected createRenderRoot(): HTMLElement {
     return this;
   }
+  @state() private directorySession?: ConsoleSession;
+  @state() private resolving = false;
+  @state() private address = '';
+  private unsubscribe?: () => void;
+  private unsubscribeScope?: () => void;
+  private route = (): void => {
+    if (!this.isConnected || consoleSessionResolving()) return;
+    const session = currentConsoleSession();
+    this.address = location.href;
+    this.resolving = false;
+    const next = session?.enabled && isNewConsole() ? session : undefined;
+    if (
+      next === this.directorySession &&
+      ((!next && this.capabilities) || next)
+    )
+      return;
+    this.unsubscribeScope?.();
+    this.lifecycle++;
+    this.clearSecret();
+    this.directorySession = next;
+    this.busy = false;
+    if (next) {
+      this.unsubscribeScope = next.cache.onDispose(() => {
+        this.resolving = true;
+        this.directorySession = undefined;
+      });
+    } else void this.load();
+  };
+  onAfterEnter(): void {
+    this.route();
+  }
   connectedCallback(): void {
     super.connectedCallback();
-    void this.load();
+    this.unsubscribe = subscribeConsolePreferences(() =>
+      queueMicrotask(this.route)
+    );
+    if (consoleSessionResolving()) {
+      this.resolving = true;
+      void consoleSessionReady().then(this.route);
+    } else this.route();
   }
   disconnectedCallback(): void {
+    this.unsubscribe?.();
+    this.unsubscribeScope?.();
+    this.directorySession = undefined;
+    this.capabilities = null;
     this.lifecycle++;
     this.busy = false;
     this.clearSecret();
@@ -438,6 +490,12 @@ export class CiIdentitiesView extends LitElement {
   }
 
   render(): TemplateResult {
+    if (this.resolving) return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    if (this.directorySession)
+      return html`<ci-directory
+        .session=${this.directorySession}
+        .address=${this.address}
+      ></ci-directory>`;
     return html`<style>
         ci-identities-view {
           display: block;

@@ -135,3 +135,28 @@ def _audit(
         logger.warning(
             "Agent decision audit row was not written: %s", type(exc).__name__
         )
+
+
+@router.get("/agents/discovery-summary")
+@require_permission("view_agents")
+def discovery_summary(
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Report only decisions and machine gaps the caller can review."""
+    from preloop.models.crud import agent_directory
+    from preloop.plugins.base import get_plugin_manager
+    from preloop.utils.permissions import user_holds_permission
+
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    fleet = (
+        get_plugin_manager().get_enabled_features()["features"].get("fleet_coverage")
+        is True
+    )
+    return agent_directory.discovery_summary(
+        db,
+        current_user,
+        include_fleet=fleet
+        and user_holds_permission(db, current_user, "view_device_fleet"),
+        admin=viewer_is_account_admin(db, current_user),
+    )

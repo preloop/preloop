@@ -101,6 +101,10 @@ describe('console route loading renderer', () => {
       ['/console/artifacts', 'Artifacts'],
       ['/console/audit/artifacts', 'Artifacts'],
       ['/console/audit', 'Audit log'],
+      ['/console/agents', 'Agents'],
+      ['/console/agents/connections', 'Connections'],
+      ['/console/agents/connections/ci', 'CI identities'],
+      ['/console/settings/ci-identities', 'CI identities'],
       ['/console/runs', 'Runs'],
       ['/console/flows/executions', 'Runs'],
     ]) {
@@ -124,7 +128,10 @@ describe('console route loading renderer', () => {
       ['/console/runs', false],
       ['/console/flows/executions', false],
       ['/console/audit', false],
-      ['/console/agents', true],
+      ['/console/agents', false],
+      ['/console/agents/connections', false],
+      ['/console/agents/connections/ci', false],
+      ['/console/agents/extensions', true],
     ] as const) {
       const parent = pending(path, enabled);
       expect(parent.querySelector('console-route-skeleton')).to.equal(null);

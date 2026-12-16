@@ -81,7 +81,9 @@ def list_connections(
     return [dict(row) for row in db.execute(query).mappings()]
 
 
-def connection_query(*, account_id: UUID, user_id: UUID | None) -> Any:
+def connection_query(
+    *, account_id: UUID, user_id: UUID | None, include_status: bool = False
+) -> Any:
     """Share the exact usable and disconnected grant predicate with paged lists."""
     now = int(time.time())
 
@@ -143,6 +145,21 @@ def connection_query(*, account_id: UUID, user_id: UUID | None) -> Any:
             usage.updated_at.desc().nullslast(), grants.c.client_id, grants.c.user_id
         )
     )
+    if include_status:
+        live = (
+            active(models.OAuthMCPAccessToken)
+            .union(active(models.OAuthMCPRefreshToken))
+            .subquery()
+        )
+        query = query.add_columns(
+            select(live.c.user_id)
+            .where(
+                live.c.user_id == grants.c.user_id,
+                live.c.client_id == grants.c.client_id,
+            )
+            .exists()
+            .label("usable")
+        )
     return query
 
 
