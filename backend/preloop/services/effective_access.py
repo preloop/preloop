@@ -1,0 +1,617 @@
+"""Preview what the MCP endpoint would decide for one caller and tool.
+
+The preview composes the checks the endpoint applies to a live call, in the
+same order, and never takes an action a call would take:
+
+1. The caller still belongs to the account (member active, agent active,
+   client sign-in usable).
+2. The tool exists in the account's inventory and its server is active.
+3. The intersected tool-set ceiling (``tool_sets`` surfaces) allows it.
+4. The tool is enabled for this caller (account, agent and route toggles).
+5. An upstream credential resolves for this caller
+   (``upstream_connections.resolve``), without decrypting it.
+6. Sensitive-data and access rules (``evaluate_policy``) decide the call,
+   with ``record=False`` so no audit row, approval or notice is written.
+
+A proposed set replaces one saved set's settings in step 3 only. It passes the
+same ownership and inventory checks as saving the set, and nothing is written.
+The result never contains argument values, credentials or connection ids.
+"""
+
+from dataclasses import dataclass, field
+from typing import Any, Literal
+from uuid import UUID
+
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud import (
+    crud_approval_workflow,
+    crud_managed_agent,
+    crud_mcp_server,
+    crud_mcp_tool,
+    crud_user,
+    oauth_mcp_connection,
+    tool_sets,
+)
+from preloop.models.crud import upstream_connections as connections
+from preloop.models.crud.tool_configuration import get_tool_config_for_route
+
+Outcome = Literal["allowed", "approval_required", "blocked", "indeterminate"]
+StageOutcome = Literal["pass", "approval", "block", "unknown"]
+SubjectKind = Literal["member", "agent", "client"]
+
+UPSTREAM_LIMIT = (
+    "The upstream service applies its own permissions when the call runs; "
+    "a preview does not contact it."
+)
+
+
+class PreviewNotFoundError(LookupError):
+    """A referenced subject, tool or set is not in the caller's account."""
+
+
+@dataclass(frozen=True)
+class ProposedSet:
+    """Unsaved settings for one existing set, validated like a save."""
+
+    tool_set_id: UUID
+    name: str
+    enabled: bool
+    include_builtins: bool
+    read_only: bool
+    members: set[tool_sets.Member]
+    rules: dict[tool_sets.Member, str]
+
+
+@dataclass
+class Stage:
+    """One runtime check and its outcome."""
+
+    key: str
+    label: str
+    outcome: StageOutcome
+    detail: str
+
+
+@dataclass
+class Preview:
+    """Outcome, the controlling check and the facts that produced it."""
+
+    outcome: Outcome
+    scope: Literal["saved", "proposed"]
+    controlling: Stage | None
+    stages: list[Stage] = field(default_factory=list)
+    assignments: list[dict[str, Any]] = field(default_factory=list)
+    credential: dict[str, Any] = field(default_factory=dict)
+    approval_route: dict[str, Any] | None = None
+    unknowns: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _Caller:
+    """The identity a live call from this subject would carry."""
+
+    account_id: str
+    user_id: str | None
+    managed_agent_id: str | None = None
+    runtime_principal_type: str | None = None
+    runtime_principal_id: str | None = None
+    runtime_principal_name: str | None = None
+    oauth_client_id: str | None = None
+    api_key_id: str | None = None
+    flow_execution_id: str | None = None
+    runtime_session_id: str | None = None
+    flow_id: str | None = None
+    credential_type: str = "legacy"
+    allowed_flow_tools: list[str] | None = None
+
+
+def parse_tool_id(tool_id: str) -> tuple[UUID | None, str]:
+    """Split ``builtin/<name>`` or ``<server_id>/<upstream_name>``.
+
+    Raises:
+        ValueError: The identifier has neither form.
+    """
+    prefix, sep, name = tool_id.partition("/")
+    if not sep or not name:
+        raise ValueError("Use builtin/<name> or <server id>/<tool name>")
+    if prefix == "builtin":
+        return None, name
+    return UUID(prefix), name
+
+
+def parse_client_id(subject_id: str) -> tuple[UUID, str]:
+    """Split ``<member id>:<client id>``; the member id never contains a colon."""
+    user, sep, client = subject_id.partition(":")
+    if not sep or not client:
+        raise ValueError("Client subjects are <member id>:<client id>")
+    return UUID(user), client
+
+
+def _combine(stages: list[Stage]) -> tuple[Outcome, Stage | None]:
+    """Block beats unknown beats approval; only all-pass is allowed."""
+    for wanted, outcome in (
+        ("block", "blocked"),
+        ("unknown", "indeterminate"),
+        ("approval", "approval_required"),
+    ):
+        hit = next((s for s in stages if s.outcome == wanted), None)
+        if hit is not None:
+            return outcome, hit  # type: ignore[return-value]
+    if not stages:
+        return "indeterminate", None
+    return "allowed", None
+
+
+def _resolve_subject(
+    db: Session, account_id: UUID, kind: SubjectKind, subject_id: str
+) -> tuple[_Caller, Stage, UUID | None, UUID | None, UUID | None]:
+    """Return the caller, membership stage, and assignment keys.
+
+    Raises:
+        PreviewNotFoundError: The subject is not in this account.
+    """
+    account = str(account_id)
+    if kind == "member":
+        user = crud_user.get(db, id=UUID(subject_id))
+        if user is None or user.account_id != account_id:
+            raise PreviewNotFoundError("Member not found")
+        stage = (
+            Stage("membership", "Membership", "pass", "Active member")
+            if user.is_active
+            else Stage(
+                "membership", "Membership", "block", "Membership revoked or inactive"
+            )
+        )
+        return _Caller(account, str(user.id)), stage, user.id, None, None
+    if kind == "agent":
+        agent = crud_managed_agent.get(db, id=UUID(subject_id), account_id=account)
+        if agent is None or agent.account_id != account_id:
+            raise PreviewNotFoundError("Agent not found")
+        caller = _Caller(
+            account,
+            str(agent.owner_user_id) if agent.owner_user_id else None,
+            managed_agent_id=str(agent.id),
+            runtime_principal_type="managed_agent",
+            runtime_principal_id=str(agent.id),
+            runtime_principal_name=agent.display_name,
+        )
+        stage = (
+            Stage("membership", "Agent", "pass", "Active agent")
+            if agent.lifecycle_state == "active"
+            else Stage(
+                "membership",
+                "Agent",
+                "block",
+                f"Agent is {agent.lifecycle_state}",
+            )
+        )
+        # Runtime resolves an agent call with its owner's id too, so the
+        # owner's member and team sets also limit the agent.
+        return caller, stage, agent.owner_user_id, agent.id, None
+    user_id, client_id = parse_client_id(subject_id)
+    owner = crud_user.get(db, id=user_id)
+    if owner is None or owner.account_id != account_id:
+        raise PreviewNotFoundError("Client not found")
+    signed_in = oauth_mcp_connection.has_usable_grant(
+        db, account_id=account_id, user_id=user_id, client_id=client_id
+    )
+    caller = _Caller(account, str(user_id), oauth_client_id=client_id)
+    bound = tool_sets.client_binding(db, account_id, user_id, client_id)
+    if not owner.is_active:
+        stage = Stage(
+            "membership", "Membership", "block", "Membership revoked or inactive"
+        )
+    elif not signed_in:
+        stage = Stage(
+            "membership", "Client", "block", "Client sign-in revoked or expired"
+        )
+    else:
+        stage = Stage("membership", "Client", "pass", "Client signed in")
+    return caller, stage, user_id, None, bound
+
+
+def _surface(
+    db: Session,
+    account_id: UUID,
+    sources: list[tool_sets.AssignmentSource],
+    proposal: ProposedSet | None,
+) -> tool_sets.ToolSurface | None:
+    """Intersect the assigned sets the way ``tool_sets.resolve`` does."""
+    ids = sorted({s.tool_set_id for s in sources})
+    if not ids:
+        return None
+    surfaces = []
+    for set_id in ids:
+        if proposal is not None and proposal.tool_set_id == set_id:
+            surfaces.append(
+                tool_sets.surface_from(
+                    db,
+                    name=proposal.name,
+                    enabled=proposal.enabled,
+                    include_builtins=proposal.include_builtins,
+                    read_only=proposal.read_only,
+                    members=proposal.members,
+                    rules=proposal.rules,
+                )
+            )
+            continue
+        row = tool_sets.get_set(db, account_id, set_id)
+        if row is None:
+            raise LookupError("Tool set unavailable")
+        surfaces.append(tool_sets._snapshot(db, row))
+    first, *others = surfaces
+    return tool_sets.ToolSurface(
+        first.enabled,
+        first.include_builtins,
+        first.members,
+        first.name,
+        first.read_only_tools,
+        first.rules,
+        tuple(others),
+    )
+
+
+def _workflow_route(
+    db: Session, account_id: UUID, workflow_id: Any
+) -> dict[str, Any] | None:
+    """Name the approval workflow a held call would be routed to."""
+    workflow = (
+        crud_approval_workflow.get(
+            db, id=UUID(str(workflow_id)), account_id=str(account_id)
+        )
+        if workflow_id
+        else crud_approval_workflow.get_default(db, account_id=str(account_id))
+    )
+    if workflow is None:
+        return {"workflow_id": None, "workflow_name": None}
+    return {"workflow_id": str(workflow.id), "workflow_name": workflow.name}
+
+
+def _credential_stage(
+    db: Session, server: models.MCPServer, caller: _Caller
+) -> tuple[Stage, dict[str, Any]]:
+    """Resolve which upstream credential a call would use, without decrypting it."""
+    auth_type = server.auth_type or "none"
+    if server.connection_mode != "per_member":
+        mode = "shared" if auth_type != "none" else "none"
+        return (
+            Stage(
+                "credential",
+                "Upstream credential",
+                "pass",
+                "Shared server credential"
+                if mode == "shared"
+                else "Server needs no credential",
+            ),
+            {"mode": mode, "auth_type": auth_type},
+        )
+    try:
+        row = connections.resolve(db, server, caller)
+    except connections.UnassignedKeyError:
+        return (
+            Stage(
+                "credential",
+                "Upstream credential",
+                "block",
+                "No upstream connection assigned",
+            ),
+            {"mode": "none", "auth_type": auth_type},
+        )
+    except connections.ConnectionUnavailableError as exc:
+        return (
+            Stage("credential", "Upstream credential", "block", str(exc)),
+            {"mode": "none", "auth_type": auth_type},
+        )
+    mode = "member" if row.user_id else "service"
+    if caller.managed_agent_id and row.user_id:
+        mode = "owner" if str(row.user_id) == caller.user_id else "member"
+    return (
+        Stage(
+            "credential",
+            "Upstream credential",
+            "pass",
+            f"{'Personal' if mode == 'member' else mode.title()} {auth_type} "
+            "connection",
+        ),
+        {"mode": mode, "auth_type": auth_type},
+    )
+
+
+def preview_access(
+    db: Session,
+    *,
+    account_id: UUID,
+    subject_kind: SubjectKind,
+    subject_id: str,
+    tool_id: str,
+    arguments: dict[str, Any],
+    proposal: ProposedSet | None = None,
+    assign_proposal: bool = False,
+) -> Preview:
+    """Explain the decision a live call would get, without side effects.
+
+    Args:
+        db: Database session. Nothing is added, flushed or committed.
+        account_id: The operator's account; every reference must belong to it.
+        subject_kind: ``member``, ``agent`` or ``client``.
+        subject_id: Member id, agent id, or ``<member id>:<client id>``.
+        tool_id: ``builtin/<name>`` or ``<server id>/<upstream tool name>``.
+        arguments: Sample arguments; used for conditions, never returned.
+        proposal: Unsaved settings for one of the account's sets.
+        assign_proposal: Treat the proposed set as also assigned to the subject.
+
+    Returns:
+        The combined outcome and every check that contributed to it.
+
+    Raises:
+        PreviewNotFoundError: A reference is not in this account.
+        ValueError: An identifier is malformed.
+    """
+    from preloop.services.dynamic_fastmcp import BUILTIN_SERVER_NAME, BUILTIN_TOOLS
+    from preloop.services.dynamic_mcp_server import UserContext
+    from preloop.services.mcp_tool_collisions import exposed_tool_name
+    from preloop.services.policy_evaluator import evaluate_policy
+    from preloop.services.sensitive_data.policy_store import (
+        detector_config_from,
+        load_sensitive_data_config,
+    )
+    from preloop.services.sensitive_data.tool_policy import evaluate_tool_target
+    from preloop.services.tool_set_access import builtin_enabled_for_replay
+
+    server_id, tool_name = parse_tool_id(tool_id)
+    caller, membership, user_id, agent_id, bound = _resolve_subject(
+        db, account_id, subject_kind, subject_id
+    )
+    if (
+        proposal is not None
+        and tool_sets.get_set(db, account_id, proposal.tool_set_id) is None
+    ):
+        raise PreviewNotFoundError("Tool set not found")
+    stages = [membership]
+    unknowns: list[str] = []
+
+    server: models.MCPServer | None = None
+    if server_id is None:
+        if tool_name not in {t["name"] for t in BUILTIN_TOOLS}:
+            raise PreviewNotFoundError("Tool not found")
+        exposed = tool_name
+        stages.append(Stage("tool", "Tool", "pass", "Built-in tool"))
+    else:
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        if server is None:
+            raise PreviewNotFoundError("Tool not found")
+        exposed = exposed_tool_name(server.tool_prefix, tool_name)
+        if server.status != "active":
+            stages.append(
+                Stage("tool", "Connection", "block", f"Server is {server.status}")
+            )
+        elif (
+            crud_mcp_tool.get_by_server_and_name(
+                db, server_id=server.id, name=tool_name
+            )
+            is None
+        ):
+            stages.append(
+                Stage("tool", "Tool", "block", "Not in the discovered inventory")
+            )
+        else:
+            stages.append(Stage("tool", "Tool", "pass", f"Discovered on {server.name}"))
+
+    sources = tool_sets.assignment_sources(
+        db, account_id, user_id=user_id, agent_id=agent_id, bound_id=bound
+    )
+    if proposal is not None and assign_proposal:
+        sources = [s for s in sources if s.source != subject_kind] + [
+            tool_sets.AssignmentSource(
+                subject_kind, "Proposed assignment", proposal.tool_set_id
+            )
+        ]
+    surface = _surface(db, account_id, sources, proposal)
+    names = tool_sets.set_names(db, account_id, {s.tool_set_id for s in sources})
+    if proposal is not None:
+        names[proposal.tool_set_id] = proposal.name
+    direct_kind = subject_kind
+    has_direct = any(s.source == direct_kind for s in sources)
+    assignments = [
+        {
+            "source": s.source,
+            "label": s.label,
+            "tool_set_id": str(s.tool_set_id),
+            "tool_set_name": names.get(s.tool_set_id, ""),
+            "inherited": s.source != direct_kind,
+            "proposed": bool(proposal and proposal.tool_set_id == s.tool_set_id),
+        }
+        for s in sources
+    ]
+    set_action = "allow"
+    set_rule = ""
+    if surface is None:
+        stages.append(
+            Stage("tool_set", "Tool set", "pass", "No tool set assigned; no ceiling")
+        )
+    else:
+        set_action, set_name, set_rule = surface.decision(server_id, tool_name)
+        source = "direct assignment" if has_direct else "inherited assignment"
+        stages.append(
+            Stage(
+                "tool_set",
+                "Tool set",
+                {"deny": "block", "require_approval": "approval"}.get(
+                    set_action, "pass"
+                ),  # type: ignore[arg-type]
+                f"{set_name}: {set_rule} ({source})",
+            )
+        )
+
+    scoped = surface is not None
+    user_context = UserContext(
+        user_id=caller.user_id,
+        account_id=caller.account_id,
+        username="",
+        runtime_principal_type=caller.runtime_principal_type,
+        runtime_principal_id=caller.runtime_principal_id,
+        runtime_principal_name=caller.runtime_principal_name,
+        managed_agent_id=caller.managed_agent_id,
+        oauth_client_id=caller.oauth_client_id,
+    )
+    if server is None:
+        enabled = builtin_enabled_for_replay(
+            db, caller.account_id, tool_name, user_context, scoped=scoped
+        )
+    else:
+        config = get_tool_config_for_route(
+            db,
+            account_id=caller.account_id,
+            tool_name=exposed,
+            tool_source="mcp",
+            mcp_server_id=str(server.id),
+            upstream_name=tool_name,
+        )
+        enabled = config is None or bool(config.is_enabled)
+    stages.append(
+        Stage("enabled", "Tool enabled", "pass", "Enabled for this caller")
+        if enabled
+        else Stage("enabled", "Tool enabled", "block", "Disabled for this caller")
+    )
+
+    credential: dict[str, Any] = {
+        "preloop": {
+            "member": "Member sign-in or personal key",
+            "agent": "Agent credential",
+            "client": "Client sign-in (OAuth)",
+        }[subject_kind]
+    }
+    if server is not None:
+        stage, upstream = _credential_stage(db, server, caller)
+        stages.append(stage)
+        credential["upstream"] = upstream
+        if isinstance(server.auth_config, dict) and server.auth_config.get(
+            "introspection"
+        ):
+            stages.append(
+                Stage(
+                    "introspection",
+                    "Grant introspection",
+                    "unknown",
+                    "The upstream grant is checked when the call runs",
+                )
+            )
+    else:
+        credential["upstream"] = {"mode": "none", "auth_type": "none"}
+
+    subject_context = {
+        "api_key_id": None,
+        "flow_id": None,
+        "managed_agent_id": caller.managed_agent_id,
+        "runtime_session_id": None,
+        "runtime_principal_type": caller.runtime_principal_type,
+        "runtime_principal_id": caller.runtime_principal_id,
+        "runtime_principal_name": caller.runtime_principal_name,
+    }
+    sensitive_config = load_sensitive_data_config(db, account_id, strict=True)
+    sensitive = evaluate_tool_target(
+        config=sensitive_config,
+        detector_config=detector_config_from(sensitive_config),
+        target="tool.args",
+        payload=arguments,
+        tool_name=exposed,
+        server_name=server.name if server else BUILTIN_SERVER_NAME,
+        managed_agent_id=caller.managed_agent_id,
+        record=False,
+    )
+    bindings: dict[str, Any] = {}
+    if sensitive.scan:
+        bindings["pii"] = sensitive.scan.bindings()
+    trace: list[dict[str, Any]] = []
+    decision = evaluate_policy(
+        db,
+        tool_name=exposed,
+        tool_args=arguments,
+        account_id=account_id,
+        user_id=UUID(caller.user_id) if caller.user_id else None,
+        server_name=server.name if server else BUILTIN_SERVER_NAME,
+        tool_source="mcp" if server else "builtin",
+        mcp_server_id=server.id if server else None,
+        upstream_name=tool_name if server else None,
+        extra_bindings=bindings or None,
+        subject_context=subject_context,
+        record=False,
+        trace=trace,
+    )
+    errors = [r for r in trace if r.get("error")]
+    approval_workflow = decision.approval_workflow_id
+    classifier_gap = (
+        sensitive.summary is not None
+        and sensitive.summary.classifier_unavailable is not None
+    )
+    if classifier_gap:
+        # The endpoint prepares a classifier; the preview does not run one.
+        stages.append(
+            Stage(
+                "sensitive_data",
+                "Sensitive data",
+                "unknown",
+                "A classifier rule decides this call when it runs",
+            )
+        )
+        unknowns.append("Classifier-backed sensitive-data rules are not previewed.")
+    elif sensitive.action in {"deny", "require_approval"}:
+        stages.append(
+            Stage(
+                "sensitive_data",
+                "Sensitive data",
+                "block" if sensitive.action == "deny" else "approval",
+                (sensitive.rule.description if sensitive.rule else None)
+                or "Sensitive-data rule",
+            )
+        )
+    rule_label = decision.rule_description or "Access rule"
+    if errors or getattr(decision, "source", None) == "rule_evaluation_error":
+        missing = ", ".join(sorted({str(r["id"]) for r in errors})) or "a rule"
+        stages.append(
+            Stage(
+                "policy",
+                "Policy",
+                "block" if decision.action == "deny" else "unknown",
+                f"Missing or invalid context for {missing}; a call fails closed",
+            )
+        )
+        unknowns.append("Supply the arguments the access rules read.")
+    elif decision.action == "deny":
+        stages.append(Stage("policy", "Policy", "block", rule_label))
+    elif decision.action == "require_approval":
+        stages.append(Stage("policy", "Policy", "approval", rule_label))
+    else:
+        stages.append(Stage("policy", "Policy", "pass", rule_label))
+
+    applied = proposal is not None and any(
+        s.tool_set_id == proposal.tool_set_id for s in sources
+    )
+    if proposal is not None and not applied:
+        unknowns.append(
+            "The selected tool set is not assigned to this caller, so the "
+            "proposed change does not affect this result."
+        )
+    if server is not None:
+        unknowns.append(UPSTREAM_LIMIT)
+    outcome, controlling = _combine(stages)
+    route = None
+    if outcome in {"approval_required", "indeterminate"} and any(
+        s.outcome == "approval" for s in stages
+    ):
+        workflow_id = (
+            approval_workflow if decision.action == "require_approval" else None
+        )
+        route = _workflow_route(db, account_id, workflow_id)
+    return Preview(
+        outcome=outcome,
+        scope="proposed" if applied else "saved",
+        controlling=controlling,
+        stages=stages,
+        assignments=assignments,
+        credential=credential,
+        approval_route=route,
+        unknowns=unknowns,
+    )

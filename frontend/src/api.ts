@@ -8943,6 +8943,8 @@ export async function scanMCPServer(serverId: string): Promise<any> {
 
 export interface ConnectedMcpClient {
   tool_set_id?: string | null;
+  /** Sets that apply through the member or their teams. */
+  inherited_tool_sets?: { source: string; label: string; name: string }[];
   client_id: string;
   client_name: string | null;
   user_id: string;

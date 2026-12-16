@@ -81,32 +81,228 @@ class ToolSurface:
 
 def _snapshot(db: Session, row: models.ToolSet) -> ToolSurface:
     """Resolve positive read-only hints for the selected inventory."""
+    return surface_from(
+        db,
+        name=row.name,
+        enabled=row.enabled,
+        include_builtins=row.include_builtins,
+        read_only=row.read_only,
+        members={(m.mcp_server_id, m.tool_name) for m in row.members},
+        rules={(r.mcp_server_id, r.tool_name): r.decision for r in row.rules},
+    )
+
+
+def surface_from(
+    db: Session,
+    *,
+    name: str,
+    enabled: bool,
+    include_builtins: bool,
+    read_only: bool,
+    members: set[Member],
+    rules: dict[Member, str],
+) -> ToolSurface:
+    """Build the runtime surface for saved or unsaved set settings.
+
+    Args:
+        db: Database session, read only.
+        name: Set name reported as the controlling source.
+        enabled: Whether the set is enabled.
+        include_builtins: Whether built-in tools are selected.
+        read_only: Whether only tools hinted read-only stay callable.
+        members: Selected ``(server_id, tool_name)`` identities.
+        rules: Set-specific decisions keyed by identity.
+
+    Returns:
+        The surface the MCP endpoint would enforce for these settings.
+    """
     from preloop.tools.builtin_defs import BUILTIN_TOOL_ANNOTATIONS
 
-    members = frozenset((m.mcp_server_id, m.tool_name) for m in row.members)
+    selected = frozenset(members)
     reads: set[Member] | None = None
-    if row.read_only:
+    if read_only:
         reads = {
-            (None, name)
-            for name, hints in BUILTIN_TOOL_ANNOTATIONS.items()
+            (None, tool_name)
+            for tool_name, hints in BUILTIN_TOOL_ANNOTATIONS.items()
             if hints.get("readOnlyHint") is True
         }
         tool = models.MCPTool
-        for server, name, hints in db.execute(
+        for server, tool_name, hints in db.execute(
             select(tool.mcp_server_id, tool.name, tool.annotations).where(
-                tool.mcp_server_id.in_({server for server, _ in members if server})
+                tool.mcp_server_id.in_({server for server, _ in selected if server})
             )
         ):
             if isinstance(hints, dict) and hints.get("readOnlyHint") is True:
-                reads.add((server, name))
+                reads.add((server, tool_name))
     return ToolSurface(
-        row.enabled,
-        row.include_builtins,
-        members,
-        row.name,
+        enabled,
+        include_builtins,
+        selected,
+        name,
         frozenset(reads) if reads is not None else None,
-        {(r.mcp_server_id, r.tool_name): r.decision for r in row.rules},
+        dict(rules),
     )
+
+
+@dataclass(frozen=True)
+class AssignmentSource:
+    """One assignment that contributes a set to a caller's ceiling."""
+
+    source: Literal["member", "team", "agent", "client"]
+    label: str
+    tool_set_id: UUID
+
+
+def assignment_sources(
+    db: Session,
+    account_id: UUID,
+    *,
+    user_id: UUID | None = None,
+    agent_id: UUID | None = None,
+    bound_id: UUID | None = None,
+) -> list[AssignmentSource]:
+    """List the assignments ``resolve`` intersects, with where each comes from.
+
+    Args:
+        db: Database session, read only.
+        account_id: Account that owns every returned row.
+        user_id: Member whose direct and team assignments apply.
+        agent_id: Managed agent whose assignment applies.
+        bound_id: Set bound to the connected client or key, if any.
+
+    Returns:
+        Sources in a stable order: client binding, member, teams, agent.
+    """
+    sources: list[AssignmentSource] = []
+    if bound_id:
+        sources.append(AssignmentSource("client", "Client binding", bound_id))
+    if user_id:
+        member = db.execute(
+            select(models.User.username, models.User.tool_set_id).where(
+                models.User.account_id == account_id, models.User.id == user_id
+            )
+        ).first()
+        if member and member.tool_set_id:
+            sources.append(
+                AssignmentSource("member", member.username, member.tool_set_id)
+            )
+        team = models.Team
+        for name, set_id in db.execute(
+            select(team.name, team.tool_set_id)
+            .join(models.TeamMembership, models.TeamMembership.team_id == team.id)
+            .where(
+                team.account_id == account_id,
+                models.TeamMembership.user_id == user_id,
+                team.tool_set_id.is_not(None),
+            )
+            .order_by(team.name, team.id)
+        ):
+            if set_id:
+                sources.append(AssignmentSource("team", name, set_id))
+    if agent_id:
+        agent = db.execute(
+            select(
+                models.ManagedAgent.display_name, models.ManagedAgent.tool_set_id
+            ).where(
+                models.ManagedAgent.account_id == account_id,
+                models.ManagedAgent.id == agent_id,
+            )
+        ).first()
+        if agent and agent.tool_set_id:
+            sources.append(
+                AssignmentSource("agent", agent.display_name, agent.tool_set_id)
+            )
+    return sources
+
+
+def member_assignment_sources(
+    db: Session, account_id: UUID, user_ids: set[UUID]
+) -> dict[UUID, list[AssignmentSource]]:
+    """Member and team sources for many members in two queries.
+
+    Args:
+        db: Database session, read only.
+        account_id: Account that owns every returned row.
+        user_ids: Members to look up.
+
+    Returns:
+        Sources per member, in the order ``assignment_sources`` uses.
+    """
+    found: dict[UUID, list[AssignmentSource]] = {user: [] for user in user_ids}
+    if not user_ids:
+        return found
+    user = models.User
+    for user_id, name, set_id in db.execute(
+        select(user.id, user.username, user.tool_set_id).where(
+            user.account_id == account_id,
+            user.id.in_(user_ids),
+            user.tool_set_id.is_not(None),
+        )
+    ):
+        found[user_id].append(AssignmentSource("member", name, set_id))
+    team = models.Team
+    membership = models.TeamMembership
+    for user_id, name, set_id in db.execute(
+        select(membership.user_id, team.name, team.tool_set_id)
+        .join(membership, membership.team_id == team.id)
+        .where(
+            team.account_id == account_id,
+            membership.user_id.in_(user_ids),
+            team.tool_set_id.is_not(None),
+        )
+        .order_by(team.name, team.id)
+    ):
+        if set_id:
+            found[user_id].append(AssignmentSource("team", name, set_id))
+    return found
+
+
+def get_set(db: Session, account_id: UUID, set_id: UUID) -> models.ToolSet | None:
+    """Read one set without locking, only within the given account."""
+    return db.scalar(
+        select(models.ToolSet).where(
+            models.ToolSet.account_id == account_id, models.ToolSet.id == set_id
+        )
+    )
+
+
+def validate_proposal(
+    db: Session, account_id: UUID, members: set[Member], rules: dict[Member, str]
+) -> None:
+    """Apply ``save``'s ownership and inventory checks without writing or locking.
+
+    Args:
+        db: Database session, read only.
+        account_id: Account that must own every referenced server.
+        members: Proposed selection.
+        rules: Proposed set-specific decisions.
+
+    Raises:
+        LookupError: A server belongs to another account or does not exist,
+            or a selected tool is not in the discovered inventory.
+    """
+    servers = {server for server, _ in members.union(rules) if server is not None}
+    owned = set(
+        db.scalars(
+            select(models.MCPServer.id).where(
+                models.MCPServer.account_id == account_id,
+                models.MCPServer.id.in_(servers),
+            )
+        )
+    )
+    if servers != owned:
+        raise LookupError("Server unavailable")
+    inventory = set(
+        db.execute(
+            select(models.MCPTool.mcp_server_id, models.MCPTool.name).where(
+                models.MCPTool.mcp_server_id.in_(owned)
+            )
+        ).tuples()
+    )
+    if any(
+        server and tool and (server, tool) not in inventory for server, tool in members
+    ):
+        raise LookupError("Upstream tool unavailable")
 
 
 def resolve(
