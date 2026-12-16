@@ -24,7 +24,9 @@ SECRET = "synthetic-existing-webhook-secret"
 def hook(mocker: MockerFixture) -> Iterator[SimpleNamespace]:
     """Serve the real flow routes with an account-scoped CRUD boundary."""
     account_id = uuid4()
-    user = SimpleNamespace(id=uuid4(), account_id=account_id, is_superuser=False)
+    user = SimpleNamespace(
+        id=uuid4(), account_id=account_id, is_active=True, is_superuser=False
+    )
     row = SimpleNamespace(
         **schemas.FlowCreate(
             name="Inbound events",

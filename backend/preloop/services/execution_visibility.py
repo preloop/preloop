@@ -1,0 +1,147 @@
+"""Project execution records and events for readers without view_cost."""
+
+from typing import Any
+
+from preloop.models import schemas
+from preloop.models.models.flow_execution import STOP_COVERAGE_KEY
+from preloop.schemas.run_groups import RunGroupMember
+
+
+def _without_stop_cost(details: dict[str, Any]) -> dict[str, Any]:
+    """Preserve the stop decision and each child's outcome in both copies."""
+    coverage = details.get(STOP_COVERAGE_KEY)
+    if not isinstance(coverage, dict):
+        return details
+    public = dict(coverage)
+    public.pop("own_cost_usd", None)
+    public.pop("tree_cost_usd", None)
+    children = public.get("children")
+    if isinstance(children, list):
+        public["children"] = [
+            {key: value for key, value in row.items() if key != "cost_usd"}
+            for row in children
+            if isinstance(row, dict)
+        ]
+    return {**details, STOP_COVERAGE_KEY: public}
+
+
+def _mask_delegation_usage(item: schemas.FlowExecutionResponse) -> None:
+    """Hide controller-authored metering while retaining child results."""
+    if not item.trigger_event_details:
+        return
+    details = _without_stop_cost(dict(item.trigger_event_details))
+    item.trigger_event_details = details
+    if "_children" not in details:
+        return
+    # The orchestrator appends the first 8000 characters of this same
+    # generated cost table to the resumed prompt.
+    table = details.pop("_children_prompt", None)
+    if isinstance(table, str) and table and item.resolved_input_prompt:
+        item.resolved_input_prompt = item.resolved_input_prompt.replace(
+            table[:8000], "[Child usage withheld]"
+        )
+    payload = details.get("payload")
+    if not isinstance(payload, dict) or not isinstance(payload.get("children"), dict):
+        return
+    children = dict(payload["children"])
+    details["payload"] = {**payload, "children": children}
+    for key, child in children.items():
+        metadata = child.get("metadata") if isinstance(child, dict) else None
+        if not isinstance(metadata, dict):
+            continue
+        public = dict(metadata)
+        public.pop("preloop.ai/cost", None)
+        public.pop("preloop.ai/tokens", None)
+        children[key] = {**child, "metadata": public}
+
+
+def mask_execution_usage(
+    item: schemas.FlowExecutionListResponse
+    | schemas.FlowExecutionResponse
+    | RunGroupMember,
+) -> None:
+    """Hide metering on a response copy while retaining resume navigation.
+
+    Args:
+        item: Validated response, separate from the stored execution. The
+            optional chain aggregate contains only cost and token totals.
+    """
+    item.token_usage = None
+    item.cost_priced_at = None
+    item.resume_totals = None
+    if isinstance(item, RunGroupMember):
+        item.estimated_cost_usd = None
+    else:
+        item.estimated_cost = None
+        item.total_tokens = None
+        if isinstance(item, schemas.FlowExecutionListResponse):
+            item.cost_is_partial = False
+        else:
+            _mask_delegation_usage(item)
+
+
+_METERING_FIELDS = frozenset(
+    {
+        "budget",
+        "estimated_cost",
+        "estimated_cost_usd",
+        "cost",
+        "cost_usd",
+        "cost_is_partial",
+        "cost_priced_at",
+        "api_equivalent_cost_usd",
+        "token_usage",
+        "usage",
+        "usage_details",
+        "usage_metadata",
+        "usageMetadata",
+        "usage_warnings",
+    }
+)
+
+
+def _without_metering(value: Any) -> Any:
+    """Remove structured usage, including provider replies and stream chunks."""
+    if isinstance(value, list):
+        return [_without_metering(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    # Only descend through provider envelopes. Request settings and tool
+    # arguments can legitimately contain fields named max_tokens or cost.
+    return {
+        key: _without_metering(item)
+        if key in {"response", "stream_events", "result", "message", "delta", "data"}
+        else item
+        for key, item in value.items()
+        if key not in _METERING_FIELDS
+        and (
+            key.startswith("max_")
+            or not key.endswith(("_tokens", "_tokens_details", "_tokens_reported"))
+        )
+    }
+
+
+def without_event_usage(event: dict[str, Any]) -> dict[str, Any]:
+    """Project a stored or live event for a reader without view_cost.
+
+    Args:
+        event: Normalized execution update, possibly shared between readers.
+
+    Returns:
+        The event with its sequence and navigation intact. Usage-only
+        updates carry an empty payload so a client does not miss a cursor.
+    """
+    kind = event.get("type")
+    if kind in ("token_usage_update", "budget_update", "budget_health_updated"):
+        return {**event, "payload": {}}
+    if kind == "model_gateway_call":
+        return {**event, "payload": _without_metering(event.get("payload"))}
+    if kind == "milestone":
+        payload = event.get("payload")
+        if isinstance(payload, dict) and payload.get("milestone") == "tree_stopped":
+            public = _without_stop_cost(payload)
+            message = public.get("message")
+            if isinstance(message, str):
+                public = {**public, "message": message.partition("; tree cost ")[0]}
+            return {**event, "payload": public}
+    return event

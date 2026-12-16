@@ -38154,18 +38154,19 @@ paths:
       - Flows
       summary: Get Flow Execution Metrics
       description: "Get execution metrics including tool calls, API usage, and costs.\n\
-        \nReturns:\n    Dictionary with:\n    - tool_calls: Number of MCP tool calls\
-        \ made\n    - api_requests: Number of API requests made during execution\n\
-        \    - token_usage: Token usage statistics\n    - estimated_cost: Estimated\
-        \ cost in USD, or null when no usage could\n      be priced (never a placeholder\
-        \ 0.0, which would misreport real\n      spend as free)\n    - has_pricing:\
-        \ Whether any request could be priced\n    - cost_is_partial: Whether estimated_cost\
-        \ excludes unpriced requests\n    - unpriced_requests: Requests that could\
-        \ not be priced\n    - unpriced_tokens: Token volume behind the unpriced requests\n\
-        \    - limits: Effective per-execution ceilings (only keys that are set),\n\
-        \      defaults included\n    - limit_sources: Where each ceiling came from\
-        \ (``flow``,\n      ``environment`` or ``default``)\n    - limit_status: Current\
-        \ usage against those ceilings\n      (``total_tokens``, ``estimated_cost_usd``,\
+        \nRequires ``view_cost`` in addition to ``view_flows``.\n\nReturns:\n    Dictionary\
+        \ with:\n    - tool_calls: Number of MCP tool calls made\n    - api_requests:\
+        \ Number of API requests made during execution\n    - token_usage: Token usage\
+        \ statistics\n    - estimated_cost: Estimated cost in USD, or null when no\
+        \ usage could\n      be priced (never a placeholder 0.0, which would misreport\
+        \ real\n      spend as free)\n    - has_pricing: Whether any request could\
+        \ be priced\n    - cost_is_partial: Whether estimated_cost excludes unpriced\
+        \ requests\n    - unpriced_requests: Requests that could not be priced\n \
+        \   - unpriced_tokens: Token volume behind the unpriced requests\n    - limits:\
+        \ Effective per-execution ceilings (only keys that are set),\n      defaults\
+        \ included\n    - limit_sources: Where each ceiling came from (``flow``,\n\
+        \      ``environment`` or ``default``)\n    - limit_status: Current usage\
+        \ against those ceilings\n      (``total_tokens``, ``estimated_cost_usd``,\
         \ ``turns``, and\n      ``api_equivalent_cost_usd`` for subscription-covered\
         \ requests)"
       operationId: get_flow_execution_metrics_api_v1_flows_executions__execution_id__metrics_get
@@ -38207,7 +38208,7 @@ paths:
       tags:
       - Flows
       summary: Get Flow Gateway Usage Summary
-      description: Get model gateway usage summary for a flow.
+      description: Get model gateway usage for a flow. Requires view_flows and view_cost.
       operationId: get_flow_gateway_usage_summary_api_v1_flows__flow_id__gateway_usage_summary_get
       security:
       - bearerAuth: []
@@ -57537,7 +57538,7 @@ components:
           - type: 'null'
           description: Summed total_tokens and estimated_cost for the publishing execution
             and every repair that points at it. Null when the execution is not part
-            of a multi-turn resume chain.
+            of a multi-turn resume chain or the caller lacks view_cost.
         id:
           type: string
           format: uuid
@@ -57821,12 +57822,18 @@ components:
           description: Executions in a terminal state (succeeded/failed/etc.)
           default: 0
         total_tokens:
-          type: integer
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Total Tokens
+          description: Null without view_cost.
           default: 0
         total_estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Total Estimated Cost
+          description: Null without view_cost.
           default: 0.0
         total_tool_calls:
           type: integer
@@ -69436,7 +69443,7 @@ components:
           - type: 'null'
           description: Summed total_tokens and estimated_cost for the publishing execution
             and every repair that points at it. Null when the execution is not part
-            of a multi-turn resume chain.
+            of a multi-turn resume chain or the caller lacks view_cost.
         id:
           type: string
           format: uuid
@@ -73022,7 +73029,7 @@ components:
           - type: 'null'
           description: Summed total_tokens and estimated_cost for the publishing execution
             and every repair that points at it. Null when the execution is not part
-            of a multi-turn resume chain.
+            of a multi-turn resume chain or the caller lacks view_cost.
         id:
           type: string
           format: uuid
@@ -73323,7 +73330,7 @@ components:
           - type: 'null'
           description: Summed total_tokens and estimated_cost for the publishing execution
             and every repair that points at it. Null when the execution is not part
-            of a multi-turn resume chain.
+            of a multi-turn resume chain or the caller lacks view_cost.
         flow_id:
           type: string
           format: uuid
@@ -92340,7 +92347,10 @@ components:
           type: array
           title: Attempts
         cost:
-          $ref: '#/components/schemas/RunCost'
+          anyOf:
+          - $ref: '#/components/schemas/RunCost'
+          - type: 'null'
+          description: Null without view_cost.
         publications:
           items:
             $ref: '#/components/schemas/RunPublication'
@@ -92466,12 +92476,18 @@ components:
           - $ref: '#/components/schemas/RunGroupLatest'
           - type: 'null'
         estimated_cost_usd:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost Usd
+          description: Null without view_cost.
           default: 0.0
         priced_runs:
-          type: integer
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Priced Runs
+          description: Null without view_cost.
           default: 0
       type: object
       required:
@@ -92602,7 +92618,7 @@ components:
           - type: 'null'
           description: Summed total_tokens and estimated_cost for the publishing execution
             and every repair that points at it. Null when the execution is not part
-            of a multi-turn resume chain.
+            of a multi-turn resume chain or the caller lacks view_cost.
         id:
           type: string
           format: uuid

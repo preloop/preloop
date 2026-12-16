@@ -7,9 +7,13 @@ fixtures; no provider is called.
 """
 
 import uuid
+from datetime import timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import (
@@ -296,6 +300,38 @@ def test_no_history_gives_no_estimate_rather_than_zero(
     assert coverage["repositories"][0]["state"] == "uncovered"
 
 
+def test_coverage_keeps_repository_state_without_cost_access(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    preset: models.Flow,
+) -> None:
+    """Cost access controls the historical estimate independently of coverage."""
+    from tests.endpoints.test_flow_execution_totals import _gateway_row
+
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow_id = _enable(client, tracker, project, model).json()["flow_id"]
+    run = _attempt(db_session, flow_id)
+    _gateway_row(db_session, test_user, run.id, 0.125, flow_id=flow_id)
+
+    def coverage() -> dict[str, Any]:
+        result: dict[str, Any] = client.get(
+            "/api/v1/flows/review-setup/coverage",
+            params={"tracker_id": str(tracker.id), "project_id": str(project.id)},
+        ).json()
+        return result
+
+    visible = coverage()
+    assert visible["estimate"]["per_review"] == 0.125
+    with patch("preloop.services.work_selection.holds_permission", return_value=False):
+        limited = coverage()
+    assert limited["repositories"] == visible["repositories"]
+    assert limited["estimate"]["per_review"] is None
+    assert "access" in limited["estimate"]["basis"]
+
+
 def test_only_a_matching_provider_receipt_counts_as_posted(
     client, db_session, test_user, model, preset
 ):
@@ -382,8 +418,16 @@ def _attempt(db_session, flow_id, status="SUCCEEDED"):
     return row
 
 
-def _post(db_session, test_user, execution, pull, provider="github", review=1):
-    crud_review_publication_receipt.record(
+def _post(
+    db_session: Session,
+    test_user: models.User,
+    execution: models.FlowExecution,
+    pull: int,
+    provider: str = "github",
+    review: int = 1,
+) -> None:
+    """Give synthetic receipts distinct times within the test transaction."""
+    receipt = crud_review_publication_receipt.record(
         db_session,
         account_id=test_user.account_id,
         execution_id=execution.id,
@@ -393,7 +437,13 @@ def _post(db_session, test_user, execution, pull, provider="github", review=1):
         review_action="comment",
         provider_review_id=review,
     )
-    db_session.flush()
+    # PostgreSQL now() is constant across the test's savepoints.
+    crud_review_publication_receipt.update(
+        db_session,
+        db_obj=receipt,
+        obj_in={"created_at": receipt.created_at + timedelta(microseconds=review)},
+        commit=False,
+    )
 
 
 def test_cost_per_review_divides_metered_attempts_by_distinct_posts(
@@ -427,6 +477,7 @@ def test_cost_per_review_divides_metered_attempts_by_distinct_posts(
     assert body["complete"] is True
     assert body["per_review"] == pytest.approx(0.05)
     assert body["first_posted"]["pull_request"] == "7"
+    assert body["latest_posted"]["pull_request"] == "8"
 
 
 def test_unpriced_attempts_make_the_subtotal_partial(

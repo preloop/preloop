@@ -161,7 +161,7 @@ def test_summary_omits_heavy_fields_and_stats_queries(mocker: Any) -> None:
 
 
 def test_summary_uses_owned_stats_and_same_window_projection(mocker: Any) -> None:
-    user = SimpleNamespace(account_id=uuid4())
+    user = SimpleNamespace(account_id=uuid4(), id=uuid4(), is_active=True)
     owned, shared = summary_row(user.account_id), summary_row(uuid4())
     mocker.patch.object(flows.crud_flow, "get_multi", return_value=[owned, shared])
     aggregate = mocker.patch.object(

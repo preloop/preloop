@@ -87,7 +87,9 @@ async def test_logs_do_not_load_workspace(
         result = await inspect.unwrap(flows.get_flow_execution_logs)(
             db=db_session,
             execution_id=execution_id,
-            current_user=SimpleNamespace(account_id=account_id),
+            current_user=SimpleNamespace(
+                account_id=account_id, id=uuid4(), is_active=True
+            ),
             tail=2,
         )
     finally:
@@ -194,7 +196,9 @@ def test_subresources_do_not_reload_workspace(
         try:
             response = inspect.unwrap(getattr(flows, name))(
                 db=db_session,
-                current_user=SimpleNamespace(account_id=account_id),
+                current_user=SimpleNamespace(
+                    account_id=account_id, id=uuid4(), is_active=True
+                ),
                 **arguments,
             )
             if name == "read_flow_execution":
@@ -242,7 +246,9 @@ def test_detail_tree_and_batch_response_parity(
     def serialize() -> dict[str, Any]:
         result = endpoint(
             db=db_session,
-            current_user=SimpleNamespace(account_id=account_id),
+            current_user=SimpleNamespace(
+                account_id=account_id, id=uuid4(), is_active=True
+            ),
             **arguments,
         )
         if name == "read_flow_execution":
