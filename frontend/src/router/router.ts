@@ -31,6 +31,8 @@ export interface RouterLocation {
   route: Route;
   /** Every route from the root of the match down to `route`. */
   routes: Route[];
+  /** Document timeline time of the outlet's entrance, if already started. */
+  transitionStart?: number;
 }
 
 /** Result markers an action or guard can return. */
@@ -117,6 +119,8 @@ export interface LoadingSlot {
   /** Destination parameters before the router commits history. */
   search?: string;
   hash?: string;
+  /** Let the arriving page continue this navigation's pending transition. */
+  onTransitionStart?: (time: number) => void;
 }
 
 /** How the router should render a pending or failed `Route.load()`. */
@@ -627,6 +631,9 @@ export class Router {
           {
             parent: slotParent,
             atOutlet: slotParent === this.#outlet,
+            onTransitionStart: (time) => {
+              context.transitionStart = time;
+            },
           },
           renderId
         );

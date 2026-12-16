@@ -93,6 +93,22 @@ describe('Console navigation motion', () => {
     expect(outlet.getAnimations()).to.be.empty;
   });
 
+  it('continues a pending entrance on the same timeline and respects reduced motion', () => {
+    const now = Number(document.timeline.currentTime);
+    stop = enterConsolePage(outlet, now - 60);
+    const [animation] = outlet.getAnimations();
+    expect(animation.startTime).to.equal(now - 60);
+    expect(animation.effect!.getTiming().duration).to.equal(180);
+    expect(Number(getComputedStyle(outlet).opacity))
+      .to.be.above(0)
+      .and.below(1);
+    Object.assign(media, { matches: true });
+    media.dispatchEvent(new Event('change'));
+    expect(outlet.getAnimations()).to.be.empty;
+    enterConsolePage(outlet, now - 60);
+    expect(outlet.getAnimations()).to.be.empty;
+  });
+
   it('keeps focus on a cold title without suppressing subsequent keyboard focus', async () => {
     resetInputModalityForTests();
     const next = page('Sessions');

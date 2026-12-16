@@ -4,6 +4,8 @@ import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import { consoleRouteLoadingRenderer } from '../../console-loading';
+import { Router } from '../../router';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import type { ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
@@ -264,6 +266,71 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(localStorage.getItem('preloop.console.flows.group')).to.equal(
       'none'
     );
+  });
+
+  it('connects only the chosen toolbar on a routed cold visit', async () => {
+    localStorage.removeItem('preloop.console.flows.group');
+    setConsoleSession({ enabled: true, cache, permissions: ALL });
+    const toolbar = customElements.get('list-toolbar')!;
+    const render = sinon.spy(toolbar.prototype, 'render');
+    const view = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+    await waitUntil(() =>
+      groups(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const current = view.shadowRoot!.querySelector('list-toolbar')!;
+    expect(current).to.exist;
+    expect(new Set(render.thisValues).size).to.equal(1);
+    expect(render.firstCall.thisValue).to.equal(current);
+  });
+
+  it('does not fade a visible import skeleton back to transparent on handoff', async () => {
+    localStorage.removeItem('preloop.console.flows.group');
+    setConsoleSession({ enabled: true, cache, permissions: ALL });
+    const outlet = await fixture<HTMLElement>(html`<div></div>`);
+    const router = new Router(outlet);
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const old = location.href;
+    try {
+      router.setLoadingRenderer(consoleRouteLoadingRenderer);
+      await router.setRoutes(
+        [
+          {
+            path: '/console',
+            component: 'test-shell',
+            children: [
+              { path: 'start', component: 'test-start' },
+              { path: 'flows', component: 'flows-view', load: () => ready },
+            ],
+          },
+        ],
+        true
+      );
+      await router.render('/console/start');
+      const visit = router.render('/console/flows');
+      await waitUntil(() => {
+        const pending = outlet.querySelector('console-route-skeleton');
+        return (
+          pending?.shadowRoot?.activeElement?.localName === 'h1' &&
+          !pending.style.viewTransitionName
+        );
+      });
+      release();
+      await visit;
+      const view = outlet.querySelector('flows-view')!;
+      await waitUntil(() =>
+        groups(view)?.shadowRoot?.querySelector('button.toggle')
+      );
+      const shape = view.shadowRoot!.querySelector('console-route-skeleton')!;
+      expect(shape.shadowRoot!.activeElement?.localName).to.equal('h1');
+      expect(shape.getAnimations().length).to.equal(0);
+    } finally {
+      release();
+      router.unsubscribe();
+      history.replaceState(null, '', old);
+    }
   });
 
   it('opens a large account grouped by preset only when no view was chosen', async () => {
