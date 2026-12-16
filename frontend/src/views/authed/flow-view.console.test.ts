@@ -43,6 +43,7 @@ interface Api {
   flow?: Record<string, unknown> | (() => Response | Promise<Response>);
   runs?: (url: URL) => { rows: unknown[]; total: number | null };
   permissions?: string[];
+  profileReady?: Promise<void>;
   preview?: (init: RequestInit) => Response;
   save?: (init: RequestInit) => Response;
 }
@@ -64,11 +65,13 @@ function stubApi(api: Api = {}) {
     .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input.toString(), window.location.origin);
       const path = url.pathname;
-      if (path.endsWith('/auth/users/me'))
+      if (path.endsWith('/auth/users/me')) {
+        if (api.profileReady) await api.profileReady;
         return json({
           id: 'user-1',
           permissions: api.permissions ?? ['view_flows', 'edit_flows'],
         });
+      }
       if (path === '/api/v1/flows/executions') {
         const page = api.runs?.(url) ?? { rows: RUNS, total: RUNS.length };
         return json(
@@ -192,6 +195,51 @@ describe('FlowView in the new console', () => {
     const primary = q(el, '[data-testid="flow-primary"]')!;
     expect(text(primary)).to.equal('Open runs');
     expect(primary.getAttribute('href')).to.contain('flow_id=flow-1');
+  });
+
+  it('reserves the cost and action slots without exposing them before authorization', async () => {
+    let release!: () => void;
+    const profileReady = new Promise<void>((resolve) => (release = resolve));
+    fetch = stubApi({ profileReady });
+    const el = await mount();
+    try {
+      await waitUntil(() => (el as any).flowReady && (el as any).cases);
+      expect(q(el, '.flow-facts .stroke')).to.exist;
+      expect(q(el, '.case-time .stroke')).to.exist;
+      expect(text(q(el, '.case-list'))).not.to.include('$');
+      expect(q(el, '[data-testid="flow-more"]')).to.equal(null);
+      expect(q(el, '.flow-actions sl-button[aria-hidden="true"]')).to.exist;
+    } finally {
+      release();
+    }
+    await waitUntil(() => (el as any).permissionsKnown);
+    expect(q(el, '.flow-facts .stroke')).to.equal(null);
+    expect(q(el, '[data-testid="flow-more"]')).to.exist;
+    expect(text(q(el, '.case-cost'))).to.include('$0.08');
+  });
+
+  it('does not disclose costs or offer mutations to readers', async () => {
+    fetch = stubApi({ permissions: ['view_flows'] });
+    const el = await mount();
+    await waitUntil(() => (el as any).permissionsKnown && (el as any).cases);
+    expect(q(el, '.case-cost')).to.equal(null);
+    expect((q(el, '[data-testid="flow-more"]') as any).actions).to.be.empty;
+    q(el, '[data-flow-tab="cost"]')!.click();
+    await el.updateComplete;
+    expect(q(el, 'review-cost')).to.equal(null);
+    expect(text(el.shadowRoot)).to.contain('Cost is outside your access.');
+  });
+
+  it('shows lifetime facts, a first run and only supported case costs', async () => {
+    fetch = stubApi();
+    const el = await mount();
+    await waitUntil(() => (el as any).permissionsKnown && (el as any).cases);
+    expect(text(q(el, '.flow-facts'))).to.include('50%');
+    expect(q(el, '[data-first-case]')!.getAttribute('href')).to.contain(
+      'run-1'
+    );
+    expect(text(q(el, '.case-cost'))).to.include('subtotal');
+    expect(text(q(el, '.case-list'))).to.include('Not priced');
   });
 
   it('keeps the retired state and offers no edit for a retired flow', async () => {
