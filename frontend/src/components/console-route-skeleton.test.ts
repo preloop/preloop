@@ -269,12 +269,23 @@ describe('delayed Tools and Flow modules', () => {
     server();
   });
 
-  it('keeps classic, setup, new, edit and other static routes on their own renderers', () => {
+  it('paints the four steps and choice slots before importing New flow', async () => {
+    const stop = pending('/console/flows/new?setup=reviews&preset_id=chosen');
+    await nextFrame();
+    const root = parent.firstElementChild!.shadowRoot!;
+    expect(root.querySelector('h1')!.textContent).equal('New flow');
+    expect(root.querySelectorAll('.flow-steps li')).length(4);
+    expect(root.querySelector('[aria-busy=true]')).to.exist;
+    expect(root.querySelector('[data-preset]')).to.exist;
+    stop();
+  });
+
+  it('keeps classic, setup, edit and other static routes on their own renderers', () => {
     for (const url of [
       '/console/tools?setup=mcp',
       '/console/tools?editor=advanced',
       '/console/tools?mcp_server=a&mcp_server=b',
-      '/console/flows/new',
+      '/console/flows/new?setup=reviews',
       '/console/flows/runners',
       '/console/flows/example?edit=true',
     ]) {
