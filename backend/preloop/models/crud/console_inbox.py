@@ -125,6 +125,7 @@ class InboxAccess:
     decide_approvals: bool = False
     manage_agents: bool = False
     view_flows: bool = False
+    view_projects: bool = False
     view_cost: bool = False
     manage_budgets: bool = False
     private_approvals: bool = True
@@ -856,6 +857,41 @@ def _matches(entry: InboxEntry, search: str | None) -> bool:
     return needle in f"{entry.title} {entry.detail}".lower()
 
 
+def _report_entries(
+    db: Session, user: models.User, access: InboxAccess, now: datetime
+) -> list[InboxEntry]:
+    """Route this week's actual deliveries to their named recipient only."""
+    if not access.view_flows or not access.view_projects:
+        return []
+    receipt, schedule = models.DeliveryReceipt, models.DeliverySchedule
+    rows = db.execute(
+        select(receipt, schedule)
+        .join(schedule)
+        .where(
+            schedule.account_id == user.account_id,
+            receipt.recipient_id == user.id,
+            receipt.status == "delivered",
+            receipt.execution_id.isnot(None),
+            receipt.due_at >= now - timedelta(days=7),
+        )
+    )
+    return [
+        InboxEntry(
+            id=f"report:{r.id}",
+            kind="assignments",
+            priority=6,
+            deadline=None,
+            requested=r.due_at,
+            revision=str(r.id),
+            eligible=False,
+            title="Weekly delivery report",
+            detail=s.settings["project"],
+            evidence={"report_id": str(r.execution_id)},
+        )
+        for r, s in rows
+    ]
+
+
 def _grouped(
     db: Session,
     user: models.User,
@@ -866,6 +902,7 @@ def _grouped(
     now: datetime,
 ) -> list[InboxEntry]:
     sources = {
+        "assignments": _report_entries,
         "discoveries": _discovery_entries,
         "failures": _failure_entries,
         "limits": _limit_entries,

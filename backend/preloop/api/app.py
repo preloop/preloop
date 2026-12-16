@@ -1069,6 +1069,7 @@ def _register_control_plane_routes(
     )
     from preloop.api.endpoints import embedding as embedding_router
     from preloop.api.endpoints import (
+        compliance_check,
         delivery_reports,
         employee_events,
         event_webhooks,
@@ -1527,6 +1528,7 @@ def _register_control_plane_routes(
         tags=["Cost Analytics"],
         dependencies=[Depends(get_current_active_user)],
     )
+    app.include_router(compliance_check.router, prefix="/api/v1")
     app.include_router(
         delivery_reports.router,
         prefix="/api/v1",
