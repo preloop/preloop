@@ -7,7 +7,11 @@ import type {
 } from '../types';
 import type { SessionRow } from '../session-reader-api';
 import { sessionTitle } from '../utils/session-title';
-import { sessionHref } from '../utils/session-window';
+import {
+  sessionCaseHref,
+  sessionEntryMode,
+  sessionHref,
+} from '../utils/session-window';
 import { formatAbsoluteTime } from '../utils/date';
 import { offlineReasonText } from '../utils/talk-control';
 import { talkRoutePath } from '../utils/talk-window';
@@ -82,9 +86,9 @@ export function sessionFacts(
     ${row.agent_id ? html`<a href=${'/console/agents/' + encodeURIComponent(row.agent_id)}>Open agent</a>` : nothing}
     ${row.can_continue && (row.agent_id || row.conversation_id) ? html`<a href=${talkRoutePath(row.agent_id ?? '', row.runtime_session_id, { conversationId: row.conversation_id ?? undefined, sourceContext: 'sessions-home' })}>Open conversation</a>` : nothing}
     ${Object.entries(more?.artifact_counts ?? {}).map(([kind, n]) => (n ? html`<a href=${sessionHref(row.id) + '&has_artifacts=' + encodeURIComponent(kind)}>${n} · ${kind.replace(/_/g, ' ')}</a>` : nothing))}
-    ${related.map((s) => html`<a href=${sessionHref(s.id)}>${s.id === more?.parent_session_id ? 'Parent' : 'Subsession'} · ${sessionTitle(s)}</a>`)}
+    ${related.map((s) => html`<a href=${sessionCaseHref(s.id, { mode: sessionEntryMode(s) })}>${s.id === more?.parent_session_id ? 'Parent' : 'Subsession'} · ${sessionTitle(s)}</a>`)}
     <sl-copy-button
-      .value=${new URL(sessionHref(row.id), location.origin).href}
+      .value=${new URL(sessionCaseHref(row.id, { mode: sessionEntryMode(row) }), location.origin).href}
       copy-label="Copy link"
       ><span slot="copy-icon">Copy link</span></sl-copy-button
     >`;
@@ -128,12 +132,13 @@ export function rankedMatches(
       results.results.length
         ? results.results.map((match) => {
             const id = match.runtime_session_id;
-            const row = rows.find((r) => r.runtime_session_id === id);
+            const row =
+              rows.find((r) => r.runtime_session_id === id) ??
+              matches?.items.find((r) => r.id === id);
             return html`<div class="match">
-              <a href=${sessionHref(row?.id ?? id)}
-                ><strong>
-                  ${sessionTitle(row ?? matches?.items.find((r) => r.id === id) ?? match)}</strong
-                ></a
+              <a
+                href=${sessionCaseHref(row?.id ?? id, { mode: row && sessionEntryMode(row) })}
+                ><strong> ${sessionTitle(row ?? match)}</strong></a
               >
               ${match.snippets.map(excerpt)}
             </div>`;

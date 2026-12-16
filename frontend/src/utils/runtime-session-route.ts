@@ -50,7 +50,7 @@ export function sessionCasePath(
   params.delete('sessionId');
   params.delete('q');
   params.delete('searchRef');
-  if (!params.has('mode')) {
+  if (!params.has('mode') && params.has('replay')) {
     const replay = params.get('replay');
     params.set(
       'mode',
@@ -60,8 +60,7 @@ export function sessionCasePath(
   return (
     '/console/sessions/' +
     encodeURIComponent(sessionId) +
-    '?' +
-    params.toString() +
+    (params.size ? '?' + params : '') +
     hash
   );
 }

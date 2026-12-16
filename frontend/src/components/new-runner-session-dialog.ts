@@ -106,7 +106,21 @@ export class NewRunnerSessionDialog extends LitElement {
   private startAbort?: AbortController;
   @state() private waitingApproval = false;
 
+  protected override firstUpdated(): void {
+    // The collection mounts an already-open dialog. Shoelace only moves
+    // focus when an existing dialog transitions from closed to open.
+    if (this.open && this.hasAttribute('collection')) {
+      const field =
+        this.renderRoot.querySelector<LitElement>('sl-select.runner');
+      if (field)
+        void field.updateComplete.then(() => {
+          if (field.isConnected && this.open) field.focus();
+        });
+    }
+  }
+
   disconnectedCallback(): void {
+    this.loadToken++;
     this.startAbort?.abort();
     super.disconnectedCallback();
   }

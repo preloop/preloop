@@ -1451,6 +1451,26 @@ describe('PreloopSessionObserver', () => {
     expect(timeline).to.exist;
   });
 
+  it('keeps follow and the Requests return control out of Replay', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        .sessions=${[session]}
+        .features=${{ liveFollow: false }}
+        .caseMode=${'replay'}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(() => !!el.shadowRoot?.querySelector('.toolbar'));
+    const toolbar = el.shadowRoot!.querySelector('.toolbar')!;
+    expect(toolbar.textContent).not.to.contain('Following live');
+    expect(toolbar.textContent).not.to.contain('Pause follow');
+    const visible = [...toolbar.querySelectorAll('sl-button')].filter(
+      (button) => button.getClientRects().length
+    );
+    expect(
+      visible.some((button) => button.textContent?.includes('Back to Live'))
+    ).to.be.false;
+  });
+
   it('opens the request timeline on the first Live case gesture', async () => {
     const el = await fixture<PreloopSessionObserver>(
       html`<preloop-session-observer

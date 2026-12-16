@@ -6,7 +6,12 @@ import { ConsoleWindowedList, type ConsoleRow } from './console-windowed-list';
 import { pressConsoleLink } from '../console-transition';
 import type { SessionRow } from '../session-reader-api';
 import { sessionTitle } from '../utils/session-title';
-import { openSessionWindow, sessionHref } from '../utils/session-window';
+import {
+  openSessionWindow,
+  sessionCaseHref,
+  sessionEntryMode,
+  sessionHref,
+} from '../utils/session-window';
 import { formatAbsoluteTime, formatRelativeTime } from '../utils/date';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { stateLabels } from '../views/authed/session-criteria';
@@ -15,6 +20,9 @@ import consoleStyles from '../styles/console-styles.css?inline';
 export function duration(seconds: number): string {
   if (seconds == null) return 'Unreported';
   const mins = Math.floor(seconds / 60);
+  const days = Math.floor(mins / 1440);
+  if (days >= 7) return `${days.toLocaleString()} days`;
+  if (days) return `${days}d ${Math.floor(mins / 60) % 24}h`;
   return mins >= 60
     ? `${Math.floor(mins / 60)}h ${mins % 60}m`
     : mins
@@ -91,7 +99,7 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
     this.present = (row) => ({
       id: row.id,
       name: sessionTitle(row),
-      href: sessionHref(row.id),
+      href: sessionCaseHref(row.id, { mode: sessionEntryMode(row) }),
       facts: [],
     });
   }
@@ -151,8 +159,8 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
           class="window"
           title="Open in window"
           aria-label=${'Open in window · ' + item.name}
-          href=${sessionHref(row.id, null, true)}
-          @click=${(event: MouseEvent) => openSessionWindow(event, this.account, row.id)}
+          href=${sessionCaseHref(row.id, { mode: sessionEntryMode(row), popup: true })}
+          @click=${(event: MouseEvent) => openSessionWindow(event, this.account, row.id, { mode: sessionEntryMode(row) })}
         >
           <sl-icon name="box-arrow-up-right"></sl-icon
         ></a>

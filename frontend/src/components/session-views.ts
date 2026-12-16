@@ -14,6 +14,7 @@ import { readStatus } from '../console-read-cache';
 import { hasPermission } from '../permissions';
 import { formatRelativeTime } from '../utils/date';
 import {
+  readSessionFacts,
   sessionViews,
   type SavedSessionView,
   type SessionRow,
@@ -185,10 +186,7 @@ export class SessionViews extends LitElement {
     if (!rows.length) return;
     const ids = rows.map((row) => row.runtime_session_id!);
     const startDate = rows.map((row) => row.started_at).sort()[0];
-    const result = await findRuntimeSessions(
-      { sessionIds: ids, startDate, limit: 50 },
-      signal
-    );
+    const result = await readSessionFacts(ids, startDate, false, signal);
     if (signal.aborted) return;
     const names = new Map<string, string>();
     for (const row of result.items) {
@@ -235,7 +233,9 @@ export class SessionViews extends LitElement {
           agents.set(this.draft.agent_id, this.draft.agent_id);
         this.agents = agents;
         if (!offset)
-          void this.workspaceOptions(signal).catch(() => {
+          void this.workspaceOptions(signal).catch((error) => {
+            if (!signal.aborted && [401, 403].includes(readStatus(error) ?? 0))
+              cache.dispose();
             /* Manual entry remains available. */
           });
         void getEntitlements()
@@ -252,14 +252,10 @@ export class SessionViews extends LitElement {
           this.agents = new Map(agents);
         }
       } else if (this.panel === 'details' && this.row?.runtime_session_id) {
-        const id = this.row.runtime_session_id;
+        const { runtime_session_id: id, started_at } = this.row;
         const request = cache.read(
           { resource: 'session.facts', filters: { id } },
-          (s) =>
-            findRuntimeSessions(
-              { sessionIds: [id], limit: 1, startDate: this.row!.started_at },
-              s
-            ),
+          (s) => readSessionFacts([id], started_at, true, s),
           signal
         );
         this.extra = request.hit?.value;

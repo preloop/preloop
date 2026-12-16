@@ -1,6 +1,7 @@
 import { hasPermission } from '../../permissions';
 import { sessionsShape, sessionsPath } from './sessions-route';
 import type { FormHost } from '../../services/console-form';
+import type { SessionsCollection } from './sessions-collection';
 import {
   beginOverviewShell,
   closeOverviewShell,
@@ -92,8 +93,8 @@ import {
   pageResults,
   portableSwitchUrl,
   findOnlyActions,
+  NEW_SESSION_ACTION,
   searchNames,
-  PartialSearchError,
   type SearchKind,
   type AddAction,
   type FindResult,
@@ -1269,9 +1270,15 @@ export class ConsoleShell extends LitElement {
   /** Reauthorize first, then hand the draft to the mounted host exactly once. */
   private _launch = async (id: string, email?: string): Promise<void> => {
     const scope = this._scope;
-    if (
-      !scope ||
-      !this._newFrame ||
+    const newSession = id === NEW_SESSION_ACTION.id;
+    if (!scope || !this._newFrame) return;
+    if (newSession) {
+      if (
+        !this._findSessions ||
+        !this._navAccess().can(['control_managed_agent'])
+      )
+        return;
+    } else if (
       !this._forms(this._catalogue).findActions.some((form) => form.id === id)
     )
       return;
@@ -1280,17 +1287,22 @@ export class ConsoleShell extends LitElement {
     const { signal } = this._form;
     const origin = location.href;
     try {
+      // The runner picker belongs to Sessions, outside the Add catalogue.
+      // Refresh its permission mask before handing off without any Find text.
       const [nav, catalogue] = await Promise.all([
         loadNavigation(),
-        this._refreshActions(),
+        newSession ? undefined : this._refreshActions(),
         id === WORK_ACTIVITY.id ? this._checkActivityHome() : undefined,
       ]);
       if (signal.aborted || scope !== this._scope || origin !== location.href)
         return;
-      if (!nav || !catalogue) throw new Error('Unavailable');
-      const action = this._forms(catalogue).findActions.find(
-        (form) => form.id === id
-      );
+      if (!nav || (!newSession && !catalogue)) throw new Error('Unavailable');
+      const action = newSession
+        ? nav.children.sessions?.includes('sessions') &&
+          this._findSessions &&
+          this._navAccess().can(['control_managed_agent']) &&
+          NEW_SESSION_ACTION
+        : this._forms(catalogue).findActions.find((form) => form.id === id);
       if (!action) {
         showToast(
           'This action is no longer available. Ask an admin about access.',
@@ -1322,6 +1334,15 @@ export class ConsoleShell extends LitElement {
         return;
       }
       const target = new URL(action.href, location.origin);
+      if (newSession && location.pathname === target.pathname) {
+        // Reopening Find on this list must keep its filters and scroll
+        // position, without running a previous session query again.
+        const collection =
+          this.firstElementChild?.shadowRoot?.querySelector<SessionsCollection>(
+            'sessions-collection'
+          );
+        if (collection) return collection.startSession();
+      }
       const previous = router.location;
       await router.render(action.href, { history: 'push' });
       if (
@@ -1332,6 +1353,7 @@ export class ConsoleShell extends LitElement {
       )
         return;
       if (
+        newSession ||
         id === 'flow.create' ||
         id === 'rule.create' ||
         id === 'role.assign' ||
@@ -1381,20 +1403,9 @@ export class ConsoleShell extends LitElement {
       kinds.push('model');
     if (children.tools?.includes('tools') && access.can(['view_mcp_servers']))
       kinds.push('server');
-    const sessions = this._findSessions;
-    if (!kinds.length && !sessions) return null;
-    return async (query, signal) => {
-      const sources = await Promise.allSettled([
-        kinds.length ? searchNames(scope, kinds, query, signal) : [],
-        sessions ? searchSessions(sessions, scope, query, signal) : [],
-      ]);
-      const matches = sources.flatMap((source) =>
-        source.status === 'fulfilled' ? source.value : []
-      );
-      if (sources.some((source) => source.status === 'rejected'))
-        throw new PartialSearchError(matches);
-      return matches;
-    };
+    return kinds.length
+      ? (query, signal) => searchNames(scope, kinds, query, signal)
+      : null;
   }
 
   /** Entering the new frame or a new scope reads the permitted tree once. */
@@ -2978,6 +2989,7 @@ export class ConsoleShell extends LitElement {
     const access = this._navAccess();
     const { tree, foot, actions, findActions } = this._forms(this._catalogue);
     const navigation = this._scope ? getNavigation() : null;
+    const sessions = this._findSessions;
     const mapAvailable = navigation?.children.home?.includes('map') ?? false;
     return html`<button
         class="frame-menu"
@@ -3000,6 +3012,13 @@ export class ConsoleShell extends LitElement {
         .supportEnabled=${!!navigation && access.feature('cloud_support')}
         .warm=${this._warmLink}
         .search=${this._findObjects(access)}
+        .sessionSearch=${
+          sessions && navigation
+            ? (query: string, signal: AbortSignal) =>
+                searchSessions(sessions, navigation.scope, query, signal)
+            : null
+        }
+        .canStartSession=${access.can(['control_managed_agent'])}
         .launch=${this._launch}
         ?ask=${this._agentOffered()}
         @refresh-actions=${this._refreshFindActions}
