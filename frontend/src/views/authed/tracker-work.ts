@@ -42,8 +42,10 @@ import { enterConsolePage } from '../../console-transition';
 import { consoleSessionReady, isHistoryTraversal } from '../../console-session';
 import { readStatus, type ConsoleReadCache } from '../../console-read-cache';
 import { Router } from '../../router';
+import { pageTitle } from '../../utils/page-title';
 import {
   authorizationStatus,
+  hookLabel,
   validationStatus,
 } from '../../utils/tracker-status';
 import { formatRelativeTime, formatLocalDateTime } from '../../utils/date';
@@ -204,6 +206,23 @@ const styles = [
       padding: 0;
       text-align: left;
       justify-content: flex-start;
+    }
+    .actions button.plain {
+      color: var(--console-meta-color);
+      padding-inline: var(--sl-spacing-small);
+    }
+    .actions button.plain:hover {
+      color: var(--console-link-color);
+      text-decoration: underline;
+    }
+    .hook {
+      max-width: 100%;
+      justify-self: start;
+    }
+    .hook::part(base) {
+      white-space: normal;
+      text-align: left;
+      line-height: 1.4;
     }
     select option {
       background: var(--console-surface-raised);
@@ -394,7 +413,7 @@ const styles = [
     .tracker {
       display: grid;
       grid-template-columns:
-        minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr)
+        minmax(0, 2fr) minmax(11rem, 1.4fr) minmax(0, 1fr)
         minmax(0, 1fr) var(--target);
     }
     .tracker .end {
@@ -516,6 +535,14 @@ const styles = [
       .tracker {
         grid-template-columns: minmax(0, 1fr) auto var(--target);
       }
+      .row.project {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) var(--target);
+      }
+      .project button.plain {
+        grid-column: 2;
+        grid-row: 1 / 3;
+      }
       .tools select.count {
         max-width: calc(100% - 8.5rem);
       }
@@ -584,25 +611,50 @@ const pages = {
   ],
 };
 
-function chip(value: string): TemplateResult {
+function chip(value: string, text?: string): TemplateResult {
   const key = value.toLowerCase();
-  const label = value.charAt(0).toUpperCase() + key.slice(1);
+  const label = text ?? value.charAt(0).toUpperCase() + key.slice(1);
   if (['verified', 'succeeded', 'confirmed', 'passed'].includes(key))
-    return html`<sl-badge class="chip" pill variant="success"
+    return html`<sl-badge
+      class=${text ? 'chip hook' : 'chip'}
+      pill
+      variant="success"
       >${label}</sl-badge
     >`;
   if (['manual', 'denied', 'needs review', 'disconnected'].includes(key))
-    return html`<sl-badge class="chip" pill variant="warning"
+    return html`<sl-badge
+      class=${text ? 'chip hook' : 'chip'}
+      pill
+      variant="warning"
       >${label}</sl-badge
     >`;
   if (key === 'failed')
-    return html`<sl-badge class="chip" pill variant="danger"
+    return html`<sl-badge
+      class=${text ? 'chip hook' : 'chip'}
+      pill
+      variant="danger"
       >${label}</sl-badge
     >`;
-  return html`<sl-badge class="chip" pill variant="neutral"
+  return html`<sl-badge
+    class=${text ? 'chip hook' : 'chip'}
+    pill
+    variant="neutral"
     >${label}</sl-badge
   >`;
 }
+
+function hookSummary(row: WorkItem): TemplateResult {
+  const label = !row.projects
+    ? 'Hooks: no projects'
+    : row.verified == null
+      ? 'Hooks: count unavailable'
+      : `Hooks: ${row.verified} of ${row.projects} verified`;
+  return chip(row.state, label);
+}
+
+// The router replaces the leaf when the tab changes. Carry only the intended
+// destination within the current session, never focus after a scope change.
+const tabDestinations = new WeakMap<ConsoleReadCache, string>();
 
 function needsReconnect(row?: WorkItem): boolean {
   return (
@@ -705,6 +757,22 @@ export class TrackerWork extends LitElement {
     return this.renderRoot.querySelector('section console-windowed-list');
   }
   protected updated(): void {
+    if (!this.isConnected) return;
+    if (this.page === 'tracker') {
+      document.title = pageTitle(
+        this.denied || (this.error && !this.detail)
+          ? 'Tracker unavailable'
+          : this.detail?.name || 'Tracker'
+      );
+      if (this.cache && this.active && tabDestinations.has(this.cache)) {
+        const destination = tabDestinations.get(this.cache);
+        tabDestinations.delete(this.cache);
+        if (destination === location.href)
+          this.renderRoot
+            .querySelector<HTMLElement>('[role=tab][aria-selected=true]')
+            ?.focus({ preventScroll: true });
+      }
+    }
     if (
       !this.restoreAnchor ||
       !this.cache ||
@@ -762,6 +830,7 @@ export class TrackerWork extends LitElement {
     void consoleSessionReady().then((session) => {
       if (!session?.enabled || !this.isConnected) return;
       this.cache = session.cache;
+      this.requestUpdate();
       this.unsubscribe = this.cache.onDispose(() => {
         this.detail = undefined;
         this.grant = this.manual = undefined;
@@ -845,9 +914,10 @@ export class TrackerWork extends LitElement {
       (error) => {
         if (!this.active) return;
         const code = readStatus(error);
-        if (code === 403 || code === 404) {
+        if (code === 401 || code === 403 || code === 404 || code === 422) {
           this.detail = undefined;
-          this.denied = code === 403;
+          this.grant = this.manual = undefined;
+          this.denied = code === 401 || code === 403;
         }
         this.error = this.issue
           ? 'Issue unavailable on this tracker.'
@@ -897,8 +967,34 @@ export class TrackerWork extends LitElement {
                         In Jira admin, open System → WebHooks. Create a webhook
                         with this callback, signing secret and events.
                       </p>
-                      <code>${this.manual.url}</code
-                      ><code>${this.manual.secret}</code>
+                      <code>${this.manual.url}</code>
+                      ${
+                        this.manual.secret
+                          ? html`<button
+                              @click=${() =>
+                                this.run(async () => {
+                                  if (
+                                    !this.manual?.secret ||
+                                    !can('manage_trackers')
+                                  )
+                                    return;
+                                  try {
+                                    await navigator.clipboard.writeText(
+                                      this.manual.secret
+                                    );
+                                    if (this.active)
+                                      this.notice = 'Signing secret copied.';
+                                  } catch {
+                                    if (this.active)
+                                      this.notice =
+                                        'Could not copy the signing secret. Check clipboard access.';
+                                  }
+                                })}
+                            >
+                              Copy signing secret
+                            </button>`
+                          : nothing
+                      }
                       <p>${this.manual.events.join(', ')}</p>`
                   : nothing
               }`
@@ -1163,6 +1259,7 @@ export class TrackerWork extends LitElement {
     }
   }
   private async disconnect(id: string): Promise<void> {
+    if (!can('delete_trackers')) return;
     if (!can('view_flows')) {
       this.notice = 'Ask an admin to review the affected flows.';
       return;
@@ -1177,22 +1274,26 @@ export class TrackerWork extends LitElement {
     }
     if (
       !(await confirmDialog({
+        signal: this.lifetime.signal,
         title: 'Disconnect ' + tracker.name + '?',
         message: 'These flows will stop receiving tracker events.',
         detail:
           tracker.flows.map((f) => f.name).join(', ') ||
           'No flows use this tracker.',
         confirmLabel: 'Disconnect',
+        variant: 'danger',
       }))
     )
       return;
-    if (!this.active) return;
+    if (!this.active || !can('delete_trackers') || !can('view_flows')) return;
     await deleteTracker(id);
+    if (!this.active) return;
     invalidateWork(this.cache!);
     const result = await workRequest<{ matched: number }>(
       '/work/trackers?tracker_id=' + id + '&count=true'
     );
-    if (result.matched) throw Error('Still present');
+    if (!this.active) return;
+    if (result.matched !== 0) throw Error('Still present');
     if (this.tracker) Router.go(root);
     else {
       this.notice = 'Tracker disconnected.';
@@ -1205,12 +1306,12 @@ export class TrackerWork extends LitElement {
       undefined,
       {}
     );
-    this.notice =
-      result.subscription === 'registered'
-        ? 'Hook registered. Waiting for the first event.'
-        : result.subscription === 'provider'
-          ? 'The provider manages this hook. Waiting for the first event.'
-          : 'Ask a provider admin to grant webhook access, then check again.';
+    if (!this.active) return;
+    this.notice = hookLabel({
+      ...row,
+      state: result.subscription,
+      subscription: result.subscription,
+    });
     this.refresh();
   }
   private edit(id: string): void {
@@ -1678,6 +1779,31 @@ export class TrackerWork extends LitElement {
       </div>
     </sl-dialog>`;
   }
+  private tabKey(event: KeyboardEvent): void {
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    const tabs = Array.from(
+      this.renderRoot.querySelectorAll<HTMLAnchorElement>('[role=tab]')
+    );
+    const index = tabs.indexOf(event.target as HTMLAnchorElement);
+    if (index < 0) return;
+    const target = {
+      Home: 0,
+      End: tabs.length - 1,
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+    }[event.key];
+    if (event.key === ' ') {
+      event.preventDefault();
+      tabs[index]!.click();
+    } else if (target !== undefined) {
+      event.preventDefault();
+      tabs.forEach((tab, i) => {
+        tab.tabIndex = i === target ? 0 : -1;
+      });
+      tabs[target]!.focus();
+    }
+  }
+
   private tabs(): TemplateResult {
     const links = this.analysis
       ? [
@@ -1734,6 +1860,40 @@ export class TrackerWork extends LitElement {
                   'projects') === this.tab
             )
           : 2;
+    if (this.page === 'tracker')
+      return html`<nav
+        role="tablist"
+        aria-label="Tracker views"
+        @keydown=${this.tabKey}
+      >
+        ${links.map(
+          ([label, href], i) =>
+            html`<a
+              href=${href}
+              role="tab"
+              id=${i === index ? 'tracker-active-tab' : nothing}
+              aria-controls="tracker-panel"
+              aria-current=${i === index ? 'page' : 'false'}
+              aria-selected=${i === index ? 'true' : 'false'}
+              tabindex=${i === index ? 0 : -1}
+              @click=${(event: MouseEvent) => {
+                if (
+                  !this.cache ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                )
+                  return;
+                const link = event.currentTarget as HTMLAnchorElement;
+                link.focus({ preventScroll: true });
+                if (link.href !== location.href)
+                  tabDestinations.set(this.cache, link.href);
+              }}
+              >${label}</a
+            >`
+        )}
+      </nav>`;
     return html`<nav aria-label="Sections">
       ${links.map(([label, href], i) => html`<a href=${href} aria-current=${i === index ? 'page' : 'false'}>${label}</a>`)}
     </nav>`;
@@ -1741,7 +1901,7 @@ export class TrackerWork extends LitElement {
   private actions(id: string): unknown {
     return html`<div class="actions">
       ${can('edit_trackers') ? html`<button @click=${() => this.edit(id)}>Edit connection</button><a class="btn" href=${root + '/' + id}>Check hooks</a>` : nothing}
-      ${can('delete_trackers') ? html`<button ?disabled=${this.busy} @click=${() => this.run(() => this.disconnect(id))}>Disconnect</button>` : nothing}
+      ${can('delete_trackers') ? html`<button class="plain" ?disabled=${this.busy} @click=${() => this.run(() => this.disconnect(id))}>Disconnect</button>` : nothing}
     </div>`;
   }
   private headerAction(): unknown {
@@ -1792,12 +1952,17 @@ export class TrackerWork extends LitElement {
             >
               ${needsReconnect(this.detail) ? 'Reconnect' : 'Sync now'}
             </button>
-            <button
-              aria-label="More"
-              @click=${() => (this.filters = !this.filters)}
-            >
-              <sl-icon name="three-dots"></sl-icon>
-            </button>
+            ${
+              this.tab === 'projects'
+                ? html`<button
+                    aria-label="Actions and filters"
+                    aria-expanded=${this.filters}
+                    @click=${() => (this.filters = !this.filters)}
+                  >
+                    <sl-icon name="sliders"></sl-icon>
+                  </button>`
+                : nothing
+            }
           </div>`
         : nothing;
     return can('create_trackers')
@@ -1813,6 +1978,7 @@ export class TrackerWork extends LitElement {
   private heading(): TemplateResult {
     const row = this.detail;
     const [heading, sub] = pages[this.page];
+    const unavailable = this.denied || (!!this.error && !row);
     return html`${this.page !== 'trackers' ? html`<div class="crumb"><a href=${root}>Trackers</a><sl-icon name="chevron-right"></sl-icon>${this.issue ? 'Issue' : this.analysis ? 'Issues' : 'Tracker'}</div>` : nothing}
       <header>
         <div class="grow">
@@ -1823,17 +1989,19 @@ export class TrackerWork extends LitElement {
                 ? html`${chip(row.status)} · ${row.key} · ${row.project} ·
                   ${row.tracker}`
                 : this.tracker && row
-                  ? html`${chip(row.state)} ·
+                  ? html`${hookSummary(row)} ·
                     ${needsReconnect(row) ? connectionStatus(row) + ' · ' : nothing}${row.host || providers[row.tracker_type]}
                     · Last sync ${time(row.synced)} ·
                     ${row.delivered_at ? html`Last event ${time(row.delivered_at)}` : 'No hook receipt yet.'}`
-                  : sub || html`<span class="stroke"></span>`
+                  : unavailable
+                    ? nothing
+                    : sub || html`<span class="stroke"></span>`
             }
           </div>
         </div>
-        ${this.headerAction()}
+        ${unavailable ? nothing : this.headerAction()}
       </header>
-      ${this.tabs()}`;
+      ${unavailable ? nothing : this.tabs()}`;
   }
   private toolbar(): unknown {
     const trackers = this.page === 'trackers';
@@ -1922,7 +2090,7 @@ export class TrackerWork extends LitElement {
                           this.change();
                         }}
                       >
-                        ${selectable(project ? { '': 'All states', open: 'Open', closed: 'Closed' } : { '': 'All states', verified: 'Verified', registered: 'Registered', manual: 'Manual', pending: 'Pending', disconnected: 'Disconnected' }, this.status)}
+                        ${selectable(project ? { '': 'All states', open: 'Open', closed: 'Closed' } : { '': 'All states', verified: 'Verified', registered: 'Registered', manual: 'Manual setup', pending: 'Unconfirmed', ...(trackers ? { disconnected: 'Disconnected' } : { provider: 'Provider-managed', denied: 'Refused' }) }, this.status)}
                       </select>
                       ${
                         trackers
@@ -2106,7 +2274,7 @@ export class TrackerWork extends LitElement {
             ></a
           >
         </div>
-        ${chip(row.state)}<span class="wide"
+        ${hookSummary(row)}<span class="wide"
           >${row.projects}${this.cards ? (Number(row.projects) === 1 ? ' project' : ' projects') : ''}</span
         ><span class="wide end">${time(row.synced)}</span>
         <button
@@ -2139,7 +2307,7 @@ export class TrackerWork extends LitElement {
   private projectRow(row: WorkItem): TemplateResult {
     const href = this.path + '?tab=issues&project=' + row.id;
     const expanded = this.expanded === row.id;
-    return html`<div class="row">
+    return html`<div class="row project">
         <a
           class="grow"
           href=${can('view_issues') ? href : this.path + '?tab=connection'}
@@ -2148,7 +2316,7 @@ export class TrackerWork extends LitElement {
             >${this.sort === 'group' || row.group ? [row.organization, row.group].filter(Boolean).join(' / ') + ' · ' : nothing}${row.open_issues === undefined ? row.identifier : row.open_issues + ' open issues'}</span
           ></a
         >
-        ${chip(row.state)}<button
+        ${chip(row.state, hookLabel(row))}<button
           class="plain"
           aria-label=${'Details for ' + row.name}
           aria-expanded=${expanded}
@@ -2161,7 +2329,8 @@ export class TrackerWork extends LitElement {
         expanded
           ? html`<div class="expanded stack">
               <p>
-                ${row.delivered_at ? html`Received ${row.event || 'event'} · ${time(row.delivered_at)}` : row.subscription === 'registered' ? 'Hook registered. Waiting for the first event.' : row.subscription === 'provider' ? 'The provider manages this hook. No event received yet.' : 'No hook receipt yet. Check the subscription or wait for an event.'}
+                ${row.delivered_at ? html`${row.state === 'verified' ? 'Received' : 'Earlier event'} ${row.event || 'event'} · ${time(row.delivered_at)}` : row.checked_at ? html`Last hook check ${time(row.checked_at)}` : 'No hook receipt yet.'}
+                ${row.subscription === 'provider' ? 'The provider manages this hook.' : ['denied', 'manual'].includes(row.state) ? 'Ask a provider admin to check webhook access.' : nothing}
               </p>
               <div class="actions">
                 ${can('edit_trackers') ? html`<button ?disabled=${this.busy} @click=${() => this.run(() => this.hooks(row))}>Check hooks</button>` : nothing}
@@ -2543,7 +2712,8 @@ export class TrackerWork extends LitElement {
                   ${row.description || 'The tracker supplied no description.'}
                 </p>
                 <div class="sub">
-                  ${row.labels?.map(chip)} Updated ${time(row.updated_at)}
+                  ${row.labels?.map((value) => chip(value))} Updated
+                  ${time(row.updated_at)}
                 </div>
                 <div class="actions">
                   <a class="btn" href=${issuePath('similar', row.project_id)}
@@ -2623,7 +2793,14 @@ export class TrackerWork extends LitElement {
               ? nothing
               : this.tracker
                 ? html`<div class="split">
-                    <div class="stack">${this.body()}${this.recent()}</div>
+                    <div
+                      class="stack"
+                      id="tracker-panel"
+                      role=${this.page === 'tracker' ? 'tabpanel' : nothing}
+                      aria-labelledby=${this.page === 'tracker' ? 'tracker-active-tab' : nothing}
+                    >
+                      ${this.body()}${this.recent()}
+                    </div>
                     ${this.related()}
                   </div>`
                 : this.body()

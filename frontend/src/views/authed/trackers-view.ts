@@ -507,6 +507,16 @@ export class TrackersView extends LitElement {
     page?.dispatchEvent(new Event('connection-closed'));
     page?.shadowRoot?.querySelector<HTMLElement>('#connect')?.focus();
   }
+  protected updated(): void {
+    if (!this.isConnected || !this.workEnabled) return;
+    document.title = pageTitle(
+      this.shadowRoot?.querySelector('add-tracker-modal')
+        ? this.editingTracker
+          ? 'Reconnect tracker'
+          : 'Connect a tracker'
+        : 'Trackers'
+    );
+  }
   private workPage(): unknown {
     const open = this.isAddingTracker || !!this.editingTracker;
     const allowed = can(

@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_
+from sqlalchemy import String, cast, func, or_
 from sqlalchemy.orm import Query, Session, load_only
 
 from preloop.models import models
@@ -187,8 +187,6 @@ def published_candidates(
     execution_id: UUID | None = None,
 ) -> Iterable[Any]:
     """Stream publication evidence bound by the worker to this precise run."""
-    from sqlalchemy import String, cast
-
     receipt, run = models.ReviewPublicationReceipt, models.FlowExecution
     publication: Any = run.result["review_publication"]
     query: Query[Any] = (
@@ -311,7 +309,6 @@ def cost_publications(
     Returns:
         Matching receipt, trigger event and project rows, oldest first.
     """
-    from sqlalchemy import String, cast
     from sqlalchemy.orm import Load, contains_eager
 
     run, receipt = models.FlowExecution, models.ReviewPublicationReceipt
@@ -367,8 +364,10 @@ def comparable_usage(
     attempt_ids: list[UUID] | None = None,
 ) -> list[Any]:
     """Group metered requests of the last hundred completed review attempts."""
+    from preloop.models.crud.api_usage import exclude_replay_usage_condition
+
     run, usage = models.FlowExecution, models.ApiUsage
-    query: Query[Any] = db.query(run.id).filter(
+    query: Query[Any] = db.query(run.id, run.status, run.flow_id).filter(
         run.flow_id.in_(flow_ids),
         run.status.in_(["SUCCEEDED", "FAILED", "COMPLETED"]),
     )
@@ -378,6 +377,22 @@ def comparable_usage(
     return (
         db.query(
             attempts.c.id,
+            attempts.c.status,
+            # Keep mixed and unidentified requests in the group. Filtering by
+            # model before grouping would make a partial run look complete.
+            func.min(cast(usage.ai_model_id, String)).label("model_id"),
+            func.count(usage.ai_model_id.distinct()).label("models"),
+            func.count(usage.id)
+            .filter(
+                usage.ai_model_id.is_(None)
+                | usage.usage_source.in_(["partial", "estimated"])
+                | (usage.status_code >= 400)
+                | (usage.prompt_tokens < 0)
+                | (usage.completion_tokens < 0)
+                | (usage.cache_read_tokens < 0)
+                | (usage.cache_read_tokens > usage.prompt_tokens)
+            )
+            .label("incomplete"),
             func.count(usage.id).label("requests"),
             func.count(usage.estimated_cost)
             .filter(
@@ -397,8 +412,10 @@ def comparable_usage(
             usage,
             (usage.flow_execution_id == attempts.c.id)
             & (usage.account_id == account_id)
-            & usage.action_type.in_(["model_request", "model_gateway"]),
+            & or_(usage.flow_id.is_(None), usage.flow_id == attempts.c.flow_id)
+            & usage.action_type.in_(["model_request", "model_gateway"])
+            & exclude_replay_usage_condition(),
         )
-        .group_by(attempts.c.id)
+        .group_by(attempts.c.id, attempts.c.status)
         .all()
     )

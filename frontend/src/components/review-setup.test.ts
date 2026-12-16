@@ -1,5 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setConsoleSession } from '../console-session';
+import { ConsoleReadCache } from '../console-read-cache';
 import { invalidateUserProfileCache } from '../api';
 import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 import './review-setup';
@@ -130,6 +132,23 @@ describe('Hosted review setup', () => {
         path === 'flows/review-setup/enable'
           ? (data[path] ?? { state: 'created', flow_id: 'review' })
           : (data[path] ?? []);
+      const query = new URL(String(input), location.origin).searchParams;
+      if (
+        path === 'flows/review-setup/coverage' &&
+        query.has('candidate_id') &&
+        typeof body !== 'function' &&
+        !(body as { choices?: unknown }).choices
+      ) {
+        const estimate = (body as { estimate: unknown }).estimate;
+        return Response.json(
+          {
+            choices: Object.fromEntries(
+              query.getAll('candidate_id').map((id) => [id, estimate])
+            ),
+          },
+          { status: status[path] ?? 200 }
+        );
+      }
       const result =
         typeof body === 'function'
           ? await body(new URL(String(input), location.origin).searchParams)
@@ -192,6 +211,247 @@ describe('Hosted review setup', () => {
     await (root.host as ReviewSetup).updateComplete;
   }
 
+  it('orders trackers deterministically, shows repository proof and names each step', async () => {
+    data.trackers = [{ ...tracker, id: 'later', name: 'Second' }, tracker];
+    const page = data['work/trackers'] as { items: Record<string, unknown>[] };
+    Object.assign(page.items[0], { state: 'registered' });
+    Object.assign(page.items[1], {
+      state: 'verified',
+      delivered_at: '2026-01-01',
+    });
+    const root = await setup();
+    expect(root.querySelector('select')!.value).to.equal('tracker');
+    expect(projects(root).textContent).to.contain(
+      'Registered, no event received yet'
+    );
+    expect(projects(root).textContent).to.contain('Verified: event received');
+    expect(document.title).to.contain('Set up review');
+    await pick(root, 'example/api');
+    for (const [label, step] of [
+      ['Continue', 'Reviewer'],
+      ['Back', 'Repository'],
+      ['Continue', 'Reviewer'],
+    ] as const) {
+      await waitUntil(() => !button(root, label)?.hasAttribute('disabled'));
+      await click(root, label);
+      expect(document.title).to.contain(step);
+      expect(root.activeElement?.id).to.equal('review-title');
+    }
+  });
+
+  it('shows only proven choices, default first, distinguishes zero from a unit rate', async () => {
+    data['ai-models'] = [
+      { ...model, id: 'old', name: 'Old' },
+      { ...model, id: 'zero', name: 'Zero', is_default: true },
+      model,
+    ];
+    Object.assign(data['flows/review-setup/coverage']!, {
+      choices: {
+        zero: { per_review: 0, samples: 2, basis: 'Complete samples' },
+        model: {
+          per_review: null,
+          samples: 0,
+          basis: 'No comparable attempts.',
+          rate: { input_per_1m: 1, output_per_1m: 2 },
+        },
+      },
+    });
+    const root = await setup();
+    await pick(root, 'example/api');
+    await click(root, 'Continue');
+    const select = root.querySelector('select')!;
+    await waitUntil(() => select.textContent!.includes('can review'));
+    expect(select.value).to.equal('zero');
+    expect(select.options[0].textContent).to.include('est. $0.00 per review');
+    expect(select.options[1].textContent).to.include('$1.00');
+    expect(select.textContent).not.to.include('Old');
+    expect(requests.filter((p) => p.includes('candidate_id='))).to.have.length(
+      1
+    );
+  });
+
+  it('uses the unit tariff through confirmation and keeps positive amounts distinct from zero', async () => {
+    Object.assign(data['flows/review-setup/coverage']!, {
+      estimate: {
+        per_review: null,
+        samples: 0,
+        basis: 'No comparable attempts.',
+        currency: 'EUR',
+        rate: {
+          input_per_1m: 1.5,
+          output_per_1m: 2,
+          cached_input_per_1m: 0,
+          request_price: 0.0000001,
+        },
+      },
+    });
+    const root = await setup();
+    await toConfirm(root);
+    expect(root.textContent).to.include(
+      'about €1.50 in / €2.00 out per 1M tokens'
+    );
+    expect(root.textContent).to.include('€0.00 per 1M cached input tokens');
+    expect(root.textContent).not.to.include('€0.00 per request');
+    expect(root.textContent).not.to.include('per review');
+  });
+
+  it('reuses the selected installation even when identical tracker names reorder', async () => {
+    const other = {
+      ...tracker,
+      id: 'another',
+      oauth_installation_id: 'second',
+    };
+    data.trackers = [other, { ...tracker, oauth_installation_id: 'first' }];
+    sessionStorage.setItem(
+      'review-setup:account:member',
+      JSON.stringify({
+        tracker: 'tracker',
+        projects: ['repo'],
+        step: 0,
+      })
+    );
+    const root = await setup();
+    const select = root.querySelector('select')!;
+    expect(select.value).to.equal('tracker');
+    expect(select.selectedOptions[0].textContent).to.include('first');
+    expect(select.options[0].textContent).to.include('second');
+    expect(projects(root).querySelector('input')?.checked).to.be.true;
+  });
+
+  it('requires a new choice if the saved reviewer loses eligibility', async () => {
+    data['ai-models'] = [model, { ...model, id: 'other', is_default: true }];
+    sessionStorage.setItem(
+      'review-setup:account:member',
+      JSON.stringify({
+        tracker: 'tracker',
+        projects: ['repo'],
+        model: 'model',
+        step: 1,
+      })
+    );
+    Object.assign(data['flows/review-setup/coverage']!, {
+      choices: { other: { per_review: 0.02, samples: 1, basis: 'Current' } },
+    });
+    const root = await setup();
+    expect(root.querySelector('select')?.value).to.equal('');
+    expect(root.textContent).to.include('unavailable for hosted review');
+    expect(button(root, 'Check coverage').hasAttribute('disabled')).to.be.true;
+  });
+
+  it('drops all cost links when the server withholds rates despite cached grants', async () => {
+    Object.assign(data['flows/review-setup/coverage']!, {
+      choices: { model: null },
+    });
+    const root = await setup();
+    await pick(root, 'example/api');
+    await click(root, 'Continue');
+    expect(root.textContent).to.include('can review');
+    expect(root.querySelectorAll('a[href*="tab=usage"]')).to.have.length(0);
+    await click(root, 'Check coverage');
+    await waitUntil(() => !!root.querySelector('sl-checkbox'));
+    expect(root.textContent).not.to.include('$');
+  });
+
+  it('batches choices and discards late prices on an identity change', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'initial',
+      effectivePerson: 'initial',
+      account: 'account',
+      scope: 'read',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    try {
+      data['ai-models'] = Array.from({ length: 51 }, (_, i) => ({
+        ...model,
+        id: 'm' + i,
+      }));
+      let release!: () => void;
+      const sizes: number[] = [];
+      data['flows/review-setup/coverage'] = (query: URLSearchParams) => {
+        const ids = query.getAll('candidate_id');
+        sizes.push(ids.length);
+        const choices = Object.fromEntries(
+          ids.map((id) => [id, { per_review: 2, basis: 'Old' }])
+        );
+        return sizes.length === 1
+          ? { choices }
+          : new Promise((resolve) => {
+              release = () => resolve({ choices });
+            });
+      };
+      const root = await setup();
+      await waitUntil(() => sizes.length === 2);
+      expect(sizes).to.deep.equal([50, 1]);
+      await pick(root, 'example/api');
+      await click(root, 'Continue');
+      setConsoleSession(null);
+      release();
+      await waitUntil(() =>
+        root.textContent!.includes('You cannot create flows')
+      );
+      expect(root.textContent).not.to.include('$');
+      expect(root.querySelectorAll('select, sl-checkbox')).to.have.length(0);
+    } finally {
+      setConsoleSession(null);
+      sessionStorage.removeItem('review-setup:account:member:initial');
+    }
+  });
+
+  it('ignores a late choice read after switching trackers and discards the old selection', async () => {
+    data.trackers = [tracker, { ...tracker, id: 'next', name: 'Second' }];
+    data['work/trackers'] = (query: URLSearchParams) => ({
+      items: [
+        {
+          id: 'repo',
+          name: 'api',
+          organization: 'example',
+          tracker_id: query.get('tracker_id'),
+          state: 'denied',
+        },
+      ],
+      matched: 1,
+      nextCursor: null,
+    });
+    let release!: () => void;
+    data['flows/review-setup/coverage'] = (query: URLSearchParams) =>
+      query.get('tracker_id') === 'tracker'
+        ? new Promise((resolve) => {
+            release = () =>
+              resolve({ choices: { model: { per_review: 5, basis: 'Old' } } });
+          })
+        : { choices: { model: { per_review: 0.02, basis: 'New' } } };
+    const root = await setup();
+    await pick(root, 'example/api');
+    const trackerSelect = root.querySelector('select')!;
+    trackerSelect.value = 'next';
+    trackerSelect.dispatchEvent(new Event('change'));
+    await waitUntil(() => root.textContent!.includes('0 selected'));
+    await waitUntil(
+      () =>
+        !!root
+          .querySelector('console-windowed-list')
+          ?.shadowRoot?.querySelector('input')
+    );
+    await pick(root, 'example/api');
+    await click(root, 'Continue');
+    release();
+    await waitUntil(() => root.textContent!.includes('$0.02'));
+    expect(root.textContent).not.to.include('$5.00');
+    expect(enables).to.be.empty;
+  });
+
+  it('fails closed on a denied model check and never displays old prices', async () => {
+    status['flows/review-setup/coverage'] = 403;
+    const root = await setup();
+    await waitUntil(() =>
+      root.textContent!.includes('You cannot create flows')
+    );
+    expect(root.textContent).not.to.include('$');
+    expect(root.querySelectorAll('select, sl-checkbox')).to.have.length(0);
+    expect(enables).to.be.empty;
+  });
+
   it('keeps the title outside the shared entry motion', async () => {
     const animate = sinon.spy(HTMLElement.prototype, 'animate');
     const root = await setup();
@@ -221,6 +481,7 @@ describe('Hosted review setup', () => {
   it('enables one reviewer per uncovered repository with a request id and the server reservation', async () => {
     const root = await setup();
     await toConfirm(root);
+    expect(document.title).to.contain('Confirm');
     expect(root.textContent).to.include('est. $0.04 per review');
     expect(
       button(root, 'Enable reviews').hasAttribute('disabled'),
@@ -231,6 +492,8 @@ describe('Hosted review setup', () => {
     await waitUntil(() =>
       root.textContent!.includes('Waiting for the next pull request')
     );
+    expect(document.title).to.contain('Receipt');
+    expect(root.activeElement?.id).to.equal('review-title');
     expect(enables).to.have.length(1);
     expect(enables[0]).to.deep.include({
       tracker_id: 'tracker',
@@ -347,6 +610,9 @@ describe('Hosted review setup', () => {
       ],
       estimate: { per_review: 0.04, samples: 3, basis: 'Average of 3.' },
     };
+    Object.assign(data['flows/review-setup/coverage']!, {
+      choices: { model: null },
+    });
     let calls = 0;
     (window.fetch as sinon.SinonStub).callsFake(async (input, init) => {
       const path = String(input).split('/api/v1/').pop()!.split('?')[0]!;
@@ -361,6 +627,14 @@ describe('Hosted review setup', () => {
         return new Response(
           JSON.stringify({ state: 'created', flow_id: 'f-' + body.project_id })
         );
+      }
+      if (path === 'flows/review-setup/receipts') {
+        return Response.json({
+          ...(data[path] as object),
+          flow_id: new URL(String(input), location.origin).searchParams.get(
+            'flow_id'
+          ),
+        });
       }
       return new Response(JSON.stringify(data[path] ?? []), {
         headers: { 'Content-Type': 'application/json' },
@@ -672,6 +946,8 @@ describe('Hosted review setup', () => {
     status[path] = 403;
     await click(root, 'Check for review');
     await waitUntil(() => root.textContent!.includes('outside your access'));
+    expect(root.textContent).to.include('Receipt unavailable');
+    expect(root.textContent).not.to.include('First review posted');
     expect(root.textContent).not.to.include('example/api');
   });
 
