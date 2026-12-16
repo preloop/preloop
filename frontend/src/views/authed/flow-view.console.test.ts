@@ -171,6 +171,25 @@ describe('FlowView in the new console', () => {
     );
   });
 
+  it('names the browser tab Flow while loading, then after the flow', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    fetch = stubApi({
+      flow: async () => {
+        await held;
+        return json(FLOW);
+      },
+    });
+    document.title = 'Marketing default';
+    const el = await mount();
+    await el.updateComplete;
+    expect(document.title).to.match(/^Flow( · .+)?$/);
+    release();
+    await waitUntil(() => !!q(el, '.flow-page[aria-busy="false"]'));
+    await el.updateComplete;
+    expect(document.title).to.match(/^Review every pull request( · .+)?$/);
+  });
+
   it('states name, state, trigger and runner with one primary', async () => {
     fetch = stubApi();
     const el = await mount();
