@@ -331,6 +331,54 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(view.shadowRoot!.querySelector('.group-note')).to.equal(null);
   });
 
+  for (const width of [390, 1280]) {
+    it(`reserves the grouped controls during separate count reads at ${width}px`, async () => {
+      await setViewport({ width, height: 900 });
+      localStorage.removeItem('preloop.console.flows.group');
+      let finishSize!: (value: Response) => void;
+      let finishCount!: (value: Response) => void;
+      fetchStub.withArgs(sinon.match(/\/flows\?limit=0$/)).returns(
+        new Promise((resolve) => {
+          finishSize = resolve;
+        })
+      );
+      fetchStub
+        .withArgs(sinon.match(/\/flows\/summary\?/))
+        .returns(new Promise(() => {}));
+      fetchStub.withArgs(sinon.match(/\/flows\/count\?/)).returns(
+        new Promise((resolve) => {
+          finishCount = resolve;
+        })
+      );
+      const view = await mount();
+      await nextFrame();
+      const header = view.shadowRoot!.querySelector('console-route-skeleton')!;
+      expect(header.shadowRoot!.querySelector('console-windowed-list')).to
+        .exist;
+      expect(
+        view.shadowRoot!.querySelector('list-toolbar')!.getClientRects()
+      ).to.have.length(0);
+      finishSize(json([], 200, '500'));
+      await waitUntil(() =>
+        groups(view)?.shadowRoot?.querySelector('button.toggle')
+      );
+      const root = groupRoot(view);
+      const first = root.querySelector('.group[data-anchor]')!;
+      const top = first.getBoundingClientRect().top;
+      const selected = root.querySelector('.selected-count')!;
+      const left = selected.getBoundingClientRect().left;
+      expect(selectedText(root)).to.contain('0 selected');
+      finishCount(json({ matched: 500, total: 500 }));
+      await waitUntil(() => button(root, 'Select all 500'));
+      await nextFrame();
+      expect(selected.getBoundingClientRect().left).to.equal(left);
+      expect(first.getBoundingClientRect().top).to.equal(top);
+      expect(view.shadowRoot!.querySelector('console-route-skeleton')).to.equal(
+        header
+      );
+    });
+  }
+
   it('keeps the count visible across a warm grouping change', async () => {
     await setViewport({ width: 390, height: 844 });
     localStorage.setItem('preloop.console.flows.group', 'state');

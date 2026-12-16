@@ -187,6 +187,14 @@ export class ConsoleFlowGroups extends LitElement {
   static styles = [
     ...groupedStyles,
     css`
+      /* Keep the selected count in place while Select all gets its total. */
+      .dock:not(.active) .bulk-bar > button:first-child {
+        min-width: 16ch;
+      }
+      .dock[aria-busy='true'] .bulk-bar > button:first-child {
+        display: inline-flex;
+        visibility: hidden;
+      }
       .group .select-group {
         flex: none;
       }
@@ -897,7 +905,10 @@ export class ConsoleFlowGroups extends LitElement {
     return html`
       ${
         this.can('edit_flows')
-          ? html`<div class=${this.selection.empty ? 'dock' : 'dock active'}>
+          ? html`<div
+              class=${this.selection.empty ? 'dock' : 'dock active'}
+              aria-busy=${this.matched === undefined && !this.countFailed && this.selection.empty}
+            >
               ${renderSelectionBar({
                 selection: this.selection,
                 matched: this.matched,
