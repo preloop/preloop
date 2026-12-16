@@ -4,6 +4,7 @@ import { router, Router, LOCATION_CHANGED } from '../router';
 import { CapabilityRouteGate } from '../lazy-routes';
 import { invalidateApiCaches } from '../api';
 import { resetConsolePreferencesForTest } from '../utils/console-preferences';
+import type { ForgotPasswordView } from '../views/public/forgot-password-view';
 
 import type { LitApp } from './lit-app';
 import { consoleRouteLoaders } from './console-route-loaders';
@@ -115,7 +116,9 @@ describe('LitApp routing', () => {
     ).to.deep.equal([]);
   });
 
-  it('keeps rarely visited public pages out of the entry bundle', async () => {
+  // Mocha retries in the same window. Keep this check separate from navigation
+  // because removing the fixture cannot unregister a lazy view.
+  it('keeps rarely visited public pages out of the entry bundle', () => {
     // What a cold `/`, a prerendered page or the self-hosted `/login`
     // redirect paints first stays eager.
     expect(
@@ -129,15 +132,27 @@ describe('LitApp routing', () => {
     // Everything else arrives with its route, so a console deep link never
     // downloads it.
     expect(definedElements(Object.keys(publicRouteLoaders))).to.deep.equal([]);
+  });
 
-    const el = await fixture<HTMLElement>(html`<lit-app></lit-app>`);
-    Router.go('/forgot-password');
-    await waitUntil(
-      () =>
-        el.shadowRoot?.querySelector('forgot-password-view')?.shadowRoot
-          ?.childElementCount,
-      'Expected /forgot-password to load its chunk and render'
-    );
+  it('loads /forgot-password through its route and renders the form', async () => {
+    const tag = 'forgot-password-view';
+    const load = sinon.spy(publicRouteLoaders, tag);
+    try {
+      const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+      expect(load.called).to.equal(false);
+
+      await router.render('/forgot-password', { history: 'push' });
+      expect(load.calledOnce).to.equal(true);
+      expect(definedElements(Object.keys(publicRouteLoaders))).to.deep.equal([
+        tag,
+      ]);
+      const view = el.shadowRoot!.querySelector<ForgotPasswordView>(tag);
+      expect(view).to.exist;
+      await view!.updateComplete;
+      expect(view!.shadowRoot!.querySelector('form')).to.exist;
+    } finally {
+      load.restore();
+    }
   });
 
   it('redirects a disabled /register before fetching its chunk', async () => {
