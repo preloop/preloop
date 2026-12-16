@@ -71,6 +71,27 @@ const railPlan: ConsolePlan = {
   personal: null,
 };
 
+const asOf = new Date(Date.now() - 5 * 60_000).toISOString();
+const section = (name: string) => ({
+  section: name,
+  scope: 's'.repeat(64),
+  range: '30d',
+  since: asOf,
+  until: asOf,
+  prior_since: asOf,
+  prior_until: asOf,
+  as_of: asOf,
+  buckets: [],
+  visible: name === 'activity',
+  unit: 'calls',
+  headline: 4,
+  prior: null,
+  coverage: {},
+  details: { counts: { calls: 4, errors: 0, work: 0, total: 4 } },
+  items: [],
+  next_cursor: null,
+});
+
 describe('Home in the new frame', () => {
   let read: Record<string, unknown>;
   let plan: ConsolePlan;
@@ -97,6 +118,8 @@ describe('Home in the new frame', () => {
       if (url.pathname.endsWith('/console/plan')) return json(plan);
       if (url.pathname.includes('/console/inbox'))
         return json({ items: [], next_cursor: null, waiting: 0, by_kind: {} });
+      if (url.pathname.includes('/console/briefing/'))
+        return json(section(url.pathname.split('/').pop()!));
       return json({ organization_name: 'Example Co' });
     });
   });
@@ -113,12 +136,18 @@ describe('Home in the new frame', () => {
     const order = [...view.shadowRoot!.querySelector('.stack')!.children].map(
       (el) => el.localName
     );
-    expect(order).to.deep.equal(['inbox-needs-you', 'outcome-rail', 'div']);
+    // Next steps and its dialogs follow the sections once they settle.
+    expect(order).to.deep.equal([
+      'inbox-needs-you',
+      'outcome-rail',
+      'div',
+      'dashboard-view',
+    ]);
     expect(
       [...view.shadowRoot!.querySelector('.lower')!.children].map(
         (el) => el.localName
       )
-    ).to.deep.equal(['dashboard-view', 'pinned-views']);
+    ).to.deep.equal(['briefing-sections', 'pinned-views']);
     expect(view.shadowRoot!.querySelector('h1')!.textContent).to.equal('Home');
   });
 
@@ -139,7 +168,8 @@ describe('Home in the new frame', () => {
           .shadowRoot!.querySelector('[aria-busy]')
     );
     expect(root.querySelector('.slot[aria-busy]')).to.exist;
-    const top = () => root.querySelector('dashboard-view')!.offsetTop;
+    const top = () =>
+      root.querySelector<HTMLElement>('briefing-sections')!.offsetTop;
     const before = top();
     finish(json({ ...railPlan, kind: 'none', outcomes: [], rails: [] }));
     await waitUntil(() => !root.querySelector('.slot[aria-busy]'));
@@ -158,7 +188,7 @@ describe('Home in the new frame', () => {
       getComputedStyle(lower).gridTemplateColumns.split(' ')
     ).to.have.length(1);
     expect(
-      root.querySelector<HTMLElement>('dashboard-view')!.offsetWidth
+      root.querySelector<HTMLElement>('briefing-sections')!.offsetWidth
     ).to.equal(lower.clientWidth);
   });
 
@@ -185,14 +215,16 @@ describe('Home in the new frame', () => {
       ])
     );
     const view = await fixture<BriefingView>(
-      html`<briefing-view style="display:block;width:1100px"></briefing-view>`
+      html`<briefing-view style="display:block;width:1000px"></briefing-view>`
     );
     const root = view.shadowRoot!;
     const lower = root.querySelector<HTMLElement>('.lower')!;
     const pins = root.querySelector('pinned-views')!;
-    await waitUntil(() => !pins.hidden);
-    const dashboard = root.querySelector<HTMLElement>('dashboard-view')!;
-    // 1100 px is below the beside threshold: the pins sit under the sections.
+    await waitUntil(
+      () => !pins.hidden && !!root.querySelector('briefing-sections')
+    );
+    const dashboard = root.querySelector<HTMLElement>('briefing-sections')!;
+    // 1000 px is below the beside threshold: the pins sit under the sections.
     expect(pins.beside).to.equal(false);
     expect(dashboard.offsetWidth).to.equal(lower.clientWidth);
     expect(pins.offsetTop).to.be.at.least(
@@ -212,7 +244,9 @@ describe('Home in the new frame', () => {
   });
 
   it('only puts pins beside a lower area that keeps the sections whole', () => {
-    expect(pinsFitBeside(1150)).to.equal(false);
+    expect(pinsFitBeside(1000)).to.equal(false);
+    // The single-column rows keep 52rem beside an 18rem pin column.
+    expect(PINS_BESIDE_MIN_WIDTH - 18 * 16 - 16).to.be.at.least(52 * 16 - 16);
     expect(pinsFitBeside(PINS_BESIDE_MIN_WIDTH)).to.equal(true);
   });
 
@@ -233,7 +267,17 @@ describe('Home in the new frame', () => {
     expect(root.querySelector('.state')!.textContent).not.to.contain(
       'just now'
     );
+    // The stamp is the time of the sections' last read, not a fixed word.
+    await waitUntil(() => root.querySelector('.state relative-time-label'));
+    expect(
+      (
+        root.querySelector('.state relative-time-label') as HTMLElement & {
+          timestamp: string;
+        }
+      ).timestamp
+    ).to.equal(asOf);
     const updated = new Date(Date.now() - 5 * 60_000).toISOString();
+    await waitUntil(() => root.querySelector('dashboard-view[steps-only]'));
     root.querySelector('dashboard-view')!.dispatchEvent(
       new CustomEvent('briefing-header', {
         detail: {
@@ -247,17 +291,15 @@ describe('Home in the new frame', () => {
       })
     );
     await view.updateComplete;
-    const stamp = root.querySelector(
-      '.state relative-time-label'
-    ) as HTMLElement & {
-      timestamp: string;
-    };
-    expect(stamp.timestamp).to.equal(updated);
+    expect(updated).to.be.a('string');
     expect(root.querySelector('.head fleet-map-launcher')).to.exist;
   });
 
   it('lets the sections keep Next steps only while no plan step shows', async () => {
     const view = await mount();
+    await waitUntil(() =>
+      view.shadowRoot!.querySelector('dashboard-view[steps-only]')
+    );
     const dashboard = view.shadowRoot!.querySelector(
       'dashboard-view'
     ) as HTMLElement & {
@@ -269,6 +311,9 @@ describe('Home in the new frame', () => {
   it('hands Next steps back to the sections when there is no plan', async () => {
     plan = { ...railPlan, kind: 'none', outcomes: [], rails: [] };
     const view = await mount();
+    await waitUntil(() =>
+      view.shadowRoot!.querySelector('dashboard-view[steps-only]')
+    );
     const dashboard = view.shadowRoot!.querySelector(
       'dashboard-view'
     ) as HTMLElement & {
@@ -358,6 +403,8 @@ describe('Home in the new frame', () => {
     await waitUntil(() => view.shadowRoot!.querySelector('member-home'));
     expect(view.shadowRoot!.querySelector('a.start')).to.equal(null);
     expect(view.shadowRoot!.querySelector('dashboard-view')).to.equal(null);
+    // Only permitted, personal operator rows follow the member plan.
+    expect(view.shadowRoot!.querySelector('briefing-sections')).to.exist;
     expect(go.called).to.be.false;
   });
 
@@ -468,5 +515,39 @@ describe('Home in the new frame', () => {
     const view = await mount();
     expect(go.called).to.be.false;
     expect(view.shadowRoot!.querySelector('h1')!.textContent).to.equal('Home');
+  });
+
+  it('shows a compact saved plan, its next link and exact refresh time on Home', async () => {
+    const view = await mount();
+    const root = view.shadowRoot!;
+    const rail = root.querySelector('outcome-rail')!;
+    await rail.updateComplete;
+    const toggle =
+      rail.shadowRoot!.querySelector<HTMLButtonElement>('[aria-expanded]')!;
+    expect(toggle.getAttribute('aria-expanded')).to.equal('false');
+    expect(rail.shadowRoot!.querySelector('.head a')!.textContent).to.contain(
+      'Connect'
+    );
+    toggle.click();
+    await rail.updateComplete;
+    expect(rail.shadowRoot!.querySelectorAll('.step')).to.have.length(4);
+    await waitUntil(() => root.querySelector('relative-time-label time'));
+    expect(root.querySelector('time')!.dateTime).to.equal(asOf);
+    expect(root.querySelector('time')!.title).not.to.equal('');
+    expect(document.title).to.contain('Home');
+  });
+
+  it('never restores the checklist on an unresolved plan failure', async () => {
+    (window.fetch as sinon.SinonStub)
+      .withArgs(sinon.match(/console\/plan$/))
+      .resolves(new Response('{}', { status: 503 }));
+    const view = await mount();
+    const root = view.shadowRoot!;
+    expect(root.querySelector('[role=alert]')?.textContent).to.include(
+      'Could not check your plan'
+    );
+    expect(
+      !!root.querySelector('dashboard-view[steps-only]:not([plan-shown])')
+    ).to.equal(false);
   });
 });

@@ -9,6 +9,7 @@ import {
   readInboxCounts,
   readInboxPage,
   type InboxRow,
+  type InboxCounts,
 } from '../console-inbox-item';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { ConsoleReadCache } from '../console-read-cache';
@@ -38,6 +39,7 @@ export function needsYouLabel(shown: number, total: number): string {
 @customElement('inbox-needs-you')
 export class InboxNeedsYou extends LitElement {
   @state() private rows: InboxRow[] = [];
+  @state() private shapes: string[] | undefined;
   @state() private total = 0;
   @state() private partial = false;
   @state() private loaded = false;
@@ -48,6 +50,7 @@ export class InboxNeedsYou extends LitElement {
   private clear = (): void => {
     this.abort?.abort();
     this.rows = [];
+    this.shapes = undefined;
     this.total = 0;
     this.loaded = false;
   };
@@ -125,6 +128,62 @@ export class InboxNeedsYou extends LitElement {
       }
       article + article {
         border-top: 1px solid var(--console-hairline);
+      }
+      article.notice {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 0 var(--sl-spacing-medium);
+        min-height: 44px;
+        box-sizing: border-box;
+      }
+      .notice .title {
+        margin: 0;
+      }
+      .reserved .notice span.act {
+        height: 1em;
+        margin: 0;
+      }
+      @media (min-width: 768px) {
+        .reserved article.notice {
+          grid-template-columns: minmax(0, 1fr) auto;
+          min-height: 44px;
+        }
+        .reserved .notice span.short {
+          margin: 0;
+        }
+        .reserved .notice span.act {
+          grid-column: 2;
+          grid-row: 1;
+        }
+      }
+      @media (max-width: 767px) {
+        .reserved article.discovery {
+          min-height: 12.25rem;
+          box-sizing: border-box;
+          align-content: center;
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+          min-width: 44px;
+        }
+        header {
+          min-height: 46px;
+        }
+      }
+      @media (max-width: 767px) {
+        article.notice {
+          grid-template-columns: minmax(0, 1fr);
+          padding-bottom: 0;
+        }
+        .reserved .notice span.act {
+          height: 44px;
+          border-block: 16px solid transparent;
+        }
       }
       .title {
         display: flex;
@@ -208,7 +267,39 @@ export class InboxNeedsYou extends LitElement {
     this.unbind = this.cache?.onDispose(this.clear);
     window.addEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.addEventListener(INBOX_COUNT_EVENT, this.onCount);
+    const counts = this.cache?.peek<InboxCounts>({
+      resource: 'console.inbox.count',
+      filters: { q: '' },
+      range: '30d',
+    })?.value;
+    if (counts) this.reserve(counts);
     void this.load();
+  }
+
+  // A count can establish a uniform queue. For a mixed queue only the
+  // ordered page establishes which shapes to reserve above the fold.
+  private reserve(counts: InboxCounts): void {
+    if (this.loaded || this.shapes || counts.partial) return;
+    const kind = Object.entries(counts.by_kind ?? {}).find(
+      ([, n]) => n === counts.waiting
+    )?.[0];
+    const shape =
+      kind === 'limits'
+        ? 'notice'
+        : kind === 'discoveries'
+          ? 'discovery'
+          : 'decision';
+    this.shapes = Array(
+      Math.min(NEEDS_YOU_LIMIT, Math.max(0, counts.waiting))
+    ).fill(shape);
+  }
+
+  private shape(row: InboxRow): string {
+    if (row.kind === 'discoveries') return 'discovery';
+    return ['approvals', 'questions', 'access'].includes(row.kind) ||
+      ['agent', 'mcp'].includes(String(row.evidence.source))
+      ? 'decision'
+      : 'notice';
   }
 
   disconnectedCallback(): void {
@@ -230,8 +321,18 @@ export class InboxNeedsYou extends LitElement {
       if (cache?.disposed) return;
       const read = async (signal: AbortSignal) => {
         const [page, counts] = await Promise.all([
-          readInboxPage({ state: 'waiting' }, null, 10, signal),
-          readInboxCounts({}, signal, cache),
+          readInboxPage({ state: 'waiting' }, null, 10, signal).then((page) => {
+            if (!controller.signal.aborted && !this.loaded)
+              this.shapes = page.items
+                .filter((row) => row.eligible)
+                .slice(0, NEEDS_YOU_LIMIT)
+                .map((row) => this.shape(row));
+            return page;
+          }),
+          readInboxCounts({}, signal, cache).then((counts) => {
+            if (!controller.signal.aborted) this.reserve(counts);
+            return counts;
+          }),
         ]);
         return {
           rows: page.items
@@ -271,7 +372,10 @@ export class InboxNeedsYou extends LitElement {
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
     if (
-      (changed.has('loaded') || changed.has('failed')) &&
+      (changed.has('loaded') ||
+        changed.has('failed') ||
+        changed.has('total') ||
+        changed.has('rows')) &&
       (this.loaded || this.failed)
     )
       this.dispatchEvent(new Event('inbox-ready'));
@@ -298,8 +402,9 @@ export class InboxNeedsYou extends LitElement {
       case 'discoveries':
         return html`<inbox-discovery compact .row=${row}></inbox-discovery>`;
       default:
-        if (row.evidence.source === 'mcp')
+        if (row.evidence.source === 'mcp' || row.evidence.source === 'agent')
           return html`<inbox-notice
+            compact
             .row=${row}
             .permissions=${currentConsoleSession()?.permissions}
           ></inbox-notice>`;
@@ -312,6 +417,15 @@ export class InboxNeedsYou extends LitElement {
 
   /** Time left before a deadline, or how long the item has waited. */
   private when(row: InboxRow): unknown {
+    const requests = row.evidence.requests;
+    if (row.evidence.price_gap && typeof requests === 'number') {
+      const fact = `${requests.toLocaleString()} unpriced ${requests === 1 ? 'request' : 'requests'}`;
+      return html`<time
+        datetime=${row.requested_at ?? ''}
+        title=${row.requested_at ? formatLocalDateTime(row.requested_at) : ''}
+        >${fact}</time
+      >`;
+    }
     const left = timeLeft(row.deadline);
     if (left) return html`<time datetime=${row.deadline ?? ''}>${left}</time>`;
     if (!row.requested_at) return nothing;
@@ -325,10 +439,11 @@ export class InboxNeedsYou extends LitElement {
   protected willUpdate(): void {
     // Nothing waiting and nothing to say: leave no gap on Home.
     this.hidden =
-      this.loaded &&
-      !this.failed &&
-      (this.total === 0 || !this.rows.length) &&
-      !this.partial;
+      (!this.failed && !this.loaded && this.shapes?.length === 0) ||
+      (this.loaded &&
+        !this.failed &&
+        (this.total === 0 || !this.rows.length) &&
+        !this.partial);
   }
 
   render(): unknown {
@@ -345,11 +460,17 @@ export class InboxNeedsYou extends LitElement {
         </header>
         <div class="rows">
           ${Array.from(
-            { length: NEEDS_YOU_LIMIT },
-            () =>
-              html`<article data-skeleton-row aria-hidden="true">
-                <span class="short"></span><span class="line"></span
-                ><span class="line"></span><span class="act"></span>
+            { length: this.shapes?.length ?? NEEDS_YOU_LIMIT },
+            (_, i) =>
+              html`<article
+                class=${this.shapes?.[i] ?? 'decision'}
+                data-skeleton-row
+                aria-hidden="true"
+              >
+                <span class="short"></span
+                >${this.shapes?.[i] === 'notice' ? nothing : html`<span class="line"></span><span class="line"></span>`}<span
+                  class="act"
+                ></span>
               </article>`
           )}
         </div>
@@ -375,7 +496,7 @@ export class InboxNeedsYou extends LitElement {
           this.rows,
           (row) => row.id,
           (row) =>
-            html`<article data-id=${row.id}>
+            html`<article class=${this.shape(row)} data-id=${row.id}>
               <p class="title">
                 <strong>${row.title}</strong>${this.when(row)}
               </p>

@@ -896,6 +896,93 @@ describe('inventory-card', () => {
   const tabSpacing =
     '--sl-spacing-small:8px;--sl-spacing-medium:16px;--sl-spacing-x-large:32px;--console-text-body:14px';
 
+  it('leaves room for fractional label widths at the end of the strip', async () => {
+    const wrapper = await fixture<HTMLDivElement>(
+      html`<div style="width: 628px; ${tabSpacing}"></div>`
+    );
+    const el = document.createElement('inventory-card') as InventoryCard;
+    Object.assign(el, {
+      showUsers: true,
+      showDevices: true,
+      agentsTotal: 10425,
+      flowsTotal: 5026,
+      modelsTotal: 1024,
+      toolsTotal: 4722,
+      usersTotal: 5432,
+      devicesTotal: 2431,
+    });
+    wrapper.appendChild(el);
+    await el.updateComplete;
+    const group = el.shadowRoot!.querySelector('sl-tab-group')!;
+    await waitUntil(
+      () =>
+        !!group.shadowRoot!.querySelector<HTMLElement>(
+          '.tab-group__scroll-button--end'
+        )?.offsetWidth
+    );
+    const nav =
+      group.shadowRoot!.querySelector<HTMLElement>('.tab-group__nav')!;
+    const last = el.shadowRoot!.querySelector<HTMLElement>(
+      'sl-tab[panel="devices"]'
+    )!;
+    // Fractional glyph advances vary with the installed font.
+    for (const fraction of [0, 0.25, 0.5, 0.75]) {
+      last.style.marginInlineStart = fraction + 'px';
+      nav.scrollLeft = nav.scrollWidth;
+      expect(last.getBoundingClientRect().right).to.be.at.most(
+        nav.getBoundingClientRect().right
+      );
+    }
+  });
+
+  it('does not pull the strip back when counts settle during a scroll', async () => {
+    const wrapper = await fixture<HTMLDivElement>(
+      html`<div style="width: 468px; zoom: 1.25; ${tabSpacing}"></div>`
+    );
+    const el = document.createElement('inventory-card') as InventoryCard;
+    Object.assign(el, {
+      showUsers: true,
+      showDevices: true,
+      agentsTotal: 10425,
+      flowsTotal: 5026,
+      modelsTotal: 1024,
+      toolsTotal: 4722,
+      usersTotal: 5432,
+      devicesTotal: 2431,
+    });
+    wrapper.appendChild(el);
+    await el.updateComplete;
+    const group = el.shadowRoot!.querySelector('sl-tab-group')!;
+    const end = () =>
+      group.shadowRoot!.querySelector<HTMLElement>(
+        '.tab-group__scroll-button--end'
+      );
+    await waitUntil(
+      () => Boolean(end()?.offsetWidth),
+      'overflow has a pointer control'
+    );
+    const nav =
+      group.shadowRoot!.querySelector<HTMLElement>('.tab-group__nav')!;
+    const devices = el.shadowRoot!.querySelector<HTMLElement>(
+      'sl-tab[panel="devices"]'
+    )!;
+    const frame = () => new Promise(requestAnimationFrame);
+    // Queue the active-tab reveal, then scroll before its second frame.
+    el.agentsTotal++;
+    await el.updateComplete;
+    await frame();
+    end()!.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, composed: true })
+    );
+    nav.scrollLeft = nav.scrollWidth;
+    await frame();
+    await frame();
+    expect(devices.getBoundingClientRect().right).to.be.at.most(
+      nav.getBoundingClientRect().right
+    );
+    expect(nav.scrollLeft).to.be.greaterThan(0);
+  });
+
   it('lets a mouse reach the last tab when large counts overflow a desktop card', async () => {
     const wrapper = await fixture<HTMLDivElement>(
       html`<div style="width: 628px; ${tabSpacing}"></div>`
