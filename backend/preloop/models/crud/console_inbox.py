@@ -1093,6 +1093,24 @@ def _grouped(
 # --------------------------------------------------------------------------
 
 
+def can_read_access_requests(
+    db: Session, user: models.User, access: InboxAccess, state: str
+) -> bool:
+    """Use the same personal and routed request scopes for Inbox and pins."""
+    from preloop.models.crud import tool_sets
+    from preloop.services.member_scope import can_view_others_work
+
+    if not user.is_active or vars(user).get("_auth_api_key") is not None:
+        return False
+    return state == DECIDED or (
+        state == WAITING
+        and access.view_approvals
+        and access.private_approvals
+        and tool_sets.can_manage(db, user)
+        and can_view_others_work(db, user)
+    )
+
+
 def _access_query(
     db: Session,
     user: models.User,
@@ -1102,10 +1120,7 @@ def _access_query(
     since: datetime | None,
 ) -> Any:
     """Read the current outbox event under today's reviewer authority."""
-    from preloop.models.crud import tool_sets
-    from preloop.services.member_scope import can_view_others_work
-
-    if not user.is_active or vars(user).get("_auth_api_key") is not None:
+    if not can_read_access_requests(db, user, access, state):
         return None
     r, n, u = models.AccessRequest, models.AccessNotice, models.User
     person = models.Person
@@ -1123,13 +1138,6 @@ def _access_query(
         .filter(r.account_id == user.account_id)
     )
     if state == WAITING:
-        if (
-            not access.view_approvals
-            or not access.private_approvals
-            or not tool_sets.can_manage(db, user)
-            or not can_view_others_work(db, user)
-        ):
-            return None
         query = query.filter(
             r.state == "pending", r.requester_id != user.id, u.is_active.is_(True)
         )

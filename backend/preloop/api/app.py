@@ -1114,6 +1114,7 @@ def _register_control_plane_routes(
     from preloop.api.endpoints import delivery_report_policy
     from preloop.api.endpoints import delivery_report_subscription
     from preloop.api.endpoints import (
+        console_briefing,
         console_inbox,
         console_navigation,
         console_outcomes,
@@ -1426,6 +1427,7 @@ def _register_control_plane_routes(
         # /register-device and /register-via-token are public (token-based)
     )
     for console_router in (
+        console_briefing.router,
         console_preferences.router,
         console_navigation.router,
         console_inbox.router,

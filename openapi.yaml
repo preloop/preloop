@@ -20397,6 +20397,541 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/briefing/usage:
+    get:
+      tags:
+      - Console
+      summary: Briefing Usage
+      description: Read metered units and separately labelled calendar budgets.
+      operationId: briefing_usage_api_v1_console_briefing_usage_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Range
+      - name: scope
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 64
+            maxLength: 64
+          - type: 'null'
+          title: Scope
+      - name: unit
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - tokens
+            - dollars
+            type: string
+          - type: 'null'
+          title: Unit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BriefingSection'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/briefing/gateway:
+    get:
+      tags:
+      - Console
+      summary: Briefing Gateway
+      description: Read the authorized gateway planes and count usable personal keys.
+      operationId: briefing_gateway_api_v1_console_briefing_gateway_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Range
+      - name: scope
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 64
+            maxLength: 64
+          - type: 'null'
+          title: Scope
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BriefingSection'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/briefing/compliance:
+    get:
+      tags:
+      - Console
+      summary: Briefing Compliance
+      description: Read live checks alongside selected-period findings.
+      operationId: briefing_compliance_api_v1_console_briefing_compliance_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Range
+      - name: scope
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 64
+            maxLength: 64
+          - type: 'null'
+          title: Scope
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BriefingSection'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/briefing/activity:
+    get:
+      tags:
+      - Console
+      summary: Briefing Activity Page
+      description: Read a filtered histogram, record totals and folded evidence.
+      operationId: briefing_activity_page_api_v1_console_briefing_activity_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Range
+      - name: scope
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 64
+            maxLength: 64
+          - type: 'null'
+          title: Scope
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 512
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 6
+          title: Limit
+      - name: kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - tool
+            - approval
+            - session
+            - run
+            - audit
+            type: string
+          - type: 'null'
+          title: Kind
+      - name: filter
+        in: query
+        required: false
+        schema:
+          enum:
+          - all
+          - errors
+          - work
+          type: string
+          default: all
+          title: Filter
+      - name: agent_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BriefingSection'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/briefing/delivery:
+    get:
+      tags:
+      - Console
+      summary: Briefing Delivery Page
+      description: Read distinct authorized outputs and their estimated cost shares.
+      operationId: briefing_delivery_page_api_v1_console_briefing_delivery_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Range
+      - name: scope
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 64
+            maxLength: 64
+          - type: 'null'
+          title: Scope
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 512
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 6
+          title: Limit
+      - name: kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - pull_request
+            - merge_request
+            - review
+            - artifact
+            - issue
+            - outcome
+            type: string
+          - type: 'null'
+          title: Kind
+      - name: outcome_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Outcome Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BriefingSection'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/briefing/inventory:
+    get:
+      tags:
+      - Console
+      summary: Briefing Inventory Counts
+      description: Return full authorized tab counts and the first populated tab's
+        history.
+      operationId: briefing_inventory_counts_api_v1_console_briefing_inventory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Range
+      - name: scope
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 64
+            maxLength: 64
+          - type: 'null'
+          title: Scope
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BriefingSection'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/briefing/inventory/page:
+    get:
+      tags:
+      - Console
+      summary: Briefing Inventory Page
+      description: Fetch one sorted inventory page without recounting any tab.
+      operationId: briefing_inventory_page_api_v1_console_briefing_inventory_page_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Range
+      - name: scope
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 64
+            maxLength: 64
+          - type: 'null'
+          title: Scope
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 512
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 6
+          title: Limit
+      - name: tab
+        in: query
+        required: true
+        schema:
+          enum:
+          - agents
+          - flows
+          - models
+          - tools
+          - people
+          - devices
+          type: string
+          title: Tab
+      - name: sort
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - name
+            - last-active
+            - requests
+            - spend
+            - last-run
+            - runs
+            - failures
+            - calls
+            - last-login
+            - last-seen
+            - agents
+            type: string
+          - type: 'null'
+          title: Sort
+      - name: direction
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - asc
+            - desc
+            type: string
+          - type: 'null'
+          title: Direction
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BriefingSection'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/console/me:
     get:
       tags:
@@ -55049,6 +55584,116 @@ components:
       required:
       - file
       title: Body_validate_policy_api_v1_policies_validate_post
+    BriefingSection:
+      properties:
+        section:
+          type: string
+          title: Section
+        scope:
+          type: string
+          title: Scope
+        range:
+          type: string
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          title: Range
+        since:
+          type: string
+          format: date-time
+          title: Since
+        until:
+          type: string
+          format: date-time
+          title: Until
+        prior_since:
+          type: string
+          format: date-time
+          title: Prior Since
+        prior_until:
+          type: string
+          format: date-time
+          title: Prior Until
+        as_of:
+          type: string
+          format: date-time
+          title: As Of
+        buckets:
+          items:
+            type: string
+            format: date-time
+          type: array
+          title: Buckets
+        visible:
+          type: boolean
+          title: Visible
+        unit:
+          type: string
+          title: Unit
+        headline:
+          anyOf:
+          - type: integer
+          - type: number
+          - type: 'null'
+          title: Headline
+        prior:
+          anyOf:
+          - type: integer
+          - type: number
+          - type: 'null'
+          title: Prior
+        series:
+          anyOf:
+          - items:
+              anyOf:
+              - type: integer
+              - type: number
+              - type: 'null'
+            type: array
+          - type: 'null'
+          title: Series
+        coverage:
+          additionalProperties: true
+          type: object
+          title: Coverage
+        details:
+          additionalProperties: true
+          type: object
+          title: Details
+        items:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - section
+      - scope
+      - range
+      - since
+      - until
+      - prior_since
+      - prior_until
+      - as_of
+      - buckets
+      - visible
+      - unit
+      - headline
+      - prior
+      - coverage
+      - details
+      - items
+      - next_cursor
+      title: BriefingSection
+      description: A headline and its bounded evidence. Gaps in a series are null.
     BrowserScreenshotIn:
       properties:
         content_type:
@@ -60353,6 +60998,20 @@ components:
             - map
           - type: 'null'
           title: Home Tab
+        usage_unit:
+          anyOf:
+          - type: string
+            enum:
+            - tokens
+            - dollars
+          - type: 'null'
+          title: Usage Unit
+        pins:
+          items:
+            $ref: '#/components/schemas/PinnedView'
+          type: array
+          maxItems: 20
+          title: Pins
       additionalProperties: false
       type: object
       required:
@@ -60397,6 +61056,19 @@ components:
             - map
           - type: 'null'
           title: Home Tab
+        usage_unit:
+          anyOf:
+          - type: string
+            enum:
+            - tokens
+            - dollars
+          - type: 'null'
+          title: Usage Unit
+        pins:
+          items:
+            $ref: '#/components/schemas/PinnedView'
+          type: array
+          title: Pins
       type: object
       required:
       - scope
@@ -60407,6 +61079,8 @@ components:
       - show_everything
       - sections
       - home_tab
+      - usage_unit
+      - pins
       title: ConsolePreferences
       description: Nullable choice preserves the difference between unset and explicit
         old.
@@ -81642,6 +82316,57 @@ components:
       title: PickupReconciliationRequest
       description: Approve a new revision while naming the exact implementation it
         replaces.
+    PinnedView:
+      properties:
+        list:
+          type: string
+          enum:
+          - inbox
+          - agents
+          - flows
+          - runs
+          - models
+          - tools
+          - people
+          - devices
+          - sessions
+          - spend
+          - reports
+          - audit
+          - rules
+          - runners
+          - trackers
+          - extensions
+          title: List
+        filters:
+          $ref: '#/components/schemas/ViewFilters'
+        tab:
+          anyOf:
+          - type: string
+            maxLength: 24
+          - type: 'null'
+          title: Tab
+        sort:
+          anyOf:
+          - type: string
+            maxLength: 24
+          - type: 'null'
+          title: Sort
+        direction:
+          anyOf:
+          - type: string
+            enum:
+            - asc
+            - desc
+          - type: 'null'
+          title: Direction
+      additionalProperties: false
+      type: object
+      required:
+      - list
+      - filters
+      title: PinnedView
+      description: A restorable selection on one canonical list.
     PlatformReview:
       properties:
         enabled:
@@ -100450,6 +101175,40 @@ components:
       - challenge_token
       title: VerifyRequest
       description: Exchange a short-lived sign-in challenge and one proof.
+    ViewFilters:
+      properties:
+        state:
+          anyOf:
+          - type: string
+            maxLength: 24
+          - type: 'null'
+          title: State
+        kind:
+          anyOf:
+          - type: string
+            enum:
+            - approvals
+            - questions
+            - access
+            - discoveries
+            - failures
+            - limits
+            - assignments
+          - type: 'null'
+          title: Kind
+        range:
+          type: string
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          title: Range
+          default: 30d
+      additionalProperties: false
+      type: object
+      title: ViewFilters
+      description: Finite filters only. No user-authored strings or identifiers.
     WebhookCatalogue:
       properties:
         version:

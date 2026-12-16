@@ -1,6 +1,6 @@
 """Frame choice and independently scoped console presentation state."""
 
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import ForeignKey, String, UniqueConstraint
@@ -43,3 +43,6 @@ class ConsoleAccountPreference(Base):
     )
     home_tab: Mapped[Literal["map", "briefing"] | None] = mapped_column(String(16))
     revision: Mapped[int] = mapped_column(default=0, server_default="0")
+    views: Mapped[dict[str, dict[str, Any]]] = mapped_column(
+        JSONB, default=dict, server_default="{}"
+    )
