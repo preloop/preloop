@@ -535,6 +535,17 @@ async def run_scheduler_async(
         )
         logger.info("Scheduled weekly optimization digest for Monday 09:00 UTC.")
 
+    from preloop.services.delivery_schedule import tick as weekly_delivery_tick
+
+    scheduler.add_job(
+        weekly_delivery_tick,
+        trigger="interval",
+        minutes=1,
+        id="weekly_project_delivery",
+        replace_existing=True,
+        max_instances=1,
+    )
+
     # Governance review (#1709). Cron only, for the same reason as the digest
     # above: the job store is in-memory, so a next_run_time of "now" would
     # run the review after every scheduler restart. The worker tasks no-op

@@ -218,6 +218,11 @@ export function consolePage(
       if (page.current === 'Budgets') page.title = 'Budgets';
       break;
     case 'reports':
+      if (
+        legacy.startsWith('delivery-reports/') ||
+        legacy.startsWith('governance/findings/')
+      )
+        break;
       page.tabs = links;
       page.current = legacy.startsWith('delivery-reports')
         ? 'Delivery'

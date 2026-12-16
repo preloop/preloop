@@ -93,6 +93,7 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
         and authorize(context, "decide_owner_consent").allowed,
         manage_agents=can("manage_agents"),
         view_flows=can("view_flows"),
+        view_projects=can("view_projects"),
         view_cost=can("view_cost"),
         manage_budgets=can("manage_budgets"),
     )

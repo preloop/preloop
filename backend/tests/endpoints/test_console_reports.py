@@ -1,0 +1,399 @@
+"""Frame, authorization and receipts for the three Reports destinations."""
+
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from preloop.api.endpoints import compliance_check, delivery_reports
+from preloop.models import crud, models
+from preloop.models.crud import (
+    console_preference,
+    crud_expected_device,
+    delivery_schedule,
+)
+from preloop.models.crud.governance_review import (
+    crud_governance_finding,
+    crud_governance_review_run,
+)
+from preloop.services import delivery_schedule as schedule
+from tests.endpoints.test_delivery_report_policy import _project
+from tests.endpoints.test_delivery_reports import _flow, _report, _run
+
+BASE = "/api/v1/delivery-reports"
+CHECK = "/api/v1/compliance-checks"
+WEEKLY = "/api/v1/weekly-findings"
+NOW = datetime(2026, 12, 16, 10, tzinfo=UTC)
+
+
+@pytest.fixture
+def reader(db_session: Session, test_user: models.User) -> models.User:
+    """Enable the new routes for just this person."""
+    state = console_preference.get(db_session, test_user)
+    console_preference.update(
+        db_session, test_user, revision=state.revision, changes={"new_console": True}
+    )
+    return test_user
+
+
+def test_frame_off(client: TestClient) -> None:
+    """The old frame retains its original report contract."""
+    assert client.get(BASE).status_code == 200
+    assert client.post(BASE + "/count", json={}).status_code == 404
+
+
+def test_dst() -> None:
+    """Spring gaps roll forward and a repeated wall time fires only once."""
+    draft = schedule.ScheduleDraft(
+        project="example/app",
+        recipients=[uuid4()],
+        weekday=6,
+        zone="Europe/Madrid",
+        at="02:30",
+    )
+    spring = schedule.next_occurrence(draft, datetime(2026, 3, 28, tzinfo=UTC))
+    assert spring == datetime(2026, 3, 29, 1, 30, tzinfo=UTC)
+    fall = schedule.next_occurrence(draft, datetime(2026, 10, 24, tzinfo=UTC))
+    assert fall.hour == 0
+    assert schedule.next_occurrence(draft, fall) - fall == timedelta(days=7, hours=1)
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_schedule(
+    client: TestClient,
+    db_session: Session,
+    reader: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    lost: bool,
+) -> None:
+    """Preview is read-only. A revoked recipient never receives a report."""
+    project = _project(db_session, reader.account_id, "example/app")
+    org = crud.crud_organization.get(
+        db_session, id=project.organization_id, account_id=str(reader.account_id)
+    )
+    assert org is not None
+    crud.crud_tracker_scope_rule.create(
+        db_session,
+        obj_in={
+            "tracker_id": org.tracker_id,
+            "identifier": org.identifier,
+            "scope_type": "ORGANIZATION",
+            "rule_type": "INCLUDE",
+        },
+    )
+    _flow(db_session, reader.account_id, report=True)
+    path = BASE + "/schedules"
+    draft = {"project": "example/app", "recipients": [str(reader.id)]}
+    assert client.post(path, json={**draft, "zone": "Invalid/Zone"}).status_code == 422
+    assert (
+        client.post(path, json={**draft, "recipients": [str(uuid4())]}).status_code
+        == 422
+    )
+    preview = client.post(path, json=draft)
+    assert preview.status_code == 200, preview.text
+    assert not delivery_schedule.schedules(db_session, reader.account_id)
+    recipient = preview.json()["recipients"][0]
+    assert recipient["samples"] == {"open": True, "export": True, "outside": False}
+    trial = client.post(path, json={**draft, "sample_project": "example/other"})
+    assert trial.json()["recipients"][0]["samples"]["custom"] is False
+    assert (
+        client.post(
+            path,
+            json={**draft, "zone": "Europe/Madrid", "review": preview.json()["review"]},
+        ).status_code
+        == 409
+    )
+    confirm = {**draft, "review": preview.json()["review"]}
+    assert client.post(path, json=confirm).status_code == 200
+    assert client.post(path, json=confirm).status_code == 409
+    tick = delivery_schedule.schedules(db_session, reader.account_id)[0].next_at
+    if lost:
+        monkeypatch.setattr(schedule, "can_receive", lambda *args: False)
+    assert schedule.deliver_due(db_session, tick)
+    assert not schedule.deliver_due(db_session, tick)
+    receipts = client.get(path).json()["receipts"]
+    assert len(receipts) == 1
+    assert receipts[0]["status"] == ("access_lost" if lost else "delivered")
+    assert bool(receipts[0]["execution_id"]) != lost
+    inbox = client.get("/api/v1/console/inbox?kind=assignments").json()
+    assert len(inbox["items"]) == (0 if lost else 1)
+    if not lost:
+        assert inbox["items"][0]["evidence"]["report_id"] == receipts[0]["execution_id"]
+        next_tick = delivery_schedule.schedules(db_session, reader.account_id)[
+            0
+        ].next_at
+        monkeypatch.setattr(schedule, "can_receive", lambda *args: False)
+        assert schedule.deliver_due(db_session, next_tick)
+        status = client.get(path).json()
+        assert status["schedules"][0]["last_success"] == receipts[0]["at"]
+        assert status["receipts"][0]["status"] == "access_lost"
+
+
+def test_delivery_page(
+    client: TestClient,
+    reader: models.User,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Server filters, section counts, keyset ties, cost gating and account isolation."""
+    flow = _flow(db_session, reader.account_id, report=True)
+    for _ in range(2):
+        run = _run(db_session, flow, hours=1, result=_report(56))
+    assert client.post(BASE + "/count", json={"project": "example/app"}).json() == {
+        "matched": 2,
+        "total": 2,
+    }
+    first = client.post(BASE + "/page?limit=1", json={}).json()
+    second = client.post(BASE + "/page?cursor=" + first["nextCursor"], json={}).json()
+    assert first["items"][0]["id"] != second["items"][0]["id"]
+    path = f"{BASE}/{run.id}"
+    assert client.post(path + "/work/count", json={}).json()["matched"] == 56
+    assert (
+        client.post(
+            path + "/work/count", json={"anchor": "project-example-app"}
+        ).json()["matched"]
+        == 56
+    )
+    assert not client.post(path + "/work/page", json={"anchor": "area-other"}).json()[
+        "items"
+    ]
+    assert len(client.post(path + "/work/page", json={}).json()["items"]) == 50
+    assert client.get(f"{BASE}/{uuid4()}/summary").status_code == 404
+    assert client.get(path + "/summary").json()["cost_usd"] == 1.5
+    monkeypatch.setattr(
+        delivery_reports, "permitted", lambda db, u, p: p != "view_cost"
+    )
+    data = client.get(path + "/summary").json()
+    assert "cost_usd" not in data and "spend" not in data["report"]
+    assert "cost_usd" not in client.post(BASE + "/page", json={}).json()["items"][0]
+    monkeypatch.setattr(delivery_reports, "own_work_user_id", lambda db, u: uuid4())
+    assert client.post(BASE + "/count", json={}).json() == {"matched": 0, "total": 0}
+    assert not client.post(BASE + "/page", json={}).json()["items"]
+
+
+def test_silent_device_history(
+    client: TestClient,
+    reader: models.User,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing report remains in the denominator after roster changes."""
+    devices = [
+        {"device_ref_hash": x * 64, "platform": "linux", "attributes": {}} for x in "ab"
+    ]
+    crud_expected_device.replace(
+        db_session, account_id=reader.account_id, devices=devices
+    )
+    crud_expected_device.touch_last_reported_at(
+        db_session,
+        account_id=reader.account_id,
+        device_ref_hash="a" * 64,
+        at=datetime.now(UTC),
+    )
+    db_session.commit()
+    assert client.post(CHECK, json={"rules": {}}).status_code == 422
+    rules = client.get(CHECK).json()["rules"]
+    assert client.post(CHECK, json={"rules": {"removed": 1}}).status_code == 409
+    result = client.post(CHECK, json={"rules": rules}).json()
+    assert result["eligible"] == 2
+    assert (
+        client.post(CHECK + "/count", json={"state": "Passed"}).json()["matched"] == 0
+    )
+    crud_expected_device.replace(
+        db_session, account_id=reader.account_id, devices=devices[1:]
+    )
+    db_session.commit()
+    assert client.post(CHECK, json={"rules": rules}).json()["eligible"] == 1
+    path = f"{CHECK}/{result['id']}/export"
+    original = client.get(path).json()
+    assert original["reporting"] == 1 and original["eligible"] == 2
+    assert original["controls"][0]["gaps"][0]["id"] == "b" * 64
+    assert client.get(f"{CHECK}/{uuid4()}/export").status_code == 404
+    monkeypatch.setattr(
+        compliance_check, "inventory_collection_enabled", lambda account: False
+    )
+    disabled = client.post(CHECK, json={"rules": rules}).json()
+    item = client.post(CHECK + "/page", json={"check": disabled["id"]}).json()["items"][
+        0
+    ]
+    assert item["result"] == "Unknown" and item["reporting"] == 0
+    assert client.get(path).json() == original
+    monkeypatch.setattr(
+        compliance_check, "permitted", lambda db, u, p: p != "view_policies"
+    )
+    assert client.get(path).status_code == 403
+
+
+def test_review_history(
+    client: TestClient,
+    reader: models.User,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cost-only projection, restricted audit evidence, stale edits and restoration."""
+    manager = compliance_check.get_plugin_manager()
+    monkeypatch.setattr(
+        manager,
+        "get_enabled_features",
+        lambda: {"features": {"governance_review": True}},
+    )
+    monkeypatch.setattr(
+        compliance_check,
+        "permitted",
+        lambda db, u, p: p in {"view_cost", "manage_policies"},
+    )
+    run = crud_governance_review_run.create_run(
+        db_session,
+        account_id=reader.account_id,
+        window_start=NOW - timedelta(days=7),
+        window_end=NOW,
+    )
+    rows = crud_governance_finding.insert_findings(
+        db_session,
+        account_id=reader.account_id,
+        findings=[
+            {
+                "run_id": run.id,
+                "kind": kind,
+                "category": "unused_tools",
+                "severity": "low",
+                "title": "Unused tool",
+                "suggestion": "Check scope.",
+                "fingerprint": kind,
+                "rule_ref": "prefer.tools",
+                "user_id": reader.id,
+                "evidence": [
+                    {
+                        "source": "audit",
+                        "excerpt": "restricted",
+                        "audit_event_id": str(uuid4()),
+                    }
+                ],
+            }
+            for kind in ("inefficiency", "violation")
+        ],
+    )
+    assert client.post(WEEKLY + "/count", json={}).json() == {"matched": 1, "total": 1}
+    path = WEEKLY + "/" + str(next(r.id for r in rows if r.kind == "inefficiency"))
+    response = client.get(path)
+    assert "restricted" not in response.text and "prefer.tools" not in response.text
+    assert "Evidence unavailable" in response.text
+    for decision in ("acknowledge", "reopen", "dismiss", "restore"):
+        payload = {
+            "decision": decision,
+            "revision": response.json()["revision"],
+            "reason": "Reviewed the evidence.",
+        }
+        assert client.post(path + "/decisions", json=payload).status_code == 200
+        assert client.post(path + "/decisions", json=payload).status_code == 409
+        response = client.get(path)
+    assert len(response.json()["history"]) == 4
+    assert response.json()["state"] == "Open"
+    assert response.json()["week"].startswith("2026-12-09")
+    assert client.post(WEEKLY + "/count", json={"state": "open"}).json()["matched"] == 1
+    monkeypatch.setattr(
+        compliance_check, "permitted", lambda db, u, p: p == "view_policies"
+    )
+    assert client.get(path).status_code == 404
+    monkeypatch.setattr(manager, "get_enabled_features", lambda: {"features": {}})
+    assert client.post(WEEKLY + "/count", json={}).status_code == 404
+
+
+def test_pr_cost_keeps_retries_and_null_price(
+    client: TestClient, reader: models.User, db_session: Session
+) -> None:
+    """One priced run and one unknown run contribute exactly once."""
+    from preloop.models.crud.issue_cost import crud_issue_cost
+
+    report = _report()
+    key = "https://github.com/example/app/pull/42"
+    report["shipped"][0]["url"] = key
+    flow = _flow(db_session, reader.account_id, report=True)
+    run = _run(db_session, flow, hours=0, result=report)
+    for i, price in enumerate((0.05, None)):
+        attempt = _run(db_session, flow, hours=i + 1, result={})
+        crud_issue_cost.upsert_fact(
+            db_session,
+            values={
+                "account_id": reader.account_id,
+                "execution_id": attempt.id,
+                "flow_id": flow.id,
+                "pr_key": key,
+                "status": "SUCCEEDED",
+                "start_time": datetime(2026, 10, 20, tzinfo=UTC),
+                "estimated_cost": price,
+                "link": "pull_request",
+            },
+        )
+    db_session.commit()
+    item = client.post(f"{BASE}/{run.id}/work/page", json={}).json()["items"][0]
+    assert item["cost_usd"] == 0.05
+    assert len(item["runs"]) == 2 and item["unpriced"] == 1
+
+
+def test_cross_project_title(
+    client: TestClient, reader: models.User, db_session: Session
+) -> None:
+    """An explicit foreign follow-up must not fall through to the local project."""
+    report = _report()
+    report["follow_ups"][0]["project"] = "example/other"
+    run = _run(
+        db_session,
+        _flow(db_session, reader.account_id, report=True),
+        hours=0,
+        result=report,
+    )
+    result = client.post(
+        f"{BASE}/{run.id}/actions",
+        json={"kind": "open_issue", "index": 0, "title": "Review scope"},
+    )
+    assert result.status_code == 403
+
+
+def test_failed_email_is_not_replayed(
+    client: TestClient,
+    reader: models.User,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed mail handoff has a receipt. Repeating the tick cannot send twice."""
+    from unittest.mock import Mock
+
+    project = _project(db_session, reader.account_id, "example/app")
+    org = crud.crud_organization.get(
+        db_session, id=project.organization_id, account_id=str(reader.account_id)
+    )
+    assert org is not None
+    crud.crud_tracker_scope_rule.create(
+        db_session,
+        obj_in={
+            "tracker_id": org.tracker_id,
+            "identifier": org.identifier,
+            "scope_type": "ORGANIZATION",
+            "rule_type": "INCLUDE",
+        },
+    )
+    _flow(db_session, reader.account_id, report=True)
+    crud.crud_user.update(db_session, db_obj=reader, obj_in={"email_verified": True})
+    monkeypatch.setattr(schedule, "email_is_configured", lambda: True)
+    mail = Mock(return_value=False)
+    monkeypatch.setattr(schedule, "send_email", mail)
+    draft = schedule.ScheduleDraft(
+        project="example/app", recipients=[reader.id], email=True
+    )
+    draft.review = schedule.review_schedule(db_session, reader, draft, NOW)["review"]
+    schedule.review_schedule(db_session, reader, draft, NOW)
+    tick = schedule.next_occurrence(draft, NOW)
+    assert schedule.deliver_due(db_session, tick)
+    assert not schedule.deliver_due(db_session, tick)
+    receipt = client.get(BASE + "/schedules").json()["receipts"][0]
+    assert receipt["email"] == "failed" and receipt["status"] == "delivered"
+    mail.assert_called_once()
+    assert (
+        client.post(BASE + "/count", json={"state": "Delivered"}).json()["matched"] == 1
+    )
+    assert (
+        client.post(BASE + "/count", json={"q": "example/app"}).json()["matched"] == 1
+    )
