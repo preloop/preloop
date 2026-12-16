@@ -1,6 +1,6 @@
 import { expect } from '@open-wc/testing';
 import sinon from 'sinon';
-import { invalidateApiCaches } from './api';
+import { fetchWithAuth, invalidateApiCaches } from './api';
 import { ConsoleReadCache, type ConsoleScope } from './console-read-cache';
 
 const scope: ConsoleScope = {
@@ -139,6 +139,66 @@ describe('ConsoleReadCache', () => {
       expect(() => cache.read(key, async () => 2)).to.throw();
     });
   }
+
+  it('lets a 401 read and its siblings finish through the real token refresh', async () => {
+    localStorage.setItem('accessToken', 'expired');
+    localStorage.setItem('refreshToken', 'refresh');
+    let releaseSibling!: () => void;
+    const sibling = new Promise<void>((resolve) => (releaseSibling = resolve));
+    const fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input, init) => {
+        const url = String(input);
+        const auth = new Headers(init?.headers).get('Authorization');
+        if (url.endsWith('/auth/refresh'))
+          return new Response(
+            JSON.stringify({ access_token: 'fresh', refresh_token: 'next' }),
+            { status: 200 }
+          );
+        if (url.includes('/sibling')) {
+          await sibling;
+          return new Response('"sibling"', { status: 200 });
+        }
+        if (auth === 'Bearer expired') return new Response('', { status: 401 });
+        return new Response('"flows"', { status: 200 });
+      });
+    const reset = sinon.spy();
+    cache.onDispose(reset);
+    const other = cache.read({ resource: 'sibling' }, async (signal) =>
+      (await fetchWithAuth('/api/v1/sibling', { signal })).json()
+    );
+    const flows = cache.read({ resource: 'flows' }, async (signal) => {
+      const response = await fetchWithAuth('/api/v1/flows/summary', { signal });
+      if (!response.ok) throw { status: response.status };
+      return response.json();
+    });
+    expect(await flows.refresh).to.equal('flows');
+    releaseSibling();
+    expect(await other.refresh).to.equal('sibling');
+    expect(reset.called).to.equal(false);
+    expect(cache.peek({ resource: 'flows' })?.value).to.equal('flows');
+    expect(
+      fetchStub.args.some(([url]) => String(url).endsWith('/auth/refresh'))
+    ).to.equal(true);
+    localStorage.clear();
+  });
+
+  it('still aborts pending reads on an explicit invalidation', async () => {
+    let seen!: AbortSignal;
+    const pending = cache.read(
+      { resource: 'flows' },
+      (signal) =>
+        new Promise((_, reject) => {
+          seen = signal;
+          signal.addEventListener('abort', () => reject(signal.reason));
+        })
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    cache.invalidate('flows');
+    expect(seen.aborted).to.equal(true);
+    expect((await pending.refresh.catch((e) => e)).name).to.equal('AbortError');
+  });
 
   it('keeps the cache bound across a token refresh and drops saved reads', async () => {
     const key = { resource: 'flows' };
