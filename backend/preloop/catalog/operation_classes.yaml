@@ -1094,6 +1094,10 @@
   get_mcp_server_api_v1_mcp_servers__server_id__get
 - P PUT /api/v1/mcp-servers/{server_id}
   update_mcp_server_api_v1_mcp_servers__server_id__put
+- R GET /api/v1/mcp-servers/{server_id}/cases
+  read_server_cases_api_v1_mcp_servers__server_id__cases_get
+- P POST /api/v1/mcp-servers/{server_id}/impact
+  preview_server_change_api_v1_mcp_servers__server_id__impact_post
 - R GET /api/v1/mcp-servers/{server_id}/catalog-entry
   get_mcp_server_catalog_entry_api_v1_mcp_servers__server_id__catalog_entry_get
 - H GET /api/v1/mcp-servers/{server_id}/oauth/authorize
@@ -1114,6 +1118,12 @@
   list_mcp_server_tools_api_v1_mcp_servers__server_id__tools_get
 - R GET /api/v1/mcp-servers/catalog
   list_mcp_server_catalog_api_v1_mcp_servers_catalog_get
+- P POST /api/v1/mcp-servers/check
+  check_server_api_v1_mcp_servers_check_post
+- R GET /api/v1/mcp-servers/inventory
+  read_inventory_api_v1_mcp_servers_inventory_get
+- R GET /api/v1/mcp-servers/inventory/{tool_id}
+  read_tool_detail_api_v1_mcp_servers_inventory__tool_id__get
 - H GET /api/v1/mcp-servers/oauth/callback
   mcp_server_oauth_callback_api_v1_mcp_servers_oauth_callback_get
 - R GET /api/v1/mcp-servers/oauth/client.json
@@ -1548,6 +1558,16 @@
   delete_set_api_v1_tool_sets__set_id__delete
 - P PUT /api/v1/tool-sets/{set_id}
   replace_set_api_v1_tool_sets__set_id__put
+- R GET /api/v1/tool-sets/builtins
+  builtin_choices_api_v1_tool_sets_builtins_get
+- R GET /api/v1/tool-sets/directory
+  directory_api_v1_tool_sets_directory_get
+- R POST /api/v1/tool-sets/projection
+  projection_api_v1_tool_sets_projection_post
+- R POST /api/v1/tool-sets/review
+  review_api_v1_tool_sets_review_post
+- R GET /api/v1/tool-sets/selection/{set_id}
+  selection_api_v1_tool_sets_selection__set_id__get
 - R GET /api/v1/tool-sets/callers
   list_callers_api_v1_tool_sets_callers_get
 - P PUT /api/v1/tool-sets/clients/{user_id}/{client_id}

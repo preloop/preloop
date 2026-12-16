@@ -6,7 +6,7 @@ import concurrent.futures
 import logging
 import os
 import secrets
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -22,11 +22,12 @@ from fastapi import (
 )
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.loop_safety import run_db_off_loop
-from preloop.models.crud import crud_mcp_server
+from preloop.models.crud import crud_account, crud_mcp_server, tool_inventory, tool_sets
 from preloop.models.db.session import get_db_session
 from preloop.models import models
 from preloop.models.crud.upstream_mcp_oauth import (
@@ -87,7 +88,11 @@ from preloop.services.mcp_tool_collisions import (
 )
 from preloop.utils.audit import log_config_change
 from preloop.utils.mcp_oauth_privacy import install_mcp_oauth_privacy
-from preloop.utils.permissions import ensure_permission_in_oss, require_permission
+from preloop.utils.permissions import (
+    ensure_permission_in_oss,
+    require_permission,
+    user_holds_permission,
+)
 
 MCPServer = models.MCPServer
 User = models.User
@@ -110,6 +115,7 @@ MCP_OAUTH_AUTHORIZE_TTL_SECONDS = 120
 @require_permission("create_mcp_servers")
 async def create_mcp_server(
     server_data: MCPServerCreate,
+    reviewed: bool = False,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> MCPServerResponse:
@@ -188,6 +194,9 @@ async def create_mcp_server(
             logger.warning("MCP server validation failed")
             # Don't raise here - we'll store the error and mark status as 'error'
 
+    if reviewed:
+        _impact(db, current_user, server_data.name, server_data.tool_prefix, lock=True)
+
     # Create new MCP server
     try:
         new_server = MCPServer(
@@ -241,7 +250,11 @@ async def create_mcp_server(
 
             # Automatically scan for tools on successful creation
             # Skip for OAuth — no credentials until the OAuth flow completes
-            if server_data.auth_type == "oauth":
+            if reviewed and not user_holds_permission(
+                db, current_user, "manage_mcp_servers"
+            ):
+                logger.info("Discovery requires an authorized operator")
+            elif server_data.auth_type == "oauth":
                 logger.info(
                     f"Skipping auto-scan for OAuth MCP server {new_server.id} "
                     "(connect OAuth account first)"
@@ -746,6 +759,152 @@ def save_mcp_server_suggested_rules(
     return SaveSuggestedRulesResponse(results=results)
 
 
+class InventoryFilter(BaseModel):
+    """The same predicate for a directory page and its independent count."""
+
+    tools: bool = False
+    server_id: UUID | None = None
+    query: str = Field("", max_length=255)
+    state: Literal["", "active", "disabled", "error"] = ""
+    mode: Literal["", "shared", "per_member"] = ""
+    coverage: Literal[
+        "", "with_rules", "no_rules", "disabled", "unknown", "require_approval"
+    ] = ""
+    hint: Literal["", "read", "other"] = ""
+    workflow: UUID | None = None
+    status: Literal["", "enabled", "disabled", "unavailable"] = ""
+    sort: str = Field("name", max_length=32)
+    cursor: str | None = Field(None, max_length=4096)
+    limit: int = Field(50, ge=1, le=50)
+    count: bool = False
+
+
+@router.get("/mcp-servers/inventory")
+@require_permission("view_mcp_servers")
+@require_permission("view_tools")
+def read_inventory(
+    filters: InventoryFilter = Depends(),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Return bounded summaries, keeping unknown coverage out of No rule."""
+    try:
+        try:
+            with db.begin_nested():
+                result = tool_inventory.inventory(
+                    db, current_user, **filters.model_dump()
+                )
+        except DBAPIError:
+            logger.warning(
+                "Rule coverage unavailable, retrying inventory without rules"
+            )
+            result = tool_inventory.inventory(
+                db, current_user, rules=False, **filters.model_dump()
+            )
+        if filters.count:
+            result["can_manage"] = tool_sets.can_manage(db, current_user)
+        return result
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid inventory cursor or sort") from exc
+
+
+@router.get("/mcp-servers/inventory/{tool_id}")
+@require_permission("view_mcp_servers")
+@require_permission("view_tools")
+def read_tool_detail(
+    tool_id: UUID,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Expand one authorized route without loading other tools' schemas."""
+    result = tool_inventory.tool_detail(db, current_user, tool_id)
+    if result is None:
+        raise HTTPException(404, "Tool unavailable")
+    return result
+
+
+@router.get("/mcp-servers/{server_id}/cases")
+@require_permission("view_audit_logs")
+@require_permission("view_mcp_servers")
+def read_server_cases(
+    server_id: UUID,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> list[dict[str, Any]]:
+    """Read recent case links, without call arguments or credentials."""
+    return tool_inventory.recent_calls(db, current_user, server_id)
+
+
+def _impact(
+    db: Session,
+    user: User,
+    name: str,
+    prefix: str | None,
+    server_id: UUID | None = None,
+    *,
+    lock: bool = False,
+) -> dict[str, Any]:
+    """Translate conflicts without naming inaccessible resources."""
+    try:
+        return tool_inventory.server_impact(
+            db, user, name, prefix, server_id, lock=lock
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/mcp-servers/check")
+@require_permission("create_mcp_servers")
+async def check_server(
+    proposal: MCPServerCreate,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Probe a public resource before requesting credentials. Never forward secrets."""
+    impact = await run_db_off_loop(
+        lambda: _impact(db, current_user, proposal.name, proposal.tool_prefix)
+    )
+    return await _check_sign_in(proposal.url, impact)
+
+
+async def _check_sign_in(url: str, impact: dict[str, Any]) -> dict[str, Any]:
+    """Use the same address validation and sign-in discovery on create and edit."""
+    http = OAuthHTTP()
+    try:
+        response = await http.get(url, probe=True)
+        if response.status_code in {404, 410} or response.status_code >= 500:
+            raise OAuthError("Missing server")
+    except OAuthError as exc:
+        raise HTTPException(
+            422, "Could not reach this server. Check its address and try again."
+        ) from exc
+    try:
+        await discover(url, {}, http)
+        oauth = True
+    except OAuthError:
+        oauth = False
+    return {**impact, "oauth": oauth, "required": response.status_code in {401, 403}}
+
+
+@router.post("/mcp-servers/{server_id}/impact")
+@require_permission("edit_mcp_servers")
+async def preview_server_change(
+    server_id: UUID,
+    proposal: MCPServerCreate,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Preview a prefix or sign-in change without reading stored credentials."""
+    impact = await run_db_off_loop(
+        lambda: _impact(
+            db, current_user, proposal.name, proposal.tool_prefix, server_id
+        )
+    )
+    return await _check_sign_in(proposal.url, impact)
+
+
 @router.get("/mcp-servers", response_model=List[SharedResourceRead | MCPServerResponse])
 @require_permission("view_mcp_servers")
 def list_mcp_servers(
@@ -924,6 +1083,7 @@ def _unregister_proxied_tools(
 async def update_mcp_server(
     server_id: UUID,
     server_update: MCPServerUpdate,
+    impact_revision: str | None = None,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> MCPServerResponse:
@@ -944,6 +1104,10 @@ async def update_mcp_server(
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
     )
+    if impact_revision is not None:
+        await run_db_off_loop(
+            lambda: crud_account.lock_for_update(db, account_id=current_user.account_id)
+        )
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id), for_update=True
     )
@@ -963,6 +1127,18 @@ async def update_mcp_server(
         await run_db_off_loop(lambda: require_admin(db, current_user))
     # Update fields
     update_data = server_update.model_dump(exclude_unset=True)
+    if impact_revision is not None:
+        impact = _impact(
+            db,
+            current_user,
+            update_data.get("name", server.name),
+            update_data.get("tool_prefix", server.tool_prefix),
+            server_id,
+        )
+        if impact_revision != impact["revision"]:
+            raise HTTPException(
+                409, "Server settings or assignments changed. Check the server again."
+            )
     try:
         old_snapshot = {
             "id": str(server.id),
@@ -1188,6 +1364,8 @@ async def scan_mcp_server(
         return {
             "message": f"Scan completed successfully. Discovered {len(tools)} tools.",
             "tool_count": str(len(tools)),
+            "server_id": str(server_id),
+            "scanned_at": server.last_scan_at,
             "warnings": server_warnings(db, server),
         }
 

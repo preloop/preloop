@@ -1,6 +1,17 @@
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
-import { isNewConsole } from '../../utils/console-preferences';
+import {
+  currentConsoleSession,
+  consoleSessionReady,
+  consoleSessionResolving,
+  type ConsoleSession,
+} from '../../console-session';
+import '../../components/server-inventory';
+import type { ServerInventory } from '../../components/server-inventory';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../utils/console-preferences';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -548,12 +559,110 @@ export class ToolsView extends LitElement {
     `,
   ];
 
-  connectedCallback() {
+  @state() private directorySession?: ConsoleSession;
+  @state() private directoryAddress = '';
+  @state() private resolving = false;
+  private unsubscribeFrame?: () => void;
+  private unsubscribeScope?: () => void;
+  private initialized = false;
+  private disposed = false;
+
+  /** Wait for the shell's choice before consulting the classic remembered tab. */
+  connectedCallback(): void {
     super.connectedCallback();
+    this.initialized = false;
+    this.disposed = false;
+    this.unsubscribeFrame = subscribeConsolePreferences(() =>
+      queueMicrotask(this.routeTools)
+    );
+    window.addEventListener('popstate', this.routeTools);
+    if (consoleSessionResolving()) {
+      this.resolving = true;
+      void consoleSessionReady().then(this.routeTools);
+    } else this.routeTools();
+  }
+
+  private routeTools = (): void => {
+    if (!this.isConnected || consoleSessionResolving()) return;
+    this.resolving = false;
+    const session = currentConsoleSession();
+    const params = new URLSearchParams(location.search);
+    const panel = consolePanel(location.pathname, params);
+    const complexFilters = [
+      'mcp_server',
+      'mcp_rule',
+      'mcp_status',
+      'mcp_workflow',
+    ].some((key) => params.getAll(key).length > 1);
+    const modern =
+      !complexFilters &&
+      session?.enabled &&
+      isNewConsole() &&
+      (!panel ||
+        panel === 'mcp' ||
+        panel === 'tool-sets' ||
+        panel === 'clients') &&
+      !['access', 'mcp'].includes(params.get('setup') || '') &&
+      params.get('editor') !== 'advanced' &&
+      params.get('mcp_server') !== 'preloop';
+    if (modern) {
+      if (this.initialized) {
+        this.initialized = false;
+        ++this.toolsLoadGeneration;
+        this._cancelFilterSearch();
+        window.removeEventListener('keydown', this._onSlashKey);
+        this.showSetupDialog = false;
+      }
+      if (this.directorySession?.cache !== session.cache) {
+        this.unsubscribeScope?.();
+        this.disposed = false;
+        this.directorySession = session;
+        this.unsubscribeScope = session.cache.onDispose(() => {
+          this.disposed = true;
+          this.directorySession = undefined;
+          this.showSetupDialog = false;
+          this.requestUpdate();
+        });
+      }
+      this.directoryAddress = location.href;
+      return;
+    }
+    if (this.disposed && !session) return;
+    this.unsubscribeScope?.();
+    this.directorySession = undefined;
+    this.disposed = false;
+    if (!this.initialized) {
+      this.initialized = true;
+      this.startClassic();
+    } else this._onFilterPopState();
+  };
+
+  /** Launcher handoff. Opening the form never contacts the chosen provider. */
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (id !== 'server.connect' || signal.aborted) return;
+    await consoleSessionReady();
+    if (
+      !this.isConnected ||
+      signal.aborted ||
+      !currentConsoleSession()?.enabled
+    )
+      return;
+    this.routeTools();
+    await this.updateComplete;
+    if (signal.aborted || !this.isConnected) return;
+    if (this.directorySession?.enabled) {
+      await this.renderRoot
+        .querySelector<ServerInventory>('server-inventory')
+        ?.openForm(signal);
+      return;
+    }
+    await this.openClassicServerForm(signal);
+  }
+
+  private startClassic(): void {
     this._readMcpSetupLocation(true);
     this.activeTab = this._resolveInitialTab();
     this._readFilterLocation();
-    window.addEventListener('popstate', this._onFilterPopState);
     window.addEventListener('keydown', this._onSlashKey);
 
     // Check for OAuth callback hash (#setup_mcp=success or #setup_mcp=error)
@@ -668,7 +777,9 @@ export class ToolsView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    window.removeEventListener('popstate', this._onFilterPopState);
+    window.removeEventListener('popstate', this.routeTools);
+    this.unsubscribeScope?.();
+    this.unsubscribeFrame?.();
     window.removeEventListener('keydown', this._onSlashKey);
     this._cancelFilterSearch();
     this._clearMcpSetupReturn();
@@ -773,6 +884,12 @@ export class ToolsView extends LitElement {
   }
 
   private async loadData() {
+    if (this.directorySession) {
+      this.renderRoot
+        .querySelector<ServerInventory>('server-inventory')
+        ?.refresh();
+      return;
+    }
     const generation = ++this.toolsLoadGeneration;
     this.toolsSchemaRequest = null;
     this.toolsSchemasLoading = false;
@@ -2731,7 +2848,7 @@ export class ToolsView extends LitElement {
 
   /** Consume workflow links when the router reuses this mounted view. */
   onAfterEnter(): void {
-    this._onFilterPopState();
+    this.routeTools();
   }
 
   private _renderWorkflows() {
@@ -3297,8 +3414,7 @@ export class ToolsView extends LitElement {
 
   private launchingServer = false;
 
-  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
-    if (id !== 'server.connect' || signal.aborted) return;
+  private async openClassicServerForm(signal: AbortSignal): Promise<void> {
     const user = await getUserProfile();
     if (signal.aborted || !this.isConnected) return;
     this.currentUser = user;
@@ -3456,6 +3572,95 @@ export class ToolsView extends LitElement {
     const sets =
       consolePanel(location.pathname, new URLSearchParams(location.search)) ===
       'tool-sets';
+    if (this.resolving) return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    if (this.disposed)
+      return html`<p role="alert">
+        Access changed. Return to <a href="/console">Home</a> to refresh your
+        access.
+      </p>`;
+    if (
+      this.directorySession &&
+      consolePanel(location.pathname, new URLSearchParams(location.search)) ===
+        'clients'
+    )
+      return html` <view-header
+          headerText="Connections"
+          description="See how apps reach the gateway and whose provider sign-in they use."
+          width="extra-wide"
+        >
+          <div slot="main-column">
+            <sl-dropdown placement="bottom-end" hoist>
+              <sl-button slot="trigger" size="small" caret>More</sl-button>
+              <sl-menu
+                @sl-select=${(event: CustomEvent) => {
+                  const action = event.detail.item.value;
+                  if (action === 'setup') Router.go('/console/tools?setup=mcp');
+                  if (action === 'connect')
+                    Router.go('/console/tools?dialog=connect');
+                  if (action === 'import') this._triggerImport();
+                  if (action === 'export') void this._exportPolicies();
+                }}
+              >
+                <sl-menu-item value="setup">Connection setup</sl-menu-item>
+                ${hasPermission(this.directorySession.permissions, 'create_mcp_servers') ? html`<sl-menu-item value="connect">Connect a server</sl-menu-item>` : nothing}
+                ${hasPermission(this.directorySession.permissions, 'manage_tools') ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
+                <sl-menu-item value="export" ?disabled=${this.isExporting}
+                  >Export</sl-menu-item
+                >
+              </sl-menu>
+            </sl-dropdown>
+            <sl-button
+              variant="primary"
+              size="small"
+              @click=${() => (this.showSetupDialog = true)}
+              >Connect an agent</sl-button
+            >
+          </div>
+        </view-header>
+        ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+        <connected-mcp-clients></connected-mcp-clients>
+        ${this.showSetupDialog ? html`<mcp-setup-dialog open @close=${() => (this.showSetupDialog = false)}></mcp-setup-dialog>` : nothing}`;
+    if (this.directorySession)
+      return html` ${
+        sets
+          ? html`<tool-sets-panel
+              .session=${this.directorySession}
+              .address=${this.directoryAddress}
+            ></tool-sets-panel>`
+          : html`<server-inventory
+              .address=${this.directoryAddress}
+              .session=${this.directorySession}
+              @tools-action=${(e: CustomEvent<string>) => {
+                if (e.detail === 'agent') this.showSetupDialog = true;
+                else if (e.detail === 'import') this._triggerImport();
+                else void this._exportPolicies();
+              }}
+              @toggle-enabled=${async (e: CustomEvent) => {
+                const verb = e.detail.isEnabled ? 'Enable' : 'Disable';
+                if (
+                  (await confirmDialog({
+                    title: verb + ' ' + e.detail.tool.name + '?',
+                    message: e.detail.isEnabled
+                      ? 'Calls can resume subject to existing rules.'
+                      : 'Calls to this tool will stop.',
+                    confirmLabel: verb,
+                    variant: e.detail.isEnabled ? 'primary' : 'danger',
+                  })) &&
+                  this.directorySession?.enabled
+                )
+                  await this._handleToggleEnabled(e);
+                await this.loadData();
+              }}
+              @delete-rule=${this._handleDeleteRule}
+              @reorder-rules=${async (e: CustomEvent) => {
+                await this._handleReorderRules(e);
+                await this.loadData();
+              }}
+              @tool-updated=${() => this.loadData()}
+            ></server-inventory>`
+      }
+      ${this.showSetupDialog ? html`<mcp-setup-dialog open @close=${() => (this.showSetupDialog = false)}></mcp-setup-dialog>` : nothing}
+      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
     const detail = this.detailId
       ? this.mcpServers.find((s) => s.id === this.detailId)
       : undefined;
@@ -3638,7 +3843,10 @@ export class ToolsView extends LitElement {
           }
           ${this._renderMcpSetup()}
           ${
-            !this.detailId && (!isNewConsole() || sets)
+            !this.detailId &&
+            (!isNewConsole() ||
+              sets ||
+              new URLSearchParams(location.search).get('setup') === 'access')
               ? html`<div
                   id="mcp-setup-tool-sets"
                   tabindex="-1"

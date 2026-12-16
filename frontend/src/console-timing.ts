@@ -148,7 +148,7 @@ export function observe({
     const scope = root.shadowRoot ?? root;
     const matches = Array.from(scope.querySelectorAll(selector));
     for (const child of scope.querySelectorAll(
-      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,sessions-collection,session-table,work-case,inbox-needs-you,console-runs-page,flow-windowed-list,console-flow-groups,plan-rows,plan-card,dashboard-view'
+      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,server-inventory,tool-directory-list,inspect-tool,tool-sets-panel,tool-set-directory,sessions-collection,session-table,work-case,inbox-needs-you,console-runs-page,flow-windowed-list,console-flow-groups,plan-rows,plan-card,dashboard-view'
     )) {
       if (child.shadowRoot) matches.push(...find(child, selector));
     }

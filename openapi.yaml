@@ -11136,15 +11136,17 @@ paths:
       summary: List Sets
       description: List the account's sets.
       operationId: list_sets_api_v1_tool_sets_get
+      security:
+      - bearerAuth: []
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
+                type: array
                 items:
                   $ref: '#/components/schemas/SetView'
-                type: array
                 title: Response List Sets Api V1 Tool Sets Get
         '401':
           description: Invalid or expired credential
@@ -11152,8 +11154,6 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
     post:
       tags:
@@ -11161,12 +11161,23 @@ paths:
       summary: Create Set
       description: Create a named tool set.
       operationId: create_set_api_v1_tool_sets_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: review
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/SetInput'
-        required: true
       responses:
         '201':
           description: Successful Response
@@ -11186,8 +11197,268 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/tool-sets/directory:
+    get:
+      tags:
+      - Tool sets
+      summary: Directory
+      description: List non-secret summary rows or count the exact same predicate.
+      operationId: directory_api_v1_tool_sets_directory_get
       security:
       - bearerAuth: []
+      parameters:
+      - name: callers
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Callers
+      - name: set_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Set Id
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 24
+          default: ''
+          title: State
+      - name: query
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 255
+          default: ''
+          title: Query
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 24
+          default: name
+          title: Sort
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 4096
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Directory Api V1 Tool Sets Directory Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/tool-sets/selection/{set_id}:
+    get:
+      tags:
+      - Tool sets
+      summary: Selection
+      description: Read one editable selection, keeping assignments separately paged.
+      operationId: selection_api_v1_tool_sets_selection__set_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: set_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Set Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Selection Api V1 Tool Sets Selection  Set Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/tool-sets/builtins:
+    get:
+      tags:
+      - Tool sets
+      summary: Builtin Choices
+      description: Return built-in route names and trusted hints, without schemas.
+      operationId: builtin_choices_api_v1_tool_sets_builtins_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  additionalProperties: true
+                  type: object
+                type: array
+                title: Response Builtin Choices Api V1 Tool Sets Builtins Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/tool-sets/projection:
+    post:
+      tags:
+      - Tool sets
+      summary: Projection
+      description: Preview the strictest applicable set without changing the caller.
+      operationId: projection_api_v1_tool_sets_projection_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Projection'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Projection Api V1 Tool Sets Projection Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/tool-sets/review:
+    post:
+      tags:
+      - Tool sets
+      summary: Review
+      description: Inspect an unsaved selection using the same read hints as dispatch.
+      operationId: review_api_v1_tool_sets_review_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: approval_mode
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Approval Mode
+      - name: set_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Set Id
+      - name: revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Review Api V1 Tool Sets Review Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/tool-sets/{set_id}:
     put:
@@ -11206,6 +11477,14 @@ paths:
           type: string
           format: uuid
           title: Set Id
+      - name: review
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review
       requestBody:
         required: true
         content:
@@ -12361,37 +12640,6 @@ paths:
           description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/mcp-servers:
-    get:
-      tags:
-      - MCP Servers
-      summary: List Mcp Servers
-      description: "List all MCP servers for the current user.\n\nEvery visible server\
-        \ is returned (the route has no paging), and the\n``X-Total-Count`` header\
-        \ carries the number of rows in the body.\n\nArgs:\n    response: Receives\
-        \ the ``X-Total-Count`` header.\n    current_user: Current authenticated user\n\
-        \    db: Database session\n\nReturns:\n    List of MCP servers"
-      operationId: list_mcp_servers_api_v1_mcp_servers_get
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                items:
-                  anyOf:
-                  - $ref: '#/components/schemas/SharedResourceRead'
-                  - $ref: '#/components/schemas/MCPServerResponse'
-                type: array
-                title: Response List Mcp Servers Api V1 Mcp Servers Get
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
     post:
       tags:
       - MCP Servers
@@ -12401,12 +12649,22 @@ paths:
         \ user\n    db: Database session\n\nReturns:\n    Created MCP server\n\nRaises:\n\
         \    HTTPException: If creation fails or validation fails"
       operationId: create_mcp_server_api_v1_mcp_servers_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: reviewed
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Reviewed
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/MCPServerCreate'
-        required: true
       responses:
         '201':
           description: Successful Response
@@ -12426,8 +12684,37 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+    get:
+      tags:
+      - MCP Servers
+      summary: List Mcp Servers
+      description: "List all MCP servers for the current user.\n\nEvery visible server\
+        \ is returned (the route has no paging), and the\n``X-Total-Count`` header\
+        \ carries the number of rows in the body.\n\nArgs:\n    response: Receives\
+        \ the ``X-Total-Count`` header.\n    current_user: Current authenticated user\n\
+        \    db: Database session\n\nReturns:\n    List of MCP servers"
+      operationId: list_mcp_servers_api_v1_mcp_servers_get
       security:
       - bearerAuth: []
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  anyOf:
+                  - $ref: '#/components/schemas/SharedResourceRead'
+                  - $ref: '#/components/schemas/MCPServerResponse'
+                title: Response List Mcp Servers Api V1 Mcp Servers Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/mcp-servers/probe-auth:
     post:
@@ -12694,6 +12981,330 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp-servers/inventory:
+    get:
+      tags:
+      - MCP Servers
+      summary: Read Inventory
+      description: Return bounded summaries, keeping unknown coverage out of No rule.
+      operationId: read_inventory_api_v1_mcp_servers_inventory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tools
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Tools
+      - name: server_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Server Id
+      - name: query
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 255
+          default: ''
+          title: Query
+      - name: state
+        in: query
+        required: false
+        schema:
+          enum:
+          - ''
+          - active
+          - disabled
+          - error
+          type: string
+          default: ''
+          title: State
+      - name: mode
+        in: query
+        required: false
+        schema:
+          enum:
+          - ''
+          - shared
+          - per_member
+          type: string
+          default: ''
+          title: Mode
+      - name: coverage
+        in: query
+        required: false
+        schema:
+          enum:
+          - ''
+          - with_rules
+          - no_rules
+          - disabled
+          - unknown
+          - require_approval
+          type: string
+          default: ''
+          title: Coverage
+      - name: hint
+        in: query
+        required: false
+        schema:
+          enum:
+          - ''
+          - read
+          - other
+          type: string
+          default: ''
+          title: Hint
+      - name: workflow
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow
+      - name: status
+        in: query
+        required: false
+        schema:
+          enum:
+          - ''
+          - enabled
+          - disabled
+          - unavailable
+          type: string
+          default: ''
+          title: Status
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+          default: name
+          title: Sort
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 4096
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Inventory Api V1 Mcp Servers Inventory Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/inventory/{tool_id}:
+    get:
+      tags:
+      - MCP Servers
+      summary: Read Tool Detail
+      description: Expand one authorized route without loading other tools' schemas.
+      operationId: read_tool_detail_api_v1_mcp_servers_inventory__tool_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tool_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Tool Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Tool Detail Api V1 Mcp Servers Inventory  Tool
+                  Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/cases:
+    get:
+      tags:
+      - MCP Servers
+      summary: Read Server Cases
+      description: Read recent case links, without call arguments or credentials.
+      operationId: read_server_cases_api_v1_mcp_servers__server_id__cases_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                title: Response Read Server Cases Api V1 Mcp Servers  Server Id  Cases
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/check:
+    post:
+      tags:
+      - MCP Servers
+      summary: Check Server
+      description: Probe a public resource before requesting credentials. Never forward
+        secrets.
+      operationId: check_server_api_v1_mcp_servers_check_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MCPServerCreate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Check Server Api V1 Mcp Servers Check Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/impact:
+    post:
+      tags:
+      - MCP Servers
+      summary: Preview Server Change
+      description: Preview a prefix or sign-in change without reading stored credentials.
+      operationId: preview_server_change_api_v1_mcp_servers__server_id__impact_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MCPServerCreate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Server Change Api V1 Mcp Servers  Server Id  Impact
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/{server_id}:
     get:
       tags:
@@ -12757,6 +13368,14 @@ paths:
           type: string
           format: uuid
           title: Server Id
+      - name: impact_revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Impact Revision
       requestBody:
         required: true
         content:
@@ -13163,25 +13782,41 @@ paths:
       summary: List Connections
       description: Include disconnected servers on the first visit after a mode switch.
       operationId: list_connections_api_v1_upstream_connections_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Server Id
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                items:
-                  additionalProperties: true
-                  type: object
                 type: array
+                items:
+                  type: object
+                  additionalProperties: true
                 title: Response List Connections Api V1 Upstream Connections Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/upstream-connections/{server_id}/token:
     put:
@@ -51295,6 +51930,22 @@ components:
             format: uuid
           - type: 'null'
           title: Tool Set Id
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
+        previous:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Previous
+        review:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review
       type: object
       required:
       - tool_set_id
@@ -78885,6 +79536,17 @@ components:
           - type: string
           - type: 'null'
           title: Revision
+        previous:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Previous
+        review:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review
       type: object
       required:
       - tool_set_id
@@ -79498,6 +80160,58 @@ components:
       type: object
       title: ProjectUpdate
       description: Model for updating a project.
+    Projection:
+      properties:
+        kind:
+          type: string
+          enum:
+          - users
+          - agents
+          - teams
+          - keys
+          - clients
+          title: Kind
+        subject_id:
+          type: string
+          maxLength: 1024
+          minLength: 1
+          title: Subject Id
+        user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: User Id
+        previous:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Previous
+        target:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Target
+        proposed:
+          anyOf:
+          - $ref: '#/components/schemas/SetInput'
+          - type: 'null'
+        endpoint:
+          anyOf:
+          - type: string
+            maxLength: 80
+          - type: 'null'
+          title: Endpoint
+      type: object
+      required:
+      - kind
+      - subject_id
+      - previous
+      - target
+      title: Projection
+      description: Proposed selection or endpoint for a single visible caller.
     ProofRequest:
       properties:
         code:

@@ -18,6 +18,8 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 import { confirmDialog } from './confirm-dialog';
 import './grant-access-wizard';
 import './console-windowed-list';
+import './tool-set-directory';
+import type { ConsoleSession } from '../console-session';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -47,6 +49,8 @@ function sameMember(a: SetMember, b: SetMember) {
 
 @customElement('tool-sets-panel')
 export class ToolSetsPanel extends LitElement {
+  @property({ attribute: false }) session?: ConsoleSession;
+  @property() address = '';
   @property({ attribute: false }) tools: CatalogueTool[] = [];
   @property({ attribute: false }) servers: { id: string; name: string }[] = [];
   @state() private sets: ToolSet[] | null = null;
@@ -233,6 +237,7 @@ export class ToolSetsPanel extends LitElement {
   ];
   connectedCallback() {
     super.connectedCallback();
+    if (this.session?.enabled) return;
     // `/console/tools?setup=access` lands here with the wizard already open.
     this.granting =
       new URLSearchParams(window.location.search).get('setup') === 'access';
@@ -800,6 +805,11 @@ export class ToolSetsPanel extends LitElement {
       .replace(/^-|-$/g, '');
   }
   render() {
+    if (this.session?.enabled)
+      return html`<tool-set-directory
+        .session=${this.session}
+        .address=${this.address}
+      ></tool-set-directory>`;
     const selected = this.selected;
     return html`<header>
         ${

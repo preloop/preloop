@@ -1,0 +1,514 @@
+import './capability-extension';
+import { css, html, nothing, type TemplateResult } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import { scanMCPServer } from '../api';
+import { rememberRuleSuggestions } from '../utils/pending-rule-suggestions';
+import { formatLocalDateTime } from '../utils/date';
+import { MCPServerForm, normalizeToolPrefix } from './mcp-server-form';
+import {
+  toolsStyles,
+  request,
+  inventory,
+  focusTitle,
+  type Totals,
+  type ToolRoute,
+} from './tool-directory';
+
+interface Impact {
+  revision?: string;
+  can_manage: boolean;
+  sets: { name: string; assigned: number; future: boolean }[];
+  connections: number | null;
+  required?: boolean;
+  oauth?: boolean;
+}
+
+interface Receipt {
+  id: string;
+  name: string;
+  status: string;
+  last_scan_at?: string;
+  connection_state?: string;
+}
+
+const value = (e: Event): string => (e.target as HTMLInputElement).value;
+
+/** The classic and guided forms share catalog selection, write-only fields and OAuth. */
+@customElement('connect-server')
+export class ConnectServer extends MCPServerForm {
+  @property({ type: Boolean }) canList = false;
+  @property({ type: Boolean }) canScan = false;
+  @property({ type: Boolean }) canWrite = false;
+  @property() resume = '';
+  @state() private step = 0;
+  @state() private impact?: Impact;
+  @state() private saved?: Receipt;
+  @state() private verification?: {
+    count: Totals;
+    tools: ToolRoute[];
+    time: string;
+  };
+  private switching = false;
+  private checkedUrl = '';
+  private readonly lifetime = new AbortController();
+
+  static styles = [
+    ...MCPServerForm.styles,
+    ...toolsStyles,
+    css`
+      sl-input,
+      sl-select {
+        margin: 0;
+      }
+      p {
+        margin: 0;
+        line-height: 1.55;
+      }
+      [slot='label'] small {
+        display: block;
+        font-weight: 400;
+      }
+      .catalog-choices {
+        margin-top: var(--sl-spacing-medium);
+      }
+      .catalog-card {
+        overflow-wrap: anywhere;
+      }
+    `,
+  ];
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.bearerToken = '';
+    if (!this.resume && !this.server) void this.loadConnections();
+    if (this.resume) {
+      this.step = 3;
+      this.saved = { id: this.resume, name: 'Server', status: 'unknown' };
+      void this.verify(false);
+    }
+    void focusTitle(this);
+  }
+  private async loadConnections(): Promise<void> {
+    // The filtered inventory page cannot establish whether a server is connected.
+    if (!this.canList) {
+      this.connectionsNotice = 'You cannot view existing connections here.';
+      return;
+    }
+    const { signal } = this.lifetime;
+    this.connectionsNotice = 'Checking connections…';
+    try {
+      const rows = await request<typeof this.existingServers>('/mcp-servers', {
+        signal,
+        cache: 'no-store',
+      });
+      if (signal.aborted) return;
+      this.existingServers = rows;
+      this.connectionsNotice = '';
+    } catch {
+      if (!signal.aborted)
+        this.connectionsNotice = 'Could not check existing connections.';
+    }
+  }
+  disconnectedCallback(): void {
+    this.lifetime.abort();
+    this.bearerToken = this.oauthClientSecret = '';
+    super.disconnectedCallback();
+  }
+  private go(step: number): void {
+    this.errorMessage = '';
+    this.step = step;
+    void focusTitle(this);
+  }
+  private async check(): Promise<void> {
+    if (this.isLoading) return;
+    const url = URL.parse(this.serverUrl.trim());
+    if (
+      !url ||
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.hash
+    ) {
+      this.errorMessage =
+        'Enter an HTTP or HTTPS server address without credentials or a fragment.';
+      return;
+    }
+    this.serverUrl = url.href;
+    this.serverName = this.serverName.trim() || url.hostname.split('.')[0];
+    const prefix = normalizeToolPrefix(this.toolPrefix);
+    if (prefix && !/^[a-z0-9_]{1,32}$/.test(prefix)) {
+      this.errorMessage =
+        'Use up to 32 lowercase letters, digits or underscores for the prefix.';
+      return;
+    }
+    this.isLoading = true;
+    this.errorMessage = '';
+    try {
+      const data = {
+        url: this.serverUrl,
+        name: this.serverName,
+        tool_prefix: prefix || null,
+      };
+      const result = await request<Impact>(
+        this.server
+          ? '/mcp-servers/' + this.server.id + '/impact'
+          : '/mcp-servers/check',
+        {
+          method: 'POST',
+          body: JSON.stringify(data),
+          signal: this.lifetime.signal,
+        }
+      );
+      this.impact = result;
+      if (
+        (!this.server || this.server.url !== this.serverUrl) &&
+        this.checkedUrl !== this.serverUrl
+      ) {
+        this.bearerToken = this.oauthClientSecret = '';
+        this.authType = result.oauth
+          ? 'oauth'
+          : this._catalogEntry?.auth_type === 'bearer' || result.required
+            ? 'bearer'
+            : 'none';
+        this.connectionMode =
+          result.can_manage && this.authType !== 'none'
+            ? 'per_member'
+            : 'shared';
+      }
+      this.checkedUrl = this.serverUrl;
+      this.go(1);
+    } catch (error) {
+      this.errorMessage = (error as Error).message;
+    } finally {
+      this.isLoading = false;
+    }
+  }
+  private review(): void {
+    if (
+      ['bearer', 'api_key'].includes(this.authType) &&
+      !this.bearerToken.trim() &&
+      (this.server?.auth_type !== this.authType ||
+        this.server?.url !== this.serverUrl ||
+        (this.server?.connection_mode === 'per_member' &&
+          this.connectionMode === 'shared'))
+    ) {
+      this.errorMessage = 'Enter a new credential for this connection.';
+      return;
+    }
+    if (this.authType === 'none' && this.impact?.required) {
+      this.errorMessage = 'Choose a supported sign-in method.';
+      return;
+    }
+    this.go(2);
+  }
+
+  protected saveReviewed = async (
+    payload: Record<string, unknown>
+  ): Promise<void> => {
+    if (this.saved || this.step !== 2 || !this.isConnected) return;
+    this.switching =
+      this.server?.connection_mode === 'per_member' &&
+      this.connectionMode === 'shared' &&
+      this.authType === 'oauth';
+    if (this.switching) payload.connection_mode = 'per_member';
+    const result = await request<Receipt>(
+      '/mcp-servers' +
+        (this.server ? '/' + this.server.id : '') +
+        (this.server
+          ? '?impact_revision=' +
+            encodeURIComponent(this.impact?.revision ?? '')
+          : '?reviewed=true'),
+      {
+        method: this.server ? 'PUT' : 'POST',
+        body: JSON.stringify(payload),
+        signal: this.lifetime.signal,
+      }
+    );
+    if (!this.isConnected) return;
+    this.saved = result;
+    this.bearerToken = this.oauthClientSecret = '';
+    this.go(3);
+    this.dispatchEvent(new CustomEvent('inventory-change'));
+    if (
+      this.authType === 'oauth' &&
+      result.status !== 'disabled' &&
+      (this.switching || result.connection_state !== 'connected')
+    ) {
+      await this.authorize();
+    } else if (
+      !this.server &&
+      result.status === 'active' &&
+      result.last_scan_at
+    ) {
+      await this.verify(false);
+    }
+  };
+
+  private async authorize(): Promise<void> {
+    if (!this.saved || !this.isConnected) return;
+    rememberRuleSuggestions(this.saved.id);
+    await this._startOAuthFlow(this.saved.id, this.switching);
+    if (this.errorMessage)
+      this.errorMessage =
+        'Could not open provider sign-in. Use Sign in to try again.';
+  }
+  private async verify(rescan: boolean): Promise<void> {
+    if (!this.saved || (rescan && !this.canScan)) return;
+    this.isLoading = true;
+    this.errorMessage = '';
+    try {
+      const id = this.saved.id;
+      if (rescan) await scanMCPServer(id);
+      const opts = { signal: this.lifetime.signal };
+      const server = await request<Receipt>('/mcp-servers/' + id, opts);
+      this.saved = server;
+      if (server.status !== 'active' || !server.last_scan_at) return;
+      const path =
+        inventory + '?tools=true&server_id=' + encodeURIComponent(id);
+      const [count, first] = await Promise.all([
+        request<Totals>(path + '&count=true', opts),
+        request<{ items: ToolRoute[] }>(path + '&limit=5', opts),
+      ]);
+      this.verification = {
+        count,
+        tools: first.items,
+        time: server.last_scan_at,
+      };
+      this.dispatchEvent(new CustomEvent('inventory-change'));
+    } catch {
+      this.errorMessage =
+        'Could not verify discovery. Check the connection and try again.';
+    } finally {
+      this.isLoading = false;
+    }
+  }
+  private serverFields(): unknown {
+    const entry = this._catalogEntry;
+    return html` ${entry ? html`<p>${entry.description} <a href=${entry.docs_url} target="_blank" rel="noopener noreferrer">Setup guide</a></p>` : nothing}
+      ${
+        entry && Object.keys(entry.endpoint_options || {}).length
+          ? html`<sl-select
+              label="Tool layout"
+              .value=${this.serverUrl}
+              @sl-change=${(e: Event) => (this.serverUrl = value(e))}
+            >
+              <sl-option value=${entry.url}>Default</sl-option>
+              ${Object.entries(entry.endpoint_options || {}).map(([label, url]) => html`<sl-option value=${url}>${label}</sl-option>`)}
+            </sl-select>`
+          : nothing
+      }
+      <sl-input
+        name="url"
+        required
+        label="Server address"
+        placeholder="https://example.com/mcp"
+        .value=${this.serverUrl}
+        @sl-input=${(e: Event) => (this.serverUrl = value(e))}
+        @sl-change=${() => {
+          const host = URL.parse(this.serverUrl)?.hostname.split('.')[0];
+          if (host && !this.server && !this.serverName) {
+            this.serverName = host;
+            this.toolPrefix = host
+              .toLowerCase()
+              .replace(/[^a-z0-9_]/g, '_')
+              .slice(0, 32);
+          }
+        }}
+      ></sl-input>
+      <sl-input
+        name="name"
+        required
+        label="Display name"
+        maxlength="255"
+        .value=${this.serverName}
+        @sl-input=${(e: Event) => (this.serverName = value(e))}
+      ></sl-input>
+      <sl-input
+        name="tool_prefix"
+        label="Tool prefix"
+        maxlength="32"
+        .value=${this.toolPrefix}
+        @sl-input=${(e: Event) => (this.toolPrefix = value(e))}
+      ></sl-input>
+      <small>${this._prefixPreview()}</small>
+      <details>
+        <summary>More options</summary>
+        <p>Streamable HTTP is the supported transport.</p>
+        ${this.server ? html`<capability-extension name="resource-access" .context=${{ kind: 'mcp_server', resourceId: this.server.id }}></capability-extension>` : nothing}
+      </details>`;
+  }
+  private signin(): unknown {
+    return html`<p>Choose how people will sign in to ${this.serverName}.</p>
+      <sl-select
+        name="auth_type"
+        label="Authentication"
+        .value=${this.authType}
+        @sl-change=${(e: Event) => {
+          this.authType = value(e);
+          this.bearerToken = '';
+          this.oauthClientSecret = '';
+          this.connectionMode =
+            this.impact?.can_manage && this.authType !== 'none'
+              ? 'per_member'
+              : 'shared';
+        }}
+      >
+        ${!this.impact?.required && this.server?.connection_mode !== 'per_member' ? html`<sl-option value="none">No sign-in</sl-option>` : nothing}
+        ${this.impact?.oauth || this.server?.auth_type === 'oauth' ? html`<sl-option value="oauth">Provider sign-in</sl-option>` : nothing}
+        <sl-option value="bearer">Bearer token</sl-option
+        ><sl-option value="api_key">API key header</sl-option>
+      </sl-select>
+      ${
+        this.authType !== 'none' && this.impact?.can_manage
+          ? html` <sl-select
+              label="Who signs in"
+              name="connection_mode"
+              .value=${this.connectionMode}
+              @sl-change=${(e: Event) => (this.connectionMode = value(e))}
+            >
+              <sl-option value="per_member">Each member signs in</sl-option>
+              <sl-option value="shared">Shared service connection</sl-option>
+            </sl-select>`
+          : nothing
+      }
+      <p>${this.consequence()}</p>
+      ${this.connectionMode === 'per_member' ? html`<small>The discovery connection lists tools. Members connect separately to make calls. Assign service credentials to individual agents or keys in Connections.</small>` : nothing}
+      ${this._renderCredential()}
+      ${this.server && this.server.url === this.serverUrl && this.server.auth_type === this.authType && this.authType !== 'none' ? html`<small>Leave secret fields blank to keep saved credentials.</small>` : nothing}
+      ${this.authType === 'oauth' ? html`<sl-details summary="More options">${this._oauthFields()}</sl-details>` : nothing}`;
+  }
+  private consequence(): string {
+    return this.authType === 'none'
+      ? 'The server will receive calls without a credential.'
+      : this.connectionMode === 'per_member'
+        ? 'Each person with access to ' +
+          this.serverName +
+          ' must sign in personally. Shared rules still apply.'
+        : 'Everyone with access to ' +
+          this.serverName +
+          ' will use the same service connection.';
+  }
+  private impactReview(): unknown {
+    const impact = this.impact!;
+    return html`<p>${this.consequence()}</p>
+      <small
+        >${this.serverName} · ${this.serverUrl.split('?')[0]} ·
+        ${this._prefixPreview()}</small
+      >
+      <h2>What this allows</h2>
+      ${this.server && this.server.connection_mode !== this.connectionMode ? html`<p>Changing sign-in may require new consent for ${impact.connections ?? 'existing'} connections.</p>` : nothing}
+      ${impact.sets.map((set) => html`<div class="line"><strong>${set.name}</strong> ${set.assigned} assignments · ${set.future ? 'Includes future tools' : 'Named tools only'}</div>`)}
+      ${!impact.sets.length ? html`<p>${this.server && !impact.can_manage ? 'An account admin can check affected tool sets.' : 'No existing tool set selects this server.'}</p>` : nothing}
+      ${this.server && this.server.tool_prefix !== normalizeToolPrefix(this.toolPrefix) ? html`<p>Clients that call the old tool names will need the new prefix.</p>` : nothing}
+      <div class="line">
+        <sl-badge class="chip" pill variant="neutral">Cannot tell yet</sl-badge>
+        Access also depends on the caller, discovered tools and provider
+        permissions. No call has run.
+      </div>`;
+  }
+  private receipt(): unknown {
+    const r = this.verification;
+    return html`${
+        r
+          ? html` <p>
+                <sl-badge class="chip" pill variant="success">Scanned</sl-badge>
+                ${r.count.total} tools ·
+                ${r.count.rules_available === false ? 'Unknown' : r.count.no_rule}
+                without a rule
+              </p>
+              <small
+                >${formatLocalDateTime(r.time)} · Discovery verified. No
+                business call has run.</small
+              >
+              ${r.tools.map((t) => html`<div class="line">${t.name}<small>${t.read_hint ? 'Read hint' : 'No read hint'}</small></div>`)}
+              ${this.canWrite ? html`<a href=${'/console/rules/edit?server=' + this.saved!.id}>Write a rule</a>` : nothing}`
+          : html`
+              <p role="status">Server saved, discovery unverified.</p>
+              ${!this.canScan ? html`<p>Ask an account admin to scan this server.</p>` : nothing}
+            `
+      }
+      <a href=${'/console/tools?server=' + this.saved!.id}
+        >Open ${this.saved!.name}</a
+      >`;
+  }
+  render(): TemplateResult<1> {
+    const choosing = this.step === 0 && !this.server && this._choosing;
+    const consent =
+      this.saved?.status !== 'disabled' &&
+      this.authType === 'oauth' &&
+      (this.switching || this.saved?.connection_state !== 'connected');
+    const label = [
+      'Check server',
+      'Review',
+      this.server ? 'Save changes' : 'Connect a server',
+      this.verification
+        ? 'Done'
+        : consent
+          ? 'Sign in'
+          : this.canScan
+            ? 'Scan tools'
+            : 'Done',
+    ][this.step];
+    return html`<sl-dialog
+      open
+      data-console-form
+      label="Connect a server"
+      @sl-initial-focus=${(e: Event) => {
+        e.preventDefault();
+        void focusTitle(this);
+      }}
+      @sl-request-close=${(e: Event) => {
+        if (e.target === e.currentTarget) {
+          e.preventDefault();
+          this.closeModal();
+        }
+      }}
+    >
+      <span slot="label"
+        ><small
+          >Step ${this.step + 1} of 4 ·
+          ${['Server', 'Sign-in', 'Review', 'Verify'][this.step]}</small
+        >${this.server ? 'Edit server' : 'Connect a server'}</span
+      >
+      <div
+        class="fields"
+        ?inert=${this.isLoading}
+        @sl-input=${() => (this.errorMessage = '')}
+      >
+        ${choosing ? this._renderCatalog() : this.step === 0 ? this.serverFields() : this.step === 1 ? this.signin() : this.step === 2 ? this.impactReview() : this.receipt()}
+      </div>
+      ${this.errorMessage ? html`<p role="alert">${this.errorMessage}</p>` : nothing}
+      <footer slot="footer">
+        <sl-button
+          size="small"
+          ?disabled=${this.isLoading}
+          @click=${() => {
+            if (this.step === 3 || choosing || (this.step === 0 && this.server))
+              this.closeModal();
+            else if (this.step === 0) this._showCatalog();
+            else this.go(this.step - 1);
+          }}
+          >${this.step === 3 ? 'Close' : choosing || (this.step === 0 && this.server) ? 'Cancel' : 'Back'}</sl-button
+        >
+        ${
+          !choosing
+            ? html`<sl-button
+                size="small"
+                variant="primary"
+                ?loading=${this.isLoading || this.oauthConnecting}
+                @click=${() => {
+                  if (this.step === 0) void this.check();
+                  else if (this.step === 1) this.review();
+                  else if (this.step === 2) void this.handleSave();
+                  else if (label === 'Done') this.closeModal(true);
+                  else if (consent) void this.authorize();
+                  else void this.verify(true);
+                }}
+                >${label}</sl-button
+              >`
+            : nothing
+        }
+      </footer></sl-dialog
+    >`;
+  }
+}
