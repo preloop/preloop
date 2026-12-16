@@ -8,7 +8,11 @@ import {
   isNewConsole,
   prepareConsoleFrame,
 } from '../utils/console-preferences';
-import { consoleHref, withConsoleAliases } from '../console-route-aliases';
+import {
+  consoleHref,
+  directoryAliasTarget,
+  withConsoleAliases,
+} from '../console-route-aliases';
 import { INBOX_PATHS, inboxRoutes } from '../console-inbox-item';
 import { consumeLoginReturn } from '../utils/login-return';
 import { releaseBlogFallback } from '../release-blog';
@@ -782,6 +786,18 @@ export class LitApp extends LitElement {
           if (frame.profile?.enroll_only)
             return commands.redirect('/enroll-sign-in');
           const resolved = router.match(context.pathname, context.search);
+          const directory = directoryAliasTarget(
+            context.pathname,
+            context.search,
+            accessToken ? '' : context.hash
+          );
+          if (
+            directory &&
+            resolved &&
+            resolved.chain[resolved.chain.length - 1]?.component !==
+              'not-found-view'
+          )
+            return commands.redirect(directory);
           if (resolved && !resolved.chain.includes(context.route)) {
             return commands.redirect(
               context.pathname +

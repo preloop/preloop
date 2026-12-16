@@ -282,6 +282,47 @@ export class ConsoleRouteSkeleton extends LitElement {
         border: none;
         font-weight: var(--sl-font-weight-semibold);
       }
+      :host([directory]) header {
+        align-items: flex-start;
+      }
+      :host([directory]) header .tool,
+      :host([directory]) header .primary {
+        font-size: var(--sl-button-font-size-small);
+        font-weight: var(--sl-font-weight-semibold);
+        line-height: 1;
+        padding-inline: var(--sl-spacing-small);
+      }
+      :host([directory]) header .more summary::after {
+        content: '';
+        height: var(--sl-spacing-2x-small);
+        width: var(--sl-spacing-2x-small);
+        margin-inline-start: var(--sl-spacing-small);
+        border-inline-end: 1px solid;
+        border-block-end: 1px solid;
+        transform: rotate(45deg);
+      }
+      :host([directory]) nav {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+      }
+      :host([directory]) nav a {
+        flex: none;
+        font-size: var(--console-text-body);
+      }
+      :host([directory]) nav a[aria-current='page'] {
+        color: var(--console-link-color);
+        border-color: currentColor;
+        font-weight: 600;
+      }
+      @media (max-width: 767px) {
+        :host([directory]) .more .menu {
+          inset-inline: 0 auto;
+        }
+        :host([directory]) .count {
+          margin-inline-start: 0;
+          text-align: left;
+        }
+      }
       .toolbar {
         min-height: var(--hit);
         gap: var(--sl-spacing-small);

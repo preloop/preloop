@@ -1,3 +1,9 @@
+import {
+  peopleControls,
+  peopleSearch,
+  peopleFilters,
+  peopleSelect,
+} from './people-controls';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { Router } from '../../router';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -249,6 +255,7 @@ export class MembersView extends LitElement {
   private launch?: AbortSignal;
   @state() private message = '';
   @state() private tick = 0;
+  @state() private filtersOpen = false;
   private pager?: ConsolePager<PersonRow>;
   private pending = false;
   private cleanup: Array<() => void> = [];
@@ -256,30 +263,10 @@ export class MembersView extends LitElement {
 
   static styles = [
     unsafeCSS(consoleStyles),
+    peopleControls,
     css`
       :host {
         display: block;
-      }
-      .filters {
-        display: flex;
-        gap: var(--sl-spacing-small);
-        align-items: center;
-        flex: 1 1 auto;
-      }
-      input[type='search'],
-      select {
-        font: inherit;
-        color: inherit;
-        background: var(--console-surface);
-        border: 1px solid var(--console-button-border);
-        border-radius: var(--sl-border-radius-medium);
-        min-height: var(--hit, 32px);
-        padding-inline: var(--sl-spacing-small);
-        box-sizing: border-box;
-      }
-      input[type='search'] {
-        width: 19rem;
-        max-width: 100%;
       }
       .person {
         display: inline-flex;
@@ -288,18 +275,6 @@ export class MembersView extends LitElement {
       }
       .empty p {
         color: var(--console-help-color);
-      }
-      @media (max-width: 767px) {
-        .filters {
-          flex-wrap: wrap;
-        }
-        input[type='search'],
-        select {
-          min-height: 44px;
-          flex: 1 1 10rem;
-          width: auto;
-          min-width: 0;
-        }
       }
     `,
   ];
@@ -333,6 +308,8 @@ export class MembersView extends LitElement {
       if (session)
         this.cleanup.push(
           session.cache.onDispose(() => {
+            clearTimeout(this.searchTimer);
+            this.filtersOpen = false;
             this.clearInvite();
             this.roleFor = null;
             this.creating = false;
@@ -390,6 +367,7 @@ export class MembersView extends LitElement {
   }
 
   private setQuery(next: Partial<PeopleQuery>): void {
+    if (!this.allowed) return;
     this.query = { ...this.query, ...next };
     const url = new URL(location.href);
     for (const [key, value] of Object.entries(this.query)) {
@@ -654,37 +632,26 @@ export class MembersView extends LitElement {
 
   private renderFilters() {
     return html`<div slot="filters" class="filters">
-      <input
-        type="search"
-        placeholder="Search people"
-        aria-label="Search people"
-        .value=${this.query.q}
-        @input=${(e: Event) => {
-          const q = (e.target as HTMLInputElement).value;
-          clearTimeout(this.searchTimer);
-          this.searchTimer = window.setTimeout(() => this.setQuery({ q }), 250);
-        }}
-      />
-      <select
-        aria-label="State"
-        .value=${this.query.state}
-        @change=${(e: Event) => this.setQuery({ state: (e.target as HTMLSelectElement).value })}
-      >
-        ${STATE_FILTERS.map(
-          ([value, label]) =>
-            html`<option value=${value} ?selected=${value === this.query.state}>
-              ${label}
-            </option>`
-        )}
-      </select>
-      <select
-        aria-label="Sort people"
-        .value=${this.query.descending ?? ''}
-        @change=${(e: Event) => this.setQuery({ descending: (e.target as HTMLSelectElement).value })}
-      >
-        <option value="">Name A–Z</option>
-        <option value="true">Name Z–A</option>
-      </select>
+      ${peopleSearch('Search people', this.query.q, (q) => {
+        clearTimeout(this.searchTimer);
+        this.searchTimer = window.setTimeout(() => this.setQuery({ q }), 250);
+      })}
+      ${peopleFilters(
+        this.filtersOpen,
+        () => (this.filtersOpen = !this.filtersOpen),
+        html`
+          ${peopleSelect('State', this.query.state, STATE_FILTERS, (state) => this.setQuery({ state }))}
+          ${peopleSelect(
+            'Sort people',
+            this.query.descending ?? '',
+            [
+              ['', 'Name A–Z'],
+              ['true', 'Name Z–A'],
+            ],
+            (descending) => this.setQuery({ descending })
+          )}
+        `
+      )}
       ${
         this.pending ||
         this.query.team_id ||
@@ -706,6 +673,7 @@ export class MembersView extends LitElement {
     const shape = peopleShape(permissions, this.pending);
     if (this.session && !this.allowed)
       return html`<console-route-skeleton
+        directory
         .shape=${{ ...shape, action: undefined, filters: undefined, columns: undefined }}
         .busy=${false}
       >
@@ -727,6 +695,7 @@ export class MembersView extends LitElement {
     const failed = pager?.pageFailed || pager?.countFailed;
     const age = pager?.staleSince;
     return html`<console-route-skeleton
+        directory
         .shape=${shape}
         .busy=${!ready && !pager?.pageFailed}
         .empty=${empty && !filtered}

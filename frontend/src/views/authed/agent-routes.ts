@@ -4,7 +4,7 @@ import type { ConsoleRouteShape } from '../../components/console-route-skeleton'
 export const agentsRoute = {
   heading: 'Agents',
   state: 'Choose an agent to inspect its work, access and cost.',
-  filters: ['Search agents', 'All states', 'Filters', 'Group by kind'],
+  filters: ['Search agents', 'Filters', 'All states', 'Group by kind'],
   columns: [
     { label: 'Agent', sort: 'name' },
     { label: 'State', sort: 'state' },
@@ -17,7 +17,7 @@ export const agentsRoute = {
 export const connectionsRoute = {
   heading: 'Connections',
   state: 'See how apps reach the gateway and whose provider sign-in they use.',
-  filters: ['Search connections', 'All types', 'All states'],
+  filters: ['Search connections', 'All types', 'Active', 'Last used'],
   columns: [
     { label: 'Connection', sort: 'name' },
     { label: 'State', sort: 'state' },

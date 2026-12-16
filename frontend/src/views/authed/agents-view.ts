@@ -5540,7 +5540,6 @@ export class AgentsView extends LitElement {
                   @agents-action=${(event: CustomEvent<string>) => this.directoryAction(event.detail)}
                 ></agent-inventory>
                 ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
-                ${this.featureFlags.copilot_seat_activity === true ? html`<copilot-activity-panel enabled inventory></copilot-activity-panel>` : nothing}
               `
             : html`
                 ${currentConsoleSession()?.enabled ? html`<a href="/console/agents">Back to all agents</a>` : nothing}
