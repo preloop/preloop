@@ -142,7 +142,7 @@ export class MapNodeDrawer extends LitElement {
         display: inline-block;
         padding: 1px 8px;
         border-radius: 999px;
-        background: var(--sl-color-neutral-100);
+        background: var(--sl-color-neutral-200);
         font-size: var(--console-text-meta);
         margin-right: var(--sl-spacing-x-small);
       }
@@ -166,8 +166,10 @@ export class MapNodeDrawer extends LitElement {
         border-bottom: 1px solid var(--console-hairline);
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
-        white-space: pre-wrap;
         overflow-wrap: anywhere;
+      }
+      dd .line {
+        display: block;
       }
       h3 {
         margin: var(--sl-spacing-medium) 0 var(--sl-spacing-x-small);
@@ -184,7 +186,7 @@ export class MapNodeDrawer extends LitElement {
         width: 100%;
         text-align: left;
         min-height: 44px;
-        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        padding: var(--sl-spacing-x-small) 0;
         background: none;
         border: 0;
         border-radius: 4px;
@@ -356,6 +358,16 @@ export class MapNodeDrawer extends LitElement {
     return `${node.state} · ${kind}`;
   }
 
+  /** One line per argument, complete and wrapped, never truncated. */
+  private renderArguments(args: Record<string, unknown>): unknown {
+    const entries = Object.entries(args);
+    if (!entries.length) return 'None';
+    return entries.map(
+      ([key, value]) =>
+        html`<span class="line">${key}: ${argumentText(value)}</span>`
+    );
+  }
+
   private renderHeld(details: MapNodeDetails): unknown {
     return details.held.map(
       (held) =>
@@ -365,19 +377,13 @@ export class MapNodeDrawer extends LitElement {
           <dt>Tool</dt>
           <dd>${held.tool}${held.server ? ` · ${held.server}` : ''}</dd>
           <dt>Arguments</dt>
-          <dd>
-            ${
-              Object.keys(held.arguments).length
-                ? Object.entries(held.arguments).map(
-                    ([key, value]) => html`${key}: ${argumentText(value)} `
-                  )
-                : 'None'
-            }
-          </dd>
+          <dd>${this.renderArguments(held.arguments)}</dd>
           <dt>Rule</dt>
           <dd>
-            ${held.rule ?? 'Cannot tell yet'}${
-              held.compared ? html` ${argumentText(held.compared)}` : nothing
+            <span class="line">${held.rule ?? 'Cannot tell yet'}</span>${
+              held.compared
+                ? html`<span class="line">${argumentText(held.compared)}</span>`
+                : nothing
             }
           </dd>
           ${
