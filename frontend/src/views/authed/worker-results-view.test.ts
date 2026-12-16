@@ -1,6 +1,8 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { runtimeSessionPathRedirect } from '../../utils/runtime-session-route';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import './worker-results-view';
 import type { WorkerResultsView } from './worker-results-view';
 
@@ -56,6 +58,69 @@ describe('Worker results', () => {
     expect(String(fetch.lastCall.args[0])).to.include(
       'offset=0&result=exceptions'
     );
+  });
+
+  it('filters with one result menu that carries the counts in the new frame', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'operator',
+      effectivePerson: 'operator',
+      account: 'account',
+      scope: 'account',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input) =>
+        String(input).includes('/counts')
+          ? Response.json({
+              counts: { all: 12, exceptions: 3, needs_owner: 1 },
+            })
+          : Response.json({ items: [child], has_more: false })
+      );
+    try {
+      const view = await fixture<WorkerResultsView>(
+        html`<worker-results-view></worker-results-view>`
+      );
+      const root = view.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('article'));
+      expect(!!root.querySelector('nav[aria-label="Filter results"]')).to.equal(
+        false
+      );
+      await waitUntil(
+        () =>
+          !!root
+            .querySelector<HTMLSelectElement>('select[aria-label="Results"]')
+            ?.options[0]?.textContent?.includes('12'),
+        'result menu with counts',
+        { timeout: 2000 }
+      );
+      const select = root.querySelector<HTMLSelectElement>(
+        'select[aria-label="Results"]'
+      )!;
+      expect(
+        [...select.options].map((o) => o.textContent!.trim())
+      ).to.deep.equal([
+        'All results · 12',
+        'Exceptions · 3',
+        'Needs owner · 1',
+        'Failed · 0',
+        'Ended without outcome · 0',
+        'Clean · 0',
+        'Stopped · 0',
+      ]);
+      const before = fetch.callCount;
+      select.value = 'exceptions';
+      select.dispatchEvent(new Event('change'));
+      await waitUntil(() =>
+        fetch
+          .getCalls()
+          .slice(before)
+          .some((call) => String(call.args[0]).includes('result=exceptions'))
+      );
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   it('selects only the requested unregistered child, never a sibling or another parent', async () => {
