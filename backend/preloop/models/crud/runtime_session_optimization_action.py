@@ -8,6 +8,7 @@ from typing import Any, Optional, Union
 
 import uuid
 
+from sqlalchemy import true
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -106,6 +107,27 @@ class CRUDRuntimeSessionOptimizationAction(CRUDBase[RuntimeSessionOptimizationAc
             db.refresh(db_obj)
         return db_obj
 
+    def count_for_session(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        runtime_session_id: str,
+        start_date: datetime | None,
+    ) -> int:
+        """Count retained actions independently of the visible page."""
+        return (
+            db.query(self.model.id)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.runtime_session_id == runtime_session_id,
+                self.model.created_at >= start_date
+                if start_date is not None
+                else true(),
+            )
+            .count()
+        )
+
     def list_for_session(
         self,
         db: Session,
@@ -114,6 +136,7 @@ class CRUDRuntimeSessionOptimizationAction(CRUDBase[RuntimeSessionOptimizationAc
         account_id: Union[uuid.UUID, str],
         runtime_session_id: Union[uuid.UUID, str],
         limit: int = 50,
+        offset: int = 0,
     ) -> list[RuntimeSessionOptimizationAction]:
         """Return applied actions for one session, latest-first.
 
@@ -130,10 +153,13 @@ class CRUDRuntimeSessionOptimizationAction(CRUDBase[RuntimeSessionOptimizationAc
             db.query(self.model)
             .filter(
                 self.model.account_id == account_id,
-                self.model.created_at >= start_date if start_date is not None else True,
+                self.model.created_at >= start_date
+                if start_date is not None
+                else true(),
                 self.model.runtime_session_id == runtime_session_id,
             )
-            .order_by(self.model.created_at.desc())
+            .order_by(self.model.created_at.desc(), self.model.id.desc())
+            .offset(offset)
             .limit(min(max(limit, 1), 100))
             .all()
         )

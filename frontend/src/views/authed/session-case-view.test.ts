@@ -111,6 +111,7 @@ describe('session-case-view', () => {
     return el;
   };
   let features = false;
+  let optimizeRequest: ((path: string) => Response) | undefined;
   const shadow = (el: Element, selector: string): HTMLElement | null =>
     el.shadowRoot!.querySelector(selector);
   const frame = (el: Element) =>
@@ -145,6 +146,26 @@ describe('session-case-view', () => {
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input) => {
       const url = new URL(String(input), location.origin);
+      if (optimizeRequest && url.pathname.includes('/optimizations/'))
+        return optimizeRequest(url.pathname);
+      if (optimizeRequest && url.pathname.endsWith('/turns'))
+        return json({
+          items: [
+            {
+              id: url.searchParams.get('around') ?? 'latest',
+              prompt: 'Check inventory',
+              answer: 'Reviewed',
+              estimated_cost: null,
+              total_tokens: 120,
+              tools: [],
+              tool_count: 0,
+              timestamp: new Date().toISOString(),
+              facts: [],
+            },
+          ],
+          total: 155,
+          watermark: 201,
+        });
       if (url.pathname === '/api/v1/sessions/resolve') {
         resolves++;
         return summary();
@@ -453,5 +474,373 @@ describe('session-case-view', () => {
       '/console/flow-conversations/20000000-0000-4000-8000-000000000002/talk?window=1'
     );
     expect(hostedTalkPath(ID, '')).to.equal(null);
+  });
+
+  describe('Optimize in the session case', () => {
+    const selection = {
+      first: 1,
+      through: 155,
+      watermark: 201,
+      model_id: 'model',
+      sources: ['user', 'agent', 'system', 'developer', 'tool'],
+    };
+    const result = {
+      generated_by: 'model',
+      model_name: 'Example model',
+      metered: false,
+      potential_savings_tokens: 1000,
+      potential_savings_usd: 99,
+      analyzed_scope_total_tokens: 10000,
+      estimated_optimization_cost: 0.004,
+      suggestions: [
+        {
+          id: 'tools',
+          title: 'Remove unused tools',
+          description: 'Reduce repeated input.',
+          evidence: ['Repeated on every turn'],
+          confidence: 'high',
+          expected_savings_tokens: 1000,
+          expected_savings_usd: 99,
+          verifiable: true,
+          turns: [{ id: 'early-turn', number: 3 }],
+          action: {
+            type: 'scope_tools',
+            params: { tool_names: ['lookup'], subject_name: 'Inventory' },
+          },
+        },
+      ],
+    };
+    const data = {
+      key: 'selection',
+      selection,
+      total: 155,
+      requests: 12,
+      can_generate: true,
+      models: [
+        {
+          id: 'model',
+          name: 'Example model',
+          provider: 'Example',
+          input_price: 1,
+          output_price: 2,
+        },
+      ],
+      result,
+      result_id: 'analysis',
+    };
+    let calls: string[];
+    let scope: () => Response;
+    let confirm: () => Response;
+    let poll: () => Response;
+    const mode = (el: SessionCaseView, tab: string): void => {
+      frame(el)!.dispatchEvent(
+        new CustomEvent('case-tab', { detail: { tab } })
+      );
+    };
+    const button = (el: SessionCaseView, label: string): HTMLElement =>
+      Array.from(
+        el.shadowRoot!.querySelectorAll<HTMLElement>('article sl-button')
+      ).find((node) => node.textContent!.trim() === label)!;
+    beforeEach(() => {
+      calls = [];
+      scope = () => json(data);
+      poll = () => json({ status: 'failed' });
+      confirm = () =>
+        json({
+          verification: {
+            status: 'aborted_budget',
+            cost_spent: 0.03,
+            input_delta_tokens: 10,
+            input_pct_saved: 0.1,
+          },
+        });
+      optimizeRequest = (path: string): Response => {
+        const action = path.split('/').pop()!;
+        calls.push(action);
+        if (action === 'scope') return scope();
+        if (action === 'generate')
+          return json({ job_id: 'running', status: 'pending' }, 202);
+        if (action === 'running') return poll();
+        if (action === 'preview')
+          return json({
+            turn: 3,
+            provider: 'Example',
+            model: 'Example model',
+            cap: 0.5,
+            trials: 3,
+            estimate: 0.2,
+            revision: 'review',
+            changes: [{ name: 'lookup', before: 'Shown', after: 'Hidden' }],
+          });
+        if (action === 'confirm') return confirm();
+        return json({ items: [], total: 0 });
+      };
+    });
+    afterEach(() => {
+      optimizeRequest = undefined;
+    });
+
+    it('keeps Verify beside Apply and uses touch targets at narrow widths', async () => {
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => shadow(el, 'article'));
+      for (const width of [390, 820, 1280, 1440]) {
+        await setViewport({ width, height: width === 390 ? 844 : 900 });
+        const panel = shadow(el, 'section.analysis')!;
+        const verify = button(el, 'Verify savings').getBoundingClientRect();
+        const apply = button(el, 'Apply').getBoundingClientRect();
+        expect(panel.scrollWidth).to.be.at.most(panel.clientWidth);
+        expect(verify.top).to.equal(apply.top);
+        expect(verify.right).to.be.lessThan(apply.left);
+        if (width < 768 || matchMedia('(pointer: coarse)').matches) {
+          expect(verify.height).to.be.at.least(44);
+          expect(shadow(el, '[data-inspect]')!.offsetHeight).to.be.at.least(44);
+        } else {
+          expect(verify.height).to.be.lessThan(44);
+        }
+      }
+    });
+
+    it('mounts only a visible window of applied changes on demand', async () => {
+      const items = Array.from({ length: 50 }, (_, i) => ({
+        id: 'change-' + i,
+        action_type: 'scope_tools',
+        suggestion_id: 'item-' + i,
+        suggestion_title: 'Change ' + i,
+        applied_at: '2026-01-03T11:00:00Z',
+        params: { tool_names: ['lookup'] },
+      }));
+      const previous = optimizeRequest!;
+      optimizeRequest = (path: string): Response =>
+        path.endsWith('/history')
+          ? json({ total: 120, items })
+          : previous(path);
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() =>
+        shadow(el, '.changes-history summary')?.textContent?.includes('120')
+      );
+      expect(shadow(el, 'console-windowed-list')).to.equal(null);
+      shadow(el, '.changes-history summary')!.click();
+      await waitUntil(() => shadow(el, 'console-windowed-list'));
+      const list = shadow(el, 'console-windowed-list')!;
+      await waitUntil(() => shadow(list, 'session-optimization-panel'));
+      expect(
+        list.shadowRoot!.querySelectorAll('session-optimization-panel').length
+      ).to.be.lessThan(50);
+      expect(shadow(list, 'button.more')).to.exist;
+    });
+
+    it('never generates on entry or recorded playback, and separates an unmetered result', async () => {
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => shadow(el, 'article'));
+      const body = shadow(el, '.analysis')!;
+      expect(body.textContent).to.contain('Not metered');
+      expect(body.textContent).to.contain('$0.0040');
+      expect(body.textContent).not.to.contain('$99');
+      expect(body.textContent!.indexOf('Verify savings')).to.be.lessThan(
+        body.textContent!.lastIndexOf('Apply')
+      );
+      expect(
+        el.shadowRoot!.querySelectorAll('sl-button[variant=primary]')
+      ).to.have.length(1);
+      expect(shadow(el, '[data-testid=case-generate]')!.textContent).to.contain(
+        'Regenerate'
+      );
+      mode(el, 'replay');
+      await el.updateComplete;
+      expect(shadow(el, '[data-testid=case-play]')).to.exist;
+      expect(calls.sort()).to.deep.equal(['history', 'scope']);
+    });
+
+    it('seeks to a cited turn and returns with the same composer, scope, focus and control', async () => {
+      summary = () =>
+        json(
+          row({
+            control: { ...row().control, controller: 'you', can_release: true },
+          })
+        );
+      const el = await mount('?mode=live&turn=original', null, true);
+      await waitUntil(() => shadow(el, 'talk-composer'));
+      const composer = shadow(el, 'talk-composer')!;
+      await waitUntil(() => shadow(composer, '[data-testid=composer-input]'));
+      const draft = shadow(
+        composer,
+        '[data-testid=composer-input]'
+      ) as HTMLElement & { value: string };
+      draft.value = 'Keep this draft';
+      draft.dispatchEvent(new CustomEvent('sl-input'));
+      mode(el, 'optimize');
+      await waitUntil(() => shadow(el, '[data-inspect]'));
+      shadow(el, '[data-inspect]')!.click();
+      await waitUntil(() =>
+        shadow(el, 'session-live-transcript')?.shadowRoot?.querySelector(
+          '[data-turn=early-turn]'
+        )
+      );
+      expect(location.search).to.contain('turn=early-turn');
+      expect(
+        (
+          shadow(el, 'session-live-transcript') as HTMLElement & {
+            turnId: string;
+          }
+        ).turnId
+      ).to.equal('early-turn');
+      expect(shadow(el, 'talk-composer')).to.equal(composer);
+      expect(shadow(el, '[data-testid=case-release]')).to.exist;
+      shadow(el, '.return-analysis')!.click();
+      await waitUntil(
+        () => el.shadowRoot!.activeElement === shadow(el, '[data-inspect]')
+      );
+      expect(location.search).to.contain('turn=original');
+      expect(shadow(el, 'talk-composer')).to.equal(composer);
+      expect(draft.value).to.equal('Keep this draft');
+      expect(released).to.equal(0);
+    });
+
+    it('requires fresh consent after cancel and reports the cap without a settings write', async () => {
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => button(el, 'Verify savings'));
+      const verify = button(el, 'Verify savings');
+      verify.focus();
+      verify.click();
+      const confirmButton = (): HTMLElement & { disabled: boolean } =>
+        shadow(el, 'dialog [variant=primary]') as HTMLElement & {
+          disabled: boolean;
+        };
+      await waitUntil(() => shadow(el, 'dialog input'));
+      expect(confirmButton().disabled).to.equal(true);
+      expect(shadow(el, 'dialog')!.textContent).to.contain('Spend cap $0.50');
+      shadow(el, 'dialog input')!.click();
+      await el.updateComplete;
+      expect(confirmButton().disabled).to.equal(false);
+      shadow(el, 'dialog')!.dispatchEvent(
+        new Event('cancel', { cancelable: true })
+      );
+      await waitUntil(() => !shadow(el, 'dialog'));
+      expect(el.shadowRoot!.activeElement).to.equal(verify);
+      verify.click();
+      await waitUntil(() => shadow(el, 'dialog input'));
+      expect(confirmButton().disabled).to.equal(true);
+      expect(calls).not.to.include('confirm');
+      shadow(el, 'dialog input')!.click();
+      await el.updateComplete;
+      confirmButton().click();
+      await waitUntil(() =>
+        shadow(el, 'article')?.textContent?.includes('Stopped at the cap.')
+      );
+      expect(shadow(el, 'article')!.textContent).to.contain('$0.03');
+      expect(calls.filter((action) => action === 'confirm')).to.have.length(1);
+    });
+
+    it('starts with no tools selected and keeps a refused edit unapplied', async () => {
+      confirm = () => json({ detail: 'Permission changed.' }, 403);
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => button(el, 'Apply'));
+      button(el, 'Apply').click();
+      await waitUntil(() => shadow(el, 'dialog[open]'));
+      expect(
+        shadow(el, 'dialog [variant=primary]')!.hasAttribute('disabled')
+      ).to.equal(true);
+      expect(calls).not.to.include('preview');
+      shadow(el, 'dialog input')!.click();
+      await waitUntil(() =>
+        shadow(el, 'dialog')!.textContent?.includes('Hidden')
+      );
+      shadow(el, 'dialog [variant=primary]')!.click();
+      await waitUntil(() => shadow(el, 'dialog [role=alert]'));
+      expect(shadow(el, 'dialog')!.textContent).to.contain(
+        'Permission changed.'
+      );
+      expect(button(el, 'Apply')).to.exist;
+    });
+
+    it('resumes one job across mode changes, retries only by gesture and keeps scope edits visible', async () => {
+      scope = () => json({ ...data, result: null, result_id: null });
+      const el = await mount('?mode=optimize', null, true);
+      const generate = (): HTMLElement =>
+        shadow(el, '[data-testid=case-generate]')!;
+      await waitUntil(() => shadow(el, '.fields input'));
+      expect(calls).not.to.include('generate');
+      const field = shadow(el, '.fields input') as HTMLInputElement;
+      field.focus();
+      field.value = '10';
+      field.dispatchEvent(new Event('input'));
+      await el.updateComplete;
+      expect(shadow(el, 'details.scope')!.hasAttribute('open')).to.equal(true);
+      await waitUntil(
+        () => calls.filter((action) => action === 'scope').length === 2
+      );
+      await waitUntil(() => !generate().hasAttribute('disabled'));
+      generate().click();
+      generate().click();
+      await waitUntil(() => calls.includes('generate'));
+      mode(el, 'live');
+      await el.updateComplete;
+      mode(el, 'optimize');
+      await el.updateComplete;
+      window.dispatchEvent(new Event('online'));
+      await waitUntil(
+        () => generate()?.textContent?.trim() === 'Retry',
+        'did not resume polling',
+        { timeout: 4000 }
+      );
+      expect(calls.filter((action) => action === 'generate')).to.have.length(1);
+      poll = () => json({ status: 'succeeded' });
+      scope = () => json(data);
+      generate().click();
+      await waitUntil(() => shadow(el, 'article'), 'did not show result', {
+        timeout: 4000,
+      });
+      expect(calls.filter((action) => action === 'generate')).to.have.length(2);
+    });
+
+    it('hides unsupported verification and discards results when a model becomes ineligible', async () => {
+      scope = () =>
+        json({
+          ...data,
+          result: {
+            ...result,
+            suggestions: [{ ...result.suggestions[0], verifiable: false }],
+          },
+        });
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => shadow(el, 'article'));
+      expect(button(el, 'Verify savings')).to.equal(undefined);
+      expect(button(el, 'Apply')).to.exist;
+      scope = () =>
+        json({ detail: 'Choose a model that supports analysis.' }, 422);
+      window.dispatchEvent(new Event('online'));
+      await waitUntil(() => shadow(el, '[role=alert]'));
+      expect(shadow(el, 'article')).to.equal(null);
+      scope = () => json(data);
+      shadow(el, '[role=alert] button')!.click();
+      await waitUntil(() => shadow(el, 'article'));
+      expect(button(el, 'Verify savings')).to.exist;
+      expect(calls).not.to.include('generate');
+    });
+
+    it('names missing model access, hides generation from readers and clears stale evidence', async () => {
+      scope = () =>
+        json({
+          ...data,
+          models: [],
+          selection: { ...selection, model_id: null },
+          result: null,
+        });
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => shadow(el, '.fields'));
+      expect(shadow(el, '.analysis')!.textContent).to.contain('Choose a model');
+      expect(
+        shadow(el, '[data-testid=case-generate]')!.hasAttribute('disabled')
+      ).to.equal(true);
+      scope = () => json({ ...data, can_generate: false });
+      window.dispatchEvent(new Event('online'));
+      await waitUntil(() => shadow(el, 'article'));
+      expect(shadow(el, '[data-testid=case-generate]')).to.equal(null);
+      scope = () => json({}, 403);
+      window.dispatchEvent(new Event('online'));
+      await waitUntil(() => shadow(el, '[role=alert]'));
+      expect(shadow(el, 'article')).to.equal(null);
+      expect(calls).not.to.include('generate');
+    });
   });
 });

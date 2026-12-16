@@ -4075,6 +4075,124 @@ export async function summarizeRuntimeSession(
   return response.json();
 }
 
+export interface AnalysisSelection {
+  first: number;
+  through: number | null;
+  watermark: number;
+  sources: string[];
+  model_id: string | null;
+}
+
+export type AnalysisSuggestion =
+  RuntimeSessionOptimizationResponse['suggestions'][number] & {
+    turns?: { id: string; number: number }[];
+    verifiable: boolean;
+  };
+
+export interface AnalysisScope {
+  selection: AnalysisSelection;
+  key: string;
+  total: number;
+  turns: number;
+  requests: number;
+  too_large: boolean;
+  can_generate: boolean;
+  models: {
+    id: string;
+    name: string;
+    provider: string;
+    input_price: number | null;
+    output_price: number | null;
+  }[];
+  active_job: string | null;
+  result_id: string | null;
+  previous: AnalysisSelection | null;
+  result:
+    | (Omit<RuntimeSessionOptimizationResponse, 'suggestions'> & {
+        metered: boolean;
+        suggestions: AnalysisSuggestion[];
+      })
+    | null;
+}
+
+export interface AnalysisReview {
+  job_id: string;
+  suggestion_id: string;
+  tools: string[];
+  operation: 'apply' | 'verify';
+}
+interface AnalysisChange {
+  name: string;
+  before: string | boolean | number;
+  after: string | boolean | number;
+}
+export interface AnalysisPreview {
+  revision: string;
+  turn?: number;
+  provider?: string;
+  model?: string;
+  trials?: number;
+  cap?: number;
+  estimate?: number;
+  compacted?: boolean;
+  changes?: AnalysisChange[];
+  samples?: import('./components/what-this-allows').AccessSample[];
+}
+
+export interface AnalysisReceipt {
+  verification?: RuntimeSessionReplayResponse;
+  applied?: RuntimeSessionOptimizationAppliedAction;
+  effective?: AnalysisChange[];
+  audit_id?: string | null;
+}
+
+type AnalysisCalls = {
+  scope: [Partial<AnalysisSelection>, AnalysisScope];
+  generate: [
+    { selection: AnalysisSelection; key: string; regenerate: boolean },
+    RuntimeSessionOptimizationJobSubmitResponse,
+  ];
+  preview: [AnalysisReview, AnalysisPreview];
+  confirm: [
+    AnalysisReview & { revision: string; consented: boolean },
+    AnalysisReceipt,
+  ];
+  history: [
+    { offset: number },
+    RuntimeSessionOptimizationActionListResponse & { total: number },
+  ];
+};
+
+/** Scope and preview are read-only. Only explicit Generate or Confirm can spend. */
+export async function sessionAnalysis<K extends keyof AnalysisCalls>(
+  sessionId: string,
+  action: K,
+  input: AnalysisCalls[K][0],
+  signal?: AbortSignal
+): Promise<AnalysisCalls[K][1]> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/billing/cost/runtime-sessions/${encodeURIComponent(sessionId)}/optimizations/${action}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+      signal,
+    }
+  );
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw Object.assign(
+      new Error(
+        typeof body?.detail === 'string'
+          ? body.detail
+          : 'Analysis unavailable. Try again.'
+      ),
+      { status: response.status }
+    );
+  }
+  return response.json();
+}
+
 export async function optimizeRuntimeSession(
   runtimeSessionId: string,
   options: {
@@ -4160,7 +4278,10 @@ export async function getRuntimeSessionOptimizationJob(
     `${REST_API_PREFIX}/billing/cost/runtime-sessions/${runtimeSessionId}/optimizations/jobs/${jobId}`
   );
   if (!response.ok) {
-    throw new Error(`Failed to load optimization job (${response.status})`);
+    throw Object.assign(
+      new Error(`Failed to load optimization job (${response.status})`),
+      { status: response.status }
+    );
   }
   return response.json();
 }
