@@ -303,6 +303,46 @@ describe('delayed Tools and Flow modules', () => {
     }
   });
 
+  for (const path of ['inbox', 'inbox/approvals']) {
+    it(`focuses a pending heading only during an actual reduced-motion ${path} import`, async () => {
+      const router = new Router(parent);
+      const chunk = deferred();
+      const focus = sinon.spy(ConsoleRouteSkeleton.prototype, 'focusHeading');
+      try {
+        router.setLoadingRenderer(consoleRouteLoadingRenderer);
+        await router.setRoutes(
+          [
+            {
+              path: '/console',
+              component: 'test-shell',
+              children: [
+                { path: 'start', component: 'test-start' },
+                { path, component: 'test-inbox', load: chunk.load },
+              ],
+            },
+          ],
+          true
+        );
+        const visit = () => router.render('/console/' + path);
+        await router.render('/console/start');
+        const first = visit();
+        await waitUntil(() => focus.calledOnce);
+        await router.render('/console/start');
+        const second = visit();
+        await waitUntil(() => focus.calledTwice);
+        chunk.resolve();
+        await Promise.all([first, second]);
+        await router.render('/console/start');
+        await visit();
+        expect(parent.querySelector('test-inbox')).to.exist;
+        expect(focus.callCount).to.equal(2);
+      } finally {
+        chunk.resolve();
+        router.unsubscribe();
+      }
+    });
+  }
+
   it('uses the destination through interruptions and retries without losing the tab or fragment', async () => {
     const outlet = parent;
     const router = new Router(outlet);
