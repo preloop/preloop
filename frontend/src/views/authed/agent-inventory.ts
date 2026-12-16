@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import { agentsRoute } from './agent-routes';
 import '../../components/view-header';
 import '../../components/copilot-activity-panel';
@@ -481,6 +482,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
             >${f.group ? 'Ungroup' : 'Group by kind'}</sl-button
           >
         </div>
+        ${pinControl('agents', { ...f, query: undefined, kind: undefined, kinds: f.kind })}
         ${this.count('agents')}
         ${
           this.filtersOpen

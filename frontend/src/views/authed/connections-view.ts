@@ -1,4 +1,5 @@
 import { formatCount, formatCountExact } from '../../utils/count-format';
+import { pinControl } from '../../components/pin-view';
 import { connectionsRoute } from './agent-routes';
 import '../../components/effective-access-preview';
 import '../../components/view-header';
@@ -504,6 +505,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
           ${this.seen('Last used')}${this.phoneSort(connectionsRoute.columns)}
         </div>
         ${this.stateCount()}
+        ${pinControl('connections', { ...this.filters, query: undefined })}
       </div>
       ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
       ${d.render(

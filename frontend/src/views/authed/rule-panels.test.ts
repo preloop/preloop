@@ -627,6 +627,13 @@ describe('Rules panels in the personal console', () => {
     await waitUntil(
       () => !!panel.shadowRoot!.textContent?.includes('No matching rows')
     );
+    const pin =
+      panel.shadowRoot!.querySelector<
+        import('../../components/pin-view').PinView
+      >('pin-view');
+    expect(pin?.pin?.href).to.equal(
+      '/console/rules?sort=-last&state=denied&tab=tools-seen'
+    );
     button(panel.shadowRoot!, 'Clear filters').click();
     await waitUntil(
       () => !!panel.shadowRoot!.textContent?.includes('first observed')

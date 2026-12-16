@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 /**
  * Runners, grouped by pool or owner, for people on the new console.
  *
@@ -1639,6 +1640,7 @@ export class ConsoleRunnersPage extends RunnersView {
         >
           Default pool
         </button>
+        ${pinControl('runners', { group: view.by, state: view.state, availability: view.availability, retired: view.retired ? 'shown' : '' })}
         <span class="count" role="status"
           >${this.countFailed ? 'Count unavailable' : this.countText()}</span
         >

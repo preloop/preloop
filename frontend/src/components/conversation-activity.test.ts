@@ -1,5 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { consoleRouteLoaders } from './console-route-loaders';
+import { inboxRoutes } from '../console-inbox-item';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
 import {
@@ -60,6 +62,60 @@ describe('Owner conversation links', () => {
     history.replaceState(null, '', original);
     sinon.restore();
   });
+  it('keeps private decisions out of the unified list on both approval paths', () => {
+    for (const path of ['inbox/approvals', 'approvals']) {
+      const match = inboxRoutes().find(
+        (route) => route.path === path
+      )!.matchesSearch!;
+      expect(match(new URLSearchParams('conversation_id=thread-1'))).to.equal(
+        false
+      );
+      expect(match(new URLSearchParams('state=decided'))).to.equal(true);
+    }
+  });
+
+  it('loads private decisions without the Inbox bundle and clears a late read', async () => {
+    const loadList = sinon.spy(consoleRouteLoaders, 'inbox-view');
+    history.replaceState(
+      null,
+      '',
+      '/console/inbox/approvals?conversation_id=thread-1'
+    );
+    const pending = Promise.withResolvers<Response>();
+    let signal: AbortSignal | undefined;
+    (window.fetch as sinon.SinonStub).callsFake((input, init) => {
+      if (String(input).includes('/thread-1/decisions')) {
+        signal = init.signal;
+        return pending.promise;
+      }
+      return Promise.resolve(Response.json({ items: [] }));
+    });
+    const host = await fixture<HTMLElement>(
+      html`<approvals-view></approvals-view>`
+    );
+    await waitUntil(
+      () => !!host.shadowRoot!.querySelector('conversation-activity')
+    );
+    await waitUntil(() => !!signal);
+    const root = host.shadowRoot!.querySelector(
+      'conversation-activity'
+    )!.shadowRoot!;
+    cache.dispose();
+    pending.resolve(
+      Response.json({
+        items: [{ action: 'Late result', audit_ids: ['receipt-1'] }],
+        next_offset: null,
+      })
+    );
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(signal?.aborted).to.equal(true);
+    expect(loadList.called).to.equal(false);
+    expect(
+      root.querySelectorAll('a[href$="/talk"],a[href*="receipt-1"]')
+    ).to.have.length(0);
+    expect(root.textContent).not.to.contain('Late result');
+  });
+
   for (const section of ['spend', 'decisions']) {
     it(`keeps ${section} scoped and clears on access loss`, async () => {
       const spend = section === 'spend';

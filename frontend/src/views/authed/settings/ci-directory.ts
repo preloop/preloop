@@ -1,3 +1,4 @@
+import { pinControl } from '../../../components/pin-view';
 import { ciRoute } from '../agent-routes';
 import '../../../components/view-header';
 import { css, html, nothing } from 'lit';
@@ -875,7 +876,8 @@ export class CiDirectory extends AgentCollection<Identity> {
                       ['soon', 'Next 30 days'],
                       ['expired', 'Expired'],
                       ['none', 'No future expiry'],
-                    ])}${this.count('identities')}
+                    ])}${pinControl('ci', { ...this.filters, query: undefined })}
+                    ${this.count('identities')}
                   </div>
                   ${this.error && !this.mode ? html`<p role="alert">${this.error}</p>` : nothing}
                   ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}

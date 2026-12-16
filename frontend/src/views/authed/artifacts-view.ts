@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import { fetchWithAuth, hasPermission } from '../../api';
 import { consoleSessionReady } from '../../console-session';
 import { REST_API_PREFIX } from '../../api-path';
@@ -746,6 +747,7 @@ export class ArtifactsView extends AuthedElement {
             >
               Filters
             </button>
+            ${pinControl('artifacts', { availability: this.availability, range: this.filters.range || (this.filters.sessionId ? '' : 'any'), agent: this.filters.agent, sessionId: this.filters.sessionId, kind: this.filters.kinds, held: this.filters.held ? '1' : '', view: this.filters.layout, order: this.oldest ? 'oldest' : '', restricted: !!(this.filters.from || this.filters.to || this.filters.tool || this.filters.labels.length) })}
             ${empty ? nothing : list.count()}
           </div>
           ${

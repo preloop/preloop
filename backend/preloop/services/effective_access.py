@@ -1074,6 +1074,14 @@ def choose_samples(
             add(tool, "recent")
     for tool in rule_tools:
         add(tool, "rule")
+    # A rule may name a tool in the recent prefix. Give unused slots back
+    # to recent calls before falling back to inventory examples.
+    for call in recent:
+        if len(chosen) >= limit:
+            break
+        tool = by_exposed.get((call.server_name, call.exposed_name))
+        if tool is not None:
+            add(tool, "recent")
     servers: dict[UUID, list[Any]] = {}
     for tool in inventory:
         if selected(tool):

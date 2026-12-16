@@ -1,3 +1,4 @@
+import { pinControl } from '../../../components/pin-view';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import {
   consoleSessionReady,
@@ -957,6 +958,7 @@ export class ChatConnectionsView extends LitElement {
           .value=${this.search}
           @input=${(event: Event) => this.filterWorkspaces((event.target as HTMLInputElement).value)}
         />
+        ${pinControl('chat', {})}
         ${this.search ? html`<sl-button size="small" @click=${() => this.filterWorkspaces('')}>Clear filters</sl-button>` : nothing}
         <sl-button size="small" ?disabled=${this.busy} @click=${this.load}
           >Refresh</sl-button

@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 /**
  * Gateway traffic of the new console: every model request in a window, its
  * result, model, time, key, rate source and cost, with the coverage of the
@@ -734,6 +735,7 @@ export class GatewayConsole extends LitElement {
             </option>`
         )}
       </select>
+      ${pinControl('gateway', { range: this.filters.range, result: this.filters.result, restricted: !!(this.filters.key || this.filters.model || this.filters.provider) })}
       <div class="pager" aria-live="polite">
         <span
           >${rangeLabel(this.filters.offset, shown, this.count, 'results')}</span

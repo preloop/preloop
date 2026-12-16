@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import '../../components/rule-directory';
 import '../../components/governance-policy-panel';
 import { keyed } from 'lit/directives/keyed.js';
@@ -380,6 +381,7 @@ export class RulePanels extends LitElement {
           @sl-input=${(e: Event) => this.updateFilter('q', (e.target as HTMLInputElement).value)}
         ></sl-input>
         ${filter(this.panel === 'sensitive-data' ? 'All traffic' : 'All states', this.filters.state || '', choices, (v) => this.updateFilter('state', v))}
+        ${this.panel === 'governance' ? nothing : pinControl(this.panel, { ...this.filters, q: undefined, item: undefined })}
         ${filtered && p.rows.length ? clear : nothing}
         <span class="count" role="status" data-skeleton-count
           >${!p.count ? html`<sl-skeleton effect="none"></sl-skeleton>` : p.count.total ? `${p.count.matched.toLocaleString()} of ${p.count.total.toLocaleString()} rows` : nothing}</span

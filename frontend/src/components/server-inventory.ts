@@ -4,6 +4,7 @@ import {
   toolColumns,
   serverTabs,
 } from './tools-route';
+import { pinControl } from './pin-view';
 import { html, css, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -451,6 +452,7 @@ export class ServerInventory extends LitElement {
   protected updated(): void {
     if (this.isConnected) document.title = pageTitle(this.row?.name || 'Tools');
   }
+  private listFilters: Record<string, string> = {};
   private recovery = '';
   private reload(params = new URLSearchParams(location.search)): void {
     this.stop();
@@ -471,6 +473,7 @@ export class ServerInventory extends LitElement {
       server_id: single,
       sort: allowed.includes(sort.replace(/^-/, '')) ? sort : 'name',
     };
+    this.listFilters = filters;
     this.anchorKey = JSON.stringify([tools, filters]);
     if (this.server) {
       this.source = new Directory(this, this.session, inventory, {
@@ -856,6 +859,7 @@ export class ServerInventory extends LitElement {
           @click=${this.loadWorkflows}
           >Filters</sl-button
         >
+        ${pinControl('tools', { scope: this.tools ? 'all' : '', mcp_status: f.status, state: f.state, mode: f.mode, mcp_rule: this.panel === 'rules' ? 'with_rules' : f.coverage, hint: f.hint, mcp_workflow: f.workflow, mcp_server: this.server || this.listFilters.server_id, mcp_sort: this.listFilters.sort })}
         ${this.selected ? html`<a href=${reset}>Clear filters</a>` : nothing}
         ${this.list && !global ? html`<span class="reserve"><sl-skeleton effect="none"></sl-skeleton></span>` : nothing}
         ${global && global.rules_available !== false ? html`<a class="uncovered" href="/console/tools?scope=all&mcp_rule=no_rules">No rule · ${global.no_rule}</a>` : nothing}

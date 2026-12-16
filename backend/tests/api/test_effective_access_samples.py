@@ -335,6 +335,30 @@ def test_choose_samples_keeps_room_for_rule_examples() -> None:
     ]
 
 
+def test_choose_samples_fills_repeated_rule_slots_from_recent_calls() -> None:
+    """Overlapping rules leave room for recent calls after distinct rule tools."""
+    server = uuid4()
+    inventory = [_tool(server, f"t{i}", True, "A") for i in range(6)]
+    now = datetime.now(timezone.utc)
+    recent = [RecentCall("A", f"t{i}", now) for i in range(5)]
+    repeated = [(server, "t0"), (server, "t1")]
+
+    picks = choose_samples(recent, repeated, inventory, lambda _: True, limit=5)
+    assert [(t.tool_name, reason) for t, reason in picks] == [
+        (f"t{i}", "recent") for i in range(5)
+    ]
+
+    rules = [*repeated, (server, "t5")]
+    picks = choose_samples(recent, rules, inventory, lambda _: True, limit=5)
+    assert [(t.tool_name, reason) for t, reason in picks] == [
+        ("t0", "recent"),
+        ("t1", "recent"),
+        ("t2", "recent"),
+        ("t5", "rule"),
+        ("t3", "recent"),
+    ]
+
+
 def test_choose_samples_matches_rules_named_by_exposed_tool() -> None:
     """A rule saved without a server id still finds its tool by name."""
     a = uuid4()

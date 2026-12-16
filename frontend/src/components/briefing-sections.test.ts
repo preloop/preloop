@@ -196,6 +196,43 @@ describe('Home Briefing sections', () => {
     invalidateApiCaches();
   });
 
+  it('opens a filtered Delivery visit without saving any disclosure or Usage changes', async () => {
+    const pinned = {
+      list: 'briefing',
+      tab: 'delivery',
+      filters: { options: { kind: 'review', range: '7d' } },
+    };
+    const el = await fixture<BriefingSections>(
+      html`<briefing-sections .pinned=${pinned} range="7d"></briefing-sections>`
+    );
+    await waitUntil(() =>
+      fetch.getCalls().some((c) => String(c.args[0]).includes('kind=review'))
+    );
+    const summary = el.shadowRoot!.querySelector(
+      '[data-section=delivery] .head'
+    );
+    expect(summary?.getAttribute('aria-expanded')).to.equal('true');
+    expect(el.shadowRoot!.activeElement).to.equal(summary);
+    expect(patches).to.be.empty;
+  });
+
+  it('keeps an empty pinned Delivery hidden without report access', async () => {
+    session([]);
+    answers.delivery = () =>
+      json(section('delivery', { visible: false, details: {} }));
+    const pinned = {
+      list: 'briefing',
+      tab: 'delivery',
+      filters: { options: { kind: 'review' } },
+    };
+    const el = await fixture<BriefingSections>(
+      html`<briefing-sections .pinned=${pinned}></briefing-sections>`
+    );
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.notice'));
+    expect(rows(el)).not.to.include('delivery');
+    expect(patches).to.be.empty;
+  });
+
   it('shows the six rows in fixed order, each with one header and no second amber area', async () => {
     const el = await mount();
     expect(rows(el)).to.deep.equal([

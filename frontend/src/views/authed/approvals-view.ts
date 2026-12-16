@@ -1,4 +1,5 @@
 import '../../components/conversation-activity';
+import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { consoleHref } from '../../console-route-aliases';
 import { argumentInspection } from '../../utils/argument-language';
 import { approvalRuleHref } from '../../utils/approval-question';
@@ -650,7 +651,14 @@ export class ApprovalsView extends AuthedElement {
       this.choosing = true;
       const unified = await unifiedInboxChosen();
       if (!this.isConnected) return;
-      if (unified) await import('../../components/inbox-pins');
+      // A private decision link has its own reader and no Inbox dependency.
+      if (
+        unified &&
+        !new URLSearchParams(location.search).has('conversation_id')
+      ) {
+        await consoleRouteLoaders['inbox-view']();
+        if (!this.isConnected) return;
+      }
       this.choosing = false;
       this.unified = unified;
       if (unified) return;

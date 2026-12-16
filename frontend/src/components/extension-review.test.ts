@@ -362,6 +362,27 @@ describe('Grouped extension decisions', () => {
     expect(api.callsTo(directory)).to.have.length(0);
     expect(root.textContent).to.contain('cannot save');
   });
+  it('pins the directory view without search text or a device fingerprint', async () => {
+    setNewConsoleForTest(true);
+    setConsoleSession(session);
+    api = mockApi({ routes: [page()] });
+    const address =
+      inventory +
+      '?view=decisions&state=legacy&source_kind=git&query=private&sort=-devices';
+    const el = await fixture(
+      html`<extension-directory
+        .session=${session}
+        address=${address}
+      ></extension-directory>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.textContent?.includes('50 of 212'));
+    const control =
+      root.querySelector<import('./pin-view').PinView>('pin-view');
+    expect(control?.pin?.href).to.equal(
+      '/console/agents/extensions?sort=-devices&source_kind=git&state=legacy&view=decisions'
+    );
+  });
   it('renders only the visible page window, counts independently and drops hidden selections on a filter change', async () => {
     api = mockApi({ routes: [page()] });
     const el = await fixture(

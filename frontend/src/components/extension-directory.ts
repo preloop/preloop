@@ -1,3 +1,4 @@
+import { pinControl } from './pin-view';
 import { html, css, nothing } from 'lit';
 import { customElement, state, property } from 'lit/decorators.js';
 import {
@@ -706,6 +707,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
                 @click=${() => this.change('group', grouped ? '' : 'kind')}
                 >${grouped ? 'Ungroup' : 'Group by kind'}</sl-button
               >
+              ${pinControl('extensions', { ...f, query: undefined })}
               ${this.filtered ? html`<sl-button size="small" variant="text" @click=${this.clear}>Clear filters</sl-button>` : nothing}
               <span class="count" aria-live="polite"
                 >${

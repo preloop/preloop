@@ -4,6 +4,7 @@ import {
   peopleFilters,
   peopleSelect,
 } from './people-controls';
+import { pinControl } from '../../components/pin-view';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { Router } from '../../router';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -371,7 +372,8 @@ export class MembersView extends LitElement {
     this.query = { ...this.query, ...next };
     const url = new URL(location.href);
     for (const [key, value] of Object.entries(this.query)) {
-      if (value) url.searchParams.set(key, value);
+      if (value || (key === 'state' && this.pending))
+        url.searchParams.set(key, value || '');
       else url.searchParams.delete(key);
     }
     history.replaceState(history.state, '', url);
@@ -652,6 +654,7 @@ export class MembersView extends LitElement {
           )}
         `
       )}
+      ${pinControl(this.pending ? 'invitations' : 'people', { ...this.query, q: undefined, state: this.query.state || (this.pending ? 'all' : '') })}
       ${
         this.pending ||
         this.query.team_id ||

@@ -503,7 +503,10 @@ export function inboxRoutes(): Route[] {
     component: 'inbox-view',
     // Keep explicit classic bookmarks and report links on their original hosts.
     matchesSearch: (params: URLSearchParams) =>
-      isNewConsole() && params.get('classic') !== '1' && !isReportLink(params),
+      isNewConsole() &&
+      params.get('classic') !== '1' &&
+      !isReportLink(params) &&
+      !(path.endsWith('approvals') && params.has('conversation_id')),
   }));
 }
 

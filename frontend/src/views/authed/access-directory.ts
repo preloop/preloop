@@ -5,6 +5,7 @@ import {
   peopleSelect,
 } from './people-controls';
 import { LitElement, html, nothing } from 'lit';
+import { pinControl } from '../../components/pin-view';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { ApiError } from '../../api';
@@ -421,6 +422,7 @@ export class AccessDirectory extends LitElement {
               )}
             `
           )}
+          ${this.denied ? nothing : pinControl(this.teams ? 'teams' : 'grants', { source: this.source, sort: this.sort })}
         </div>
         ${
           this.denied

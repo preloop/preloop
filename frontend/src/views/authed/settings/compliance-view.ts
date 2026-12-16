@@ -1,3 +1,4 @@
+import { readPinOptions, pinControl } from '../../../components/pin-view';
 import {
   mountReports,
   reportStyles,
@@ -1496,6 +1497,7 @@ export class ComplianceView extends LitElement {
         ].map((k) => [k, `${extensionKindLabel(k)}s`]) as [string, string][]),
       ])}
       ${select('agent', 'All agents', agents)}
+      ${pinControl('inventory', { inventory: '1', tab: TAB_IDS[this.tab], kind: this.filters.kind, agent: this.filters.agent, legacy: this.filters.legacy ? '1' : '', sort: this.sort })}
       ${
         this.counts?.legacy_any_version || this.filters.legacy
           ? html`<sl-checkbox
@@ -2563,7 +2565,9 @@ class ComplianceChecks extends ReportsPage<ControlRow, CheckInfo> {
         (this.check ? '&check=' + encodeURIComponent(this.check) : ''),
       (data) => {
         if (data.id && this.filters.check !== data.id) {
+          const { state } = readPinOptions('compliance');
           this.bind(CHECKS, {
+            ...(state && { state: state.replace('_', ' ') }),
             check: data.id,
             ...(this.control ? { control: this.control } : {}),
           });
@@ -2757,7 +2761,7 @@ class ComplianceChecks extends ReportsPage<ControlRow, CheckInfo> {
                     >`,
                 }),
                 'Run a check to see which devices report their controls.',
-                selectField(
+                html`${pinControl('compliance', { state: String(this.filters.state || '').replace(' ', '_'), control: this.control.replace(' ', '_'), check: this.check })}${selectField(
                   'Result',
                   String(this.filters.state ?? ''),
                   {
@@ -2767,7 +2771,7 @@ class ComplianceChecks extends ReportsPage<ControlRow, CheckInfo> {
                     Unknown: 'Unknown',
                   },
                   (v) => this.filter('state', v)
-                ),
+                )}`,
                 base
               );
     return this.shell(

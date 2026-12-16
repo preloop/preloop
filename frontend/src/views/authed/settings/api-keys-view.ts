@@ -1,3 +1,4 @@
+import { pinControl, readPinOptions } from '../../../components/pin-view';
 import '../../../components/issue-key';
 import type { IssueKey } from '../../../components/issue-key';
 import {
@@ -289,8 +290,12 @@ export class ApiKeysView extends LitElement {
       .catch(() => {
         this.sets = null;
       });
-    if (isNewConsole()) this.startInventory();
-    else await this.fetchApiKeys();
+    if (isNewConsole()) {
+      const options = readPinOptions('keys');
+      this.keyState = options.state || 'active';
+      this.sort = options.sort || '-created';
+      this.startInventory();
+    } else await this.fetchApiKeys();
     if (this.isConnected && this.activeFrame === frame) this.connectRealtime();
   };
 
@@ -1246,6 +1251,7 @@ export class ApiKeysView extends LitElement {
               : nothing
           }
           ${renderHeaderColumnPicker(this.table)}
+          ${pinControl('keys', { state: this.keyState, sort: this.sort })}
           <span class="settings-meta key-count" aria-live="polite">
             ${count ? count.matched + ' of ' + count.total + ' keys' : pager?.countFailed || this.error ? 'Count unavailable' : html`<sl-skeleton data-skeleton-count effect="none"></sl-skeleton>`}
           </span>

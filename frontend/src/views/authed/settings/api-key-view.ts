@@ -301,7 +301,7 @@ export class ApiKeyView extends LitElement {
     // Say why there are no examples rather than leave a silent gap.
     const why = this.isRetired()
       ? 'No example calls: this key is revoked or expired and cannot call tools.'
-      : !key.scopes?.includes('mcp:write')
+      : !key.canCallTools
         ? 'No example calls: this key has no tool access, so it cannot call any tool.'
         : !hasPermission(session.permissions, 'manage_account')
           ? 'Example calls are shown to account admins. An account admin can preview what this key may call.'
@@ -938,7 +938,7 @@ export class ApiKeyView extends LitElement {
                 <div class="settings-row">
                   <strong>Tool calls</strong
                   ><span
-                    >${this.isRetired() ? 'Blocked' : this.apiKey.scopes?.includes('mcp:read') && !this.apiKey.scopes.includes('mcp:write') ? 'Discovery only' : 'Check tool rules'}</span
+                    >${this.isRetired() ? 'Blocked' : this.apiKey.canCallTools ? 'Check tool rules' : this.apiKey.scopes?.includes('mcp:read') ? 'Discovery only' : 'Blocked'}</span
                   ><small
                     >${this.apiKey.tool_set_id ? 'Tools outside this set are excluded.' : 'Account rules apply.'}</small
                   >

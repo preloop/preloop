@@ -1,3 +1,4 @@
+import { setViewport } from '@web/test-runner-commands';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import '../../setup-tests';
@@ -279,6 +280,35 @@ describe('Scoped model directory and budgets', () => {
     toggle.click();
     await directory.updateComplete;
   });
+  for (const [width, pane] of [
+    [768, 732],
+    [820, 724],
+    [1199, 1103],
+    [1200, 904],
+    [1440, 550],
+  ]) {
+    it(`keeps sign-in and price facts in expanded provider details at ${width}px in a ${pane}px pane`, async () => {
+      await setViewport({ width, height: 900 });
+      at('/console/models/providers');
+      const directory = await fixture(
+        html`<model-directory
+          style=${'display:block;width:' + pane + 'px'}
+        ></model-directory>`
+      );
+      const table = () =>
+        directory.shadowRoot!.querySelector('console-windowed-list')
+          ?.shadowRoot;
+      const button = () =>
+        table()?.querySelector<HTMLButtonElement>('button[aria-expanded]');
+      await waitUntil(() => !!button());
+      button()!.click();
+      await waitUntil(() => !!table()?.querySelector('.details'));
+      const details = table()!.querySelector<HTMLElement>('.details')!;
+      expect(details.innerText).to.contain('Sign-in · 1 stored credential');
+      expect(details.innerText).to.contain('Price source · No price');
+    });
+  }
+
   it('expands one provider and checks the selected credential after replacement', async () => {
     at('/console/models/providers');
     const directory = await fixture(html`<model-directory></model-directory>`);

@@ -746,7 +746,7 @@ export class AttentionView extends AuthedElement {
     this.choosing = true;
     void unifiedInboxChosen().then(async (unified) => {
       if (!this.isConnected) return;
-      if (unified) await import('../../components/inbox-pins');
+      if (unified) await import('./inbox-view');
       this.choosing = false;
       this.unified = unified;
       if (!unified) this.startLegacy();

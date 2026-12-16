@@ -1,4 +1,5 @@
 import { peopleControls, peopleSearch } from './people-controls';
+import { pinControl } from '../../components/pin-view';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -365,6 +366,7 @@ export class RolesView extends LitElement {
       >
         <div slot="filters" class="filters">
           ${peopleSearch('Search roles', this.search, (value) => (this.search = value))}
+          ${pinControl('roles', {})}
         </div>
         ${
           this.error

@@ -16,12 +16,7 @@ import {
 } from '../../utils/console-preferences';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import type { InboxView } from './inbox-view';
-import {
-  inboxViewName,
-  registerInboxPinCheck,
-  registerInboxPinHandler,
-} from './inbox-view';
-import { connectInboxPins } from '../../components/inbox-pins';
+import { setConsoleFramesAvailable } from '../../utils/console-preferences';
 import { readPins } from '../../console-pins';
 import './inbox-view';
 import './attention-view';
@@ -131,8 +126,6 @@ describe('Inbox, the routed queue', () => {
     sinon.restore();
     localStorage.clear();
     invalidateApiCaches();
-    registerInboxPinHandler(null);
-    registerInboxPinCheck(null);
     resetConsolePreferencesForTest();
   });
 
@@ -920,26 +913,12 @@ describe('Inbox, the routed queue', () => {
     expect(root(view).querySelector('sl-spinner')).to.equal(null);
   });
 
-  it('offers Pin view only when the pinned-views owner registers', async () => {
+  it('keeps classic controls without personal views outside the new frame', async () => {
     const view = await mount('/console/inbox', '?kind=failures');
     await ready(view);
-    const pin = () =>
-      Array.from(root(view).querySelectorAll('.filters sl-button')).find((b) =>
-        b.textContent!.includes('Pin view')
-      );
-    expect(pin()).to.equal(undefined);
-    const saved = sinon.spy();
-    registerInboxPinHandler(saved);
-    view.requestUpdate();
-    await view.updateComplete;
-    (pin() as HTMLElement).click();
-    expect(saved.firstCall.args[0].name).to.equal('Inbox: Waiting, failures');
-    expect(saved.firstCall.args[0].href).to.equal(
-      '/console/inbox?kind=failures'
-    );
     expect(
-      inboxViewName({ state: 'decided', kind: null, q: '', range: '7d' })
-    ).to.equal('Inbox: Decided, 7d');
+      root(view).querySelector('pin-view')?.shadowRoot?.querySelector('button')
+    ).not.to.exist;
   });
 
   it('pins the filtered view to the person and toggles to Unpin view', async () => {
@@ -952,18 +931,35 @@ describe('Inbox, the routed queue', () => {
     });
     setConsoleSession({ enabled: true, permissions: [], cache });
     try {
-      connectInboxPins();
+      let pins: unknown[] = [];
+      fetchStub
+        .withArgs(sinon.match(/console\/me$/))
+        .callsFake(async (_: unknown, init?: RequestInit) => {
+          if (init?.method === 'PATCH')
+            pins = JSON.parse(String(init.body)).pins;
+          return json({
+            scope: 'one',
+            pin_scope: 'personal',
+            new_console: true,
+            pins,
+            revision: 'r'.repeat(64),
+            revealed: [],
+            sections: {},
+          });
+        });
+      await setConsoleFramesAvailable(true);
       const view = await mount('/console/inbox', '?kind=failures&q=refund');
       await ready(view);
       const control = () =>
-        Array.from(root(view).querySelectorAll('.filters sl-button')).find(
-          (b) => /Pin view|Unpin view/.test(b.textContent!)
-        ) as HTMLElement;
+        root(view)
+          .querySelector('pin-view')!
+          .shadowRoot!.querySelector('button')!;
+      await waitUntil(() => !!control());
       expect(control().textContent!.trim()).to.equal('Pin view');
       control().click();
       await waitUntil(() => control().textContent!.trim() === 'Unpin view');
       const [pin] = readPins();
-      expect(pin.name).to.equal('Inbox: Waiting, failures');
+      expect(pin.summary).to.equal('Waiting · Failures · 30d');
       expect(pin.href).to.equal('/console/inbox?kind=failures');
       expect(JSON.stringify(pin)).not.to.contain('refund');
       control().click();
