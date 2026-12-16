@@ -1,0 +1,1149 @@
+import { html, css, LitElement, nothing, type PropertyValues } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import { keyed } from 'lit/directives/keyed.js';
+import {
+  deleteMCPServer,
+  getApprovalWorkflows,
+  getMCPServer,
+  scanMCPServer,
+  updateMCPServer,
+} from '../api';
+import { type ConsoleSession, isHistoryTraversal } from '../console-session';
+import { hasPermission } from '../permissions';
+import { Router } from '../router';
+import { pageTitle } from '../utils/page-title';
+import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import {
+  pendingRuleSuggestions,
+  clearRuleSuggestions,
+} from '../utils/pending-rule-suggestions';
+import { confirmDialog } from './confirm-dialog';
+import {
+  type ConsoleColumn,
+  type ConsoleRow,
+  type ListAnchor,
+} from './console-windowed-list';
+import {
+  Directory,
+  filter,
+  focusTitle,
+  inventory,
+  invalidateTools,
+  request,
+  selections,
+  tabs,
+  toolsStyles,
+  type ToolDirectoryList,
+  type ServerSummary,
+  type ToolRoute,
+} from './tool-directory';
+import { type MCPServer } from './mcp-server-card';
+import { type Tool } from './tool-card';
+import type { McpDefault } from '../types';
+import './connect-server';
+import './upstream-connections';
+import './tool-list-item';
+
+const root = '/console/tools';
+const serverHref = (id: string): string =>
+  root + '?server=' + encodeURIComponent(id);
+const ruleHref = (id: string, name?: string): string =>
+  '/console/rules/edit?' +
+  new URLSearchParams(
+    name ? { server: id, source: id, tool: name } : { server: id }
+  );
+const stamp = (time: string | null): unknown =>
+  time
+    ? html`<time title=${formatLocalDateTime(time)} datetime=${time}
+        >${formatRelativeTime(time)}</time
+      >`
+    : 'Never';
+const serverState = (row: ServerSummary): string =>
+  row.status === 'disabled'
+    ? 'Disabled'
+    : row.status === 'error'
+      ? 'Scan failed'
+      : row.last_scan_at
+        ? 'Connected'
+        : 'Unverified';
+const signin = (row: ServerSummary): string =>
+  row.connection_mode === 'per_member'
+    ? 'Personal'
+    : row.auth_type === 'none'
+      ? 'None'
+      : 'Shared';
+const states = [
+  ['active', 'Active'],
+  ['error', 'Scan failed'],
+  ['disabled', 'Disabled'],
+];
+const coverage = [
+  ['no_rules', 'No rule'],
+  ['with_rules', 'With rules'],
+  ['require_approval', 'Needs approval'],
+  ['disabled', 'Disabled'],
+  ['unknown', 'Unknown'],
+];
+const columns: ConsoleColumn[] = [
+  { label: 'Server', sort: 'name' },
+  { label: 'State', sort: 'status' },
+  { label: 'No rule', sort: 'no_rule', numeric: true },
+  { label: 'Tools', sort: 'tools', numeric: true },
+  { label: 'Sign-in', sort: 'mode' },
+  { label: 'Last scan', sort: 'scan' },
+];
+const toolColumns: ConsoleColumn[] = [
+  { label: 'Tool', sort: 'name' },
+  { label: 'Rule state', sort: 'coverage' },
+  { label: 'Access' },
+  { label: 'Server', sort: 'server' },
+];
+const anchors = new WeakMap<object, Map<string, ListAnchor>>();
+
+function currentFilters(params: URLSearchParams): Record<string, string> {
+  return {
+    query:
+      params.get('mcp_q') ||
+      new URLSearchParams(location.hash.slice(1)).get('tool') ||
+      '',
+    status: params.get('mcp_status') || '',
+    state: params.get('state') || '',
+    mode: params.get('mode') || '',
+    coverage: params.get('mcp_rule') || '',
+    hint: params.get('hint') || '',
+    workflow: params.get('mcp_workflow') || '',
+  };
+}
+
+/** This element is mounted by the window only while the route is expanded. */
+@customElement('inspect-tool')
+export class InspectTool extends LitElement {
+  static styles = [
+    ...toolsStyles,
+    css`
+      sl-dialog {
+        --width: 48rem;
+      }
+      @media (min-width: 768px) {
+        sl-dialog::part(panel) {
+          height: min(75dvh, 34rem);
+        }
+      }
+      pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-size: var(--console-text-meta);
+      }
+    `,
+  ];
+  @property({ attribute: false }) session!: ConsoleSession;
+  @property({ attribute: false }) tool!: ToolRoute;
+  @property() version = 0;
+  private get route(): string {
+    return this.tool.id;
+  }
+  @property({ type: Boolean }) readonly = false;
+  @state() private detail?: Tool & { input_schema: unknown };
+  @state() private error = false;
+  @state() private mcpDefault: McpDefault | null = null;
+  private observer?: AbortController;
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has('tool') || changed.has('version')) {
+      if (changed.has('version') || changed.get('tool')?.id !== this.route)
+        this.read();
+    }
+  }
+  disconnectedCallback(): void {
+    this.observer?.abort();
+    super.disconnectedCallback();
+  }
+  private read(): void {
+    this.observer?.abort();
+    const observer = (this.observer = new AbortController());
+    const read = this.session.cache.read(
+      { resource: 'tool.detail', filters: { id: this.route } },
+      (signal) =>
+        request<Tool & { input_schema: unknown }>(
+          inventory + '/' + this.route,
+          { signal }
+        ),
+      observer.signal
+    );
+    if (hasPermission(this.session.permissions, 'view_policies')) {
+      const policy = this.session.cache.read(
+        { resource: 'tool.defaults' },
+        (signal) =>
+          request<{ mcp_default: McpDefault | null }>(
+            '/account/governance-defaults',
+            { signal }
+          ),
+        observer.signal
+      );
+      this.mcpDefault = policy.hit?.value.mcp_default ?? null;
+      void policy.refresh.then(
+        (result) => {
+          if (!observer.signal.aborted) this.mcpDefault = result.mcp_default;
+        },
+        () => {
+          if (!observer.signal.aborted) this.mcpDefault = null;
+        }
+      );
+    }
+    this.detail = read.hit?.value;
+    this.error = false;
+    void read.refresh.then(
+      (detail) => {
+        if (!observer.signal.aborted) this.detail = detail;
+      },
+      () => {
+        if (!observer.signal.aborted) this.error = true;
+      }
+    );
+  }
+  render(): unknown {
+    const detail = this.detail;
+    return html`<sl-dialog
+      open
+      label=${this.tool.name}
+      @sl-after-hide=${(e: Event) => {
+        if (e.target !== e.currentTarget) return;
+        const button =
+          this.closest('tr')?.querySelector<HTMLButtonElement>(
+            '.action button'
+          );
+        button?.click();
+        button?.focus({ preventScroll: true });
+      }}
+    >
+      <div class="fields">
+        <small
+          >${this.tool.source_name} · Upstream name ·
+          ${this.tool.upstream_name}</small
+        >
+        ${this.error ? html`<p role="alert">Could not load these checks. <sl-button size="small" @click=${this.read}>Retry</sl-button></p>` : nothing}
+        ${
+          detail
+            ? html`<tool-list-item
+                  expanded
+                  .mcpDefault=${this.mcpDefault}
+                  .detailView=${true}
+                  .readOnly=${this.readonly}
+                  .tool=${{ ...detail, source: 'mcp', schema: detail.input_schema }}
+                  .accessRules=${detail.access_rules ?? []}
+                  @toggle-expand=${(e: Event) => {
+                    const item = e.currentTarget as HTMLElement & {
+                      expanded: boolean;
+                    };
+                    item.expanded = !item.expanded;
+                  }}
+                >
+                </tool-list-item>
+                <details>
+                  <summary>Arguments and schema</summary>
+                  <pre>${JSON.stringify(detail.input_schema, null, 2)}</pre>
+                </details>`
+            : this.error
+              ? nothing
+              : html`<sl-skeleton effect="none"></sl-skeleton>`
+        }
+      </div>
+      <footer slot="footer">
+        <sl-button
+          size="small"
+          @click=${() => this.renderRoot.querySelector('sl-dialog')?.hide()}
+          >Close</sl-button
+        >
+        ${!this.readonly ? html`<sl-button size="small" variant="primary" href=${ruleHref(this.tool.source_id, this.tool.name)}>Write a rule</sl-button>` : nothing}
+      </footer>
+    </sl-dialog>`;
+  }
+}
+
+function toolRow(
+  session: ConsoleSession,
+  tool: ToolRoute,
+  version: number,
+  cases?: CaseLink[]
+): ConsoleRow {
+  const write =
+    hasPermission(session.permissions, 'manage_tools') && !tool.shared;
+  const href =
+    serverHref(tool.source_id) + '&mcp_q=' + encodeURIComponent(tool.name);
+  return {
+    id: tool.id,
+    name: tool.name,
+    href,
+    facts: [
+      tool.coverage === 'no_rules'
+        ? html`<sl-badge class="chip" pill variant="warning">No rule</sl-badge>`
+        : html`<sl-badge class="chip" pill variant="neutral"
+            >${coverage.find(([key]) => key === tool.coverage)?.[1]}</sl-badge
+          >`,
+      tool.shadowed
+        ? 'Shadowed'
+        : !tool.is_enabled
+          ? 'Disabled'
+          : tool.read_hint
+            ? 'Read hint'
+            : 'No read hint',
+      cases
+        ? recentToolCall(tool, cases)
+        : html`<a href=${serverHref(tool.source_id)}>${tool.source_name}</a>`,
+    ],
+    actions: html`<inspect-tool
+      .session=${session}
+      .tool=${tool}
+      .version=${version}
+      .readonly=${!write}
+    ></inspect-tool>`,
+  };
+}
+
+@customElement('server-tool-rows')
+export class ServerToolRows extends LitElement {
+  static styles = toolsStyles;
+  @property({ attribute: false }) session!: ConsoleSession;
+  @property({ attribute: false }) filters: Record<string, string> = {};
+  @property() version = 0;
+  private list?: Directory<ToolRoute>;
+  @state() private order = 'name';
+  protected willUpdate(): void {
+    const filters = { ...this.filters, tools: 'true', sort: this.order };
+    const key = JSON.stringify([filters, this.version]);
+    if (this.last === key) return;
+    this.last = key;
+    this.list?.pager.disconnect();
+    this.list = new Directory(this, this.session, inventory, filters);
+  }
+  private last = '';
+  disconnectedCallback(): void {
+    this.list?.pager.disconnect();
+    this.last = '';
+    super.disconnectedCallback();
+  }
+  render(): unknown {
+    return html`<div class="count" role="status">
+        ${this.list?.totals ? this.list.totals.matched + ' of ' + this.list.totals.total + ' tools' : nothing}
+      </div>
+      ${this.list?.render(
+        'Tools',
+        toolColumns,
+        (t) => toolRow(this.session, t, this.version),
+        (order) => (this.order = order),
+        'No matching tools.',
+        true
+      )}`;
+  }
+}
+
+interface CaseLink {
+  id: string;
+  action: string;
+  status: string;
+  timestamp: string;
+  resource_id: string;
+  actor?: string;
+}
+
+function recentToolCall(tool: ToolRoute, cases: CaseLink[]): unknown {
+  const match = cases.find(
+    (c) => c.resource_id === tool.name || c.resource_id === tool.upstream_name
+  );
+  return match
+    ? html`<a href=${'/console/audit?entry=' + match.id}
+        >${stamp(match.timestamp)}</a
+      >`
+    : '—';
+}
+
+@customElement('server-inventory')
+export class ServerInventory extends LitElement {
+  static styles = toolsStyles;
+  @property({ attribute: false }) session!: ConsoleSession;
+  @property() address = '';
+  @state() private form = false;
+  @state() private editing?: MCPServer;
+  @state() private resume = '';
+  @state() private message = '';
+  @state() private pending = '';
+  @state() private cases?: CaseLink[];
+  @state() private caseError = false;
+  @state() private workflows?: string[][];
+  @state() private advanced = false;
+  @state() private generation = 0;
+  private list?: Directory<ServerSummary>;
+  private tools?: Directory<ToolRoute>;
+  private source?: Directory<ServerSummary>;
+  private filters: Record<string, string> = {};
+  private server = '';
+  private panel = '';
+  private timer?: number;
+  private anchorKey = '';
+  private caseRequest?: AbortController;
+  private launch?: AbortSignal;
+  private editRequest = 0;
+  private get row(): ServerSummary | undefined {
+    return this.source?.pager.rows[0];
+  }
+  private can(permission: string): boolean {
+    return hasPermission(this.session.permissions, permission);
+  }
+  private get selected(): boolean {
+    return Object.values(this.filters).some(Boolean);
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener('keydown', this.shortcut);
+  }
+  private shortcut = (event: KeyboardEvent): void => {
+    const target = event.composedPath()[0] as HTMLElement;
+    if (
+      event.key === '/' &&
+      !this.form &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !target.isContentEditable &&
+      !['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
+    ) {
+      event.preventDefault();
+      this.renderRoot.querySelector('sl-input')?.focus();
+    }
+  };
+  private stop(): void {
+    const anchor = this.renderRoot
+      ?.querySelector<ToolDirectoryList>('tool-directory-list')
+      ?.anchor();
+    if (anchor && this.anchorKey && !this.session.cache.disposed) {
+      const saved = anchors.get(this.session.cache) ?? new Map();
+      if (saved.size >= 16) saved.delete(saved.keys().next().value!);
+      saved.set(this.anchorKey, anchor);
+      anchors.set(this.session.cache, saved);
+    }
+    this.list?.pager.disconnect();
+    this.tools?.pager.disconnect();
+    this.source?.pager.disconnect();
+    this.list = undefined;
+    this.tools = undefined;
+    this.source = undefined;
+    this.caseRequest?.abort();
+    window.clearTimeout(this.timer);
+  }
+  disconnectedCallback(): void {
+    this.stop();
+    window.removeEventListener('keydown', this.shortcut);
+    super.disconnectedCallback();
+  }
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (!changed.has('address') && !changed.has('session')) return;
+    if (this.session.cache.disposed) return;
+    const url = new URL(this.address || location.href, location.href);
+    const params = url.searchParams;
+    this.editRequest++;
+    this.form = false;
+    this.launch = undefined;
+    this.editing = undefined;
+    this.resume = '';
+    this.message = '';
+    this.recovery = '';
+    const hash = new URLSearchParams(url.hash.slice(1));
+    this.server = params.get('server') || params.get('connect') || '';
+    this.panel = params.has('connect')
+      ? 'connections'
+      : params.get('section') || 'tools';
+    this.filters = currentFilters(params);
+    this.advanced = !!(
+      this.filters.workflow ||
+      this.filters.status ||
+      this.filters.hint
+    );
+    this.reload(params);
+    if (params.get('dialog') === 'connect' || params.has('add_server'))
+      void this.openForm();
+    if (hash.get('setup_mcp') === 'success') {
+      this.resume = pendingRuleSuggestions() || '';
+      if (this.resume) this.form = true;
+      else
+        this.message =
+          'Provider sign-in completed. Check the last scan before making a call.';
+      clearRuleSuggestions();
+    } else if (hash.get('setup_mcp') === 'error') {
+      this.message =
+        'Provider sign-in did not finish. Open the saved server and try again.';
+      this.recovery = hash.get('server') || pendingRuleSuggestions() || '';
+      clearRuleSuggestions();
+    }
+  }
+  protected updated(): void {
+    if (this.isConnected) document.title = pageTitle(this.row?.name || 'Tools');
+  }
+  private recovery = '';
+  private reload(params = new URLSearchParams(location.search)): void {
+    this.stop();
+    this.cases = undefined;
+    this.caseError = false;
+    if (
+      !this.can('view_tools') ||
+      !this.can('view_mcp_servers') ||
+      this.session.cache.disposed
+    )
+      return;
+    const single = this.server || params.get('mcp_server') || '';
+    const tools = !!this.server || params.get('scope') === 'all';
+    const sort = params.get('mcp_sort') || 'name';
+    const allowed = (tools ? toolColumns : columns).map((c) => c.sort);
+    const filters = {
+      ...this.filters,
+      server_id: single,
+      sort: allowed.includes(sort.replace(/^-/, '')) ? sort : 'name',
+    };
+    this.anchorKey = JSON.stringify([tools, filters]);
+    if (this.server) {
+      this.source = new Directory(this, this.session, inventory, {
+        server_id: this.server,
+      });
+      if (this.can('view_audit_logs')) this.loadCases();
+    }
+    if (tools) {
+      if (this.panel !== 'connections')
+        this.tools = new Directory(this, this.session, inventory, {
+          ...filters,
+          tools: 'true',
+          ...(this.panel === 'rules' ? { coverage: 'with_rules' } : {}),
+        });
+    } else this.list = new Directory(this, this.session, inventory, filters);
+    if (isHistoryTraversal()) {
+      const anchor = anchors.get(this.session.cache)?.get(this.anchorKey);
+      if (anchor)
+        void this.updateComplete.then(() =>
+          this.renderRoot
+            .querySelector<ToolDirectoryList>('tool-directory-list')
+            ?.restore(anchor)
+        );
+    }
+  }
+  private loadCases(): void {
+    this.caseRequest?.abort();
+    const controller = (this.caseRequest = new AbortController());
+    this.caseError = false;
+    const id = this.server;
+    const read = this.session.cache.read(
+      { resource: 'server.cases', filters: { id } },
+      (signal) =>
+        request<CaseLink[]>(
+          '/mcp-servers/' + encodeURIComponent(id) + '/cases',
+          { signal }
+        ),
+      controller.signal
+    );
+    this.cases = read.hit?.value;
+    void read.refresh.then(
+      (items) => {
+        if (!controller.signal.aborted) this.cases = items;
+      },
+      () => {
+        if (!controller.signal.aborted) this.caseError = true;
+      }
+    );
+  }
+  refresh(): void {
+    invalidateTools(this.session.cache);
+    this.generation++;
+    for (const dir of [this.source, this.tools, this.list])
+      void dir?.pager.refresh();
+    if (this.server && this.can('view_audit_logs')) this.loadCases();
+  }
+  private updateFilter(key: string, value: string): void {
+    const url = new URL(location.href);
+    if (value) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+    if (key === 'mcp_rule' && !value) url.searchParams.delete('scope');
+    if (key === 'mcp_q' && url.hash.startsWith('#tool=')) url.hash = '';
+    history.replaceState(history.state, '', url);
+    this.filters = currentFilters(url.searchParams);
+    this.reload(url.searchParams);
+    this.requestUpdate();
+  }
+  async openForm(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || !this.isConnected || this.session.cache.disposed)
+      return;
+    if (!this.can('create_mcp_servers')) {
+      this.message =
+        'You cannot connect a server here. An account admin can review your access.';
+      return;
+    }
+    this.editRequest++;
+    this.launch = signal;
+    this.editing = undefined;
+    this.resume = '';
+    this.form = true;
+    signal?.addEventListener(
+      'abort',
+      () => {
+        if (this.launch === signal && this.isConnected) this.closeForm();
+      },
+      { once: true }
+    );
+    await this.updateComplete;
+    const host = this.renderRoot.querySelector<LitElement>('connect-server');
+    if (host) await focusTitle(host);
+  }
+  private closeForm(): void {
+    this.form = false;
+    this.editing = undefined;
+    this.resume = '';
+    this.launch = undefined;
+    const url = new URL(location.href);
+    url.searchParams.delete('dialog');
+    url.searchParams.delete('add_server');
+    if (url.hash.startsWith('#setup_mcp=')) url.hash = '';
+    history.replaceState(history.state, '', url);
+    void this.updateComplete.then(() =>
+      this.renderRoot.querySelector<HTMLElement>('[data-primary]')?.focus()
+    );
+  }
+  private async edit(id: string): Promise<void> {
+    const generation = ++this.editRequest;
+    try {
+      const data = await getMCPServer(id);
+      if (
+        generation !== this.editRequest ||
+        !this.isConnected ||
+        this.session.cache.disposed
+      )
+        return;
+      this.editing = data;
+      this.form = true;
+    } catch {
+      if (generation === this.editRequest)
+        this.message = 'Could not load this connection. Try again.';
+    }
+  }
+  private async act(row: ServerSummary, action: string): Promise<void> {
+    if (this.pending) return;
+    if (action === 'edit') {
+      await this.edit(row.id);
+      return;
+    }
+    const scan = action === 'scan',
+      remove = action === 'delete',
+      disconnect = action === 'disconnect';
+    const enable = row.status === 'disabled';
+    const verb = scan
+      ? 'Scan tools'
+      : remove
+        ? 'Delete server'
+        : disconnect
+          ? 'Disconnect'
+          : enable
+            ? 'Enable server'
+            : 'Disable server';
+    const ok = await confirmDialog({
+      title: verb + ' · ' + row.name,
+      message: scan
+        ? 'Scanning contacts this server and refreshes the tools available through it. Whole-server selections include future tools.'
+        : remove
+          ? 'This removes the server, its tools and their rules. Clients and selections that rely on them will stop working.'
+          : disconnect
+            ? 'Provider calls will stop until you sign in again.'
+            : enable
+              ? 'Calls can resume subject to existing rules.'
+              : 'Calls to this server will stop.',
+      confirmLabel: verb,
+      variant: scan || (enable && !remove) ? 'primary' : 'danger',
+    });
+    if (!ok || this.pending || !this.isConnected || this.session.cache.disposed)
+      return;
+    this.pending = row.id;
+    this.message = '';
+    try {
+      if (scan) {
+        const result = await scanMCPServer(row.id);
+        this.message =
+          row.name +
+          ' · ' +
+          result.tool_count +
+          ' tools discovered. Check No rule for uncovered tools.';
+      } else if (remove) {
+        await deleteMCPServer(row.id);
+        if (this.server) {
+          invalidateTools(this.session.cache);
+          Router.go(root);
+          return;
+        }
+      } else if (disconnect)
+        await request('/mcp-servers/' + row.id + '/oauth/disconnect', {
+          method: 'POST',
+        });
+      else
+        await updateMCPServer(row.id, {
+          status: enable ? 'active' : 'disabled',
+        });
+    } catch {
+      this.message = scan
+        ? 'Scan failed. Last successful scan · ' +
+          (row.last_scan_at ? formatLocalDateTime(row.last_scan_at) : 'None') +
+          '. Retry from the server menu.'
+        : 'Could not confirm the change. Check the refreshed server before trying again.';
+    } finally {
+      this.pending = '';
+      if (this.isConnected && !this.session.cache.disposed) this.refresh();
+    }
+  }
+  private href(row: ServerSummary): string {
+    const params = new URLSearchParams(location.search);
+    for (const key of [
+      'scope',
+      'dialog',
+      'mcp_server',
+      'mcp_sort',
+      'add_server',
+    ])
+      params.delete(key);
+    params.set('server', row.id);
+    return root + '?' + params;
+  }
+  private serverActions(row: ServerSummary): unknown {
+    const href = serverHref(row.id);
+    return html`<section>
+      <a href=${href}>Open server</a
+      ><a href=${href + '&section=connections'}>Connections</a>
+      ${!row.shared && this.can('manage_tools') ? html`<a href=${ruleHref(row.id)}>Write a rule</a>` : nothing}
+      ${!row.shared && this.can('manage_mcp_servers') ? html`<sl-button size="small" ?loading=${this.pending === row.id} @click=${() => this.act(row, 'scan')}>Scan tools</sl-button>` : nothing}
+      ${!row.shared && this.can('edit_mcp_servers') ? html`<sl-button size="small" @click=${() => this.edit(row.id)}>Edit server</sl-button>` : nothing}
+      <server-tool-rows
+        class="full"
+        .version=${this.generation}
+        .session=${this.session}
+        .filters=${{ ...this.filters, server_id: row.id }}
+      ></server-tool-rows>
+    </section>`;
+  }
+  private serverRow(row: ServerSummary): ConsoleRow {
+    const href = this.href(row);
+    const warm = (): void => {
+      if (this.session.cache.disposed) return;
+      const key = {
+        resource: inventory,
+        filters: { server_id: row.id },
+        cursor: null,
+      };
+      if (!this.session.cache.peek(key))
+        void this.session.cache
+          .read(key, (signal) =>
+            request(
+              inventory +
+                '?server_id=' +
+                encodeURIComponent(row.id) +
+                '&limit=50',
+              { signal }
+            )
+          )
+          .refresh.catch(() => undefined);
+    };
+    const activate = (): void => {
+      const address = location.href;
+      const link = this.renderRoot
+        .querySelector('tool-directory-list')
+        ?.shadowRoot?.querySelector<HTMLAnchorElement>(
+          'tr[data-id="' + CSS.escape(row.id) + '"] .name a'
+        );
+      link?.setAttribute('aria-busy', 'true');
+      requestAnimationFrame(() => {
+        if (
+          this.isConnected &&
+          !this.session.cache.disposed &&
+          location.href === address
+        )
+          Router.go(href);
+        link?.removeAttribute('aria-busy');
+      });
+    };
+    return {
+      id: row.id,
+      name: row.name,
+      href,
+      warm,
+      activate,
+      busy: this.pending === row.id,
+      facts: [
+        row.status === 'error'
+          ? html`<sl-badge class="chip" pill variant="danger"
+              >Scan failed</sl-badge
+            >`
+          : serverState(row) === 'Connected'
+            ? html`<sl-badge class="chip" pill variant="success"
+                >Connected</sl-badge
+              >`
+            : html`<sl-badge class="chip" pill variant="neutral"
+                >${serverState(row)}</sl-badge
+              >`,
+        row.no_rule == null
+          ? 'Unknown'
+          : html`<a
+              aria-label=${row.no_rule + ' without a rule on ' + row.name}
+              href=${serverHref(row.id) + '&mcp_rule=no_rules'}
+              >${row.no_rule}</a
+            >`,
+        row.no_rule == null && !row.tools ? 'Unknown' : row.tools,
+        signin(row),
+        stamp(row.last_scan_at),
+      ],
+      actions: this.serverActions(row),
+    };
+  }
+  private more(): unknown {
+    const row = this.row;
+    return html`<sl-dropdown placement="bottom-end" hoist>
+      <sl-button slot="trigger" size="small" caret>More</sl-button>
+      <sl-menu
+        @sl-select=${(e: CustomEvent) => {
+          const action = e.detail.item.value;
+          if (action === 'setup' || action === 'advanced')
+            Router.go(
+              action === 'setup'
+                ? root + '?setup=mcp'
+                : root + '?editor=advanced' + (row ? '&server=' + row.id : '')
+            );
+          else if (['import', 'export', 'agent'].includes(action))
+            this.dispatchEvent(
+              new CustomEvent('tools-action', { detail: action })
+            );
+          else if (row) void this.act(row, action);
+        }}
+      >
+        ${
+          row && !row.shared
+            ? html` ${this.can('manage_mcp_servers') ? html`<sl-menu-item value="scan">Scan tools</sl-menu-item>` : nothing}
+              ${
+                this.can('edit_mcp_servers')
+                  ? html`<sl-menu-item value="edit">Edit server</sl-menu-item>
+                      <sl-menu-item value="toggle"
+                        >${row.status === 'disabled' ? 'Enable' : 'Disable'}
+                        server</sl-menu-item
+                      >
+                      ${row.auth_type === 'oauth' ? html`<sl-menu-item value="disconnect">Disconnect</sl-menu-item>` : nothing}`
+                  : nothing
+              }`
+            : nothing
+        }
+        <sl-menu-item value="agent">Connect an agent</sl-menu-item>
+        <sl-menu-item value="setup">Connection setup</sl-menu-item>
+        <sl-menu-item value="advanced">Bulk actions and usage</sl-menu-item>
+        ${this.can('manage_tools') ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
+        <sl-menu-item value="export">Export</sl-menu-item>
+        ${row && !row.shared && this.can('delete_mcp_servers') ? html`<sl-menu-item class="danger" value="delete">Delete server</sl-menu-item>` : nothing}
+      </sl-menu></sl-dropdown
+    >`;
+  }
+  private async loadWorkflows(): Promise<void> {
+    this.advanced = !this.advanced;
+    if (this.advanced && !this.workflows)
+      try {
+        this.workflows = (await getApprovalWorkflows()).map((w) => [
+          w.id,
+          w.name,
+        ]);
+      } catch {
+        this.message = 'Could not load workflows. Reopen filters to retry.';
+      }
+  }
+  private toolbar(): unknown {
+    const f = this.filters;
+    const count = (this.tools ?? this.list)?.totals;
+    const global = this.list?.totals;
+    const label = this.tools ? 'tools' : 'servers';
+    const reset = this.server
+      ? serverHref(this.server) +
+        (this.panel === 'rules' ? '&section=rules' : '')
+      : root;
+    return html` <div class="bar">
+        <sl-input
+          clearable
+          size="small"
+          maxlength="255"
+          aria-label="Search tools"
+          placeholder=${this.server ? 'Search tools or prefix' : 'Search servers or tools'}
+          .value=${f.query}
+          @sl-input=${(e: Event) => {
+            const text = (e.target as HTMLInputElement).value;
+            window.clearTimeout(this.timer);
+            this.timer = window.setTimeout(
+              () => this.updateFilter('mcp_q', text),
+              180
+            );
+          }}
+        ></sl-input>
+        ${this.list ? filter('All states', f.state, states, (v) => this.updateFilter('state', v)) : nothing}
+        ${this.panel !== 'rules' ? filter('All rules', f.coverage, coverage, (v) => this.updateFilter('mcp_rule', v)) : nothing}
+        <sl-button
+          size="small"
+          aria-expanded=${this.advanced}
+          @click=${this.loadWorkflows}
+          >Filters</sl-button
+        >
+        ${this.selected ? html`<a href=${reset}>Clear filters</a>` : nothing}
+        ${this.list && !global ? html`<span class="reserve"><sl-skeleton effect="none"></sl-skeleton></span>` : nothing}
+        ${global && global.rules_available !== false ? html`<a class="uncovered" href="/console/tools?scope=all&mcp_rule=no_rules">No rule · ${global.no_rule}</a>` : nothing}
+        <span class="count" role="status" data-kind=${label}
+          >${count ? count.matched + ' of ' + count.total + ' ' + label + (this.list ? ' · ' + count.tools + ' tools' : '') : html`<sl-skeleton data-skeleton-count effect="none"></sl-skeleton>`}</span
+        >
+      </div>
+      ${
+        this.advanced
+          ? html`<div class="bar">
+              ${
+                this.list
+                  ? filter(
+                      'All sign-ins',
+                      f.mode,
+                      [
+                        ['shared', 'Shared'],
+                        ['per_member', 'Personal'],
+                      ],
+                      (v) => this.updateFilter('mode', v)
+                    )
+                  : nothing
+              }
+              ${filter(
+                'All access',
+                f.status,
+                [
+                  ['enabled', 'Enabled'],
+                  ['disabled', 'Disabled'],
+                  ['unavailable', 'Unavailable'],
+                ],
+                (v) => this.updateFilter('mcp_status', v)
+              )}
+              ${filter(
+                'All hints',
+                f.hint,
+                [
+                  ['read', 'Read hint'],
+                  ['other', 'No read hint'],
+                ],
+                (v) => this.updateFilter('hint', v)
+              )}
+              ${filter('All workflows', f.workflow, this.workflows || [], (v) => this.updateFilter('mcp_workflow', v))}
+              <a href="/console/tools?editor=advanced&mcp_server=preloop"
+                >Built-in tools</a
+              >
+            </div>`
+          : nothing
+      }
+      ${count?.rules_available === false ? html`<div role="alert">Rule coverage is unavailable. <sl-button size="small" @click=${this.refresh}>Retry</sl-button></div>` : nothing}`;
+  }
+  private detailTabs(): unknown {
+    const params = new URLSearchParams(location.search);
+    params.set('server', this.server);
+    for (const key of ['connect', 'section', 'dialog']) params.delete(key);
+    const href = root + '?' + params;
+    return html`<nav aria-label="Server">
+        ${['Tools', 'Rules', 'Connections'].map((title) => html`<a href=${href + '&section=' + title.toLowerCase()} aria-current=${this.panel === title.toLowerCase() ? 'page' : 'false'}>${title}</a>`)}
+      </nav>
+      <div class="links">
+        <a href="/console/tools/tool-sets">Tool sets</a>
+        ${this.can('view_agents') ? html`<a href="/console/agents">Agents</a>` : nothing}
+        <a href="/console/rules">Rules</a
+        ><a href="/console/agents/connections">Agent connections</a>
+      </div>`;
+  }
+  private connections(): unknown {
+    const row = this.row;
+    if (!row) return nothing;
+    return row.connection_mode === 'per_member'
+      ? html`<p>
+            Each member signs in personally. A service connection applies only
+            to its assigned key or agent.
+          </p>
+          <upstream-connections .serverId=${row.id}></upstream-connections>`
+      : html`<div class="surface">
+          ${row.auth_type === 'none' ? 'This server does not require sign-in.' : 'Calls use the shared service connection. Members still follow the same rules.'}
+          ${this.can('edit_mcp_servers') && !row.shared ? html`<sl-button size="small" @click=${() => this.edit(row.id)}>Edit connection</sl-button>` : nothing}
+        </div>`;
+  }
+  private recent(): unknown {
+    if (!this.server || !this.can('view_audit_logs')) return nothing;
+    return html`<section>
+      <h2>Recent cases</h2>
+      ${this.caseError ? html`<p role="alert">Could not load recent calls. <sl-button size="small" @click=${this.loadCases}>Retry</sl-button></p>` : nothing}
+      ${this.cases?.map((c) => html`<div class="line"><a href=${'/console/audit?entry=' + c.id}>${c.resource_id}</a> ${c.actor || 'Unknown actor'} · ${c.action === 'policy_require_approval' ? 'Held' : ['success', 'executed', 'allowed'].includes(c.status) && c.action === 'tool_call' ? 'Allowed' : ['blocked', 'deny', 'refused'].includes(c.status) || c.action === 'policy_deny' ? 'Refused' : 'Failed'} · ${stamp(c.timestamp)}</div>`)}
+      ${this.cases?.length === 0 ? html`<small>No calls recorded for this server.</small>` : nothing}
+    </section>`;
+  }
+  private warmSets = (): void => {
+    if (!this.list?.totals?.can_manage || this.session.cache.disposed) return;
+    const key = {
+      resource: selections,
+      filters: { query: '', state: '', sort: 'name' },
+      cursor: null,
+    };
+    if (!this.session.cache.peek(key))
+      void this.session.cache
+        .read(key, (signal) =>
+          request(selections + '?sort=name&limit=50', { signal })
+        )
+        .refresh.catch(() => undefined);
+  };
+  private connectDialog(): unknown {
+    const canWrite = this.can('manage_tools');
+    return this.form
+      ? keyed(
+          this.editing?.id || this.resume || 'new',
+          html`<connect-server
+            .server=${this.editing}
+            .resume=${this.resume}
+            .existingServers=${(this.list?.pager.rows || []).map((r) => ({ ...r, tool_count: r.tools, is_shared: r.shared }))}
+            .canScan=${this.can('manage_mcp_servers')}
+            .canWrite=${canWrite}
+            @inventory-change=${this.refresh}
+            @close-modal=${this.closeForm}
+          ></connect-server>`
+        )
+      : nothing;
+  }
+  render(): unknown {
+    if (
+      this.session.cache.disposed ||
+      !this.can('view_tools') ||
+      !this.can('view_mcp_servers')
+    )
+      return html`<p role="alert">
+          You cannot view servers here. An account admin can review your access.
+          <a href="/console">Home</a>
+        </p>
+        ${this.form && this.can('create_mcp_servers') && !this.session.cache.disposed ? this.connectDialog() : nothing}
+        ${this.server && this.panel === 'connections' && !this.session.cache.disposed ? html`<upstream-connections .serverId=${this.server}></upstream-connections>` : nothing}`;
+    const row = this.row;
+    const all = !!this.tools && !this.server;
+    const uncovered = all && this.filters.coverage === 'no_rules';
+    const recent =
+      this.server && this.can('view_audit_logs')
+        ? [...toolColumns.slice(0, 3), { label: 'Recent call' }]
+        : toolColumns;
+    const empty = this.list?.totals?.total === 0;
+    const noMatches = html`No matches.
+      <a href=${this.server ? serverHref(this.server) : root}
+        >Clear filters</a
+      >`;
+    const sort = (v: string): void => this.updateFilter('mcp_sort', v);
+    const missing = this.source?.pager.ready && !row;
+    const canWrite = this.can('manage_tools');
+    return keyed(
+      this.server || all,
+      html`<div class="page">
+        ${this.server || all ? html`<div class="links"><a href="/console/tools">← Tools</a></div>` : nothing}
+        <header>
+          <div>
+            <h1 tabindex="-1">
+              ${this.server ? row?.name || 'Server' : uncovered ? 'Tools without a rule' : all ? 'All tools' : 'Tools'}
+            </h1>
+            <div class="state">
+              ${
+                row
+                  ? html`${serverState(row)} ·
+                    ${row.no_rule == null && !row.tools ? 'Unknown' : row.tools}
+                    tools · Last scan ${stamp(row.last_scan_at)} ·
+                    ${row.auth_type === 'none' ? 'No' : signin(row)} sign-in
+                    ${
+                      row.connection_mode === 'per_member' &&
+                      !row.shared &&
+                      row.status !== 'disabled'
+                        ? html` ·
+                            <a
+                              href=${serverHref(row.id) + '&section=connections'}
+                              >${row.personal_state === 'connected' ? 'Signed in' : row.personal_state === 'connecting' ? 'Check sign-in' : 'Sign in to make calls'}</a
+                            >`
+                        : nothing
+                    }`
+                  : this.server && !missing
+                    ? html`<sl-skeleton effect="none"></sl-skeleton>`
+                    : this.server
+                      ? 'Check the tools and sign-in for this server.'
+                      : uncovered
+                        ? 'No enabled explicit rule applies. Account defaults still matter.'
+                        : 'Check the rules and sign-in for each server.'
+              }
+            </div>
+          </div>
+          <div class="actions">
+            ${this.more()}
+            ${this.server && !row && canWrite && !missing ? html`<sl-skeleton class="reserve primary" effect="none"></sl-skeleton>` : nothing}
+            ${
+              this.server
+                ? row && canWrite && !row.shared
+                  ? html`<sl-button
+                      data-primary
+                      size="small"
+                      variant="primary"
+                      href=${ruleHref(row.id)}
+                      >Write a rule</sl-button
+                    >`
+                  : nothing
+                : this.can('create_mcp_servers')
+                  ? html`<sl-button
+                      data-primary
+                      size="small"
+                      variant="primary"
+                      @click=${() => this.openForm()}
+                      >Connect a server</sl-button
+                    >`
+                  : nothing
+            }
+          </div>
+        </header>
+        ${this.server ? this.detailTabs() : tabs('Servers', this.warmSets)}
+        ${this.message ? html`<div role="status">${this.message} ${this.recovery ? html`<a href=${serverHref(this.recovery)}>Open server</a>` : nothing}</div>` : nothing}
+        ${this.pending ? html`<div role="status">Waiting for the server…</div>` : nothing}
+        ${
+          missing
+            ? html`<p role="alert">
+                This server is unavailable.
+                <a href="/console/tools">All servers</a>
+              </p>`
+            : this.source?.pager.pageFailed
+              ? html`<p role="alert">
+                  Could not load this server.
+                  <sl-button @click=${() => this.source?.pager.retry()}
+                    >Retry</sl-button
+                  >
+                </p>`
+              : nothing
+        }
+        ${
+          missing
+            ? nothing
+            : this.panel === 'connections'
+              ? this.connections()
+              : empty
+                ? html`<div class="empty">
+                    ${this.can('create_mcp_servers') ? 'Connect a server to see which tools it offers.' : 'An account admin can connect a server.'}
+                  </div>`
+                : html` ${this.toolbar()}
+                  ${this.list?.render('Servers', columns, (r) => this.serverRow(r), sort, noMatches)}
+                  ${this.tools?.render(
+                    'Tools',
+                    recent,
+                    (t) =>
+                      toolRow(
+                        this.session,
+                        t,
+                        this.generation,
+                        this.server && this.can('view_audit_logs')
+                          ? (this.cases ?? [])
+                          : undefined
+                      ),
+                    sort,
+                    row && this.tools.totals?.total === 0
+                      ? html`Scan this server to see the tools it offers.
+                        ${this.can('manage_mcp_servers') && !row.shared ? html`<sl-button size="small" @click=${() => this.act(row, 'scan')}>Scan tools</sl-button>` : nothing}`
+                      : noMatches
+                  )}
+                  ${this.tools ? html`<small>Conditional rules may cover only some calls. A read hint comes from the server.</small>` : nothing}`
+        }
+        ${this.recent()} ${this.connectDialog()}
+      </div>`
+    );
+  }
+}

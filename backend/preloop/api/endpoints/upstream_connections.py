@@ -94,14 +94,21 @@ class ServiceAuthorization(BaseModel):
 
 @router.get("/upstream-connections")
 def list_connections(
+    server_id: UUID | None = None,
     current_user: models.User = Depends(interactive),
     db: Session = Depends(get_db_session),
 ) -> list[dict[str, Any]]:
     """Include disconnected servers on the first visit after a mode switch."""
 
-    servers = crud.crud_mcp_server.get_multi_by_account(
-        db, str(current_user.account_id), limit=None
-    )
+    if server_id is not None:
+        server = crud.crud_mcp_server.get(
+            db, id=server_id, account_id=str(current_user.account_id)
+        )
+        servers = [server] if server else []
+    else:
+        servers = crud.crud_mcp_server.get_multi_by_account(
+            db, str(current_user.account_id), limit=None
+        )
     admin = tool_sets.can_manage(db, current_user)
     result = []
     for server in filter_viewable(db, current_user, VISIBLE_MCP_SERVER, servers):
