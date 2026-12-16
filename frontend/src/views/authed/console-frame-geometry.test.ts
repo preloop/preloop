@@ -728,6 +728,28 @@ describe('console frame in the shell', () => {
     expect(count?.textContent?.trim()).to.equal('3');
   });
 
+  it('fits a four-digit waiting count inside the 820 px rail', async () => {
+    await setViewport({ width: 820, height: 800 });
+    choice = true;
+    const el = await mount();
+    window.dispatchEvent(
+      new CustomEvent(PENDING_APPROVALS_EVENT, { detail: 1251 })
+    );
+    await el.updateComplete;
+    await nav(el).updateComplete;
+    const root = nav(el).shadowRoot!;
+    const row = root.querySelector<HTMLElement>(
+      'aside.static [data-entry="inbox"]'
+    )!;
+    const count = row.querySelector<HTMLElement>('.count')!;
+    const rail = root.querySelector<HTMLElement>('aside.static')!;
+    const box = count.getBoundingClientRect();
+    expect(count.scrollWidth).to.be.at.most(count.clientWidth + 1);
+    expect(box.right).to.be.at.most(rail.getBoundingClientRect().right);
+    expect(box.left).to.be.at.least(row.getBoundingClientRect().left);
+    expect(count.textContent!.replace(/\s/g, '')).to.match(/^1,?251$/);
+  });
+
   it('tints the whole active group row and puts the count at its end', async () => {
     await setViewport({ width: 1440, height: 900 });
     window.history.replaceState({}, '', '/console/inbox');

@@ -165,6 +165,33 @@ describe('console-header in the new frame', () => {
     expect(root.textContent).not.to.contain('Notification preferences');
   });
 
+  it('names the person menu and sets every row in the frame type, switch or not', async () => {
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header new-frame></console-header>`
+    );
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const trigger = root.querySelector('button.user-menu-trigger')!;
+    expect(trigger.getAttribute('aria-label')).to.equal('Person menu');
+    const menu = root.querySelector('sl-menu.person-menu') as HTMLElement;
+    // The switch row is hidden until preferences load; the items must
+    // still use the frame's 14 px type rather than the 16 px default.
+    expect(getComputedStyle(menu).fontSize).to.equal('14px');
+    const item = menu.querySelector('sl-menu-item')!;
+    await (item as any).updateComplete;
+    const label = item.shadowRoot!.querySelector('[part~="label"]')!;
+    expect(getComputedStyle(label).fontSize).to.equal('14px');
+    const old = await fixture<ConsoleHeader>(
+      html`<console-header></console-header>`
+    );
+    await old.updateComplete;
+    expect(
+      old
+        .shadowRoot!.querySelector('button.user-menu-trigger')!
+        .getAttribute('aria-label')
+    ).to.equal('User Menu');
+  });
+
   it('keeps the bell and help in the old frame', async () => {
     const el = await fixture<ConsoleHeader>(
       html`<console-header></console-header>`

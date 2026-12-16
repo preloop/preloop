@@ -557,7 +557,49 @@ describe('console placement', () => {
     ).to.deep.equal(['Delivery', 'Compliance']);
   });
 
-  it('files CI connections and a hidden Plan link under their tabs', () => {
+  it('lists Access among People tabs for a user manager, by both paths', () => {
+    const roles = (perms: string[]) => ({
+      can: (wanted: readonly string[]) =>
+        wanted.some((name) => perms.includes(name)),
+      feature: () => true,
+      capability: (name: string) => name === 'account_hierarchy',
+      fleetAllowed: true,
+      superuser: false,
+      ciSetup: true,
+    });
+    const admin = roles(['view_users', 'view_teams', 'manage_users']);
+    for (const path of [
+      '/console/people/access',
+      '/console/settings/access-grants',
+    ]) {
+      const page = consolePage(path, '', admin);
+      expect(page.tabs.map((item) => item.label)).to.deep.equal([
+        'Members',
+        'Teams',
+        'Access',
+      ]);
+      expect(page.current).to.equal('Access');
+      expect(navOwner(path)).to.equal('people');
+    }
+    // A reader who cannot manage users cannot read the grants: no tab.
+    const reader = consolePage(
+      '/console/people',
+      '',
+      roles(['view_users', 'view_teams'])
+    );
+    expect(reader.tabs.map((item) => item.label)).to.deep.equal([
+      'Members',
+      'Teams',
+    ]);
+    // Without the capability there is no Access page at all.
+    const plain = consolePage('/console/people', '', {
+      ...admin,
+      capability: () => false,
+    });
+    expect(plain.tabs.map((item) => item.label)).to.not.include('Access');
+  });
+
+  it('files CI identities and a hidden Plan link under their tabs', () => {
     const noBilling = {
       can: () => true,
       feature: (name: string) => name !== 'billing',
@@ -577,7 +619,22 @@ describe('console placement', () => {
         'Extensions',
       ]);
       expect(ci.current).to.equal('Connections');
+      // One name for the CI page: title, section link and current section.
+      expect(ci.title).to.equal('CI identities');
+      expect(ci.sections?.map((item) => item.label)).to.deep.equal([
+        'Agent connections',
+        'CI identities',
+      ]);
+      expect(ci.section).to.equal('CI identities');
     }
+    const clients = consolePage('/console/agents/connections', '', noBilling);
+    expect(clients.title).to.equal('Connections');
+    expect(clients.tabs.map((item) => item.label)).to.deep.equal([
+      'Agents',
+      'Connections',
+      'Extensions',
+    ]);
+    expect(clients.section).to.equal('Agent connections');
     for (const path of [
       '/console/settings/account/plan',
       '/console/settings/plan',
