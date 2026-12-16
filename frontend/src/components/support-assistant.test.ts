@@ -1,5 +1,9 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../utils/console-preferences';
 import './support-assistant';
 import type { SupportAssistant } from './support-assistant';
 
@@ -91,6 +95,21 @@ describe('Cloud support widget', () => {
       (item) => item.textContent!.trim() === label
     )!;
   }
+  it('reserves the phone navigation area on console pages only in the new frame', async () => {
+    const original = location.href;
+    try {
+      history.replaceState(null, '', '/console/settings/account');
+      setNewConsoleForTest(true);
+      const el = await view();
+      expect(el.hasAttribute('above-navigation')).to.equal(true);
+      setNewConsoleForTest(false);
+      await el.updateComplete;
+      expect(el.hasAttribute('above-navigation')).to.equal(false);
+    } finally {
+      history.replaceState(null, '', original);
+      resetConsolePreferencesForTest();
+    }
+  });
   const messageCalls = () =>
     stub
       .getCalls()

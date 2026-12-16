@@ -12,7 +12,7 @@ update and delete write audit rows.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, List, Literal, Optional
+from typing import Annotated, Any, List, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -445,16 +445,26 @@ def delete_claude_org_connection(
     db.commit()
 
 
-@router.get("/{connection_id}/seats", response_model=List[ClaudeOrgSeat])
+@router.get(
+    "/{connection_id}/seats",
+    response_model=List[ClaudeOrgSeat] | dict[str, int],
+    response_model_exclude_unset=True,
+)
 def list_claude_org_seats(
     connection_id: UUID,
     current_user: models.User = Depends(require_account_admin),
     db: Session = Depends(get_db_session),
-) -> List[ClaudeOrgSeat]:
+    cursor: Annotated[str | None, Query(pattern="^[0-9a-f]{64}$")] = None,
+    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    count_only: bool = False,
+) -> List[ClaudeOrgSeat] | dict[str, int]:
     """List observed plugin and routed seats, newest first."""
-    from preloop.models.crud.claude_org_seat import observed_seats
+    from preloop.models.crud.claude_org_seat import observed_count, observed_seats
 
     connection = _get_owned(db, current_user.account_id, connection_id)
+    if count_only:
+        total = observed_count(db, connection)
+        return {"matched": total, "total": total}
     return [
         ClaudeOrgSeat(
             email=row["email"],
@@ -463,8 +473,9 @@ def list_claude_org_seats(
             last_seen_at=_utc(row["last_seen_at"]),
             identity_state="verified" if row["verified"] else "claimed",
             has_claimed_devices=row["has_claimed_devices"],
+            **({"id": row["id"]} if limit or cursor else {}),
         )
-        for row in observed_seats(db, connection)
+        for row in observed_seats(db, connection, cursor=cursor, limit=limit or 200)
     ]
 
 

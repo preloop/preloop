@@ -2,15 +2,15 @@ import {
   consoleSessionReady,
   currentConsoleSession,
 } from '../../../console-session';
-import type { ConsoleCount } from '../../../console-paging';
-import { REST_API_PREFIX } from '../../../api-path';
-import { settingsStyles } from './settings-sections';
+import { settingsPager, settingsRows } from './settings-list';
+import type { ConsolePager } from '../../../console-paging';
+
+import { settingsBadge, settingsStyles } from './settings-sections';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import {
-  fetchWithAuth,
   getSubscriptions,
   getUserProfile,
   hasPermission,
@@ -37,6 +37,13 @@ import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
+
+interface SeatRow {
+  id: string;
+  seat: ProviderSubscriptionSeat;
+  group: Omit<ProviderSubscription, 'seats'>;
+  logins: SubscriptionRow[];
+}
 
 /** Statuses the providers send when a window is close to or at its limit. */
 const WARNING_STATUSES = new Set(['allowed_warning', 'warning']);
@@ -186,32 +193,38 @@ export class SubscriptionsView extends LitElement {
     `,
   ];
 
+  private pager?: ConsolePager<SeatRow>;
+  private providers?: SubscriptionProviderNote[];
+  private generation = 0;
+  private release?: () => void;
+  @state() private search = '';
+
   connectedCallback(): void {
     super.connectedCallback();
     void this.load();
+    const generation = this.generation;
     void getUserProfile()
       .then((profile) => {
+        if (this.generation !== generation) return;
         this.canMerge =
           hasPermission(profile.permissions, 'manage_agents') &&
           hasPermission(profile.permissions, 'manage_budgets');
       })
       .catch(() => {
-        this.canMerge = false;
+        if (this.generation === generation) this.canMerge = false;
       });
   }
 
-  @state() private search = '';
-  @state() private offset = 0;
-  @state() private count?: ConsoleCount;
-  private readonly limit = 25;
-  private release?: () => void;
-  private controller?: AbortController;
-
   private clear = (): void => {
+    this.generation++;
     this.release?.();
-    this.controller?.abort();
+    this.pager?.disconnect();
+    this.pager = undefined;
+    this.providers = undefined;
+    this.opened = this.search = this.mergeError = '';
+    this.canMerge = this.applying = false;
     this.mergeSeat = this.preview = this.data = null;
-    this.count = undefined;
+    this.error = 'Unavailable in this scope.';
   };
 
   disconnectedCallback(): void {
@@ -220,57 +233,43 @@ export class SubscriptionsView extends LitElement {
   }
 
   private async load(): Promise<void> {
+    const generation = this.generation;
     const session = await consoleSessionReady();
-    if (!this.isConnected) return;
+    if (!this.isConnected || generation !== this.generation) return;
+    if (isNewConsole() && !session?.enabled) return;
     this.loading = true;
     if (session?.enabled) {
-      this.clear();
+      this.release?.();
       this.error = null;
       this.release = session.cache.onDispose(this.clear);
-      const { signal } = (this.controller = new AbortController());
-      const filters = { q: this.search.trim() };
-      const url = REST_API_PREFIX + '/account/subscriptions/seats';
-      const load = async <T>(path: string): Promise<T> => {
-        const result = await fetchWithAuth(url + path, { signal });
-        if (!result.ok) throw Error();
-        return result.json();
-      };
-      const query = new URLSearchParams(filters);
-      const page = session.cache.read(
-        { resource: 'seats', filters, cursor: String(this.offset) },
-        () =>
-          load<SubscriptionListResponse>(
-            '?' + query + '&limit=' + this.limit + '&offset=' + this.offset
-          ),
-        signal
-      );
-      const count = session.cache.read(
-        { resource: 'seats.count', filters },
-        () => load<ConsoleCount>('/count?' + query),
-        signal
-      );
-      this.data = page.hit?.value ?? null;
-      this.count = count.hit?.value;
-      void count.refresh.then(
-        (value) => {
-          if (!signal.aborted) this.count = value;
-        },
-        () => {
-          if (!signal.aborted) this.error = 'Cannot verify the seat count.';
+      this.pager?.disconnect();
+      this.pager = settingsPager<SeatRow, SubscriptionListResponse>(
+        session.cache,
+        {
+          resource: 'seats',
+          path: '/account/subscriptions/seats',
+          countPath: '/account/subscriptions/seats/count',
+          filters: { q: this.search.trim() },
+          changed: () => this.requestUpdate(),
+          missing: this.clear,
+          project: (data) => {
+            this.providers = data.providers;
+            const logins = new Map(
+              data.subscriptions.map((item) => [item.id, item])
+            );
+            return (data.provider_subscriptions ?? []).flatMap(
+              ({ seats, ...group }) =>
+                seats.map((seat) => ({
+                  id: seat.id.replace(/^claude-org-device:/, ''),
+                  group,
+                  seat,
+                  logins: seat.login_ids.flatMap((id) => logins.get(id) ?? []),
+                }))
+            );
+          },
         }
       );
-      try {
-        const data = await page.refresh;
-        if (!signal.aborted) this.data = data;
-      } catch {
-        if (!signal.aborted) {
-          session.cache.invalidate('seats', 'seats.count');
-          this.data = null;
-          this.error = 'Could not load seats. Check access and try again.';
-        }
-      } finally {
-        if (!signal.aborted) this.loading = false;
-      }
+      await this.pager.refresh();
       return;
     }
     try {
@@ -285,14 +284,16 @@ export class SubscriptionsView extends LitElement {
   }
 
   private async previewMerge(seatId: string): Promise<void> {
+    const generation = this.generation;
     this.mergeSeat = seatId;
     this.preview = null;
     this.mergeError = '';
     try {
       const plan = await mergeSubscriptionLogins(seatId);
-      if (this.mergeSeat === seatId) this.preview = plan;
+      if (generation === this.generation && this.mergeSeat === seatId)
+        this.preview = plan;
     } catch (error) {
-      if (this.mergeSeat === seatId)
+      if (generation === this.generation && this.mergeSeat === seatId)
         this.mergeError =
           error instanceof Error
             ? error.message
@@ -302,20 +303,23 @@ export class SubscriptionsView extends LitElement {
 
   private async applyMerge(): Promise<void> {
     if (!this.preview || !this.mergeSeat || this.applying) return;
+    const generation = this.generation;
     this.applying = true;
     try {
       await mergeSubscriptionLogins(this.mergeSeat, this.preview);
+      if (generation !== this.generation) return;
       this.mergeSeat = null;
       currentConsoleSession()?.cache.invalidate('seats', 'seats.count');
       await this.load();
     } catch (error) {
+      if (generation !== this.generation) return;
       this.preview = null;
       this.mergeError =
         error instanceof Error
           ? error.message
           : 'The merge could not be completed.';
     } finally {
-      this.applying = false;
+      if (generation === this.generation) this.applying = false;
     }
   }
 
@@ -362,7 +366,13 @@ export class SubscriptionsView extends LitElement {
             `
           : this.mergeError
             ? nothing
-            : html`<sl-spinner aria-label="Loading merge preview"></sl-spinner>`
+            : isNewConsole()
+              ? html`<sl-skeleton
+                  aria-label="Loading merge preview"
+                ></sl-skeleton>`
+              : html`<sl-spinner
+                  aria-label="Loading merge preview"
+                ></sl-spinner>`
       }
       <sl-button
         data-merge-cancel
@@ -471,7 +481,7 @@ export class SubscriptionsView extends LitElement {
   }
 
   private renderUsedBy(row: SubscriptionRow) {
-    const agents = row.agents.slice(0, 4);
+    const agents = isNewConsole() ? row.agents : row.agents.slice(0, 4);
     const extra = row.agents.length - agents.length;
     return html`<div class="stack">
       ${agents.map(
@@ -490,6 +500,7 @@ export class SubscriptionsView extends LitElement {
           ? html`<span class="muted">No enrolled agent</span>`
           : nothing
       }
+      ${isNewConsole() && row.models.length ? html`<span>${row.models.map((m) => m.name).join(', ')}</span>` : nothing}
       <span class="muted" title=${row.models.map((m) => m.name).join('\n')}
         >${row.models.length} model${row.models.length === 1 ? '' : 's'}</span
       >
@@ -698,7 +709,7 @@ export class SubscriptionsView extends LitElement {
                   p.tracked
                     ? html`<sl-badge class="chip" variant="neutral" pill
                         >${p.subscriptions}
-                        login${p.subscriptions === 1 ? '' : 's'}${isNewConsole() ? ' on this page' : ''}</sl-badge
+                        login${p.subscriptions === 1 ? '' : 's'}${isNewConsole() ? ' shown' : ''}</sl-badge
                       >`
                     : html`<sl-badge class="chip" variant="neutral" pill
                         >Not trackable</sl-badge
@@ -713,6 +724,140 @@ export class SubscriptionsView extends LitElement {
     `;
   }
 
+  @state() private opened = '';
+
+  private renderSeat({ id, group, seat, logins }: SeatRow) {
+    const active = logins.filter(
+      (login) => login.credential_status === 'active'
+    ).length;
+    const title =
+      seat.email ||
+      seat.assigned_user?.name ||
+      group.plan_label ||
+      group.provider_label;
+    const loginLabel =
+      logins.length === 1
+        ? active
+          ? 'Active login'
+          : 'Needs sign-in'
+        : active + ' of ' + logins.length + ' active logins';
+    return html`<details
+      .open=${this.opened === id}
+      @toggle=${(event: Event) => {
+        if ((event.target as HTMLDetailsElement).open) this.opened = id;
+        else if (this.opened === id) this.opened = '';
+      }}
+    >
+      <summary class="entry">
+        <strong>${title}</strong>
+        ${
+          seat.usage_status === 'no_usage_routed'
+            ? settingsBadge('No usage routed', 'neutral')
+            : seat.identity_source === 'none'
+              ? settingsBadge('Unresolved', 'warning')
+              : !logins.length
+                ? settingsBadge('No login', 'neutral')
+                : settingsBadge(
+                    loginLabel,
+                    active === logins.length ? 'success' : 'warning'
+                  )
+        }
+        <small
+          >${group.provider_label} ·
+          ${title === seat.assigned_user?.name ? group.plan_label || 'Plan unknown' : (seat.assigned_user?.name ?? 'Unassigned')}</small
+        >
+      </summary>
+      ${
+        this.opened === id
+          ? html`<div class="entry-body">
+              ${this.renderSeatOwner(seat)}
+              <p>
+                ${group.plan_label || 'Plan not known'} ·
+                ${group.owner?.name || 'No plan owner'} · Identity from
+                ${seat.identity_source.replace(/_/g, ' ')}
+              </p>
+              ${group.unresolved_reason ? html`<p>${group.unresolved_reason}</p>` : nothing}
+              ${seat.source === 'claude_org' ? html`<p>${seat.device_count} enrolled devices · <a href="/console/settings/account/claude-organization">Claude organization</a></p>` : nothing}
+              ${!logins.length && seat.usage_status !== 'no_usage_routed' ? this.renderWindows(seat.windows ?? []) : nothing}
+              ${logins.map(
+                (login) =>
+                  html`<section>
+                    <strong
+                      >${login.models[0]?.name || 'Stored login'} ·
+                      ${login.credential_status === 'active' ? 'Active' : 'Needs sign-in again'}</strong
+                    >
+                    ${login.is_idle ? html`<p>No traffic for ${login.idle_days} days</p>` : nothing}
+                    <p>
+                      Used by
+                      ${login.owners.map((owner) => owner.name).join(', ') || login.quota?.last_user_name || 'Unknown'}
+                    </p>
+                    ${this.renderUsedBy(login)}
+                    <p>Quota windows</p>
+                    ${this.renderQuota(login)}
+                    ${this.renderReading(login.quota)}
+                  </section>`
+              )}
+            </div>`
+          : nothing
+      }
+    </details>`;
+  }
+
+  private renderDirectory() {
+    const rows = this.pager?.rows ?? [];
+    const providers = this.providers?.map((provider) => ({
+      ...provider,
+      subscriptions: rows.reduce(
+        (sum, row) =>
+          sum +
+          row.logins.filter((login) => login.provider === provider.provider)
+            .length,
+        0
+      ),
+    }));
+    return html`
+      <div class="settings-controls">
+        <input
+          type="search"
+          aria-label="Filter by provider, seat or owner"
+          maxlength="200"
+          placeholder="Provider, seat or owner"
+          .value=${this.search}
+          @input=${(event: Event) => {
+            this.search = (event.target as HTMLInputElement).value;
+            this.opened = '';
+            void this.load();
+          }}
+        />
+        ${
+          this.search
+            ? html`<sl-button
+                size="small"
+                @click=${() => {
+                  this.search = '';
+                  void this.load();
+                }}
+                >Clear filters</sl-button
+              >`
+            : nothing
+        }
+      </div>
+      ${
+        this.error
+          ? html`<p role="alert">${this.error}</p>`
+          : settingsRows(
+              this.pager,
+              'seats',
+              this.search
+                ? 'No matching seats.'
+                : 'No subscription logins yet. Sign in to Claude Code or Codex through Preloop.',
+              (row) => this.renderSeat(row)
+            )
+      }
+      ${providers ? this.renderProviderNotes(providers) : nothing}
+    `;
+  }
+
   render() {
     return html`
       <view-header
@@ -720,103 +865,73 @@ export class SubscriptionsView extends LitElement {
         description="Provider logins and usage limits. Manage your Preloop subscription under Plan."
       ></view-header>
       ${this.renderMergeDialog()}
-      <div class="column-layout">
-        <div class="main-column">
-          ${
-            isNewConsole()
-              ? html`<div class="settings-controls">
-                  <input
-                    type="search"
-                    aria-label="Filter by provider, seat or owner"
-                    maxlength="200"
-                    placeholder="Provider, seat or owner"
-                    .value=${this.search}
-                    @input=${(event: Event) => {
-                      this.search = (event.target as HTMLInputElement).value;
-                      this.offset = 0;
-                      void this.load();
-                    }}
-                  />
-                  <span class="settings-meta" aria-live="polite"
-                    >${this.count ? this.count.matched + ' of ' + this.count.total + ' seats' : ''}</span
-                  >
-                  <sl-button
-                    size="small"
-                    ?disabled=${!this.offset}
-                    @click=${() => {
-                      this.offset = Math.max(0, this.offset - this.limit);
-                      void this.load();
-                    }}
-                    >Previous</sl-button
-                  >
-                  <sl-button
-                    size="small"
-                    ?disabled=${!this.count || this.offset + this.limit >= this.count.matched}
-                    @click=${() => {
-                      this.offset += this.limit;
-                      void this.load();
-                    }}
-                    >Next</sl-button
-                  >
-                </div>`
-              : nothing
-          }
-          ${
-            this.error
-              ? html`<sl-alert variant="danger" open role="alert">
-                  ${this.data ? 'Could not refresh provider subscriptions. Showing previous readings.' : 'Provider subscriptions unavailable.'}
-                  ${this.error}
-                  <sl-button
-                    size="small"
-                    ?loading=${this.loading}
-                    @click=${this.load}
-                    >Try again</sl-button
-                  >
-                </sl-alert>`
-              : nothing
-          }
-          ${
-            this.loading && !this.data
-              ? isNewConsole()
-                ? html`<div role="status" aria-label="Loading settings">
-                    <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton
-                    ><sl-skeleton></sl-skeleton>
-                  </div>`
-                : html`<div class="empty-state"><sl-spinner></sl-spinner></div>`
-              : nothing
-          }
-          ${
-            this.data
-              ? html`
-                  <sl-card class="table-card">
-                    ${
-                      this.data.subscriptions.length === 0 &&
-                      !this.data.provider_subscriptions?.length
-                        ? html`<div class="empty-state">
-                            ${this.search ? 'No matching seats. Change the filter to try again.' : 'No subscription logins yet. Sign in to Claude Code or Codex through Preloop and they appear here.'}
+      ${
+        isNewConsole()
+          ? this.renderDirectory()
+          : html`
+              <div class="column-layout">
+                <div class="main-column">
+                  ${
+                    this.error
+                      ? html`<sl-alert variant="danger" open role="alert">
+                          ${this.data ? 'Could not refresh provider subscriptions. Showing previous readings.' : 'Provider subscriptions unavailable.'}
+                          ${this.error}
+                          <sl-button
+                            size="small"
+                            ?loading=${this.loading}
+                            @click=${this.load}
+                            >Try again</sl-button
+                          >
+                        </sl-alert>`
+                      : nothing
+                  }
+                  ${
+                    this.loading && !this.data
+                      ? isNewConsole()
+                        ? html`<div role="status" aria-label="Loading settings">
+                            <sl-skeleton></sl-skeleton
+                            ><sl-skeleton></sl-skeleton
+                            ><sl-skeleton></sl-skeleton>
                           </div>`
-                        : html`<table class="styled-table">
-                            <thead>
-                              <tr>
-                                <th>
-                                  ${this.data.provider_subscriptions ? 'Login' : 'Subscription'}
-                                </th>
-                                <th>Used by</th>
-                                <th>Owner</th>
-                                <th>Quota windows</th>
-                                <th>Last updated</th>
-                              </tr>
-                            </thead>
-                            ${this.renderGroups(this.data)}
-                          </table>`
-                    }
-                  </sl-card>
-                  ${this.renderProviderNotes(this.data.providers)}
-                `
-              : nothing
-          }
-        </div>
-      </div>
+                        : html`<div class="empty-state">
+                            <sl-spinner></sl-spinner>
+                          </div>`
+                      : nothing
+                  }
+                  ${
+                    this.data
+                      ? html`
+                          <sl-card class="table-card">
+                            ${
+                              this.data.subscriptions.length === 0 &&
+                              !this.data.provider_subscriptions?.length
+                                ? html`<div class="empty-state">
+                                    ${this.search ? 'No matching seats. Change the filter to try again.' : 'No subscription logins yet. Sign in to Claude Code or Codex through Preloop and they appear here.'}
+                                  </div>`
+                                : html`<table class="styled-table">
+                                    <thead>
+                                      <tr>
+                                        <th>
+                                          ${this.data.provider_subscriptions ? 'Login' : 'Subscription'}
+                                        </th>
+                                        <th>Used by</th>
+                                        <th>Owner</th>
+                                        <th>Quota windows</th>
+                                        <th>Last updated</th>
+                                      </tr>
+                                    </thead>
+                                    ${this.renderGroups(this.data)}
+                                  </table>`
+                            }
+                          </sl-card>
+                          ${this.renderProviderNotes(this.data.providers)}
+                        `
+                      : nothing
+                  }
+                </div>
+              </div>
+            `
+      }
     `;
   }
 }

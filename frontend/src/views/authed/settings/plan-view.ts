@@ -1,3 +1,4 @@
+import { consoleSessionReady } from '../../../console-session';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { REST_API_PREFIX } from '../../../api-path';
@@ -128,8 +129,29 @@ export class PlanView extends LitElement {
     await this._loadAccount();
   }
 
+  private generation = 0;
+  private accountRead = 0;
+  private release?: () => void;
+
+  private clearScope = (): void => {
+    this.generation++;
+    this.accountRead++;
+    this._options = this._summary = null;
+    this._billingEnabled = this._loading = this._accountSettled = false;
+    this._error = this._notice = this._checkoutPlan = '';
+    window.removeEventListener(
+      BILLING_SUBSCRIPTION_CHANGED,
+      this._refreshOnChange
+    );
+  };
+
   async connectedCallback() {
     super.connectedCallback();
+    const generation = this.generation;
+    const session = await consoleSessionReady();
+    if (!this.isConnected || generation !== this.generation) return;
+    if (session?.enabled)
+      this.release = session.cache.onDispose(this.clearScope);
     window.addEventListener(
       BILLING_SUBSCRIPTION_CHANGED,
       this._refreshOnChange
@@ -139,6 +161,8 @@ export class PlanView extends LitElement {
   }
 
   disconnectedCallback() {
+    this.release?.();
+    this.clearScope();
     window.removeEventListener(
       BILLING_SUBSCRIPTION_CHANGED,
       this._refreshOnChange
@@ -162,10 +186,13 @@ export class PlanView extends LitElement {
   }
 
   private async _load(): Promise<void> {
+    const generation = ++this.generation;
+    this._error = '';
     this._loading = true;
     this._accountSettled = false;
     try {
       const features = await getFeatures();
+      if (generation !== this.generation) return;
       this._billingEnabled = features.features['billing'] === true;
       if (!this._billingEnabled) {
         this._accountSettled = true;
@@ -176,6 +203,7 @@ export class PlanView extends LitElement {
       // here; the account's state fills in the buttons when it lands.
       const account = this._loadAccount();
       const content = await loadPricingContent();
+      if (generation !== this.generation) return;
       this._plans = cloudPlans(content);
       this._comparison = content.comparison;
       if (content.comparison?.title) {
@@ -184,10 +212,11 @@ export class PlanView extends LitElement {
       this._loading = false;
       await account;
     } catch (error) {
+      if (generation !== this.generation) return;
       this._error =
         error instanceof Error ? error.message : 'Could not load the plans.';
     } finally {
-      this._loading = false;
+      if (generation === this.generation) this._loading = false;
     }
   }
 
@@ -196,10 +225,12 @@ export class PlanView extends LitElement {
    * a failure is said once, at the top.
    */
   private async _loadAccount(): Promise<void> {
+    const request = ++this.accountRead;
     const results = await Promise.allSettled([
-      this._loadOptions(),
-      this._loadSummary(),
+      this._loadOptions(request),
+      this._loadSummary(request),
     ]);
+    if (request !== this.accountRead) return;
     // A failed refresh must not keep marking a previous entitlement as current.
     if (results[0].status === 'rejected') this._options = null;
     if (results[1].status === 'rejected') this._summary = null;
@@ -215,23 +246,25 @@ export class PlanView extends LitElement {
     this._accountSettled = true;
   }
 
-  private async _loadSummary(): Promise<void> {
+  private async _loadSummary(request: number): Promise<void> {
     const response = await fetchWithAuth(REST_API_PREFIX + '/billing/summary', {
       cache: 'no-store',
     });
     if (!response.ok)
       throw new Error('Could not load your subscription and usage.');
-    this._summary = await response.json();
+    const summary = await response.json();
+    if (request === this.accountRead) this._summary = summary;
   }
 
   /** Current plan, eligibility and permission, from the billing plugin. */
-  private async _loadOptions(): Promise<void> {
+  private async _loadOptions(request = this.accountRead): Promise<void> {
     const response = await fetchWithAuth(
       REST_API_PREFIX + '/billing/plan-change-options',
       { cache: 'no-store' }
     );
     if (!response.ok) throw new Error('Could not load your current plan.');
     const options = (await response.json()) as PlanChangeOptions;
+    if (request !== this.accountRead) return;
     this._options = options;
     if (!this._requestedPlan && this._requestedFeature) {
       const unlocking = this._cheapestUnlocking(
@@ -487,6 +520,8 @@ export class PlanView extends LitElement {
 
   private async _checkout(planId: string): Promise<void> {
     if (isNewConsole() && this._checkoutPlan) return;
+    const generation = this.generation;
+    const request = this.accountRead;
     this._checkoutPlan = planId;
     this._error = '';
     try {
@@ -494,7 +529,9 @@ export class PlanView extends LitElement {
       if (isNewConsole()) {
         const reviewed = JSON.stringify(this._options);
         await this._loadOptions();
+        if (generation !== this.generation) return;
         if (
+          request !== this.accountRead ||
           !this.isConnected ||
           interval !== this._interval ||
           !this._options?.can_manage_billing ||
@@ -506,16 +543,18 @@ export class PlanView extends LitElement {
         }
       }
       const outcome = await startCheckout(planId, interval, PLAN_PATH);
+      if (generation !== this.generation) return;
       // `redirect` has already navigated. Anything else sent a sentence.
       if (outcome && outcome.action !== 'redirect')
         this._notice = outcome.message;
     } catch (error) {
+      if (generation !== this.generation) return;
       this._error =
         error instanceof Error
           ? error.message
           : 'Checkout could not be started.';
     } finally {
-      this._checkoutPlan = '';
+      if (generation === this.generation) this._checkoutPlan = '';
     }
   }
 
@@ -593,6 +632,7 @@ export class PlanView extends LitElement {
               ? html`<sl-alert variant="danger" open data-testid="plan-error">
                   <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
                   ${this._error}
+                  ${isNewConsole() ? html`<sl-button @click=${this._load}>Retry</sl-button>` : nothing}
                 </sl-alert>`
               : nothing
           }

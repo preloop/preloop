@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, load_only
 from preloop.models import models
 from preloop.models.crud.audit_chain import postgres_sqlstate
 
+from . import settings_lists
 from .base import CRUDBase
 from .flow_execution import CRUDFlowExecution
 
@@ -306,6 +307,48 @@ class CRUDChat:
             parent.run_execution_id = execution.id
             db.commit()
         return execution
+
+    def page_connections(
+        self,
+        db: Session,
+        account_id: uuid.UUID,
+        user_id: uuid.UUID,
+        *,
+        search: str,
+        visibility: str,
+        cursor: uuid.UUID | None,
+        limit: int,
+        count_only: bool,
+    ) -> list[models.ChatConnection] | dict[str, int]:
+        """Page the active account's workspaces before resolving personal state."""
+        connection = models.ChatConnection
+        facts = func.concat_ws(
+            " ", connection.name, connection.workspace_id, connection.provider
+        )
+        scope = connection.account_id == account_id
+        if visibility != "all":
+            identity = models.ChatIdentity
+            linked = (
+                select(identity.id)
+                .where(
+                    identity.account_id == account_id,
+                    identity.connection_id == connection.id,
+                    identity.user_id == user_id,
+                )
+                .exists()
+            )
+            scope = scope & (
+                linked if visibility == "linked" else or_(linked, connection.enabled)
+            )
+        return settings_lists.newest(
+            db,
+            connection,
+            scope,
+            matches=facts.icontains(search.strip(), autoescape=True),
+            cursor=cursor,
+            limit=limit,
+            count_only=count_only,
+        )
 
     def connection_states(
         self, db: Session, connection_ids: list[uuid.UUID], user_id: uuid.UUID
@@ -663,20 +706,26 @@ class CRUDChat:
         user_id: uuid.UUID,
         delivery_id: uuid.UUID | None = None,
         include_channels: bool = False,
-    ) -> list[models.ChatWork]:
+        cursor: uuid.UUID | None = None,
+        limit: int = 50,
+        count_only: bool = False,
+    ) -> list[models.ChatWork] | dict[str, int]:
         """Return the member's receipts, including legacy Slack DM samples."""
         work = models.ChatWork
-        query = db.query(work).filter(
+        scope = and_(
             work.account_id == account_id,
             work.connection_id == connection_id,
             self._member_receipts(user_id, include_channels=include_channels),
         )
         if delivery_id:
-            query = query.filter(work.id == delivery_id)
-        return (
-            query.order_by(models.ChatWork.created_at.desc(), models.ChatWork.id.desc())
-            .limit(50)
-            .all()
+            scope = and_(scope, work.id == delivery_id)
+        return settings_lists.newest(
+            db,
+            work,
+            scope,
+            cursor=cursor,
+            limit=limit,
+            count_only=count_only,
         )
 
     @staticmethod

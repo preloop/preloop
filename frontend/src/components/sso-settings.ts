@@ -1,3 +1,4 @@
+import { currentConsoleSession, consoleSessionReady } from '../console-session';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import { isNewConsole } from '../utils/console-preferences';
 import { roleGuide, roleStyles } from './role-picker';
@@ -182,7 +183,15 @@ export class SsoSettings extends LitElement {
     });
   }
 
-  private readonly accountChanged = () => {
+  private release?: () => void;
+  private readonly clearScope = (): void => {
+    this.generation++;
+    this.mappingGeneration++;
+    this.teams = [];
+    this.roles = [];
+    this.policy = null;
+    this.error = this.choicesError = '';
+    this.loading = false;
     this.busy = false;
     this.clearNewToken();
     this.editor = null;
@@ -196,25 +205,29 @@ export class SsoSettings extends LitElement {
     this.allowed = false;
     this.accountId = '';
     this.loaded = false;
+  };
+
+  private readonly accountChanged = (): void => {
+    this.clearScope();
+    if (isNewConsole() && !currentConsoleSession()) return;
     void this.load();
   };
 
-  connectedCallback(): void {
+  async connectedCallback(): Promise<void> {
     super.connectedCallback();
+    const generation = this.generation;
+    const session = await consoleSessionReady();
+    if (!this.isConnected || generation !== this.generation) return;
+    if (session?.enabled)
+      this.release = session.cache.onDispose(this.clearScope);
     window.addEventListener('auth-change', this.accountChanged);
     void this.load();
   }
 
   disconnectedCallback(): void {
     window.removeEventListener('auth-change', this.accountChanged);
-    this.generation++;
-    this.mappingGeneration++;
-    this.clearNewToken();
-    this.editor = null;
-    this.metadataPreview = null;
-    this.showSigningKey = false;
-    this.allowed = false;
-    this.accountId = '';
+    this.release?.();
+    this.clearScope();
     super.disconnectedCallback();
   }
 
@@ -1144,6 +1157,7 @@ export class SsoSettings extends LitElement {
     if (!this.allowed)
       return html`<p role="alert">
         ${this.error || 'Only account owners and admins can manage single sign-on.'}
+        ${isNewConsole() && this.error ? html`<sl-button @click=${this.load}>Refresh settings</sl-button>` : nothing}
       </p>`;
     if (!this.loaded)
       return html`<p role="alert">
