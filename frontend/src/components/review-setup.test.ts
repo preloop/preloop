@@ -202,6 +202,12 @@ describe('Hosted review setup', () => {
     );
   });
 
+  it('names the browser tab after the page, not the marketing default', async () => {
+    document.title = 'Marketing default';
+    await setup();
+    expect(document.title).to.match(/^Set up review( · .+)?$/);
+  });
+
   it('shows four steps, starts without an agent and keeps one primary', async () => {
     const root = await setup();
     expect(root.textContent).to.include('Step 1 of 4');

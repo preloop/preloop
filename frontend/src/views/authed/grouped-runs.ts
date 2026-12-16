@@ -106,9 +106,10 @@ const RANGES: Record<RunRange, { ms: number; words: string }> = {
   '24h': { ms: 864e5, words: 'in the last 24 hours' },
   '7d': { ms: 7 * 864e5, words: 'in the last 7 days' },
   '30d': { ms: 30 * 864e5, words: 'in the last 30 days' },
-  all: { ms: 0, words: 'across all dates' },
-  '1y': { ms: 365 * 864e5, words: 'in the last year' },
   '90d': { ms: 90 * 864e5, words: 'in the last 90 days' },
+  '1y': { ms: 365 * 864e5, words: 'in the last year' },
+  // The Range menu lists these in key order: shortest first, all dates last.
+  all: { ms: 0, words: 'across all dates' },
 };
 
 export interface RunsState {

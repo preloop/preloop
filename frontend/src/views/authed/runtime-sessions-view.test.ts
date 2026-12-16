@@ -893,6 +893,24 @@ describe('RuntimeSessionsView', () => {
     expect((element as any).selectedSessionId).to.equal('rs-9');
   });
 
+  it('names the browser tab Sessions, also after the list loads', async () => {
+    fetchStub.callsFake(
+      async () =>
+        new Response('[]', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+    );
+    document.title = 'Marketing default';
+    const element = (await fixture(
+      html`<runtime-sessions-view></runtime-sessions-view>`
+    )) as RuntimeSessionsView;
+    await element.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await element.updateComplete;
+    expect(document.title).to.match(/^Sessions( · .+)?$/);
+  });
+
   it('tells the user to install a runner when there is none', async () => {
     fetchStub.callsFake(
       async () =>

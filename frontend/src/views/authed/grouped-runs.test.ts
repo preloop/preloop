@@ -226,6 +226,29 @@ describe('Runs grouped behind the personal switch', () => {
     );
   });
 
+  it('lists range options shortest first, with all dates last', async () => {
+    const view = await mount(true);
+    await waitUntil(
+      () => page(view)?.shadowRoot?.querySelector('.group .name'),
+      'groups render',
+      { timeout: 4000 }
+    );
+    const root = page(view)!.shadowRoot!;
+    root.querySelector<HTMLElement>('[aria-controls="run-filters"]')!.click();
+    await waitUntil(() =>
+      [...root.querySelectorAll('select')].some((select) =>
+        [...select.options].some((option) => option.value === '1y')
+      )
+    );
+    const select = [...root.querySelectorAll('select')].find((candidate) =>
+      [...candidate.options].some((option) => option.value === '1y')
+    )!;
+    const values = [...select.options]
+      .filter((option) => !option.disabled)
+      .map((option) => option.value);
+    expect(values).to.deep.equal(['24h', '7d', '30d', '90d', '1y', 'all']);
+  });
+
   it('Review failures switches to Cause and failed, then offers all runs', async () => {
     const view = await mount(true);
     await waitUntil(

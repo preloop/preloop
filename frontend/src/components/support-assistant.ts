@@ -138,6 +138,8 @@ export class SupportAssistant extends LitElement {
     void this.record('activation');
   };
 
+  /** Settle before opening a bookmarked conversation on a cold load. */
+  ready: Promise<void> = Promise.resolve();
   private releaseFrame?: () => void;
 
   connectedCallback(): void {
@@ -150,7 +152,7 @@ export class SupportAssistant extends LitElement {
     for (const event of ['pointerdown', 'keydown', 'input'])
       document.addEventListener(event, this.activity, { passive: true });
     const generation = this.generation;
-    void this.request('/config')
+    this.ready = this.request('/config')
       .then((config) => {
         if (!this.isConnected || generation !== this.generation) return;
         this.config = config;

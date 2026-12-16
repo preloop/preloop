@@ -308,6 +308,43 @@ describe('Tracker work in the new console', () => {
     expect(trackerRoute('/console/flows')).to.equal(undefined);
   });
 
+  it('switches trackers between list and cards from the toolbar and remembers it', async () => {
+    localStorage.removeItem('preloop.trackers.view_mode');
+    const mount = () =>
+      fixture<TrackerWork>(html`<tracker-work page="trackers"></tracker-work>`);
+    const lines = (view: TrackerWork) => [
+      ...(view
+        .shadowRoot!.querySelector('console-windowed-list')
+        ?.shadowRoot?.querySelectorAll('tracker-work-line') ?? []),
+    ];
+    const shows = (view: TrackerWork, selector: string) =>
+      lines(view).some((line) => line.shadowRoot?.querySelector(selector));
+    const page = await mount();
+    const root = page.shadowRoot!;
+    await waitUntil(() => shows(page, '.row.tracker'));
+    const toggle = (label: string) =>
+      root.querySelector<HTMLButtonElement>(
+        `[role="group"][aria-label="View"] button[data-view="${label}"]`
+      );
+    // Visible on the toolbar without opening Filters, like Flows.
+    expect(toggle('list')?.getAttribute('aria-pressed')).to.equal('true');
+    toggle('cards')!.click();
+    await waitUntil(() => shows(page, '.row.tracker-card'));
+    expect(toggle('cards')!.getAttribute('aria-pressed')).to.equal('true');
+    expect(localStorage.getItem('preloop.trackers.view_mode')).to.equal(
+      'cards'
+    );
+    const card = lines(page)
+      .map((line) => line.shadowRoot?.querySelector('.row.tracker-card'))
+      .find(Boolean)!;
+    expect(card.textContent!.replace(/\s+/g, ' ')).to.contain('1 project');
+    expect(card.textContent).not.to.contain('1 projects');
+    page.remove();
+    const again = await mount();
+    await waitUntil(() => shows(again, '.row.tracker-card'));
+    localStorage.removeItem('preloop.trackers.view_mode');
+  });
+
   it('does not request data without access', async () => {
     enable([]);
     const page = await fixture<TrackerWork>(

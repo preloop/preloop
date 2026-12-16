@@ -577,7 +577,9 @@ export class TalkComposer extends LitElement {
     }
 
     sl-textarea::part(textarea) {
+      height: var(--composer-input-height, auto);
       max-height: 30vh;
+      overflow-y: auto;
     }
 
     .helptext,
@@ -717,15 +719,16 @@ export class TalkComposer extends LitElement {
       min-height: var(--sl-input-height-medium);
       font-size: var(--sl-font-size-small);
     }
-    /* Reflow the draft during layout. Shoelace writes its measured height
-       inline from a resize observer, which can resize the observed field
-       again when a line wraps. Older browsers retain its auto sizing. */
+    /* Reflow the draft during layout. Keep two rows outside the dock. */
     @supports (field-sizing: content) {
-      :host([docked]) sl-textarea::part(textarea) {
+      :host(:not([docked])) sl-textarea::part(textarea) {
+        min-height: calc(2lh + 1em);
+      }
+      sl-textarea::part(textarea) {
         field-sizing: content;
         height: auto !important;
       }
-      :host([docked]) sl-textarea::part(textarea-adjuster) {
+      sl-textarea::part(textarea-adjuster) {
         display: none;
       }
     }
@@ -760,8 +763,50 @@ export class TalkComposer extends LitElement {
     }
   `;
 
+  private readonly nativeSizing = CSS.supports('field-sizing: content');
+
+  // On older browsers, defer measurement to the next frame. Changing the
+  // observed height in the resize callback can trigger a resize loop.
+  private sizeObserver?: ResizeObserver;
+  private sizedWidth = -1;
+  private sizeFrame: number | null = null;
+
+  private scheduleTextareaSize(): void {
+    if (this.dockHidden || this.sizeFrame !== null) return;
+    this.sizeFrame = requestAnimationFrame(() => {
+      this.sizeFrame = null;
+      const host = this.textarea;
+      const input = host?.shadowRoot?.querySelector('textarea');
+      if (this.dockHidden || !host || !input) return;
+      // Shoelace clears the inline height inside its own observer, so the
+      // inline value is only used to measure; the size lives on the host.
+      host.style.removeProperty('--composer-input-height');
+      input.style.height = 'auto';
+      const height = input.scrollHeight;
+      input.style.height = '';
+      host.style.setProperty('--composer-input-height', `${height}px`);
+    });
+  }
+
+  private observeTextareaWidth(): void {
+    const host = this.textarea;
+    if (!host || this.sizeObserver) return;
+    this.sizeObserver = new ResizeObserver((entries) => {
+      const width = entries[entries.length - 1]?.contentRect.width ?? 0;
+      if (width === this.sizedWidth) return;
+      this.sizedWidth = width;
+      this.scheduleTextareaSize();
+    });
+    this.sizeObserver.observe(host);
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.sizeObserver?.disconnect();
+    this.sizeObserver = undefined;
+    this.sizedWidth = -1;
+    if (this.sizeFrame !== null) cancelAnimationFrame(this.sizeFrame);
+    this.sizeFrame = null;
     if (this.docked) this.clearLive();
     this.stopListening();
     for (const timer of this.commandTimers.values()) window.clearTimeout(timer);
@@ -1081,6 +1126,15 @@ export class TalkComposer extends LitElement {
   }
 
   updated(changed: PropertyValues<this>): void {
+    if (!this.nativeSizing && !this.dockHidden) {
+      this.observeTextareaWidth();
+      if (
+        (changed as Map<PropertyKey, unknown>).has('message') ||
+        changed.has('docked') ||
+        changed.has('dockHidden')
+      )
+        this.scheduleTextareaSize();
+    }
     if (
       (changed.has('agent') || changed.has('sessionId')) &&
       this.startsNewSession &&
@@ -2767,8 +2821,8 @@ export class TalkComposer extends LitElement {
       <div class="input-row">
         <sl-textarea
           data-testid="composer-input"
-          resize=${this.dockHidden ? 'none' : 'auto'}
-          rows=${this.docked && !this.dockHidden ? 1 : 2}
+          resize=${this.dockHidden || !this.nativeSizing ? 'none' : 'auto'}
+          rows=${(this.docked && !this.dockHidden) || !this.nativeSizing ? 1 : 2}
           label=${`Message ${this.transportLabel || this.agent?.display_name || 'agent'}`}
           placeholder=${
             this.sendMessage && this.transportPlaceholder

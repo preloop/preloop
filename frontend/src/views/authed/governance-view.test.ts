@@ -461,6 +461,32 @@ describe('Governance findings clarity', () => {
     );
     expect(ruleLabel(null)).to.equal('Not a policy rule');
   });
+
+  it('words first-seen findings without internal kind names', async () => {
+    const { findingTitle } = await import('./governance-view');
+    expect(findingTitle('First seen discovered_agent: Example agent')).to.equal(
+      'First seen agent: Example agent'
+    );
+    expect(findingTitle('First seen mcp_tool: lookup')).to.equal(
+      'First seen tool: lookup'
+    );
+    expect(findingTitle('First seen cli_client: example-cli')).to.equal(
+      'First seen client: example-cli'
+    );
+    expect(
+      findingTitle('First seen gateway_subject: Example identity')
+    ).to.equal('First seen gateway identity: Example identity');
+    expect(findingTitle('First seen new_kind: x')).to.equal(
+      'First seen new kind: x'
+    );
+    // Labels keep their own spelling, including underscores.
+    expect(findingTitle('First seen mcp_tool: read_file')).to.equal(
+      'First seen tool: read_file'
+    );
+    expect(findingTitle('Spend spike in review_bot')).to.equal(
+      'Spend spike in review_bot'
+    );
+  });
 });
 
 describe('Governance week and banner', () => {

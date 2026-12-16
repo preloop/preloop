@@ -497,6 +497,9 @@ export function filterFlowRows(
   });
 }
 
+/** Page tools that live in the More menu rather than in the header row. */
+const PAGE_MORE: readonly string[] = ['Runs', 'Flow settings'];
+
 @customElement('flows-view')
 export class FlowsView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -2545,25 +2548,20 @@ export class FlowsView extends LitElement {
         .count=${grouped ? this.groupCount : pager.count}
       >
         <div class="page-actions" slot="actions">
-          <sl-button
-            size="small"
-            @click=${() => {
-              this.presetDialog = true;
-              void this.ensurePresetsLoaded();
-            }}
-            >Presets</sl-button
-          >
-          ${shape.tools?.map(
-            (link) =>
-              html`<sl-button
-                size="small"
-                @pointerdown=${pressConsoleLink}
-                @pointerenter=${link.href.includes('setup=reviews') ? paged.warmRow : nothing}
-                @focus=${link.href.includes('setup=reviews') ? paged.warmRow : nothing}
-                href=${consoleHref(link.href)}
-                >${link.label}</sl-button
-              >`
-          )}
+          ${this.renderPageMore(shape.tools ?? [])}
+          ${shape.tools
+            ?.filter((link) => !PAGE_MORE.includes(link.label))
+            .map(
+              (link) =>
+                html`<sl-button
+                  size="small"
+                  @pointerdown=${pressConsoleLink}
+                  @pointerenter=${link.href.includes('setup=reviews') ? paged.warmRow : nothing}
+                  @focus=${link.href.includes('setup=reviews') ? paged.warmRow : nothing}
+                  href=${consoleHref(link.href)}
+                  >${link.label}</sl-button
+                >`
+            )}
         </div>
         <div slot="filters" class="flow-tools">
           ${this.renderToolbar()}
@@ -2710,8 +2708,14 @@ export class FlowsView extends LitElement {
               label="Presets"
               open
               @sl-after-hide=${(event: Event) => {
-                if (event.target === event.currentTarget)
-                  this.presetDialog = false;
+                if (event.target !== event.currentTarget) return;
+                this.presetDialog = false;
+                const back = this.presetReturn;
+                this.presetReturn = null;
+                if (back?.isConnected) {
+                  back.scrollIntoView({ block: 'nearest' });
+                  back.focus();
+                }
               }}
             >
               ${
@@ -3220,6 +3224,44 @@ export class FlowsView extends LitElement {
       ${this.paged ? this.renderGroupSelect() : nothing}
     `;
   }
+
+  /**
+   * Secondary page actions sit in one More menu, so the header keeps one row
+   * on a phone: More, Set up review and the primary New flow. Presets opens
+   * over the page and returns focus to More when it closes.
+   */
+  private renderPageMore(tools: readonly { label: string; href: string }[]) {
+    const links = tools.filter((link) => PAGE_MORE.includes(link.label));
+    return html`<sl-dropdown
+      class="page-more"
+      placement="bottom-start"
+      hoist
+      @sl-select=${(event: CustomEvent<{ item: { value: string } }>) => {
+        const value = event.detail.item.value;
+        if (value === 'presets') {
+          this.presetReturn = (
+            event.currentTarget as HTMLElement
+          ).querySelector('sl-button[slot="trigger"]');
+          this.presetDialog = true;
+          void this.ensurePresetsLoaded();
+          return;
+        }
+        Router.go(consoleHref(value));
+      }}
+    >
+      <sl-button slot="trigger" size="small" caret>More</sl-button>
+      <sl-menu>
+        <sl-menu-item value="presets">Presets</sl-menu-item>
+        ${links.map(
+          (link) =>
+            html`<sl-menu-item value=${link.href}>${link.label}</sl-menu-item>`
+        )}
+      </sl-menu>
+    </sl-dropdown>`;
+  }
+
+  /** Where focus goes when the Presets dialog closes. */
+  private presetReturn: HTMLElement | null = null;
 
   private renderToolbar() {
     return html`
