@@ -41,6 +41,7 @@ def record_change(
         "agent_id": payload["agent_id"],
         "conversation_id": payload["conversation_id"],
         "plan_id": payload.get("plan_id"),
+        **({"plan_index": payload["plan_index"]} if "plan_index" in payload else {}),
         "change_id": str(change_id),
         "request_id": str(row.request_id),
         "decision_digest": row.digest,

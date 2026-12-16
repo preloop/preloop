@@ -358,6 +358,7 @@ export class EffectiveAccessPreview extends LitElement {
   /** A held proposal can only be evaluated by its owner-bound server route. */
   @property({ attribute: false }) heldReview: {
     request_id: string;
+    plan?: boolean;
     digest: string;
     revision: string;
   } | null = null;
@@ -792,7 +793,7 @@ export class EffectiveAccessPreview extends LitElement {
       const held = this.heldReview;
       const response = await fetchWithAuth(
         held
-          ? `${REST_API_PREFIX}/agent/holds/${encodeURIComponent(held.request_id)}/preview`
+          ? `${REST_API_PREFIX}/agent/${held.plan ? 'plans' : 'holds'}/${encodeURIComponent(held.request_id)}/preview`
           : `${REST_API_PREFIX}/effective-access/preview`,
         {
           method: 'POST',

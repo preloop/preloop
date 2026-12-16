@@ -227,6 +227,39 @@ describe('Preloop agent panel', () => {
     return calls.filter((c) => c.method !== 'GET');
   }
 
+  it('requires both explicit management grants for Dry run and uses the reviewed draft', async () => {
+    state = access({ effective_tools: ['preloop_code_mode', 'preloop_call'] });
+    const el = await opened('Pause Review');
+    q<HTMLElement>(el, '[data-testid=agent-dry-run]')!.click();
+    await waitUntil(() => writes().length === 1);
+    expect(writes()[0].body?.message).to.equal('Dry run: Pause Review');
+    expect(writes()[0].body?.input_source).to.equal('typed');
+  });
+  it('hides Dry run without the code grant and only renders server-issued plans', async () => {
+    state = access({ effective_tools: ['preloop_call'] });
+    const el = await opened('Pause Review');
+    expect(q(el, '[data-testid=agent-dry-run]')).to.equal(null);
+    await el.send();
+    const activity = q(el, 'preloop-agent-activity')!;
+    expect(q(activity, 'agent-plan')).to.equal(null);
+    el.events = events({
+      plan: { id: 'one', revision: 'r', status: 'preview' },
+    });
+    await waitUntil(() => !!q(activity, 'agent-plan'));
+  });
+
+  it('keeps an installation shutdown distinct from a network failure', async () => {
+    state = access({
+      available: false,
+      reason: 'instance_off',
+      can_manage: true,
+      can_models: true,
+    });
+    const el = await opened();
+    expect(el.shadowRoot!.textContent).to.contain('installation administrator');
+    expect(q(el, '[data-testid=agent-unavailable] a, textarea')).to.equal(null);
+    expect(el.shadowRoot!.textContent).not.to.contain('Retry');
+  });
   it('opens from Find with an editable draft and never sends on open', async () => {
     const el = await opened('Pause Review');
     const field = q<HTMLTextAreaElement>(el, 'textarea')!;

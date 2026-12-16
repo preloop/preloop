@@ -66,8 +66,8 @@ from preloop.models.db.session import get_db_session as get_db
 from preloop.api.endpoints.tools import BUILTIN_TOOLS, TOOL_NAME_ALIASES
 from preloop.tools.builtin_defs import (
     BUILTIN_TOOL_ANNOTATIONS,
-    CALL_OPERATION,
-    FIND_OPERATIONS,
+    BRIDGE_SCHEMAS,
+    CODE_MODE,
 )
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.services import kill_switch as kill_switch_service
@@ -2068,7 +2068,7 @@ class DynamicFastMCP(FastMCP):
             if admission:
                 bridge_names = {
                     name
-                    for name in (FIND_OPERATIONS, CALL_OPERATION)
+                    for name in BRIDGE_SCHEMAS
                     if admission.enabled(user_context, name)
                 }
 
@@ -2084,10 +2084,7 @@ class DynamicFastMCP(FastMCP):
             with_builtin_annotations(t)
             for t in default_tools
             if not t.name.startswith("account_")
-            and (
-                t.name not in {FIND_OPERATIONS, CALL_OPERATION}
-                or t.name in bridge_names
-            )
+            and (t.name not in BRIDGE_SCHEMAS or t.name in bridge_names)
             and (not surface or surface.allows(None, t.name))
         ]
         if getattr(user_context, "credential_type", "legacy") == "restricted_runtime":
@@ -2138,8 +2135,7 @@ class DynamicFastMCP(FastMCP):
             and self.management_bridge is None
             and user_context.mcp_tools_cache is not None
             and not any(
-                tool.name in {FIND_OPERATIONS, CALL_OPERATION}
-                for tool in user_context.mcp_tools_cache
+                tool.name in BRIDGE_SCHEMAS for tool in user_context.mcp_tools_cache
             )
             and getattr(user_context, "credential_type", "legacy")
             != "restricted_runtime"
@@ -3110,7 +3106,7 @@ async def proxied_tool_wrapper({params_str}):
         # A bridge read needs only read authority. The broker additionally
         # checks write authority for every operation with a mutating class.
         bridge_read = (
-            name in {FIND_OPERATIONS, CALL_OPERATION}
+            name in BRIDGE_SCHEMAS
             and self.management_bridge is not None
             and self._api_key_scope_allowed("mcp:read")
         )
@@ -3125,10 +3121,10 @@ async def proxied_tool_wrapper({params_str}):
         # second succeeded row for one client request (the timeline shows
         # every MCP call twice, ~10ms apart).
         caller = self._get_current_user_context()
-        if getattr(caller, "builtin_agent", False) is True and name not in {
-            FIND_OPERATIONS,
-            CALL_OPERATION,
-        }:
+        if (
+            getattr(caller, "builtin_agent", False) is True
+            and name not in BRIDGE_SCHEMAS
+        ):
             return _tool_error_result("This tool is unavailable to the Preloop agent.")
         if not run_middleware:
             dispatch_arguments = (
@@ -3869,6 +3865,11 @@ async def proxied_tool_wrapper({params_str}):
                         "tool_set_caller": user_context.set_approval_caller(),
                     }
                 )
+
+            # Planning cannot file requests or notify a workflow. Never skip
+            # an outer approval rule to run the dry run.
+            if name == CODE_MODE and _rule_workflow_id_var.get(None):
+                return await _refuse("Dry run requires independent approval.")
 
             # Gate even builtins without their own wrapper (e.g. approval polling).
             # This runs before FastMCP opens the wrapper's progress context.
@@ -5766,7 +5767,7 @@ def flow_allowed_tool_names(
     """
     allowed = {str(name) for name in (allowed_flow_tools or [])}
     if getattr(context, "builtin_agent", False) is True:
-        return allowed.intersection({FIND_OPERATIONS, CALL_OPERATION})
+        return allowed.intersection(BRIDGE_SCHEMAS)
     if (
         context
         and getattr(context, "runtime_principal_type", None) == "flow_execution"

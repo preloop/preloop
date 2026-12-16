@@ -57,7 +57,12 @@ from preloop.services.operation_classifier import (
     build_manifest,
 )
 from preloop.services.policy import export_current_policy, export_policy_to_yaml
-from preloop.tools.builtin_defs import BRIDGE_SCHEMAS, CALL_OPERATION, FIND_OPERATIONS
+from preloop.tools.builtin_defs import (
+    BRIDGE_SCHEMAS,
+    CALL_OPERATION,
+    CODE_MODE,
+    FIND_OPERATIONS,
+)
 
 
 async def _read(
@@ -148,7 +153,7 @@ async def _read(
 
 
 def register_management_tools(mcp: DynamicFastMCP) -> None:
-    """Register the existing reads and the two implemented bridge tools."""
+    """Register the existing reads and the three management bridge tools."""
     _register_bridge(mcp)
 
     @mcp.tool()
@@ -357,12 +362,16 @@ class ManagementBridge:
         args: dict[str, Any],
     ) -> dict[str, Any]:
         """Run an MCP call. No model argument carries identity or a decision."""
-        if name not in {FIND_OPERATIONS, CALL_OPERATION}:
+        if name not in BRIDGE_SCHEMAS:
             raise ToolError("This management tool is unavailable.")
         _validate(BRIDGE_SCHEMAS[name], args)
         grant, allowed = await self.access(caller, name)
         if name == FIND_OPERATIONS:
             return self._find(grant, allowed, args)
+        if name == CODE_MODE:
+            from preloop.services.code_planner import preview
+
+            return await preview(self, caller, grant, allowed, args["source"])
         return await self._call(caller, grant, allowed, args)
 
     async def release(
@@ -382,56 +391,16 @@ class ManagementBridge:
         }
         return await self._call(caller, grant, allowed, args, decisions)
 
-    async def _call(
-        self,
-        caller: UserContext,
+    @staticmethod
+    def project(
         grant: Admission,
-        allowed: frozenset[str],
-        args: dict[str, Any],
-        decisions: Decisions | None = None,
-    ) -> dict[str, Any]:
-        """Pre-read, project, guard and recheck before each atomic dispatch."""
-        operation_id = args["operation_id"]
-        if grant.human_release and (
-            not decisions or args.get("request_id") != str(grant.human_release)
-        ):
-            raise ToolError("A decision only authorizes its own frozen request.")
-        op = self.checked_operation(operation_id, allowed)
-        arguments: dict[str, Any] = {
-            key: args[key] for key in ("path", "query", "body") if key in args
-        }
-        self._arguments(operation_id, arguments)
-        if op.kind == Kind.READ:
-            if args.get("dry_run"):
-                return {"status": "preview", "operation_id": operation_id}
-            data = await self.http.dispatch(grant, op, arguments)
-            return {"origin": operation_id, "untrusted": True, "data": redact(data)}
-        if "request_id" not in args:
-            raise ToolError("A stable request ID is required for writes.")
-        request_id = UUID(args["request_id"])
-        plan = grant.plans.get(intent_key(operation_id, arguments))
-        if not plan or plan.read_operation_id not in allowed:
-            raise ToolError("Cannot verify intent or read the target. Use the console.")
-        read = self.manifest.operations[plan.read_operation_id]
-        if read.kind != Kind.READ or read.method != "GET":
-            raise ToolError("An authorized read is required.")
-        scope = request_scope(caller, grant, op, request_id, arguments)
-
-        def lookup(db: Session) -> models.AgentHold | None:
-            """Read the scoped journal without trusting a client-supplied hold id."""
-            return agent_hold.get(db, grant.account_id, grant.user_id, request_id)
-
-        prior = await run_db_async(lookup)
-        if prior:
-            if any(prior.payload.get(key) != value for key, value in scope.items()):
-                raise ToolError("This request ID belongs to another change.")
-            if prior.status == "committed":
-                return {"status": "committed", "receipts": prior.receipts}
-            if prior.expires_at <= datetime.now(UTC):
-                raise ToolError("This request has expired.")
-        read_args = {"path": plan.read_path, "query": plan.read_query}
-        self._arguments(read.operation_id, read_args)
-        before = await self.http.dispatch(grant, read, read_args)
+        op: Operation,
+        arguments: dict[str, Any],
+        scope: dict[str, Any],
+        plan: agent_holds.WritePlan,
+        before: Any,
+    ) -> tuple[agent_holds.Projection, dict[str, Any] | None]:
+        """Resolve the same typed diff and effective protection for both tools."""
         projection = plan.project(before)
         if not projection.changes:
             raise ToolError("Cannot verify the changes.")
@@ -450,9 +419,7 @@ class ManagementBridge:
         if kind == Kind.PERSON_ONLY:
             raise ToolError("Only a person can do this in the console.")
         if not changes:
-            if prior:
-                raise ToolError("The target has changed. Review it again.")
-            return {"status": "no_change"}
+            return projection, None
         if len({c["id"] for c in changes}) != len(changes):
             raise ToolError("Ambiguous change targets.")
         targets = {target for effect in projection.effects for target in effect.targets}
@@ -469,6 +436,78 @@ class ManagementBridge:
             ),
             "state_digest": digest([[c.before, c.after] for c in projection.changes]),
         }
+        return projection, payload
+
+    async def _call(
+        self,
+        caller: UserContext,
+        grant: Admission,
+        allowed: frozenset[str],
+        args: dict[str, Any],
+        decisions: Decisions | None = None,
+        *,
+        frozen_call: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Pre-read, project, guard and recheck before each atomic dispatch."""
+        operation_id = args["operation_id"]
+        if grant.human_release and (
+            not decisions or args.get("request_id") != str(grant.human_release)
+        ):
+            raise ToolError("A decision only authorizes its own frozen request.")
+        op = self.checked_operation(operation_id, allowed)
+        arguments: dict[str, Any] = {
+            key: args[key] for key in ("path", "query", "body") if key in args
+        }
+        self._arguments(operation_id, arguments)
+        if op.kind == Kind.READ:
+            if args.get("dry_run"):
+                return {"status": "preview", "operation_id": operation_id}
+            data = await self.http.dispatch(grant, op, arguments)
+            return {"origin": operation_id, "untrusted": True, "data": redact(data)}
+        if grant.batch is not None and frozen_call is None:
+            raise ToolError("Review this dry run in the console before applying.")
+        if "request_id" not in args:
+            raise ToolError("A stable request ID is required for writes.")
+        request_id = UUID(args["request_id"])
+        plan = grant.plans.get(intent_key(operation_id, arguments))
+        if not plan or plan.read_operation_id not in allowed:
+            raise ToolError("Cannot verify intent or read the target. Use the console.")
+        read = self.manifest.operations[plan.read_operation_id]
+        if read.kind != Kind.READ or read.method != "GET":
+            raise ToolError("An authorized read is required.")
+        scope = request_scope(caller, grant, op, request_id, arguments)
+
+        def lookup(db: Session) -> models.AgentHold | None:
+            """Read the scoped journal without trusting a client-supplied hold id."""
+            return agent_hold.get(db, grant.account_id, grant.user_id, request_id)
+
+        prior = await run_db_async(lookup)
+        if prior:
+            if "plan_id" in prior.payload:
+                raise ToolError("Review this change in its original batch.")
+            if any(prior.payload.get(key) != value for key, value in scope.items()):
+                raise ToolError("This request ID belongs to another change.")
+            if prior.status == "committed":
+                return {"status": "committed", "receipts": prior.receipts}
+            if prior.expires_at <= datetime.now(UTC):
+                raise ToolError("This request has expired.")
+        read_args = {"path": plan.read_path, "query": plan.read_query}
+        self._arguments(read.operation_id, read_args)
+        before = await self.http.dispatch(grant, read, read_args)
+        projection, payload = self.project(grant, op, arguments, scope, plan, before)
+        if payload is None:
+            if prior or frozen_call:
+                raise ToolError("The target has changed. Review it again.")
+            return {"status": "no_change"}
+        changes, consent = payload["changes"], payload["consent"]
+        if frozen_call is not None:
+            if not decisions or digest(payload) != frozen_call["digest"]:
+                raise ToolError(
+                    "The target or policy changed. Review the change again."
+                )
+            payload.update(
+                plan_id=frozen_call["plan_id"], plan_index=frozen_call["index"]
+            )
         if prior:
             agent_holds.check_frozen(prior, payload)
         if args.get("dry_run"):
@@ -484,6 +523,10 @@ class ManagementBridge:
                 db, grant.account_id, grant.user_id, request_id, payload, grant.revision
             )
         )
+        if frozen_call is not None and decisions:
+            from dataclasses import replace
+
+            decisions = replace(decisions, digest=frozen)
         if (consent or projection.workflows) and decisions is None:
             return {"status": "held", "request_id": str(request_id), "digest": frozen}
         live, current = await self.access(caller, CALL_OPERATION)
@@ -539,6 +582,13 @@ def _register_bridge(mcp: DynamicFastMCP) -> None:
             _, allowed = await bridge.access(caller, self.name)
             if self.name == CALL_OPERATION:
                 bridge.checked_operation(arguments["operation_id"], allowed)
+            if self.name == CODE_MODE:
+                # The planner checks policy without opening any workflows.
+                if _rule_workflow_id_var.get(None):
+                    raise ToolError("Dry run requires independent approval.")
+                return ToolResult(
+                    structured_content=await bridge.invoke(caller, self.name, arguments)
+                )
             approved, reason = await require_approval(
                 tool_name=self.name,
                 tool_source="builtin",
@@ -556,6 +606,10 @@ def _register_bridge(mcp: DynamicFastMCP) -> None:
 
     for name, description in (
         (FIND_OPERATIONS, "Find available Preloop operations or inspect one schema."),
+        (
+            CODE_MODE,
+            'Dry run only. Call api.each() for the ordered changes selected by the request, or api.call("operation_id", {"path": {}, "query": {}, "body": {}}) with JSON arguments. Only the person can apply the reviewed list.',
+        ),
         (
             CALL_OPERATION,
             "Read, preview or request a change through a Preloop operation.",
