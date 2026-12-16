@@ -590,11 +590,19 @@ test('Sessions keeps page 50 ordered and restores the focused row on Back', asyn
     await body.evaluate(
       (el) => (el.scrollTop = el.scrollHeight - el.clientHeight)
     );
-    const link = list.locator('.subject').nth(7);
+    // The rendered window can change between focus and Enter. Pin a row
+    // on page 50 and activate the actual keyboard focus.
+    const target = await list.evaluate(
+      (el) =>
+        (el as import('../src/components/session-table').SessionTable)
+          .rows[2495].id
+    );
+    const link = list.locator(`tr[data-id="${target}"] .subject`);
     await link.focus();
+    await expect(link).toBeFocused();
     const href = await link.getAttribute('href');
     const offset = await body.evaluate((el) => el.scrollTop);
-    await link.press('Enter');
+    await page.keyboard.press('Enter');
     await page
       .locator('preloop-session-observer')
       .first()
