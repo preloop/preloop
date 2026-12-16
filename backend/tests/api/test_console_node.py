@@ -44,7 +44,7 @@ def held(
         },
         **values,
     }
-    return add(
+    row: models.ApprovalRequest = add(
         db,
         user,
         models.ApprovalRequest,
@@ -52,6 +52,7 @@ def held(
         execution_id=uuid4().hex,
         **fields,
     )
+    return row
 
 
 def test_gate_shows_all_four_facts(
