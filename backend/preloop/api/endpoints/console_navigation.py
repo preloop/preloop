@@ -131,6 +131,9 @@ def permitted_children(db: Session, user: models.User) -> dict[str, list[str]]:
     add("settings", "account", can("manage_account") or can("view_billing"))
     add("settings", "personal")
     add("emergency", "emergency", can("manage_kill_switch"))
+    # Map is a tab of Home, shown only with at least one readable source.
+    sources = ("agents", "people", "devices", "tools", "models", "rules", "flows")
+    add("home", "map", any(entry in children for entry in sources))
     return children
 
 
