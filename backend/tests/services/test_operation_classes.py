@@ -121,6 +121,7 @@ def test_ambiguous_operation_or_missing_type() -> None:
 @pytest.mark.parametrize(
     ("expected", "route"),
     [
+        (Kind.READ, "GET tool-sets/mine"),
         (Kind.READ, "POST runtime-sessions/search"),
         (Kind.READ, "POST sessions/query"),
         (Kind.READ, "GET sessions/resolve"),

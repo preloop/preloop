@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Contact the team</title>
+  <style>
+    body {
+      margin: 0;
+      background: #edf2f7;
+      color: #17243b;
+      font: 18px/1.5 system-ui;
+    }
+    main {
+      max-width: 32rem;
+      margin: 6vh auto;
+      padding: 1.5rem;
+      background: white;
+      border-radius: 12px;
+    }
+    h1 {
+      font-size: 1.8rem;
+      margin-top: 0;
+    }
+    textarea,
+    button {
+      display: block;
+      font: inherit;
+      margin: 0.6rem 0 1rem;
+      padding: 0.65rem;
+      border-radius: 6px;
+    }
+    textarea {
+      width: 100%;
+      box-sizing: border-box;
+      border: 1px solid #52647a;
+    }
+    button {
+      background: #164690;
+      color: white;
+      border: none;
+      padding-inline: 1.4rem;
+    }
+    #status:not(:empty) {
+      padding: 1rem;
+      background: #e0f6ef;
+      border-left: 5px solid #09624a;
+    }
+  </style>
+  <main>
+    <h1>Contact the team</h1>
+    <form>
+      <label for="message">Your message (required)</label>
+      <textarea id="message" rows="4" required></textarea>
+      <button>Send message</button>
+    </form>
+    <div role="status" id="status"></div>
+  </main>
+  <script>
+    const form = document.querySelector("form");
+    const button = form.querySelector("button");
+    const statusBox = document.querySelector("#status");
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        const result = await fetch("/inbox", {
+          method: "POST",
+          body: form.querySelector("textarea").value,
+        });
+        if (!result.ok) throw new Error();
+        form.reset();
+        statusBox.textContent = "";
+        if (location.search === "?clear") {
+          form.hidden = true;
+          statusBox.textContent =
+            "Thank you. Your message was sent. We’ll reply within 48 hours.";
+        }
+      } catch {
+        statusBox.textContent =
+          "Message not sent. Your text is still here. Please retry.";
+        button.textContent = "Retry";
+      } finally {
+        button.disabled = false;
+      }
+    };
+  </script>
+</html>

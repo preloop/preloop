@@ -8351,6 +8351,8 @@ export async function reorderAccessRules(
       body: JSON.stringify({ previous, ordered }),
     }
   );
+  if (response.status === 403)
+    throw await permissionErrorFromResponse(response);
   if (!response.ok)
     throw new Error(
       extractErrorMessage(
@@ -8411,6 +8413,8 @@ export async function createAccessRule(
       body: JSON.stringify(rule),
     }
   );
+  if (response.status === 403)
+    throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     throw await accessRuleError(response, 'Failed to create access rule');
   }
@@ -8429,6 +8433,8 @@ export async function updateAccessRule(
       body: JSON.stringify(rule),
     }
   );
+  if (response.status === 403)
+    throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     throw await accessRuleError(response, 'Failed to update access rule');
   }
@@ -8442,6 +8448,8 @@ export async function deleteAccessRule(ruleId: string): Promise<void> {
       method: 'DELETE',
     }
   );
+  if (response.status === 403)
+    throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     throw new Error('Failed to delete access rule');
   }
@@ -9041,6 +9049,8 @@ export async function createApprovalWorkflow(workflow: any): Promise<any> {
       body: JSON.stringify(workflow),
     }
   );
+  if (response.status === 403)
+    throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(
@@ -9072,6 +9082,8 @@ export async function updateApprovalWorkflow(
       body: JSON.stringify(workflow),
     }
   );
+  if (response.status === 403)
+    throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(
@@ -9090,6 +9102,8 @@ export async function deleteApprovalWorkflow(
       method: 'DELETE',
     }
   );
+  if (response.status === 403)
+    throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     throw new Error('Failed to delete approval workflow');
   }
@@ -9110,6 +9124,8 @@ export async function createMCPServer(server: any): Promise<any> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(server),
   });
+  if (response.status === 403)
+    throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(
@@ -9141,6 +9157,8 @@ export async function updateMCPServer(
       body: JSON.stringify(server),
     }
   );
+  if (response.status === 403)
+    throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(
@@ -9157,6 +9175,8 @@ export async function deleteMCPServer(serverId: string): Promise<void> {
       method: 'DELETE',
     }
   );
+  if (response.status === 403)
+    throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     throw new Error('Failed to delete MCP server');
   }
@@ -9169,6 +9189,8 @@ export async function scanMCPServer(serverId: string): Promise<any> {
       method: 'POST',
     }
   );
+  if (response.status === 403)
+    throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(
@@ -9179,6 +9201,7 @@ export async function scanMCPServer(serverId: string): Promise<any> {
 }
 
 export interface ConnectedMcpClient {
+  tool_set_name?: string | null;
   tool_set_id?: string | null;
   /** Sets that apply through the member or their teams. */
   inherited_tool_sets?: { source: string; label: string; name: string }[];

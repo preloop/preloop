@@ -6,6 +6,7 @@ import { type ConsoleSession } from '../console-session';
 import {
   bindingPath,
   type SetInput,
+  type MemberAccess,
   type SetRule,
   type SetMember,
   type Caller,
@@ -37,6 +38,7 @@ interface SetSummary {
   slug: string;
   enabled: boolean;
   read_only: boolean;
+  approve_changes?: boolean;
   selected: number;
   whole: number;
   include_builtins: boolean;
@@ -113,7 +115,11 @@ const scope = (row: SetSummary): string =>
   !row.selected && !row.include_builtins
     ? 'No tools'
     : [
-        row.read_only ? 'Read only' : 'Selected tools',
+        row.read_only
+          ? 'Read only'
+          : row.approve_changes
+            ? 'Writes need approval'
+            : 'Selected tools',
         row.whole
           ? row.whole + ' whole ' + (row.whole === 1 ? 'server' : 'servers')
           : '',
@@ -137,6 +143,7 @@ function subject(
 export class ToolSetDirectory extends LitElement {
   @property({ attribute: false }) session!: ConsoleSession;
   @property() address = '';
+  @state() private mine?: MemberAccess;
   @state() private stage?: Stage;
   @state() private selected?: Selection;
   @state() private draft: SetInput = empty();
@@ -204,6 +211,29 @@ export class ToolSetDirectory extends LitElement {
     const params = new URL(this.address || location.href, location.href)
       .searchParams;
     document.title = pageTitle('Tool sets');
+    if (changed.has('session')) {
+      this.mine = undefined;
+      const { cache } = this.session;
+      const read = cache.read(
+        { resource: 'tool.set.mine' },
+        (signal) => request<MemberAccess>('/tool-sets/mine', { signal }),
+        this.lifetime.signal
+      );
+      this.mine = read.hit?.value;
+      void read.refresh.then(
+        (mine) => {
+          if (
+            this.isConnected &&
+            this.session.cache === cache &&
+            !cache.disposed
+          )
+            this.mine = mine;
+        },
+        () => {
+          if (this.session.cache === cache) this.mine = undefined;
+        }
+      );
+    }
     this.search = params.get('q') || '';
     this.stateFilter = params.get('state') || '';
     this.sort = params.get('sort') || 'name';
@@ -321,7 +351,11 @@ export class ToolSetDirectory extends LitElement {
         this.labels = { ...sources };
         this.selected = row;
         this.draft = input;
-        this.mode = row.read_only ? 'read' : 'custom';
+        this.mode = row.read_only
+          ? 'read'
+          : row.approve_changes
+            ? 'approval'
+            : 'custom';
       } catch {
         if (generation === this.requestId) {
           this.loadFailure = true;
@@ -377,25 +411,15 @@ export class ToolSetDirectory extends LitElement {
   }
   private async review(): Promise<void> {
     if (this.busy) return;
-    if (
-      this.mode === 'approval' &&
-      (this.draft.include_builtins ||
-        this.draft.members.some((m) => !m.tool_name))
-    ) {
-      this.message =
-        'Choose individual tools for approved changes. Whole servers and all built-ins can add future writes.';
-      return;
-    }
     this.busy = true;
     this.message = '';
     const id = ++this.requestId;
     try {
       const current = this.selected;
       const result = await request<Review>(
-        '/tool-sets/review?approval_mode=' +
-          String(this.mode === 'approval') +
+        '/tool-sets/review' +
           (current
-            ? '&set_id=' + current.id + '&revision=' + current.revision
+            ? '?set_id=' + current.id + '&revision=' + current.revision
             : ''),
         {
           method: 'POST',
@@ -641,7 +665,8 @@ export class ToolSetDirectory extends LitElement {
     key: SetMember,
     label: string,
     detail: string,
-    blocked = false
+    blocked = false,
+    codeExecutor = false
   ): unknown {
     const draft = this.draft;
     const whole =
@@ -682,9 +707,16 @@ export class ToolSetDirectory extends LitElement {
           ? html`<select
               aria-label=${'Decision for ' + label}
               @change=${(e: Event) => {
-                const decision = value(e) as SetRule['decision'];
+                const decision = value(e) as
+                  SetRule['decision'] | NonNullable<SetRule['preset']>;
                 const rules = (draft.rules || []).filter((r) => !same(r, key));
-                if (decision) rules.push({ ...key, decision });
+                if (decision === 'code_writes' || decision === 'code_no_delete')
+                  rules.push({
+                    ...key,
+                    decision: 'require_approval',
+                    preset: decision,
+                  });
+                else if (decision) rules.push({ ...key, decision });
                 this.change({ rules });
               }}
             >
@@ -693,11 +725,17 @@ export class ToolSetDirectory extends LitElement {
                 ['allow', 'Allow within set'],
                 ['deny', 'Deny'],
                 ['require_approval', 'Require approval'],
+                ...(codeExecutor || rule?.preset
+                  ? [
+                      ['code_writes', 'Reads run, writes need approval'],
+                      ['code_no_delete', 'Deny deletes, approve other writes'],
+                    ]
+                  : []),
               ].map(
                 ([key, text]) =>
                   html`<option
                     value=${key}
-                    ?selected=${(rule?.decision || '') === key}
+                    ?selected=${(rule?.preset ?? rule?.decision ?? '') === key}
                   >
                     ${text}
                   </option>`
@@ -736,7 +774,8 @@ export class ToolSetDirectory extends LitElement {
         key,
         tool ? row.upstream_name : row.name,
         detail,
-        row.shared || (tool && (!row.is_enabled || row.coverage === 'unknown'))
+        row.shared || (tool && (!row.is_enabled || row.coverage === 'unknown')),
+        tool && row.code_executor
       ),
     };
   }
@@ -827,7 +866,8 @@ export class ToolSetDirectory extends LitElement {
                       <span
                         >${rule.tool_name}<small
                           >${rule.mcp_server_id ? this.labels[rule.mcp_server_id] || 'Unavailable server' : 'Built-in'}
-                          · ${rule.decision.replace(/_/g, ' ')}</small
+                          ·
+                          ${rule.preset === 'code_no_delete' ? 'Deny deletes, approve other writes' : rule.preset === 'code_writes' ? 'Reads run, writes need approval' : rule.decision.replace(/_/g, ' ')}</small
                         ></span
                       ><sl-button
                         size="small"
@@ -892,12 +932,12 @@ export class ToolSetDirectory extends LitElement {
         [
           'read',
           'Strict read-only',
-          'Only tools with a positive read hint can pass. Writes and missing hints are refused.',
+          'Only verified reads or tools with a positive read hint can pass.',
         ],
         [
           'approval',
           'Writes need approval',
-          'Select individual tools. Every write and missing read hint requires the default workflow.',
+          'Writes and unknown calls need approval. Verified reads can pass.',
         ],
         [
           'custom',
@@ -915,7 +955,10 @@ export class ToolSetDirectory extends LitElement {
               .checked=${this.mode === id}
               @change=${() => {
                 this.mode = id as Mode;
-                this.change({ read_only: id === 'read' });
+                this.change({
+                  read_only: id === 'read',
+                  approve_changes: id === 'approval',
+                });
               }}
           /></label>`
       )}
@@ -1092,6 +1135,7 @@ export class ToolSetDirectory extends LitElement {
         direct assignments. Other limits still apply.
       </p>
       <h2>What this allows</h2>
+      ${check.rules.some((r) => r.preset) || this.draft.approve_changes ? html`<p>Code inspection can verify reads. Unverified calls require approval. Stricter limits still apply.</p>` : nothing}
       <p>
         ${check.selected} ${check.selected === 1 ? 'tool passes' : 'tools pass'}
         this selection. ${check.held}
@@ -1246,12 +1290,25 @@ export class ToolSetDirectory extends LitElement {
       </footer></sl-dialog
     >`;
   }
+  private assignments(): unknown {
+    if (this.session.cache.disposed || !this.mine?.assignments?.length)
+      return nothing;
+    return html`<section aria-label="Your tool sets">
+      <strong>Your tool sets</strong>
+      ${this.mine.assignments.map((set) => html`<div>${set.name} · ${set.source === 'team' ? 'Team ' + set.label : 'Direct assignment'}${set.enabled ? '' : ' · Disabled'}</div>`)}
+      <p>
+        Every assigned set applies. Account rules and upstream permissions still
+        apply.
+      </p>
+      <a href="/console/tools?editor=advanced">What you can call</a>
+    </section>`;
+  }
   render(): unknown {
     const count = this.list?.totals;
     if (count?.can_manage === false)
       return html`<div class="page">
         <h1>Tool sets</h1>
-        ${tabs('Tool sets')}
+        ${tabs('Tool sets')} ${this.assignments()}
         <p role="alert">
           You cannot manage tool sets here. An account admin can review your
           access. <a href="/console/tools">Return to Tools</a>
@@ -1282,7 +1339,7 @@ export class ToolSetDirectory extends LitElement {
           }
         </div>
       </header>
-      ${tabs('Tool sets')}
+      ${tabs('Tool sets')} ${this.assignments()}
       ${!this.stage && this.message ? html`<div role="status">${this.message}</div>` : nothing}
       ${
         count?.total === 0

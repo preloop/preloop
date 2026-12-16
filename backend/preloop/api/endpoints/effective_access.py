@@ -482,6 +482,12 @@ def _proposal(
             payload.proposed.read_only,
             members,
             rules,
+            approve_changes=payload.proposed.approve_changes,
+            presets={
+                (r.mcp_server_id, r.tool_name): r.preset
+                for r in payload.proposed.rules
+                if r.preset
+            },
         )
     if not payload.assign:
         return None
@@ -499,6 +505,8 @@ def _proposal(
         {(m.mcp_server_id, m.tool_name) for m in row.members},
         {(r.mcp_server_id, r.tool_name): r.decision for r in row.rules},
         key_binding=payload.key_binding,
+        approve_changes=row.approve_changes,
+        presets=tool_sets.rule_presets(row),
     )
 
 

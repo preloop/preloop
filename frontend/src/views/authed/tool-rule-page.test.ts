@@ -2,6 +2,10 @@ import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import { Router, type RouterLocation } from '../../router';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import './tool-rule-page';
 import type { ToolRulePage } from './tool-rule-page';
 
@@ -105,6 +109,7 @@ describe('Shared rule page', () => {
       });
   });
   afterEach(() => {
+    resetConsolePreferencesForTest();
     fetch.restore();
     go.restore();
     localStorage.clear();
@@ -247,6 +252,35 @@ describe('Shared rule page', () => {
     return page;
   }
   const url = 'draft=one&source=payments&tool=issue_refund';
+  for (const modern of [false, true]) {
+    for (const allowed of [false, true]) {
+      it(`gates workflow creation and management (new frame ${modern}, allowed ${allowed})`, async () => {
+        setNewConsoleForTest(modern);
+        overrides['auth/users/me'] = {
+          id: 'member',
+          permissions: [
+            'manage_tools',
+            'view_tools',
+            ...(allowed ? ['manage_approval_workflows'] : []),
+          ],
+        };
+        const page = await mount(url + '&rule=review&step=decision');
+        const root = page.shadowRoot!;
+        expect(root.textContent).to.contain('Who decides?');
+        expect(root.textContent!.includes('Create workflow')).to.equal(allowed);
+        const link = root.querySelector('a[href*="workflows"]');
+        if (!allowed) {
+          expect(link).to.be.null;
+          return;
+        }
+        expect(link?.getAttribute('href')).to.equal(
+          modern
+            ? '/console/rules/approval-workflows?tab=workflows&edit_workflow=finance'
+            : '/console/tools?tab=workflows&edit_workflow=finance'
+        );
+      });
+    }
+  }
   function click(page: ToolRulePage, label: string): void {
     const button = [...page.shadowRoot!.querySelectorAll('button')].find(
       (el) => el.textContent!.trim() === label

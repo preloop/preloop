@@ -17,6 +17,7 @@ from preloop.models.crud.tool_inventory import page
 
 if TYPE_CHECKING:
     from preloop.services.policy.schema import PolicyToolSet
+    from preloop.services.code_call_inspection import Profile
 
 Member = tuple[UUID | None, str | None]
 
@@ -51,9 +52,24 @@ class ToolSurface:
     rules: dict[Member, str] = field(default_factory=dict)
     inherited: tuple["ToolSurface", ...] = ()
 
-    def decision(self, server_id: UUID | None, name: str) -> tuple[str, str, str]:
+    approve_changes: bool = False
+    presets: dict[Member, str] = field(default_factory=dict)
+    profiles: dict[Member, "Profile"] = field(default_factory=dict)
+
+    def decision(
+        self, server_id: UUID | None, name: str, arguments: dict[str, Any] | None = None
+    ) -> tuple[str, str, str]:
         """Return the strictest decision, its set, and the matching rule."""
         identity = (server_id, name)
+        # Polling is part of the original invocation. _can_poll_approval
+        # verifies its owner before reading state, and replay checks the
+        # original route again. Never exempt a same-named proxy or a disabled set.
+        if identity == (None, "get_approval_status") and self.enabled:
+            for other in self.inherited:
+                match = other.decision(server_id, name, arguments)
+                if match[0] == "deny":
+                    return match
+            return "allow", self.name, "Own approval status"
         selected = identity in self.members or (
             self.include_builtins
             if server_id is None
@@ -65,12 +81,42 @@ class ToolSurface:
                 self.name,
                 "Tool set disabled" if not self.enabled else "Outside selection",
             )
-        if self.read_only_tools is not None and identity not in self.read_only_tools:
-            return "deny", self.name, "Read-only"
+        from preloop.services.code_call_profiles import inspect_arguments
+
         action = self.rules.get(identity, "allow")
+        preset = self.presets.get(identity)
+        profile = self.profiles.get(identity)
+        # Discovery has no arguments. Callers must supply the actual argument
+        # map, including an empty one, before holding or executing a call.
+        if profile and arguments is not None:
+            reading = (
+                inspect_arguments(profile, arguments)
+                if set(arguments) == {profile.argument}
+                else None
+            )
+            read = bool(reading and reading["read_only"])
+            if (
+                preset == "code_no_delete"
+                and reading
+                and any(
+                    request["method"] == "DELETE" for request in reading["requests"]
+                )
+            ):
+                return "deny", self.name, "Delete request"
+        else:
+            read = bool(profile) or (
+                self.read_only_tools is not None and identity in self.read_only_tools
+            )
+        if self.read_only_tools is not None and not read:
+            if not self.approve_changes:
+                return "deny", self.name, "Read-only"
+            if action != "deny":
+                action = "require_approval"
+        elif preset and profile and read and action == "require_approval":
+            action = "allow"
         result = (action, self.name, name if identity in self.rules else "Selection")
         for other in self.inherited:
-            match = other.decision(server_id, name)
+            match = other.decision(server_id, name, arguments)
             if match[0] == "deny":
                 return match
             if match[0] == "require_approval" and result[0] == "allow":
@@ -86,13 +132,21 @@ def snapshot(db: Session, row: models.ToolSet) -> ToolSurface:
     """Resolve positive read-only hints for the selected inventory."""
     return surface_from(
         db,
+        account_id=row.account_id,
         name=row.name,
         enabled=row.enabled,
         include_builtins=row.include_builtins,
         read_only=row.read_only,
+        approve_changes=row.approve_changes,
+        presets=rule_presets(row),
         members={(m.mcp_server_id, m.tool_name) for m in row.members},
         rules={(r.mcp_server_id, r.tool_name): r.decision for r in row.rules},
     )
+
+
+def rule_presets(row: models.ToolSet) -> dict[Member, str]:
+    """Collect conditional decisions when previewing or copying a saved set."""
+    return {(r.mcp_server_id, r.tool_name): r.preset for r in row.rules if r.preset}
 
 
 def surface_from(
@@ -104,6 +158,9 @@ def surface_from(
     read_only: bool,
     members: set[Member],
     rules: dict[Member, str],
+    account_id: UUID,
+    approve_changes: bool = False,
+    presets: dict[Member, str] | None = None,
 ) -> ToolSurface:
     """Build the runtime surface for saved or unsaved set settings.
 
@@ -115,6 +172,9 @@ def surface_from(
         read_only: Whether only tools hinted read-only stay callable.
         members: Selected ``(server_id, tool_name)`` identities.
         rules: Set-specific decisions keyed by identity.
+        account_id: Owner of the selected tools and inspection settings.
+        approve_changes: Require approval for writes and unknown calls.
+        presets: Conditional decisions for code tools.
 
     Returns:
         The surface the MCP endpoint would enforce for these settings.
@@ -123,20 +183,60 @@ def surface_from(
 
     selected = frozenset(members)
     reads: set[Member] | None = None
-    if read_only:
+    presets = presets or {}
+    profiles: dict[Member, Profile] = {}
+    server_ids = {server_id for server_id, _ in members if server_id}
+    if read_only or approve_changes:
         reads = {
             (None, tool_name)
             for tool_name, hints in BUILTIN_TOOL_ANNOTATIONS.items()
             if hints.get("readOnlyHint") is True
         }
         tool = models.MCPTool
-        for server, tool_name, hints in db.execute(
+        for server_id, tool_name, hints in db.execute(
             select(tool.mcp_server_id, tool.name, tool.annotations).where(
-                tool.mcp_server_id.in_({server for server, _ in selected if server})
+                tool.mcp_server_id.in_(server_ids)
             )
         ):
             if isinstance(hints, dict) and hints.get("readOnlyHint") is True:
-                reads.add((server, tool_name))
+                reads.add((server_id, tool_name))
+    if reads is not None or presets:
+        from preloop.services.code_call_profiles import EXECUTOR_NAMES, resolve_profile
+
+        tool, server, config = (
+            models.MCPTool,
+            models.MCPServer,
+            models.ToolConfiguration,
+        )
+        settings = {
+            (sid, name): custom.get("code_inspection")
+            for sid, name, custom in db.execute(
+                select(
+                    config.mcp_server_id, config.upstream_name, config.custom_config
+                ).where(
+                    config.account_id == account_id,
+                    config.managed_agent_id.is_(None),
+                    config.mcp_server_id.in_(server_ids),
+                    config.upstream_name.in_(EXECUTOR_NAMES),
+                )
+            )
+            if isinstance(custom, dict)
+        }
+        for sid, url, tool_name, schema in db.execute(
+            select(server.id, server.url, tool.name, tool.input_schema)
+            .join(tool, tool.mcp_server_id == server.id)
+            .where(
+                server.account_id == account_id,
+                server.id.in_(server_ids),
+                tool.name.in_(EXECUTOR_NAMES),
+            )
+        ):
+            identity = (sid, tool_name)
+            if reads is None and identity not in presets:
+                continue
+            profile = resolve_profile(url, tool_name, schema, settings.get(identity))
+            if profile:
+                profiles[identity] = profile
     return ToolSurface(
         enabled,
         include_builtins,
@@ -144,6 +244,9 @@ def surface_from(
         name,
         frozenset(reads) if reads is not None else None,
         dict(rules),
+        approve_changes=approve_changes and not read_only,
+        presets=presets,
+        profiles=profiles,
     )
 
 
@@ -321,19 +424,8 @@ def resolve(
     """Intersect the credential, endpoint, member, teams and agent assignments."""
     ids = {bound_id} if bound_id else set()
     if user_id:
-        member = models.User
-        team = models.Team
-        membership = models.TeamMembership
-        assignments = (
-            select(member.tool_set_id)
-            .where(member.account_id == account_id, member.id == user_id)
-            .union(
-                select(team.tool_set_id)
-                .join(membership, membership.team_id == team.id)
-                .where(team.account_id == account_id, membership.user_id == user_id)
-            )
-        )
-        ids.update(value for value in db.scalars(assignments) if value)
+        sources = member_assignment_sources(db, account_id, {user_id})
+        ids.update(source.tool_set_id for source in sources[user_id])
     if agent_id:
         value = db.scalar(
             select(models.ManagedAgent.tool_set_id).where(
@@ -483,6 +575,8 @@ def save(
     include_builtins: bool,
     members: set[Member],
     read_only: bool = False,
+    approve_changes: bool = False,
+    presets: dict[Member, str] | None = None,
     rules: dict[Member, str] | None = None,
     commit: bool = True,
     validate_inventory: bool = True,
@@ -523,9 +617,12 @@ def save(
         raise LookupError("Upstream tool unavailable")
     row.name, row.slug, row.description = name, slug, description
     row.enabled, row.include_builtins = enabled, include_builtins
+    row.approve_changes = approve_changes and not read_only
     row.read_only = read_only
     row.rules = [
-        models.ToolSetRule(mcp_server_id=s, tool_name=t, decision=d)
+        models.ToolSetRule(
+            mcp_server_id=s, tool_name=t, decision=d, preset=(presets or {}).get((s, t))
+        )
         for (s, t), d in rules.items()
     ]
     row.members = [
@@ -782,6 +879,7 @@ def export_policy_sets(db: Session, account_id: UUID) -> list[dict[str, Any]]:
             enabled=row.enabled,
             include_builtins=row.include_builtins,
             read_only=row.read_only,
+            approve_changes=row.approve_changes,
             members=[
                 dict(
                     server=names.get(m.mcp_server_id) if m.mcp_server_id else None,
@@ -794,6 +892,7 @@ def export_policy_sets(db: Session, account_id: UUID) -> list[dict[str, Any]]:
                     server=names.get(r.mcp_server_id) if r.mcp_server_id else None,
                     tool_name=r.tool_name,
                     decision=r.decision,
+                    **({"preset": r.preset} if r.preset else {}),
                 )
                 for r in row.rules
             ],
@@ -824,6 +923,11 @@ def apply_policy_sets(
             members={
                 (servers[m.server] if m.server else None, m.tool_name)
                 for m in item.members
+            },
+            presets={
+                (servers[r.server] if r.server else None, r.tool_name): r.preset
+                for r in item.rules
+                if r.preset
             },
             rules={
                 (servers[r.server] if r.server else None, r.tool_name): r.decision
@@ -912,6 +1016,7 @@ def directory(
                 ts.slug,
                 ts.enabled,
                 ts.read_only,
+                ts.approve_changes,
                 ts.include_builtins,
                 func.coalesce(bindings.c.assigned, 0).label("assigned"),
                 func.coalesce(selection.c.selected, 0).label("selected"),
@@ -982,9 +1087,13 @@ def revision(row: models.ToolSet) -> str:
             row.description,
             row.enabled,
             row.read_only,
+            row.approve_changes,
             row.include_builtins,
             sorted((str(m.mcp_server_id), m.tool_name or "") for m in row.members),
-            sorted((str(r.mcp_server_id), r.tool_name, r.decision) for r in row.rules),
+            sorted(
+                (str(r.mcp_server_id), r.tool_name, r.decision, r.preset)
+                for r in row.rules
+            ),
         ]
     )
 
@@ -1088,15 +1197,27 @@ def review_selection(
         enabled=draft["enabled"],
         include_builtins=draft["include_builtins"],
         read_only=draft["read_only"],
+        account_id=account_id,
+        approve_changes=draft.get("approve_changes", False),
+        presets={
+            (r["mcp_server_id"], r["tool_name"]): r["preset"]
+            for r in draft["rules"]
+            if r.get("preset")
+        },
         members=members,
         rules=rules,
     )
     decisions = [surface.decision(server, name)[0] for server, name, _, _ in inventory]
+    # Checking a pending approval is part of the call, never a selected tool.
     decisions.extend(
-        surface.decision(None, name)[0] for name in BUILTIN_TOOL_ANNOTATIONS
+        surface.decision(None, name)[0]
+        for name in BUILTIN_TOOL_ANNOTATIONS
+        if name != "get_approval_status"
     )
     workflow = crud_approval_workflow.get_default(db, str(account_id))
-    if "require_approval" in rules.values() and not workflow:
+    if (
+        surface.approve_changes or "require_approval" in rules.values()
+    ) and not workflow:
         raise ValueError("Set a default approval workflow before requiring approval.")
     assignments = []
     if set_id:
@@ -1252,6 +1373,13 @@ def project_assignment(
                 enabled=proposed["enabled"],
                 include_builtins=proposed["include_builtins"],
                 read_only=proposed["read_only"],
+                account_id=account_id,
+                approve_changes=proposed.get("approve_changes", False),
+                presets={
+                    (r["mcp_server_id"], r["tool_name"]): r["preset"]
+                    for r in proposed["rules"]
+                    if r.get("preset")
+                },
                 members=members,
                 rules=rules,
             )
@@ -1273,7 +1401,11 @@ def project_assignment(
     routes: list[tuple[UUID | None, str, str]] = [
         (s, label, name) for s, label, name, _ in inventory
     ]
-    routes.extend((None, "Built-in", name) for name in BUILTIN_TOOL_ANNOTATIONS)
+    routes.extend(
+        (None, "Built-in", name)
+        for name in BUILTIN_TOOL_ANNOTATIONS
+        if name != "get_approval_status"
+    )
     passing = held = 0
     blocked = None
     for source, label, name in routes:

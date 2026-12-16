@@ -493,6 +493,7 @@
   "GET /api/v1/tool-sets/builtins": "deny",
   "GET /api/v1/tool-sets/callers": "deny",
   "GET /api/v1/tool-sets/directory": "deny",
+  "GET /api/v1/tool-sets/mine": "deny",
   "GET /api/v1/tool-sets/selection/{set_id}": "deny",
   "GET /api/v1/tools": "deny",
   "GET /api/v1/tools/presets/destructive-shell": "deny",

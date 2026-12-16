@@ -315,6 +315,34 @@ def test_review_changes(
         ).status_code
         == 201
     )
+    conditional = {
+        **draft,
+        "slug": "conditional",
+        "name": "Conditional",
+        "approve_changes": True,
+        "rules": [{**check["rules"][0], "preset": "code_no_delete"}],
+    }
+    reviewed = client.post(path + "/review", json=conditional).json()
+    assert reviewed["rules"] == conditional["rules"]
+    assert reviewed["held"] == 1
+    confirmed = client.post(
+        path, params={"review": reviewed["review"]}, json=conditional
+    )
+    assert confirmed.status_code == 201
+    read_path = path + "/selection/" + confirmed.json()["id"]
+    saved = client.get(read_path).json()
+    assert saved["approve_changes"] and saved["rules"] == conditional["rules"]
+    changed = {**conditional, "rules": [{**check["rules"][0], "preset": "code_writes"}]}
+    assert client.put(path + "/" + saved["id"], json=changed).status_code == 200
+    assert client.get(read_path).json()["revision"] != saved["revision"]
+    assert (
+        client.post(
+            path + "/review",
+            params={"set_id": saved["id"], "revision": saved["revision"]},
+            json=conditional,
+        ).status_code
+        == 409
+    )
     whole = {**draft, "name": "All", "slug": "all", "members": [route]}
     assert client.post(review, json=whole).status_code == 409
     before = client.post(path + "/review", json=whole).json()

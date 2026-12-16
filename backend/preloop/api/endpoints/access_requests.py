@@ -249,6 +249,8 @@ def _exception(
             {(m.mcp_server_id, m.tool_name) for m in old.members}
             | {(target.server.id, target.tool)},
             {(r.mcp_server_id, r.tool_name): r.decision for r in old.rules},
+            approve_changes=old.approve_changes,
+            presets=tool_sets.rule_presets(old),
         )
     return None
 

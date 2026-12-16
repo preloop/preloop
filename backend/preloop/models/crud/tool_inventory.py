@@ -197,6 +197,8 @@ def inventory(
     rules: bool = True,
 ) -> dict[str, Any]:
     """Filter the page and its independent count from identical route predicates."""
+    from preloop.services.code_call_profiles import EXECUTOR_NAMES
+
     sources, inventory = _routes(db, user, server_id, rules)
     s, t = sources.c, inventory.c
     filters = []
@@ -307,10 +309,13 @@ def inventory(
         ).select_from(rows)
         return {**db.execute(counts).mappings().one(), "rules_available": rules}
     columns["name"] = func.lower(rows.c.name).cast(String)
-    return {
-        **page(db, rows, sort=sort, cursor=cursor, limit=limit, columns=columns),
-        "rules_available": rules,
-    }
+    result = page(db, rows, sort=sort, cursor=cursor, limit=limit, columns=columns)
+    if tools:
+        # Offer conditional decisions without loading schemas for every row.
+        # Dispatch checks the configured profile and requires approval otherwise.
+        for item in result["items"]:
+            item["code_executor"] = item["upstream_name"] in EXECUTOR_NAMES
+    return {**result, "rules_available": rules}
 
 
 def tool_detail(db: Session, user: models.User, tool_id: UUID) -> dict[str, Any] | None:

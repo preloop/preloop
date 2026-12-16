@@ -107,6 +107,7 @@ export class MCPSetupDialog extends LitElement {
       }
     `,
   ];
+  @property({ attribute: false }) assignedSets: string[] = [];
   @property() setSlug = '';
   @property({ type: Boolean }) open = false;
   @state() private client: McpSetupClientId = 'claude-code';
@@ -196,6 +197,15 @@ export class MCPSetupDialog extends LitElement {
           this.dispatchEvent(new CustomEvent('close'));
       }}
     >
+      ${
+        this.assignedSets.length
+          ? html`<p>
+                Access is limited to tools shared by all your assigned sets
+                (${this.assignedSets.join(', ')}).
+              </p>
+              <code>${url}</code>`
+          : nothing
+      }
       <sl-select
         label="Agent"
         .value=${this.client}

@@ -19,7 +19,7 @@ The result never contains argument values, credentials or connection ids.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID
@@ -75,6 +75,8 @@ class ProposedSet:
     members: set[tool_sets.Member]
     rules: dict[tool_sets.Member, str]
     key_binding: bool = False
+    approve_changes: bool = False
+    presets: dict[tool_sets.Member, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -358,6 +360,9 @@ def _surface(
                     enabled=proposal.enabled,
                     include_builtins=proposal.include_builtins,
                     read_only=proposal.read_only,
+                    account_id=account_id,
+                    approve_changes=proposal.approve_changes,
+                    presets=proposal.presets,
                     members=proposal.members,
                     rules=proposal.rules,
                 )
@@ -368,15 +373,7 @@ def _surface(
             raise LookupError("Tool set unavailable")
         surfaces.append(tool_sets.snapshot(db, row))
     first, *others = surfaces
-    return tool_sets.ToolSurface(
-        first.enabled,
-        first.include_builtins,
-        first.members,
-        first.name,
-        first.read_only_tools,
-        first.rules,
-        tuple(others),
-    )
+    return replace(first, inherited=tuple(others))
 
 
 def _workflow_route(
@@ -655,7 +652,9 @@ def preview_access(
             Stage("tool_set", "Tool set", "pass", "No tool set assigned; no ceiling")
         )
     else:
-        set_action, set_name, set_rule = surface.decision(server_id, tool_name)
+        set_action, set_name, set_rule = surface.decision(
+            server_id, tool_name, arguments
+        )
         source = "direct assignment" if has_direct else "inherited assignment"
         if issued_key or proposal and proposal.key_binding:
             source = "key and caller limits"

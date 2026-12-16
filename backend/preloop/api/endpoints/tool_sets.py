@@ -41,6 +41,16 @@ class SetRule(Member):
 
     tool_name: str = Field(min_length=1, max_length=255)
     decision: Literal["allow", "deny", "require_approval"]
+    preset: Literal["code_writes", "code_no_delete"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def check_preset(self) -> "SetRule":
+        """Conditional presets always fall back to requiring approval."""
+        if self.preset and self.decision != "require_approval":
+            raise ValueError("A code preset requires an approval fallback")
+        return self
 
 
 class SetInput(BaseModel):
@@ -55,6 +65,7 @@ class SetInput(BaseModel):
     include_builtins: bool = True
     members: list[Member] = Field(default_factory=list)
     read_only: bool = False
+    approve_changes: bool = False
     rules: list[SetRule] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -159,9 +170,57 @@ def _view(row: models.ToolSet, callers: list[str]) -> SetView:
         enabled=row.enabled,
         include_builtins=row.include_builtins,
         read_only=row.read_only,
+        approve_changes=row.approve_changes,
         rules=[SetRule.model_validate(r) for r in row.rules],
         members=[Member.model_validate(m) for m in row.members],
         bound_callers=callers,
+    )
+
+
+class MemberAssignment(BaseModel):
+    """Public description of one source of the signed-in member's ceiling."""
+
+    source: str
+    label: str
+    name: str
+    slug: str
+    enabled: bool
+
+
+class MemberAccess(BaseModel):
+    """Own assignments, without the account directory or management fields."""
+
+    can_manage: bool
+    assignments: list[MemberAssignment]
+
+
+@router.get("/mine")
+def member_access(
+    user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> MemberAccess:
+    """Describe direct and inherited sets for this membership only."""
+    sources = tool_sets.member_assignment_sources(db, user.account_id, {user.id})[
+        user.id
+    ]
+    rows = (
+        {row.id: row for row in tool_sets.list_sets(db, user.account_id)}
+        if sources
+        else {}
+    )
+    return MemberAccess(
+        can_manage=tool_sets.can_manage(db, user),
+        assignments=[
+            MemberAssignment(
+                source=item.source,
+                label=item.label if item.source == "team" else "Direct",
+                name=row.name,
+                slug=row.slug,
+                enabled=row.enabled,
+            )
+            for item in sources
+            if (row := rows.get(item.tool_set_id))
+        ],
     )
 
 
@@ -236,6 +295,7 @@ def builtin_choices(user: models.User = Depends(admin)) -> list[dict[str, Any]]:
             is True,
         }
         for t in BUILTIN_TOOLS
+        if t["name"] != "get_approval_status"
     ]
 
 
@@ -306,6 +366,11 @@ def _save(
             user.id,
             set_id,
             **payload.model_dump(exclude={"members", "rules"}),
+            presets={
+                (r.mcp_server_id, r.tool_name): r.preset
+                for r in payload.rules
+                if r.preset
+            },
             rules={(r.mcp_server_id, r.tool_name): r.decision for r in payload.rules},
             members={(m.mcp_server_id, m.tool_name) for m in payload.members},
         )

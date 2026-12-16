@@ -52,6 +52,7 @@ from preloop.schemas.tool_approval_condition import (
     ConditionTestResponse,
 )
 from preloop.services.mcp_tool_discovery import takes_free_form_code
+from preloop.services.code_call_profiles import resolve_profile
 from preloop.services.mcp_tool_collisions import (
     warnings_from_loaded,
     exposed_tool_name,
@@ -727,7 +728,26 @@ def list_tool_summaries(
     The full ``/tools`` catalogue remains available for editors that need the
     input definitions. Estimates are calculated from those same full definitions.
     """
-    return [ToolSummaryResponse.model_validate(row) for row in _list_tools(account, db)]
+    from uuid import UUID
+    from preloop.models.crud import tool_sets
+
+    surface = tool_sets.resolve(db, account.id, None, None, user_id=current_user.id)
+    rows = [ToolSummaryResponse.model_validate(row) for row in _list_tools(account, db)]
+    if surface:
+        for tool in rows:
+            if tool.source == "agent":
+                continue
+            tool.in_tool_sets = (
+                tool.is_enabled
+                and tool.is_supported
+                and not tool.missing_tool
+                and not tool.shadowed
+                and surface.allows(
+                    UUID(tool.source_id) if tool.source_id else None,
+                    tool.upstream_name or tool.name,
+                )
+            )
+    return rows
 
 
 class NativeShellPresetInstall(BaseModel):
@@ -1022,6 +1042,15 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                     "destructive_hint": destructive
                     if isinstance(destructive, bool)
                     else None,
+                    "code_inspection": resolve_profile(
+                        server.url,
+                        mcp_tool.name,
+                        mcp_tool.input_schema,
+                        (getattr(config, "custom_config", None) or {}).get(
+                            "code_inspection"
+                        ),
+                    )
+                    is not None,
                     "free_form_code": takes_free_form_code(
                         mcp_tool.name,
                         mcp_tool.input_schema,

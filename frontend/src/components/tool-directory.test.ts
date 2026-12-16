@@ -38,6 +38,7 @@ const tools = Array.from({ length: 296 }, (_, i) => ({
   coverage: 'no_rules',
   is_enabled: true,
   read_hint: i === 0,
+  code_executor: i === 1,
 }));
 const summary = {
   matched: 7,
@@ -233,6 +234,19 @@ describe('Console server inventory', () => {
           nextCursor: null,
         });
       }
+      if (path === '/tool-sets/mine')
+        return response({
+          can_manage: !deny,
+          assignments: [
+            { name: 'Reports', source: 'member', enabled: true },
+            {
+              name: 'Read only',
+              source: 'team',
+              label: 'Review',
+              enabled: true,
+            },
+          ],
+        });
       if (path === '/tool-sets/projection')
         return failProjection
           ? response({}, 500)
@@ -551,6 +565,48 @@ describe('Console server inventory', () => {
     expect(writes).to.deep.equal(['/tool-sets/review', '/tool-sets']);
   });
 
+  it('reviews a conditional tool decision and the approval default together', async () => {
+    await start('/tool-sets?dialog=create');
+    const root = view
+      .shadowRoot!.querySelector('tool-sets-panel')!
+      .shadowRoot!.querySelector('tool-set-directory')!.shadowRoot!;
+    const choices = () =>
+      list(root)?.shadowRoot?.querySelectorAll<HTMLInputElement>(
+        '.choice input'
+      );
+    await waitUntil(() => choices()?.[1]);
+    value(root, 'name', 'Changes');
+    choices()![1].click();
+    const select = () =>
+      list(root)?.shadowRoot?.querySelector<HTMLSelectElement>(
+        '.choice select'
+      );
+    await waitUntil(select);
+    select()!.value = 'code_no_delete';
+    select()!.dispatchEvent(new Event('change'));
+    const next = (): void => click(root, 'footer [variant=primary]');
+    next();
+    await waitUntil(() => root.querySelector('input[name=mode]'));
+    [...root.querySelectorAll<HTMLInputElement>('input[name=mode]')]
+      .find((r) => r.value === 'approval')!
+      .click();
+    next();
+    await waitUntil(() => !!reviewBody);
+    expect(reviewBody).to.deep.include({
+      read_only: false,
+      approve_changes: true,
+    });
+    expect(reviewBody?.rules).to.deep.equal([
+      {
+        mcp_server_id: 's0',
+        tool_name: 'read_1',
+        decision: 'require_approval',
+        preset: 'code_no_delete',
+      },
+    ]);
+    expect(writes).to.deep.equal(['/tool-sets/review']);
+  });
+
   it('does not turn a missing selection into a blank creation form', async () => {
     await start('/tool-sets?set=gone');
     const root = view
@@ -573,6 +629,10 @@ describe('Console server inventory', () => {
       root.textContent!.includes('cannot manage tool sets')
     );
     expect(root.querySelector('sl-dialog')).to.equal(null);
+    const mine = root.querySelector('[aria-label="Your tool sets"]');
+    expect(mine?.textContent).to.include('Direct assignment');
+    expect(mine?.textContent).to.include('Team Review');
+    expect(root.querySelector('[data-create]')).to.equal(null);
     expect(session.cache.disposed).to.equal(false);
   });
 

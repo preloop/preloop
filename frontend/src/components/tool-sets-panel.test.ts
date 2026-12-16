@@ -155,10 +155,7 @@ describe('Tool set membership', () => {
     };
     input('Name', 'Support');
     await el.updateComplete;
-    root
-      .querySelector('form')!
-      .dispatchEvent(new Event('submit', { cancelable: true }));
-    await waitUntil(() => root.querySelector('section.catalogue') !== null);
+    expect(root.textContent).to.include('Reads run, changes need approval');
     expect(root.querySelectorAll('.choices input')).to.have.length(40);
     input('Search servers and tools', 'lookup_449');
     await el.updateComplete;
@@ -174,6 +171,8 @@ describe('Tool set membership', () => {
     readonly.checked = true;
     readonly.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
+    expect(root.textContent).to.include('0 tools remain');
+    expect(root.textContent).to.include('No read-only hint');
     root
       .querySelector('form')!
       .dispatchEvent(new Event('submit', { cancelable: true }));
@@ -249,6 +248,38 @@ describe('Tool set membership', () => {
     await el.updateComplete;
     expect(include.checked).to.equal(false);
     expect(row.querySelector('select')!.value).to.equal('deny');
+  });
+  it('offers the account code presets and persists the change ceiling', async () => {
+    localStorage.setItem('accessToken', 'test');
+    sinon.stub(window, 'fetch').callsFake(async () => Response.json([]));
+    const el = await fixture<ToolSetsPanel>(
+      html`<tool-sets-panel
+        .tools=${[{ source: 'mcp', source_id: 'desk', upstream_name: 'execute', name: 'execute', is_enabled: true, code_inspection: true }]}
+      ></tool-sets-panel>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !root.querySelector('select')?.disabled);
+    const select = root.querySelector('select')!;
+    select.value = '+';
+    select.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    root.querySelector<HTMLInputElement>('.choices input')!.click();
+    await el.updateComplete;
+    const preset = root.querySelector<HTMLSelectElement>('.choice select')!;
+    expect(preset.textContent).to.contain('Deny deletes, approve other writes');
+    preset.value = 'code_no_delete';
+    preset.dispatchEvent(new Event('change'));
+    const mode = Array.from(root.querySelectorAll('sl-checkbox')).find((c) =>
+      c.textContent?.includes('Reads run')
+    )!;
+    Object.assign(mode, { checked: true });
+    mode.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect((el as any).draft.approve_changes).to.equal(true);
+    expect((el as any).draft.rules[0]).to.deep.include({
+      decision: 'require_approval',
+      preset: 'code_no_delete',
+    });
   });
   it('keeps the existing binding visible when an update fails', async () => {
     localStorage.setItem('accessToken', 'test');

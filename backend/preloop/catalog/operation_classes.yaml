@@ -1636,6 +1636,8 @@
   projection_api_v1_tool_sets_projection_post
 - R POST /api/v1/tool-sets/review
   review_api_v1_tool_sets_review_post
+- R GET /api/v1/tool-sets/mine
+  member_access_api_v1_tool_sets_mine_get
 - R GET /api/v1/tool-sets/selection/{set_id}
   selection_api_v1_tool_sets_selection__set_id__get
 - R GET /api/v1/tool-sets/callers

@@ -224,10 +224,12 @@ def set_data(row: models.ToolSet) -> dict[str, Any]:
         enabled=row.enabled,
         include_builtins=row.include_builtins,
         read_only=row.read_only,
+        approve_changes=row.approve_changes,
         updated=row.updated_at,
         members=sorted([(m.mcp_server_id, m.tool_name) for m in row.members], key=str),
         rules=sorted(
-            [(r.mcp_server_id, r.tool_name, r.decision) for r in row.rules], key=str
+            [(r.mcp_server_id, r.tool_name, r.decision, r.preset) for r in row.rules],
+            key=str,
         ),
     )
 
@@ -462,6 +464,8 @@ def apply_binding(
             enabled=True,
             include_builtins=old.include_builtins,
             read_only=old.read_only,
+            approve_changes=old.approve_changes,
+            presets=tool_sets.rule_presets(old),
             members={(m.mcp_server_id, m.tool_name) for m in old.members}
             | {(target.server.id, target.tool)},
             rules={(r.mcp_server_id, r.tool_name): r.decision for r in old.rules},

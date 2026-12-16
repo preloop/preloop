@@ -40,6 +40,7 @@ class ConnectedClient(BaseModel):
     first_use: datetime | None
     last_use: datetime | None
     tool_set_id: UUID | None = None
+    tool_set_name: str | None = None
     tool_calls: int
     #: Sets reaching this client through its member and teams. They apply even
     #: when the client itself has no binding.
@@ -70,11 +71,16 @@ def list_clients(
     names = tool_sets.set_names(
         db,
         current_user.account_id,
-        {s.tool_set_id for found in sources.values() for s in found},
+        {s.tool_set_id for found in sources.values() for s in found}
+        | {r["tool_set_id"] for r in rows if r["tool_set_id"]},
     )
     return [
         ConnectedClient.model_validate(
-            {**row, "inherited_tool_sets": _inherited(sources[row["user_id"]], names)}
+            {
+                **row,
+                "tool_set_name": names.get(row["tool_set_id"]),
+                "inherited_tool_sets": _inherited(sources[row["user_id"]], names),
+            }
         )
         for row in rows
     ]

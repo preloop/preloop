@@ -30,6 +30,7 @@ export interface ToolRoute {
   upstream_name: string;
   coverage: 'with_rules' | 'no_rules' | 'disabled' | 'unknown';
   read_hint: boolean | null;
+  code_executor?: boolean;
   is_enabled: boolean;
   shadowed: boolean;
   approval: boolean;
