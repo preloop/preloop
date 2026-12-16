@@ -33,6 +33,7 @@ from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_PRESENCE,
     PRESENCE_PERSON_SUBJECTS,
 )
+from preloop.services.execution_visibility import without_event_usage
 
 from preloop.sync.tasks import notify_admins
 
@@ -433,6 +434,7 @@ class WebSocketManager:
         self.active_connections: Dict[str, WebSocket] = {}
         self.connection_accounts: Dict[str, str] = {}  # connection_id -> account_id
         self.approval_visibility: Dict[str, bool] = {}
+        self.cost_visibility: Dict[str, bool] = {}
         # connection_id -> may see other people's presence (view_users)
         self.presence_visibility: Dict[str, bool] = {}
         # connection_id -> authenticated user id, for the own-row exception
@@ -689,6 +691,7 @@ class WebSocketManager:
         if connection_id in self.connection_accounts:
             del self.connection_accounts[connection_id]
         self.approval_visibility.pop(connection_id, None)
+        self.cost_visibility.pop(connection_id, None)
         self.presence_visibility.pop(connection_id, None)
         self.connection_users.pop(connection_id, None)
         self.execution_recipients.pop(connection_id, None)
@@ -809,23 +812,8 @@ class WebSocketManager:
 
         topic = self.resolve_topic(data)
         encoded = json.dumps(data)
-        public = without_execution_cost(data)
-        scope = None
-        if public is data:
-            if not await can_share_event(data, account_id):
-                return
-            connections = list(self.active_connections.items())
-        else:
-            connections = list(self.active_connections.items())
-            scope = await cost_event_scope(data, account_id)
-            if scope is None:
-                return
-            masked = json.dumps(public)
-
-        sent_count = 0
-        for connection_id, connection in connections:
-            if self.active_connections.get(connection_id) is not connection:
-                continue
+        masked = None
+        for connection_id, connection in list(self.active_connections.items()):
             if account_id is not None:
                 conn_account = self.connection_accounts.get(connection_id)
                 if conn_account != account_id:
@@ -866,7 +854,13 @@ class WebSocketManager:
                 ):
                     continue
             try:
-                await connection.send_text(message)
+                if self.cost_visibility.get(connection_id, False):
+                    await connection.send_text(encoded)
+                else:
+                    if masked is None:
+                        public = without_event_usage(data)
+                        masked = encoded if public is data else json.dumps(public)
+                    await connection.send_text(masked)
                 sent_count += 1
             except Exception as e:
                 logger.warning(

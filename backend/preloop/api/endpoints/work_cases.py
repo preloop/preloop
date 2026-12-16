@@ -49,6 +49,7 @@ from preloop.services.retention_policy import (
     CLASS_EVIDENCE,
     resolve_retention,
 )
+from preloop.services import work_selection
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -226,7 +227,7 @@ class RunCase(BaseModel):
     ended_at: Optional[datetime] = None
     failure_category: Optional[str] = None
     attempts: list[RunAttempt] = Field(default_factory=list)
-    cost: RunCost
+    cost: Optional[RunCost] = Field(description="Null without view_cost.")
     publications: list[RunPublication] = Field(default_factory=list)
     publication_verified: bool = False
     can_retry: bool = False
@@ -751,6 +752,7 @@ def read_run_case(
         ).get(str(owner_id))
         owner = _name(person) if person else None
 
+    cost_visible = work_selection.holds_permission(db, current_user, "view_cost")
     attempts: list[RunAttempt] = []
     seen = {execution.id}
     attempts.append(
@@ -760,7 +762,7 @@ def read_run_case(
             started_at=_aware(cast(datetime | None, execution.start_time)),
             ended_at=_aware(cast(datetime | None, execution.end_time)),
             estimated_cost=float(execution.estimated_cost)
-            if execution.estimated_cost is not None
+            if cost_visible and execution.estimated_cost is not None
             else None,
             relation="this",
             href=f"/console/runs/{execution.id}",
@@ -777,7 +779,7 @@ def read_run_case(
                 started_at=_aware(cast(datetime | None, attempt.start_time)),
                 ended_at=_aware(cast(datetime | None, attempt.end_time)),
                 estimated_cost=float(attempt.estimated_cost)
-                if attempt.estimated_cost is not None
+                if cost_visible and attempt.estimated_cost is not None
                 else None,
                 relation="retried"
                 if attempt.id == execution.retry_of_execution_id
@@ -849,7 +851,7 @@ def read_run_case(
         ended_at=_aware(cast(datetime | None, execution.end_time)),
         failure_category=cast(str | None, execution.failure_category),
         attempts=attempts,
-        cost=_run_cost(db, rows),
+        cost=_run_cost(db, rows) if cost_visible else None,
         publications=publications,
         publication_verified=bool(publications),
         can_retry=may_execute and terminal,

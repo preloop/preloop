@@ -106,7 +106,8 @@ class ExecutionModelProjection(BaseModel):
         description=(
             "Summed total_tokens and estimated_cost for the publishing "
             "execution and every repair that points at it. Null when the "
-            "execution is not part of a multi-turn resume chain."
+            "execution is not part of a multi-turn resume chain or the "
+            "caller lacks view_cost."
         ),
     )
 
@@ -803,10 +804,9 @@ class BatchRollup(BaseModel):
     completed: int = Field(
         0, description="Executions in a terminal state (succeeded/failed/etc.)"
     )
-    total_tokens: int = 0
-    # Older readers accept an omitted amount but reject explicit null.
-    total_estimated_cost: float | None = Field(
-        None, exclude_if=lambda value: value is None
+    total_tokens: Optional[int] = Field(0, description="Null without view_cost.")
+    total_estimated_cost: Optional[float] = Field(
+        0.0, description="Null without view_cost."
     )
     total_tool_calls: int = 0
 
