@@ -800,6 +800,22 @@ export class ConsoleShell extends LitElement {
 
     window.addEventListener('auth-change', this._identityChanged);
     await this._resolveIdentity();
+    // A cold list visit has no previous route to trigger the usual handoff.
+    // Leave deep links and session readers in charge of their own focus.
+    const params = new URLSearchParams(location.search);
+    if (
+      this._newFrame &&
+      this._profile &&
+      !this._windowMode &&
+      !location.hash &&
+      !params.has('sessionId') &&
+      !params.has('view') &&
+      ['/console/runs', '/console/sessions'].includes(location.pathname)
+    ) {
+      this._initialListFocus = true;
+      this._pendingFocusPath = location.pathname;
+      void this._focusNewView();
+    }
   }
 
   private _identityChanged = (event: Event): void => {
@@ -1385,6 +1401,7 @@ export class ConsoleShell extends LitElement {
   private _lastNavigationPath = window.location.pathname;
   private _findTarget?: string;
   private _pendingFocusPath: string | null = null;
+  private _initialListFocus = false;
 
   private _focusedHeading: HTMLElement | null = null;
   private _focusedPath = '';
@@ -1441,6 +1458,13 @@ export class ConsoleShell extends LitElement {
     const denied = this._deniedPermissionForPath(this._currentPath);
     const heading = find(denied ? this.renderRoot : this);
     if (!heading) return; // A loading view will emit heading-ready after it renders.
+    if (this._initialListFocus) {
+      this._initialListFocus = false;
+      if (!this._newFrame || document.activeElement !== document.body) {
+        this._pendingFocusPath = null;
+        return;
+      }
+    }
     heading.focus({ preventScroll: true });
     this._focusedHeading = heading;
     this._focusedPath = this._pendingFocusPath;
@@ -1495,6 +1519,7 @@ export class ConsoleShell extends LitElement {
       return;
     }
     if (path !== this._lastNavigationPath) {
+      this._initialListFocus = false;
       this._lastNavigationPath = path;
       this._pendingFocusPath = path;
       void this._focusNewView();
@@ -2264,6 +2289,8 @@ export class ConsoleShell extends LitElement {
                     ?new-frame=${this._newFrame}
                     .inboxScope=${this._newFrame && this._canAccess('/console/approvals') ? getConsolePreferences().scope : ''}
                     .inboxRevision=${this._newFrame ? this._scope : ''}
+                    .inboxAdvisories=${this._newFrame ? currentConsoleSession()?.advisories : undefined}
+                    .inboxDecisions=${this._newFrame ? currentConsoleSession()?.waiting : undefined}
                     .canViewRuns=${this._canAccess('/console/flows')}
                     .canDecide=${this._navAccess().can(['decide_approvals'])}
                     @inbox-count=${this._handleWaiting}

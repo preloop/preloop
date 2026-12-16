@@ -43,6 +43,7 @@ from .api_usage import (
     gateway_action_condition,
 )
 from .base import CRUDBase
+from .name_search import NameSearch
 
 ApiUsage = models.ApiUsage
 ManagedAgent = models.ManagedAgent
@@ -2337,6 +2338,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         *,
         account_id: str,
         query: Optional[str] = None,
+        name_only: bool = False,
         agent_kind: Optional[str] = None,
         last_seen_after: Optional[datetime] = None,
         status: str = "all",
@@ -2376,7 +2378,12 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         else:
             base_query = base_query.filter(self.model.account_id == account_id)
 
-        if query:
+        name = (
+            NameSearch(self.model.display_name, query) if query and name_only else None
+        )
+        if name:
+            base_query = base_query.filter(name.matches)
+        elif query:
             normalized_query = f"%{' '.join(query.strip().split())}%"
             base_query = base_query.filter(
                 or_(
@@ -2444,19 +2451,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 .correlate(self.model)
                 .scalar_subquery()
             )
-        tool_total = models.AgentUsageTotal
-        last_tool = (
-            select(tool_total.last_request_at)
-            .where(
-                tool_total.account_id == self.model.account_id,
-                tool_total.principal_type == _MCP_USAGE,
-                tool_total.principal_id == cast(self.model.id, String),
-                tool_total.session_id.is_(None),
-            )
-            .correlate(self.model)
-            .scalar_subquery()
-        )
-        last_request = func.greatest(last_gateway, last_tool)
+        if name:
+            base_query = base_query.order_by(name.exact_first)
         page = (
             base_query.with_entities(
                 self.model.id,

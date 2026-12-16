@@ -1,6 +1,10 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import {
+  resetInputModalityForTests,
+  trackInputModality,
+} from '../../utils/input-modality';
 import { setConsoleSession } from '../../console-session';
 import { Router } from '../../router';
 import { invalidateApiCaches } from '../../api';
@@ -88,6 +92,21 @@ describe('Flows shared list behind the personal switch', () => {
     cache.dispose();
     localStorage.clear();
     invalidateApiCaches();
+  });
+
+  it('keeps the keyboard ring when the Flows list replaces its loading title', async () => {
+    trackInputModality();
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      const view = await mount(cache);
+      const root = shape(view).shadowRoot!;
+      await waitUntil(() => root.activeElement?.localName === 'h1');
+      expect(getComputedStyle(root.activeElement!).outlineStyle).to.equal(
+        'solid'
+      );
+    } finally {
+      resetInputModalityForTests();
+    }
   });
 
   for (const width of [360, 390, 820, 1280, 1440]) {
