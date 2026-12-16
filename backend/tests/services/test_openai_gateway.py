@@ -5260,3 +5260,46 @@ def test_codex_rejects_unsafe_replay(
     assert error.value.status_code == 401
     assert resolve.call_count == resolutions
     send.assert_called_once()
+
+
+def test_codex_refresh_failure_does_not_retry_rejected_token() -> None:
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    service = _codex_service()
+    credentials = SimpleNamespace(
+        credential_type="oauth_openai_codex",
+        value="old",
+        payload={"account_id": "acct"},
+    )
+    failure = CredentialRefreshError("Unavailable", provider="openai", status_code=503)
+    rejection = HTTPError(
+        "https://example.com",
+        401,
+        "Unauthorized",
+        {},
+        BytesIO(b'{"error":{"code":"token_expired"}}'),
+    )
+    with (
+        patch.object(service, "_codex_upstream_ws_enabled", return_value=False),
+        patch("preloop.services.openai_gateway.get_secret_service") as secrets,
+        patch(
+            "preloop.services.openai_gateway._upstream_retry_max_attempts",
+            return_value=2,
+        ),
+        patch("preloop.services.openai_gateway._sleep_before_upstream_retry"),
+        patch(
+            "preloop.services.openai_gateway.urllib_request.urlopen",
+            side_effect=rejection,
+        ) as send,
+        pytest.raises(ModelGatewayAPIError) as error,
+    ):
+        secrets.return_value.resolve_ai_model_credentials.side_effect = [
+            credentials,
+            failure,
+        ]
+        service._create_openai_codex_response(
+            _codex_ai_model(), {"model": "gpt-5.6-sol", "input": "hello"}
+        )
+    assert error.value.status_code == 502
+    send.assert_called_once()

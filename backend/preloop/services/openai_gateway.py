@@ -9609,8 +9609,12 @@ class OpenAIGatewayService:
                 return result
             except Exception as exc:
                 last_exc = exc
-                if attempt >= max_attempts - 1 or not is_retryable_upstream_failure(
-                    exc
+                # Retrying inference cannot repair a failed credential refresh.
+                # Preserve the refresh error instead of resending the rejected token.
+                if (
+                    isinstance(exc.__cause__, CredentialRefreshError)
+                    or attempt >= max_attempts - 1
+                    or not is_retryable_upstream_failure(exc)
                 ):
                     self._last_upstream_retry_count += attempt
                     break
