@@ -308,6 +308,16 @@
   create_discovery_report_api_v1_agents_discovery_reports_post
 - P GET /api/v1/agents/discovery-salt
   get_discovery_salt_api_v1_agents_discovery_salt_get
+- R GET /api/v1/agents/discovery-progress
+  read_discovery_progress_api_v1_agents_discovery_progress_get
+- R GET /api/v1/agents/discovery-setup
+  discovery_setup_api_v1_agents_discovery_setup_get
+- R GET /api/v1/agents/discovery-devices/{fingerprint}/summary
+  discovery_device_summary_api_v1_agents_discovery_devices__fingerprint__summary_get
+- R GET /api/v1/agents/{agent_id}/enrollments/{enrollment_id}/setup
+  pending_setup_preflight_api_v1_agents__agent_id__enrollments__enrollment_id__setup_get
+- P POST /api/v1/agents/{agent_id}/enrollments/{enrollment_id}/setup
+  change_pending_key_api_v1_agents__agent_id__enrollments__enrollment_id__setup_post
 - R GET /api/v1/agents/discovery-summary
   discovery_summary_api_v1_agents_discovery_summary_get
 - P POST /api/v1/agents/enrollment/applied

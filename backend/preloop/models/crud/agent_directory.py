@@ -857,7 +857,12 @@ def agents(
 
 
 def discovery_summary(
-    db: Session, actor: models.User, *, include_fleet: bool, admin: bool
+    db: Session,
+    actor: models.User,
+    *,
+    include_fleet: bool,
+    admin: bool,
+    require_evidence: bool = False,
 ) -> dict[str, Any]:
     """Read waiting work independently of list filters and omit unavailable sources."""
     from preloop.services.agent_policy import build_inventory
@@ -873,7 +878,7 @@ def discovery_summary(
     )
     pending = [t["agent_kind"] for t in types if t["verdict"] == "needs_decision"]
     definitions = crud.crud_discovered_extension.count_by_decision(
-        db, account_id=account
+        db, account_id=account, require_evidence=require_evidence
     )["verdicts"]
     result: dict[str, Any] = dict(
         types=pending, definitions=definitions["needs_decision"]
