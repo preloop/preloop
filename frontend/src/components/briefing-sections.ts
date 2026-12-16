@@ -1,3 +1,4 @@
+import type { PinDescriptor } from '../console-pins';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -167,6 +168,8 @@ export class BriefingSections extends LitElement {
   @property({ type: String }) range: BriefingRange = '30d';
   @state() private reads: Partial<Record<BriefingSectionId, AnyRead>> = {};
   @state() private status: Partial<Record<BriefingSectionId, Status>> = {};
+  @property({ attribute: false }) pinned?: PinDescriptor;
+  private focusSection?: BriefingSectionId;
   @state() private openLocal: Partial<Record<BriefingSectionId, boolean>> = {};
   @state() private unit: UsageUnit = 'dollars';
   @state() private filtered: Partial<Record<BriefingSectionId, AnyRead>> = {};
@@ -438,6 +441,15 @@ export class BriefingSections extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.abort = new AbortController();
+    const requested = this.pinned?.tab;
+    if (
+      requested === 'activity' ||
+      requested === 'delivery' ||
+      requested === 'inventory'
+    ) {
+      this.focusSection = requested;
+      this.openLocal = { [requested]: true };
+    }
     this.unit = initialUnit(getConsolePreferences().usage_unit);
     const cache = currentConsoleSession()?.cache;
     if (cache)
@@ -497,6 +509,19 @@ export class BriefingSections extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (this.focusSection) {
+      const header = this.renderRoot.querySelector<HTMLElement>(
+        `[data-section="${this.focusSection}"] :is(.head, .manage a, .row-error button)`
+      );
+      if (header) {
+        this.focusSection = undefined;
+        header.focus({ preventScroll: true });
+        header.scrollIntoView({ block: 'center' });
+      } else if (this.status[this.focusSection] === 'ready') {
+        this.notice = 'No results for this saved view in the selected range.';
+        this.focusSection = undefined;
+      }
+    }
     if (
       changed.has('reads') ||
       changed.has('status') ||
@@ -703,6 +728,7 @@ export class BriefingSections extends LitElement {
         ></briefing-usage>`;
       case 'activity':
         return html`<briefing-activity
+          .selection=${this.pinned?.tab === id ? this.pinned.filters.options : undefined}
           .agentCount=${(this.reads.inventory?.details as InventoryDetails | undefined)?.counts?.agents ?? 0}
           @feed-summary=${(e: CustomEvent<AnyRead>) => (this.filtered = { ...this.filtered, activity: e.detail })}
           @refresh-feed=${() => void this.load('activity')}
@@ -712,6 +738,7 @@ export class BriefingSections extends LitElement {
         ></briefing-activity>`;
       case 'delivery':
         return html`<briefing-delivery
+          .selection=${this.pinned?.tab === id ? this.pinned.filters.options : undefined}
           @feed-summary=${(e: CustomEvent<AnyRead>) => (this.filtered = { ...this.filtered, delivery: e.detail })}
           @refresh-feed=${() => void this.load('delivery')}
           @feed-denied=${() => this.recheck('delivery')}
@@ -729,6 +756,7 @@ export class BriefingSections extends LitElement {
         return html`<briefing-gateway .data=${read}></briefing-gateway>`;
       default:
         return html`<briefing-inventory
+          .selection=${this.pinned?.tab === id ? this.pinned.filters.options : undefined}
           @retry-counts=${() => void this.load('inventory')}
           .data=${read}
           .range=${this.range}

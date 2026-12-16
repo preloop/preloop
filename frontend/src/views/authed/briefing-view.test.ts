@@ -1,3 +1,7 @@
+import {
+  setConsoleFramesAvailable,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
@@ -127,6 +131,7 @@ describe('Home in the new frame', () => {
   afterEach(() => {
     sinon.restore();
     setConsoleSession(null);
+    resetConsolePreferencesForTest();
     localStorage.clear();
     invalidateApiCaches();
   });
@@ -204,16 +209,23 @@ describe('Home in the new frame', () => {
         accessRevision: '1',
       }),
     });
-    localStorage.setItem(
-      'preloop.console.pins:p:a:one',
-      JSON.stringify([
-        {
-          list: 'inbox',
-          name: 'Inbox: Decided',
-          filters: { state: 'decided' },
-        },
-      ])
-    );
+    let saved = [{ list: 'inbox', filters: { state: 'decided' } }];
+    (window.fetch as sinon.SinonStub)
+      .withArgs(sinon.match(/console\/me$/))
+      .callsFake(async (_: unknown, init?: RequestInit) => {
+        if (init?.method === 'PATCH')
+          saved = JSON.parse(String(init.body)).pins;
+        return json({
+          scope: 'one',
+          pin_scope: 'personal',
+          revision: 'r'.repeat(64),
+          new_console: true,
+          sections: {},
+          revealed: [],
+          pins: saved,
+        });
+      });
+    await setConsoleFramesAvailable(true);
     const view = await fixture<BriefingView>(
       html`<briefing-view style="display:block;width:1000px"></briefing-view>`
     );
@@ -237,8 +249,8 @@ describe('Home in the new frame', () => {
       PINS_BESIDE_MIN_WIDTH - 18 * 16 - 16 - 1
     );
     expect(pins.offsetTop).to.equal(dashboard.offsetTop);
-    pins.shadowRoot!.querySelector<HTMLButtonElement>('li button')!.click();
-    await pins.updateComplete;
+    pins.shadowRoot!.querySelector<HTMLButtonElement>('li .remove')!.click();
+    await waitUntil(() => pins.hidden);
     expect(pins.hidden).to.equal(true);
     expect(dashboard.offsetWidth).to.equal(lower.clientWidth);
   });

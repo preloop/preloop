@@ -1,5 +1,6 @@
 """Authenticated, revisioned console state for the current person."""
 
+from functools import cache
 from hashlib import sha256
 from typing import Literal
 from uuid import UUID
@@ -14,11 +15,17 @@ from preloop.api.endpoints.console_inbox import inbox_access
 from preloop.api.endpoints.console_navigation import operator_id, permitted_children
 from preloop.api.endpoints.console_views import PinnedView, canonical, read_pins
 from preloop.models import models
-from preloop.models.crud import console_inbox
+from preloop.models.crud import (
+    console_inbox,
+    console_pin,
+    crud_ci_administration,
+    tool_sets,
+)
 from preloop.models.crud import console_preference as preferences
 from preloop.models.db.session import get_db_session
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.services.member_scope import own_work_user_id
+from preloop.services.session_reader import reader_scope
 from preloop.utils.permissions import user_holds_permission
 
 router = APIRouter()
@@ -67,6 +74,7 @@ class ConsolePreferences(BaseModel):
     home_tab: HomeTab | None
     usage_unit: UsageUnit | None
     pins: list[PinnedView]
+    pin_scope: str | None
 
 
 def view_scope(scope: str, owner: UUID | None) -> str:
@@ -74,13 +82,102 @@ def view_scope(scope: str, owner: UUID | None) -> str:
     return sha256(f"{scope}:{owner}".encode()).hexdigest()
 
 
-def _revision(state: preferences.Preferences, key: str | None) -> str:
-    """Reject writes from a previous visibility scope, including a narrower one."""
-    return (
-        sha256(f"{state.revision}:{key}".encode()).hexdigest()
-        if key
-        else state.revision
-    )
+def _revision(
+    state: preferences.Preferences, key: str | None, visible: list[PinnedView]
+) -> str:
+    """A visibility change must not let a stale replacement erase restored pins."""
+    if not key:
+        return state.revision
+    selection = [pin.model_dump_json() for pin in visible]
+    return sha256(f"{state.revision}:{key}:{selection}".encode()).hexdigest()
+
+
+def _partition(
+    db: Session,
+    user: models.User,
+    allowed: dict[str, list[str]],
+    saved: list[PinnedView],
+    submitted: list[PinnedView] | None = None,
+) -> tuple[list[PinnedView], list[PinnedView]]:
+    """Check all submitted and stored pins against the same live list permissions."""
+    if not saved and not submitted:
+        return [], []
+    access = inbox_access(db, user)
+    children = _pin_children(db, user, allowed, access)
+    owner = own_work_user_id(db, user)
+    session_scope = cache(reader_scope)
+    context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
+
+    @cache
+    def check(kind: str, value: str) -> bool:
+        if kind == "feature":
+            from preloop.plugins.base import get_plugin_manager
+
+            flags = get_plugin_manager().get_enabled_features()["features"]
+            if value == "roles":
+                return flags.get("rbac") is True
+            from preloop.models.crud import crud_account
+
+            account = crud_account.get(db, id=user.account_id)
+            return bool(
+                account and account.is_active and flags.get("chat_connections", True)
+            )
+        if kind == "requirement":
+            from preloop.api.common import get_compliance_prompts_from_config
+            from preloop.config import get_settings
+
+            return any(
+                p.id == value
+                for p in get_compliance_prompts_from_config(get_settings().PROMPTS_FILE)
+            )
+        if kind == "permission":
+            return (
+                user_holds_permission(db, user, value)
+                and authorize(context, value).allowed
+            )
+        if kind == "manage":
+            return tool_sets.can_manage(db, user)
+        if kind == "ci":
+            caps = crud_ci_administration.capabilities(db, actor=user)
+            return bool(caps.available and caps.can_view)
+        if kind.startswith("tool:"):
+            _, state, category = kind.split(":")
+            return console_pin.visible_tool(
+                db, user, access, category or None, state, value
+            )
+        if kind in {"session_agent", "workspace", "session"}:
+            return console_pin.session_filter(db, session_scope(db, user), kind, value)
+        if kind == "team" and "teams" not in children.get("people", []):
+            return False
+        if kind == "set" and not check("permission", "view_users"):
+            return False
+        if kind == "tracker" and "trackers" not in children.get("flows", []):
+            return False
+        if kind == "model" and "models" not in children:
+            return False
+        if kind == "activity_agent":
+            personal = "events" not in children.get("audit", [])
+            return access.view_agents and console_pin.visible_reference(
+                db, user, user.id if personal else owner, "agent", value
+            )
+        if kind == "agent" and not access.view_agents:
+            return False
+        if kind == "person" and "members" not in children.get("people", []):
+            return False
+        return console_pin.visible_reference(db, user, owner, kind, value)
+
+    def permitted(pin: PinnedView) -> bool:
+        return vars(user).get("_auth_api_key") is None and pin.allowed(
+            children, access, check
+        )
+
+    if submitted and not all(map(permitted, submitted)):
+        raise HTTPException(403, "This view is unavailable.")
+    visible: list[PinnedView] = []
+    hidden: list[PinnedView] = []
+    for pin in saved:
+        (visible if permitted(pin) else hidden).append(pin)
+    return visible, hidden
 
 
 def _pin_children(
@@ -121,17 +218,13 @@ def _response(
     key = view_scope(state.scope, own_work_user_id(db, user)) if enabled else None
     scoped = state.views(key)
     unit = scoped.get("usage_unit")
-    pins = []
-    if scoped.get("pins"):
-        access = inbox_access(db, user)
-        pins = read_pins(
-            scoped.get("pins"), _pin_children(db, user, allowed, access), access
-        )
+    pins, _ = _partition(db, user, allowed, read_pins(scoped.get("pins")))
     return ConsolePreferences(
         pins=pins,
+        pin_scope=key,
         usage_unit=unit if unit in ("tokens", "dollars") else None,
         scope=state.scope,
-        revision=_revision(state, key),
+        revision=_revision(state, key, pins),
         impersonating=impersonating,
         new_console=state.frame.new_console if state.frame else None,
         revealed=[entry for entry in row.revealed if entry in allowed] if row else [],
@@ -187,25 +280,36 @@ def update_preferences(
         if enabled or patch.new_console
         else None
     )
-    if patch.revision != _revision(current, key if enabled else None):
+    visible, hidden = _partition(
+        db,
+        user,
+        allowed,
+        read_pins(current.views(key).get("pins")) if enabled else [],
+        patch.pins if enabled or patch.new_console else None,
+    )
+    if patch.revision != _revision(current, key if enabled else None, visible):
         raise HTTPException(409, "Refresh your view and retry.")
     changes = patch.model_dump(exclude_unset=True, exclude={"revision"})
     if changes.keys() & {"pins", "usage_unit"}:
-        if not changes.get("new_console", current.frame and current.frame.new_console):
+        if (
+            vars(user).get("_auth_api_key") is not None
+            or (current.frame and not enabled)
+            or not changes.get("new_console", enabled)
+        ):
             raise HTTPException(403, "Turn on the new console first.")
         changes["view_scope"] = key
         if "pins" in changes:
-            access = inbox_access(db, user)
-            children = _pin_children(db, user, allowed, access)
-            if any(not pin.allowed(children, access) for pin in patch.pins):
-                raise HTTPException(403, "This view is unavailable.")
-            # Only replace the visible collection. Removing one shortcut
-            # must not erase unrelated views masked by a temporary role change.
-            hidden = read_pins(
-                current.views(key).get("pins"), children, access, visible=False
-            )
-            ordered = hidden + canonical(patch.pins)
-            changes["pins"] = [pin.model_dump() for pin in ordered[-20:]]
+            # Preserve temporarily hidden entries in place. A full account
+            # needs an explicit removal, never eviction of an unseen entry.
+            ordered = canonical(patch.pins)
+            if len(ordered) + len(hidden) > 20:
+                raise HTTPException(409, "Remove a saved view before adding another.")
+            if hidden:
+                stored = read_pins(current.views(key).get("pins"))
+                for i, pin in enumerate(stored):
+                    if pin in hidden:
+                        ordered.insert(i, pin)
+            changes["pins"] = [pin.model_dump(exclude_none=True) for pin in ordered]
     if patch.home_tab == "map" and not (
         console_map.MAP_HOME_ELIGIBLE and "map" in allowed.get("home", [])
     ):

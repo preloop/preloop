@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import {
   LitElement,
   css,
@@ -575,6 +576,7 @@ export class SessionsCollection extends LitElement {
         <button @click=${() => this.dialogs.show('filters')}>
           <sl-icon name="funnel"></sl-icon>Filters
         </button>
+        ${pinControl('sessions', { ...filters, version: undefined, sort: filters.sort || 'live' })}
         <button @click=${() => this.dialogs.show('views')}>
           Saved views <sl-icon name="chevron-down"></sl-icon>
         </button>

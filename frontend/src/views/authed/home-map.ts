@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 /**
  * Home > Map and its table twin. Both representations read one projection,
  * so they show the same ids, counts, filters, gaps and selection. View,
@@ -1363,6 +1364,7 @@ export class HomeMap extends LitElement {
             this.setFilter({ idle: (e.target as HTMLInputElement).checked })}
         />Include idle</label
       >
+      ${pinControl('map', { ...this.filters, view: this.view, idle: this.filters.idle ? '1' : '0' })}
       <span class="meta" role="status" aria-live="polite"
         >${
           this.map

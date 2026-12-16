@@ -1,3 +1,4 @@
+import { readPinOptions, pinControl } from '../../components/pin-view';
 import { consoleHref } from '../../console-route-aliases';
 import { currentConsoleSession } from '../../console-session';
 import { openSessionWindow, sessionHref } from '../../utils/session-window';
@@ -265,6 +266,7 @@ export class WorkerResultsView extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     const params = new URLSearchParams(location.search);
+    if (this.enhanced) this.filter = readPinOptions('workers').result || '';
     const parent = params.get('parent') ?? '';
     if (/^[\da-f-]{36}$/i.test(parent)) this.parent = parent;
   }
@@ -434,6 +436,7 @@ export class WorkerResultsView extends LitElement {
             </option>`
         )}
       </select>
+      ${pinControl('workers', { result: this.filter, parent: this.parent })}
       ${
         this.parent
           ? html`<span class="chip" data-testid="parent-chip"

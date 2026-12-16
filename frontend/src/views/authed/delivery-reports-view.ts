@@ -1,3 +1,4 @@
+import { readPinOptions, pinControl } from '../../components/pin-view';
 import {
   getDeliveryReportSubscription,
   saveDeliveryReportSubscription,
@@ -673,7 +674,19 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
   private undoUntil = 0;
   constructor(host: LitElement, session: ConsoleSession) {
     super(host, session, 'Delivery');
-    this.bind('/delivery-reports', {}, VIEW_MODE_KEY);
+    const { state, days } = readPinOptions('reports');
+    this.range = days || 'all';
+    this.bind(
+      '/delivery-reports',
+      {
+        ...(state && { state }),
+        ...(days &&
+          days !== 'all' && {
+            since: new Date(Date.now() - Number(days) * 86400000).toISOString(),
+          }),
+      },
+      VIEW_MODE_KEY
+    );
     void this.read(SCHEDULES);
   }
   private schedule = (): void => {
@@ -929,7 +942,7 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
       ? 'Weekly on ' + DAYS[s.weekday] + 's at ' + s.at + ' ' + s.zone + '.'
       : // The empty table carries the pitch; the header states the fact.
         'No weekly report is scheduled.';
-    const filters = html`${selectField('Delivery', String(this.filters.state ?? ''), { '': 'Any state', Delivered: 'Delivered', SUCCEEDED: 'Completed', FAILED: 'Failed', TIMEOUT: 'Timeout', TIMED_OUT: 'Timed out' }, (v) => this.filter('state', v))}
+    const filters = html`${pinControl('reports', { days: this.range, state: this.filters.state, restricted: !!this.filters.project })}${selectField('Delivery', String(this.filters.state ?? ''), { '': 'Any state', Delivered: 'Delivered', SUCCEEDED: 'Completed', FAILED: 'Failed', TIMEOUT: 'Timeout', TIMED_OUT: 'Timed out' }, (v) => this.filter('state', v))}
       <details class="advanced">
         <summary>Filters</summary>
         <div class="actions">

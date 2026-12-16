@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 /**
  * The Spend body of the new console: one notice strip, the cumulative spend
  * chart against a matching limit, and spend grouped by person, agent, flow or
@@ -1422,6 +1423,7 @@ export class SpendConsole extends LitElement {
       >
         ${this.selection.sort === 'amount' ? 'Highest first' : 'A to Z'}
       </button>
+      ${pinControl('spend', { group: this.selection.dimension, range: this.selection.range ?? 'period', month: this.selection.month, sort: this.selection.sort })}
       <div class="pager" aria-live="polite">
         <span>${rangeLabel(offset, shown, this.count, info.plural)}</span>
         <button

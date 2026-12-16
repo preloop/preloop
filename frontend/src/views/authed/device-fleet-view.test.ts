@@ -177,6 +177,26 @@ describe('Device fleet', () => {
     await view.updateComplete;
     return view;
   }
+  it('never broadens a restored inventory filter without access to the counts', async () => {
+    setNewConsoleForTest(true);
+    try {
+      history.replaceState(
+        {},
+        '',
+        '/console/devices?view=list&inventory=needs_decision'
+      );
+      setup();
+      const view = await mount();
+      await waitUntil(() => !view.loadingCounts);
+      await view.updateComplete;
+      expect(view.shadowRoot.textContent).to.contain(
+        'Extension counts are unavailable'
+      );
+      expect(view.shadowRoot.querySelector('table')).not.to.exist;
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
   it('opens summary counts as table filters and preserves the list on device links', async () => {
     // protects=filter navigation; fails_when=mixed runners are lost; no_claim=server paging.
     history.replaceState(

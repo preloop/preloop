@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import '../../components/add-ai-model-modal';
 import type { FormRequest } from '../../services/console-form';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -807,6 +808,7 @@ export class ModelDirectory extends LitElement {
         />
         ${this.picker('health', 'All states', ['Healthy', 'Failing', 'Pending', 'Unknown'])}
         ${this.narrow.matches ? nothing : this.additionalFilters(count)}
+        ${this.embedded ? nothing : pinControl(this.providers ? 'providers' : 'models', { ...this.filters, q: undefined, range: this.range, sort: this.sort })}
         ${this.options(count)}
         <span class="count" role="status" ?data-skeleton-count=${!count}
           >${count ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() + ' ' + (this.providers ? 'providers' : 'models') : ''}</span

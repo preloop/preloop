@@ -1,3 +1,4 @@
+import { pinControl } from './pin-view';
 import './policy-proposals';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -1039,6 +1040,29 @@ export class RuleDirectory extends LitElement {
                       ])}${text('workflow', 'Workflow')}${text('scope', 'Tool or agent')}`
                     : nothing
                 }`
+      }
+      ${
+        this.native
+          ? pinControl('native', {
+              native_rule: Object.keys(nativeFilters).find(
+                (k) => nativeFilters[k] === f.state
+              ),
+              native_agent: f.source,
+              sort: f.sort,
+            })
+          : this.workflows
+            ? pinControl('workflows', {
+                state: f.state?.replace(' ', '_'),
+                tool: f.scope,
+                sort: f.sort,
+              })
+            : pinControl('rules', {
+                state: f.state,
+                outcome: f.action,
+                server: f.source,
+                sort: f.sort,
+                restricted: !!(f.workflow || f.scope),
+              })
       }
       <span class="count" data-skeleton-count aria-live="polite"
         >${count ? (count.total ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span

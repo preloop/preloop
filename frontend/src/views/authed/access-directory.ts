@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -416,6 +417,7 @@ export class AccessDirectory extends LitElement {
             <option value="">All sources</option>
             ${sources.map(([key, label]) => html`<option value=${key} ?selected=${key === this.source}>${label}</option>`)}
           </select>
+          ${this.denied ? nothing : pinControl(this.teams ? 'teams' : 'grants', { source: this.source, sort: this.sort })}
         </div>
         ${
           this.denied

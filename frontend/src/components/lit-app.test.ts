@@ -598,6 +598,8 @@ describe('LitApp routing', () => {
           await pending;
           return Response.json({
             scope: 'one',
+            pin_scope: 'personal',
+            pins: [{ list: 'inbox', filters: { kind: 'failures' } }],
             revision: '1',
             new_console: true,
             revealed: [],
@@ -634,14 +636,6 @@ describe('LitApp routing', () => {
     it('resolves the frame before mounting ' + leaf, async () => {
       const { calls, release } = holdChoice();
       const target = '/console' + path + '?range=30d#selected';
-      const pinKey = 'preloop.console.pins:member:account:one';
-      if (!path)
-        localStorage.setItem(
-          pinKey,
-          JSON.stringify([
-            { list: 'inbox', name: 'Failures', filters: { kind: 'failures' } },
-          ])
-        );
       history.replaceState({}, '', target);
       const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
       const main = el.shadowRoot!.querySelector('main')!;
@@ -653,16 +647,12 @@ describe('LitApp routing', () => {
       }
       await waitUntil(() => main.querySelector('console-shell > ' + leaf));
       if (!path) {
-        try {
-          await waitUntil(() =>
-            main
-              .querySelector(leaf)
-              ?.shadowRoot?.querySelector('pinned-views')
-              ?.shadowRoot?.querySelector('li a')
-          );
-        } finally {
-          localStorage.removeItem(pinKey);
-        }
+        await waitUntil(() =>
+          main
+            .querySelector(leaf)
+            ?.shadowRoot?.querySelector('pinned-views')
+            ?.shadowRoot?.querySelector('li .open')
+        );
       }
       expect(location.pathname + location.search + location.hash).to.equal(
         target

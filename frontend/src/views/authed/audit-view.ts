@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import {
   consoleSessionReady,
   consoleSessionResolving,
@@ -935,6 +936,7 @@ export class AuditView extends AuthedElement {
               >
                 Filters
               </button>
+              ${pinControl('audit', { ...this.extra, q: undefined, range: this.range, outcome: this._outcomeFilters, outcome_match: this._outcomeMatchAny ? 'any' : '', event_type: this._eventTypeFilters, restricted: !!(this._windowSince || this._actorId || this._toolFilters.length || this._toolNameFilter || this._minCost || this._maxCost) })}
               ${empty ? nothing : list.count()}
             </div>
             ${

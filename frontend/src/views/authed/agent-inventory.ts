@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import { agentsRoute } from './agent-routes';
 import '../../components/view-header';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
@@ -466,6 +467,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
           @click=${() => this.change('group', f.group ? '' : 'true')}
           >${f.group ? 'Ungroup' : 'Group by kind'}</sl-button
         >
+        ${pinControl('agents', { ...f, query: undefined, kind: undefined, kinds: f.kind })}
         ${this.count('agents')}
       </div>
       ${
