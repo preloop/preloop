@@ -41,16 +41,20 @@ const strings = (value: unknown): string[] =>
   Array.isArray(value)
     ? value.filter((v) => typeof v === 'string' && v.trim())
     : [];
-/** A server's own reason when it gave one; never a browser's fetch text. */
-const errorText = (error: unknown): string => {
+/**
+ * What failed, then why: a server's own reason when it gave one, never a
+ * browser's fetch text. `what` is a full sentence such as
+ * "Couldn’t read the turns to analyze."
+ */
+const errorText = (error: unknown, what: string): string => {
   const status = readStatus(error);
   if (!status)
-    return 'Couldn’t reach Preloop. Check your connection, then retry.';
+    return `${what} Couldn’t reach Preloop. Check your connection, then retry.`;
   if (status >= 500)
-    return 'Analysis is unavailable right now. Nothing was sent to a model.';
+    return `${what} Preloop is unavailable right now. Nothing was sent to a model.`;
   return error instanceof Error && error.message
-    ? error.message
-    : 'Analysis unavailable. Try again.';
+    ? `${what} ${error.message}`
+    : `${what} Try again.`;
 };
 
 /** Which part of the scope keeps Generate off, and the words for it. */
@@ -276,7 +280,7 @@ export class CaseOptimization {
         this.selection = undefined;
         this.receipts.clear();
       }
-      this.error = errorText(error);
+      this.error = errorText(error, 'Couldn’t read the turns to analyze.');
     } finally {
       if (!read.signal.aborted) {
         this.pending = false;
@@ -454,7 +458,8 @@ export class CaseOptimization {
       this.busy = false;
       this.notice = '';
       this.failed = true;
-      if (readStatus(error)) this.error = errorText(error);
+      if (readStatus(error))
+        this.error = errorText(error, 'Couldn’t start the analysis.');
       this.paint();
     }
   }
@@ -492,7 +497,11 @@ export class CaseOptimization {
       );
       if (!read.signal.aborted) this.preview = data;
     } catch (error) {
-      if (!read.signal.aborted) this.previewError = errorText(error);
+      if (!read.signal.aborted)
+        this.previewError = errorText(
+          error,
+          'Couldn’t read the preview of this change.'
+        );
     }
     this.paint();
   }
@@ -580,7 +589,7 @@ export class CaseOptimization {
       this.close();
     } catch (error) {
       if (revision !== this.revision) return;
-      this.previewError = errorText(error);
+      this.previewError = errorText(error, 'Couldn’t apply this change.');
       this.preview = undefined;
     } finally {
       if (revision === this.revision) {
@@ -1049,7 +1058,7 @@ export class CaseOptimization {
       ${
         this.historyError
           ? html`<p role="alert">
-              Couldn’t load changes.
+              Couldn’t load the applied changes.
               <button class="link" @click=${() => void this.loadHistory()}>
                 Retry
               </button>

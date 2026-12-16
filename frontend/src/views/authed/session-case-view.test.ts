@@ -297,6 +297,33 @@ describe('session-case-view', () => {
     ).to.equal(null);
   });
 
+  it('focuses the admitted Live composer from a compose handoff without sending', async () => {
+    const el = await mount('?mode=live&compose=1');
+    await waitUntil(() => shadow(el, 'talk-composer'), 'no composer');
+    const composer = shadow(el, 'talk-composer')!;
+    await waitUntil(
+      () => !!composer.shadowRoot?.querySelector('sl-textarea'),
+      'no input'
+    );
+    const input = composer.shadowRoot!.querySelector('sl-textarea')!;
+    await waitUntil(
+      () =>
+        el.shadowRoot!.activeElement === composer &&
+        composer.shadowRoot!.activeElement === input,
+      'composer not focused'
+    );
+    expect(new URL(location.href).searchParams.has('compose')).to.equal(false);
+    expect(new URL(location.href).searchParams.get('mode')).to.equal('live');
+    const sends = (window.fetch as sinon.SinonStub)
+      .getCalls()
+      .filter(
+        (call) => (call.args[1] as RequestInit | undefined)?.method === 'POST'
+      )
+      .map((call) => new URL(String(call.args[0]), location.origin).pathname)
+      .filter((path) => /messages|send|prompt|claim/.test(path));
+    expect(sends).to.eql([]);
+  });
+
   it('shows header-only Release to the holder in every mode', async () => {
     summary = () =>
       json(
@@ -1215,6 +1242,8 @@ describe('session-case-view', () => {
       const alert = shadow(el, '.analysis [role=alert]')!.textContent!;
       expect(alert).not.to.contain('Failed to fetch');
       expect(alert).to.contain('Couldn’t reach Preloop');
+      // It says what could not be read before why.
+      expect(alert.trim()).to.match(/^Couldn’t read the turns to analyze\. /);
       expect(calls).not.to.include('generate');
     });
 

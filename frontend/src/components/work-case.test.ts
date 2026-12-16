@@ -238,3 +238,78 @@ describe('work-case', () => {
     expect(el.shadowRoot!.activeElement?.tagName).to.equal('H1');
   });
 });
+
+describe('work-case long titles', () => {
+  const LONG =
+    'api · Please look through the failing integration suite, find out why ' +
+    'the retry budget is exhausted on the second attempt, propose a fix ' +
+    'with tests and explain the trade-offs of each option before changing ' +
+    'anything in the shared retry helper';
+
+  afterEach(async () => {
+    await setViewport({ width: 1280, height: 800 });
+  });
+
+  it('clamps a sentence title to two lines at 390 and keeps it whole', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await fixture<WorkCase>(
+      html`<work-case kind="session" .heading=${LONG}></work-case>`
+    );
+    await el.updateComplete;
+    await new Promise((r) => requestAnimationFrame(r));
+    await el.updateComplete;
+    const h1 = el.shadowRoot!.querySelector('h1')!;
+    const text = h1.querySelector<HTMLElement>('.title-text')!;
+    const line = parseFloat(getComputedStyle(text).lineHeight);
+    expect(text.getBoundingClientRect().height).to.be.at.most(line * 2 + 1);
+    // The heading keeps every word, with the tab label first.
+    expect(h1.textContent!.trim()).to.equal(LONG);
+    expect(h1.getAttribute('title')).to.equal(LONG);
+    const toggle = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid="case-title-toggle"]'
+    )!;
+    expect(toggle.textContent!.trim()).to.equal('Show full title');
+    expect(toggle.getAttribute('aria-expanded')).to.equal('false');
+    expect(toggle.getAttribute('aria-controls')).to.equal('case-title');
+  });
+
+  it('shows the full title on request and folds it again', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await fixture<WorkCase>(
+      html`<work-case kind="session" .heading=${LONG}></work-case>`
+    );
+    await new Promise((r) => requestAnimationFrame(r));
+    await el.updateComplete;
+    const toggle = () =>
+      el.shadowRoot!.querySelector<HTMLButtonElement>(
+        '[data-testid="case-title-toggle"]'
+      )!;
+    const text = el.shadowRoot!.querySelector<HTMLElement>('.title-text')!;
+    const clamped = text.getBoundingClientRect().height;
+    toggle().focus();
+    toggle().click();
+    await el.updateComplete;
+    expect(text.getBoundingClientRect().height).to.be.above(clamped);
+    expect(toggle().getAttribute('aria-expanded')).to.equal('true');
+    expect(toggle().textContent!.trim()).to.equal('Show less');
+    expect(el.shadowRoot!.activeElement).to.equal(toggle());
+    toggle().click();
+    await el.updateComplete;
+    expect(text.getBoundingClientRect().height).to.equal(clamped);
+  });
+
+  it('offers no toggle when a short title fits', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await fixture<WorkCase>(
+      html`<work-case kind="session" heading="Fix the flaky test"></work-case>`
+    );
+    await new Promise((r) => requestAnimationFrame(r));
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="case-title-toggle"]')
+    ).to.equal(null);
+    expect(el.shadowRoot!.querySelector('h1')!.hasAttribute('title')).to.equal(
+      false
+    );
+  });
+});

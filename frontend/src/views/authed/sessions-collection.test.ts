@@ -462,6 +462,79 @@ describe('Sessions collection', () => {
     expect(find(dialogs(el), '[name=account]')).to.equal(null);
   });
 
+  it('moves focus into New session opened by address and back to the button', async () => {
+    const previous = location.href;
+    try {
+      history.replaceState(null, '', '/console/sessions?dialog=new-session');
+      const el = await mount(location.search, [
+        'view_runtime_sessions',
+        'control_managed_agent',
+      ]);
+      await waitUntil(() => !!find(el, 'new-runner-session-dialog'));
+      const dialog = find(el, 'new-runner-session-dialog');
+      await waitUntil(
+        () => dialog.shadowRoot!.activeElement === find(dialog, '.runner')
+      );
+      expect(document.activeElement).not.to.equal(document.body);
+      await sendKeys({ press: 'Escape' });
+      await waitUntil(
+        () => el.shadowRoot!.activeElement === button(el, 'New session')
+      );
+    } finally {
+      history.replaceState(null, '', previous);
+    }
+  });
+
+  it('keeps focus on New session while runners load', async () => {
+    let finish!: (reply: Response) => void;
+    (window.fetch as sinon.SinonStub)
+      .withArgs(sinon.match(/runners\?/))
+      .callsFake(() => new Promise<Response>((done) => (finish = done)));
+    const el = await mount('', [
+      'view_runtime_sessions',
+      'control_managed_agent',
+    ]);
+    const trigger = button(el, 'New session');
+    trigger.focus();
+    await sendKeys({ press: 'Enter' });
+    await el.updateComplete;
+    const loading = button(el, 'Loading runners…');
+    expect(loading).to.equal(trigger);
+    expect(loading.getAttribute('aria-disabled')).to.equal('true');
+    expect(el.shadowRoot!.activeElement).to.equal(trigger);
+    loading.click();
+    finish(
+      json([{ id: 'runner-1', name: 'Example runner', status: 'online' }])
+    );
+    await waitUntil(() => !!find(el, 'new-runner-session-dialog'));
+    expect(trigger.getAttribute('aria-disabled')).to.equal('false');
+  });
+
+  for (const [label, reply, words] of [
+    ['no runner', () => json([]), 'No runner is registered'],
+    [
+      'a failed read',
+      () => json({ detail: 'x' }, 503),
+      'Could not load runners',
+    ],
+  ] as const) {
+    it(`puts focus on the reason when ${label} stops New session`, async () => {
+      (window.fetch as sinon.SinonStub)
+        .withArgs(sinon.match(/runners\?/))
+        .callsFake(async () => reply());
+      const el = await mount('', [
+        'view_runtime_sessions',
+        'control_managed_agent',
+      ]);
+      button(el, 'New session').click();
+      await waitUntil(() => !!find(el, '.runner-error'));
+      const reason = find(el, '.runner-error');
+      expect(reason.textContent).to.contain(words);
+      expect(reason.getAttribute('role')).to.equal('alert');
+      await waitUntil(() => el.shadowRoot!.activeElement === reason);
+    });
+  }
+
   it('titles and canonicalizes the collection, consuming a Find launch once', async () => {
     const previous = location.href;
     try {
