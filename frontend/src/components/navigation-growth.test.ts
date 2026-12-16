@@ -41,7 +41,7 @@ const mask: NavigationMask = {
     home: ['briefing'],
     inbox: ['attention'],
     agents: ['agents'],
-    people: ['members', 'roles', 'teams', 'invitations', 'grants'],
+    people: ['members', 'teams', 'invitations', 'grants'],
     devices: ['devices'],
     tools: ['tools'],
     models: ['models'],
@@ -197,27 +197,8 @@ describe('sidebar growth', () => {
     expect(ids(result.dormant)).to.eql(['devices', 'models']);
   });
 
-  it('links Inbox to Attention and, when permitted, Approvals', () => {
-    const inbox = (access: NavAccess): NavEntry =>
-      navigationTree(access).find((entry) => entry.id === 'inbox')!;
-    expect(inbox(full).links.map((link) => link.href)).to.eql([
-      '/console/inbox',
-      '/console/inbox/approvals',
-    ]);
-    const noApprovals: NavAccess = {
-      ...full,
-      can: (permissions) => !permissions.includes('view_approvals'),
-    };
-    expect(inbox(noApprovals).links.map((link) => link.href)).to.eql([
-      '/console/inbox',
-    ]);
-    expect(inbox(noApprovals).href).to.equal('/console/inbox');
-  });
-
   it('checks the matched child before highlighting or visiting a group', () => {
     for (const [id, allowed, denied, target] of [
-      ['people', 'roles', '/console/people', '/console/people/roles'],
-      ['people', 'members', '/console/people/roles', '/console/people'],
       ['people', 'teams', '/console/people/example', '/console/people/teams'],
       ['flows', 'trackers', '/console/flows/new', '/console/flows/trackers'],
       [
@@ -299,7 +280,6 @@ describe('sidebar growth', () => {
     const cases: [string, string[], string[], string][] = [
       ['agents', ['view_agents'], [], '/console/agents'],
       ['people', ['view_users'], ['user_management'], '/console/people'],
-      ['people', ['view_users'], ['rbac'], '/console/people/roles'],
       ['people', ['view_teams'], ['team_management'], '/console/people/teams'],
       [
         'people',
@@ -315,7 +295,7 @@ describe('sidebar growth', () => {
       ],
       [
         'people',
-        ['manage_users'],
+        ['view_access_grants'],
         ['account_hierarchy'],
         '/console/people/access',
       ],

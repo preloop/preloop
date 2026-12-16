@@ -4,15 +4,18 @@ import uuid as uuid_module
 from datetime import datetime, timezone  # Import timezone
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import String, and_, case, cast, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Query, Session
+from sqlalchemy.orm import Query, Session, aliased
+
+from preloop.models import models
 
 from ..models.issue import Issue
 from ..models.project import FORMER_SLUGS_KEY, KEY_PREFIXES_RECORDED_KEY, Project
 from ..models.tracker import Tracker
 from .base import CRUDBase
 from .issue_compliance_result import issue_compliance_result
+from .tracker import visible_projects, work_page
 
 
 def _key_prefixes(slug: str, meta: Optional[Dict[str, Any]]) -> set[str]:
@@ -753,6 +756,7 @@ class CRUDIssue(CRUDBase[Issue]):
     ) -> Optional[Issue]:
         """Get issue by ID with project, organization, and tracker eagerly loaded."""
         from sqlalchemy.orm import joinedload
+
         from ..models.organization import Organization
 
         query = (
@@ -793,3 +797,295 @@ class CRUDIssue(CRUDBase[Issue]):
             query = query.join(Tracker).filter(Tracker.account_id == account_id)
 
         return query.limit(limit).all()
+
+
+def work_issues(db: Session, account_id: Any) -> Query:
+    """Bind each issue to both its own tracker and its visible project."""
+    return (
+        visible_projects(db, account_id)
+        .with_entities(Issue)
+        .join(
+            Issue, and_(Issue.project_id == Project.id, Issue.tracker_id == Tracker.id)
+        )
+    )
+
+
+def visible_issue(
+    db: Session, account_id: Any, issue_id: Any, tracker_id: Any = None
+) -> Issue | None:
+    """Refresh the current issue through its authorized tracker and project."""
+    query = work_issues(db, account_id).filter(Issue.id == issue_id)
+    if tracker_id:
+        query = query.filter(Issue.tracker_id == tracker_id)
+    return query.populate_existing().first()
+
+
+def visible_check_scope(
+    db: Session, account_id: Any, ids: list[uuid_module.UUID]
+) -> bool:
+    """Check that every requested issue is visible in the same project."""
+    rows = (
+        work_issues(db, account_id)
+        .filter(Issue.id.in_(ids))
+        .with_entities(Issue.project_id)
+        .all()
+    )
+    return len(rows) == len(set(ids)) and len({row.project_id for row in rows}) == 1
+
+
+def similar_candidates(query: Query, threshold: float) -> Any:
+    """Combine stored pairs and nearby embeddings without running a model.
+
+    Compare only within the chosen projects. Keep five neighbors per source,
+    normalizing the two possible directions before paginating the result.
+    """
+    rel, embedding = models.IssueDuplicate, models.IssueEmbedding
+    a, b = aliased(embedding), aliased(embedding)
+    target = aliased(Issue)
+    distance = b.embedding.cosine_distance(a.embedding)
+    neighbors = (
+        select(b.issue_id.label("id"))
+        .join(target, b.issue_id == target.id)
+        .where(
+            target.id != Issue.id,
+            target.project_id == Issue.project_id,
+            target.tracker_id == Issue.tracker_id,
+            b.embedding_model_id == a.embedding_model_id,
+            b.comment_id.is_(None),
+            distance <= 1 - threshold,
+        )
+        .order_by(distance, b.issue_id)
+        .limit(5)
+        .correlate(a, Issue)
+        .lateral()
+    )
+    candidates = (
+        query.join(a, a.issue_id == Issue.id)
+        .join(models.EmbeddingModel, models.EmbeddingModel.id == a.embedding_model_id)
+        .filter(a.comment_id.is_(None), models.EmbeddingModel.is_active)
+        .join(neighbors, neighbors.c.id != Issue.id)
+        .with_entities(
+            func.least(Issue.id, neighbors.c.id).label("first_id"),
+            func.greatest(Issue.id, neighbors.c.id).label("second_id"),
+        )
+    )
+    saved = query.join(rel, rel.issue1_id == Issue.id).with_entities(
+        func.least(rel.issue1_id, rel.issue2_id),
+        func.greatest(rel.issue1_id, rel.issue2_id),
+    )
+    return candidates.union(saved).subquery()
+
+
+def issue_work(
+    db: Session,
+    account_id: Any,
+    *,
+    kind: str,
+    tracker_id: Any,
+    project_id: str,
+    search: str,
+    state: str,
+    prompt: str,
+    score: float,
+    count: bool,
+    cursor: int,
+    limit: int,
+    sort: str,
+    resolution: str = "unresolved",
+) -> dict[str, Any]:
+    """Page stored evidence only, without invoking a model for a read."""
+    query = work_issues(db, account_id)
+    if tracker_id:
+        query = query.filter(Tracker.id == tracker_id)
+    if project_id:
+        prefixes = [key for key in project_id.split(",") if len(key) >= 8]
+        query = query.filter(
+            or_(*[cast(Project.id, String).startswith(key) for key in prefixes])
+            if prefixes
+            else False
+        )
+    other = aliased(Issue)
+    fields = [
+        Issue.id.label("issue_id"),
+        Issue.title,
+        Issue.key,
+        Issue.status,
+        Issue.project_id,
+        Issue.tracker_id,
+        Issue.updated_at,
+        func.coalesce(Project.slug, Project.name).label("project"),
+    ]
+    stable = Issue.id
+    if kind in {"similar", "dependencies"}:
+        duplicate = kind == "similar"
+        rel = models.IssueDuplicate if duplicate else models.IssueRelationship
+        if duplicate and project_id and resolution != "resolved":
+            candidates = similar_candidates(query, score or 0.5)
+            source, target = candidates.c.first_id, candidates.c.second_id
+            query = query.join(candidates, source == Issue.id).outerjoin(
+                rel,
+                or_(
+                    and_(rel.issue1_id == source, rel.issue2_id == target),
+                    and_(rel.issue2_id == source, rel.issue1_id == target),
+                ),
+            )
+            stable = func.coalesce(
+                cast(rel.id, String), func.concat(source, "/", target)
+            )
+        else:
+            source, target = (
+                (rel.issue1_id, rel.issue2_id) if duplicate else blocker_edges()
+            )
+            stable = rel.id
+            query = query.join(rel, source == Issue.id)
+        query = query.join(
+            other,
+            and_(
+                other.id == target,
+                other.tracker_id == Tracker.id,
+                other.project_id == Issue.project_id,
+                other.id != Issue.id,
+            ),
+        )
+        fields.extend(
+            [
+                other.id.label("other_id"),
+                other.title.label("other_title"),
+                other.key.label("other_key"),
+                other.updated_at.label("other_updated_at"),
+                rel.reason,
+            ]
+        )
+        if duplicate:
+            fields.extend([rel.resolution, rel.id.label("pair_id")])
+            if resolution == "unresolved":
+                query = query.filter(rel.resolution.is_(None))
+            elif resolution == "resolved":
+                query = query.filter(rel.resolution.is_not(None))
+            a, b = aliased(models.IssueEmbedding), aliased(models.IssueEmbedding)
+            similarity = (
+                select(1 - a.embedding.cosine_distance(b.embedding))
+                .select_from(a)
+                .join(b, b.embedding_model_id == a.embedding_model_id)
+                .where(
+                    a.issue_id == Issue.id,
+                    b.issue_id == other.id,
+                    a.comment_id.is_(None),
+                    b.comment_id.is_(None),
+                )
+                .order_by(a.updated_at.desc(), b.updated_at.desc())
+                .limit(1)
+                .correlate(Issue, other)
+                .scalar_subquery()
+            )
+            fields.extend([rel.decision, rel.suggestion, similarity.label("score")])
+        else:
+            query = query.filter(
+                rel.type.in_(["depends_on", "blocks", "is blocked by", "blocked_by"])
+            )
+            fields.extend(
+                [
+                    rel.confidence_score.label("score"),
+                    (rel.is_committed | rel.comes_from_tracker).label("confirmed"),
+                ]
+            )
+    elif kind == "compliance":
+        verdict = models.IssueComplianceResult
+        latest = (
+            select(verdict.id)
+            .where(
+                verdict.issue_id == Issue.id,
+                verdict.prompt_id == prompt,
+                verdict.created_at >= Issue.updated_at,
+            )
+            .order_by(verdict.created_at.desc(), verdict.id)
+            .limit(1)
+            .correlate(Issue)
+        )
+        query = query.outerjoin(verdict, verdict.id == latest.scalar_subquery())
+        fields.extend(
+            [
+                verdict.compliance_factor.label("score"),
+                verdict.reason,
+                verdict.suggestion,
+                verdict.created_at.label("checked_at"),
+            ]
+        )
+    total = query
+    if score and kind == "similar":
+        query = query.filter(similarity >= score)
+    if state and state != "all":
+        if state in {"opened", "open"}:
+            query = query.filter(func.lower(Issue.status).in_(["open", "opened"]))
+        else:
+            query = query.filter(func.lower(Issue.status) == state.lower())
+    if search:
+        columns = [Issue.title, Issue.key, Issue.description, Issue.external_id]
+        if kind in {"similar", "dependencies"}:
+            columns += [other.key, other.title]
+        query = query.filter(
+            or_(*(col.icontains(search, autoescape=True) for col in columns))
+        )
+    orders = {"name": Issue.title, "state": Issue.status, "updated": Issue.updated_at}
+    return work_page(
+        query.with_entities(stable.label("id"), *fields),
+        total=total,
+        count=count,
+        cursor=cursor,
+        limit=limit,
+        order=orders.get(sort.lstrip("-"), Issue.updated_at),
+        stable=stable,
+        descending=sort.startswith("-"),
+    )
+
+
+def blocker_edges() -> tuple[Any, Any]:
+    """Normalize provider spellings to the scan's source-blocks-target direction."""
+    rel = models.IssueRelationship
+    inverse = rel.type.in_(["is blocked by", "blocked_by"])
+    return (
+        case((inverse, rel.target_issue_id), else_=rel.source_issue_id),
+        case((inverse, rel.source_issue_id), else_=rel.target_issue_id),
+    )
+
+
+def dependency_cycle(db: Session, source: Issue, target: Issue) -> bool:
+    """Follow confirmed blockers, including the inverse spelling of blocks."""
+    rel = models.IssueRelationship
+    a, b = blocker_edges()
+    edges = (
+        select(a.label("source"), b.label("target"))
+        .join_from(rel, Issue, Issue.id == a)
+        .where(
+            Issue.project_id == source.project_id,
+            rel.type.in_(["depends_on", "is blocked by", "blocked_by", "blocks"]),
+            rel.is_committed | rel.comes_from_tracker,
+        )
+        .cte()
+    )
+    reachable = (
+        select(edges.c.target).where(edges.c.source == target.id).cte(recursive=True)
+    )
+    reachable = reachable.union(
+        select(edges.c.target).join(reachable, edges.c.source == reachable.c.target)
+    )
+    return bool(db.scalar(select(exists().where(reachable.c.target == source.id))))
+
+
+def verified_dependency(db: Session, link: models.IssueRelationship) -> None:
+    """Mark exactly the relationship that was confirmed by the tracker."""
+    link.is_committed = True
+    db.commit()
+
+
+def issue_text_unchanged(
+    db: Session, issue: Issue, checked: tuple[str, str | None]
+) -> bool:
+    """Discard a late model response when the input changed during scoring."""
+    db.refresh(issue, attribute_names=["title", "description"], with_for_update=True)
+    return (issue.title, issue.description) == checked
+
+
+def lock_project_links(db: Session, project_id: uuid_module.UUID) -> None:
+    """Serialize checks and writes to one project's dependency graph."""
+    db.query(Project.id).filter(Project.id == project_id).with_for_update().one()

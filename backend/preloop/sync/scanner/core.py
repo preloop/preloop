@@ -813,6 +813,17 @@ async def _process_organization(
                             )
                             org_stats["organizations"]["errors"] += 1
                             org_stats["errors"] += 1
+            elif (
+                client.tracker_type in {"github", "gitlab", "bitbucket"}
+                and (client.tracker.meta_data or {}).get("repository_hooks") is True
+            ):
+                from preloop.models.crud.tracker import visible_project_ids
+                from preloop.services.tracker_hooks import reconcile_project
+
+                selected = visible_project_ids(db, client.tracker.account_id, org.id)
+                for project in projects:
+                    if project.id in selected:
+                        await reconcile_project(db, client.client, project)
             elif client.tracker_type == "github":
                 try:
                     if not await client.client.is_webhook_registered_for_organization(

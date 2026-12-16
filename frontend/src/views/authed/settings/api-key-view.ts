@@ -1,5 +1,5 @@
 import { consoleHref } from '../../../console-route-aliases';
-import { keyPrincipal } from '../../../components/upstream-connections';
+import '../../../components/upstream-connections';
 import { apiKeyDisplayName } from '../../../utils/api-key-name';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, css, html, unsafeCSS, nothing } from 'lit';

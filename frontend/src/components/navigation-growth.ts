@@ -63,7 +63,6 @@ function child(id: NavEntryId, href: string): string {
   const path = legacyConsolePath(href);
   switch (id) {
     case 'people':
-      if (path === '/console/settings/roles') return 'roles';
       if (path === '/console/settings/teams') return 'teams';
       if (path === '/console/settings/invitations') return 'invitations';
       if (path === '/console/settings/access-grants') return 'grants';
@@ -107,14 +106,6 @@ function permitted(entry: NavEntry, mask: NavigationMask): NavEntry | null {
     links.find((link) => link.href === entry.href)?.href ??
     (entry.id === 'settings' ? '/console/settings/personal' : links[0].href);
   return { ...entry, href, links };
-}
-
-/** Find and Add include permitted entries even when the sidebar puts them in More. */
-export function permittedEntries(
-  entries: readonly NavEntry[],
-  mask: NavigationMask | null
-): NavEntry[] {
-  return mask ? entries.flatMap((entry) => permitted(entry, mask) ?? []) : [];
 }
 
 /**

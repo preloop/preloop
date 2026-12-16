@@ -24,6 +24,7 @@ from preloop.models.crud import (
     crud_webhook,
 )
 from preloop.models.crud.project import find_repository_projects, repository_host
+from preloop.models.crud.tracker_hook_receipt import record_task_delivery
 from preloop.models.db.session import _safe_close_db_session, get_db_session
 from preloop.services.issue_intake import IssuePayloadError, issue_values_from_payload
 from preloop.services.managed_credentials import (
@@ -358,6 +359,9 @@ async def receive_webhook(
 
         def update_timestamp() -> None:
             try:
+                for name, _, task in plan.tasks:
+                    if name == "process_webhook_event":
+                        record_task_delivery(db, task)
                 for received_id in plan.received_organization_ids or [
                     plan.organization_id
                 ]:

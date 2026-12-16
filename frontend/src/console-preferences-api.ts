@@ -50,12 +50,3 @@ export function fetchConsoleNavigation(
 ): Promise<ConsoleNavigation | null> {
   return request('/navigation', signal);
 }
-
-/** The effective member's waiting decisions, independent of preview size. */
-export function fetchInboxCount(signal: AbortSignal): Promise<{
-  scope: string;
-  count: number;
-  next_expiry: string | null;
-} | null> {
-  return request('/inbox/count', signal);
-}

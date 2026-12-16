@@ -1,6 +1,5 @@
 """Project permitted destinations before asking which of them have content."""
 
-from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID
 
@@ -12,11 +11,7 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.auth.permissions import get_user_permissions
 from preloop.api.endpoints.features import policies_console_enabled
 from preloop.models import models
-from preloop.models.crud import (
-    console_navigation,
-    console_preference,
-    crud_approval_request,
-)
+from preloop.models.crud import console_navigation, console_preference
 from preloop.models.db.session import get_db_session
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
@@ -85,14 +80,12 @@ def permitted_children(db: Session, user: models.User) -> dict[str, list[str]]:
     add("inbox", "approvals", can("view_approvals"))
     add("agents", "agents", agents)
     add("people", "members", users and can("view_users"))
-    add("people", "roles", features.get("rbac") is True and can("view_users"))
     add("people", "teams", teams and can("view_teams"))
     add("people", "invitations", invite or ((users or teams) and can("view_users")))
     add(
         "people",
         "grants",
-        # The grants list is served to people who may manage users.
-        features.get("account_hierarchy") is True and can("manage_users"),
+        features.get("account_hierarchy") is True and can("view_access_grants"),
     )
     add(
         "devices",
@@ -151,41 +144,4 @@ def read_navigation(
         children=children,
         exists=bits,
         sections=sections,
-    )
-
-
-class WaitingCount(BaseModel):
-    """Pending decisions in the effective member's Inbox."""
-
-    scope: str
-    count: int
-    next_expiry: datetime | None
-
-
-@router.get("/inbox/count")
-def read_waiting_count(
-    request: Request,
-    user: models.User = Depends(get_current_active_user),
-    operator: UUID | None = Depends(operator_id),
-    db: Session = Depends(get_db_session),
-) -> WaitingCount:
-    """Count the pending Inbox preview independently of its first page."""
-    from preloop.api.endpoints.approval_requests import (
-        check_global_approval_permission,
-        consent_viewer,
-    )
-
-    check_global_approval_permission(
-        "view_approvals", current_user=user, db=db, request=request
-    )
-    count, expiry = crud_approval_request.waiting_count(
-        db,
-        user=user,
-        viewer_id=consent_viewer(user),
-        now=datetime.now(UTC).replace(tzinfo=None),
-    )
-    return WaitingCount(
-        scope=console_preference.scope_key(user, operator),
-        count=count,
-        next_expiry=expiry.replace(tzinfo=UTC) if expiry else None,
     )

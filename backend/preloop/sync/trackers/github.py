@@ -1389,6 +1389,14 @@ class GitHubTracker(BaseTracker):
             for repo in repos_data:
                 projects.append(
                     {
+                        # Repository roles can rule out rights, but do not prove
+                        # that a fine-grained token carries the matching scope.
+                        "can_register_hook": False
+                        if (repo.get("permissions") or {}).get("admin") is False
+                        else None,
+                        "can_post_review": False
+                        if (repo.get("permissions") or {}).get("pull") is False
+                        else None,
                         "id": str(repo["id"]),
                         "identifier": str(repo["id"]),
                         "name": repo["name"],
