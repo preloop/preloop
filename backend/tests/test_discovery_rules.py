@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -66,6 +67,71 @@ def test_backlog(db_session: Session, test_user: models.User) -> None:
     assert not console_inbox.read_page(
         db, test_user, console_inbox.InboxAccess(), kind="discoveries"
     )[0]
+
+
+def test_heartbeat_keeps_prior_review_until_authoritative_removal(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Only a current, complete extension list can withdraw a pending review."""
+    from preloop.models.crud import crud_discovery_observation
+    from tests.test_extension_inventory import REPORTS, report as scan
+
+    account = test_user.account_id
+    save(db_session, test_user, extension_kinds=["plugin"])
+    now = datetime.now(UTC)
+    initial = scan(at=now - timedelta(minutes=3))
+    assert client.post(REPORTS, json=initial).status_code == 202
+    pending = discovery_review.active_keys(db_session, account)
+    assert len(pending) == 1
+
+    heartbeat = {"workstation_fingerprint": initial["workstation_fingerprint"]}
+    with patch.object(discovery_rule, "get", wraps=discovery_rule.get) as read_rule:
+        assert client.post(REPORTS, json=heartbeat).status_code == 202
+        read_rule.assert_not_called()
+    assert discovery_review.active_keys(db_session, account) == pending
+    partial = scan([], completeness="partial", at=now - timedelta(minutes=2))
+    assert client.post(REPORTS, json=partial).status_code == 202
+    assert discovery_review.active_keys(db_session, account) == pending
+
+    removal = scan([], at=now)
+    delayed = scan(at=now - timedelta(minutes=1))
+    for payload in (removal, delayed, initial):
+        assert client.post(REPORTS, json=payload).status_code == 202
+        assert not discovery_review.active_keys(db_session, account)
+    _, count = crud_discovery_observation.list_for_account(
+        db_session, account_id=account
+    )
+    assert count == 4
+
+
+def test_empty_scan_still_reconciles_and_records_complete_evidence(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A complete observation with no applications is more than a heartbeat."""
+    from preloop.models.crud import device_evidence
+    from tests.test_discovery_evidence import envelope
+    from tests.test_extension_inventory import REPORTS
+
+    fingerprint = "a" * 64
+    evidence = envelope(schema_version=3, applications=[])
+    with (
+        patch.object(
+            discovery_review, "reported", wraps=discovery_review.reported
+        ) as review,
+        patch.object(
+            device_evidence, "received", wraps=device_evidence.received
+        ) as receipt,
+    ):
+        response = client.post(
+            REPORTS, json={"workstation_fingerprint": fingerprint, "evidence": evidence}
+        )
+        assert response.status_code == 202
+        review.assert_called_once_with(
+            db_session, test_user.account_id, fingerprint, folded=False
+        )
+        receipt.assert_called_once()
+        observation = receipt.call_args.kwargs["observation"]
+        assert str(observation.observation_id) == evidence["observation_id"]
 
 
 def test_preview_and_paging(db_session: Session, test_user: models.User) -> None:

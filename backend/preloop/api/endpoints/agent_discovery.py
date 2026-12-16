@@ -324,9 +324,10 @@ def record_discovery_report(
             else getattr(current_user, "id", None)
         ),
     )
+    linked_profiles = False
     if org_device is None:
         # A bootstrapped machine's runner now reports what its plugin did.
-        crud_discovery_device.fold_linked_plugin_profiles(
+        linked_profiles = crud_discovery_device.fold_linked_plugin_profiles(
             db,
             account_id=account.id,
             fingerprint=payload.workstation_fingerprint,
@@ -349,14 +350,21 @@ def record_discovery_report(
         if outcome.created:
             created += 1
             emit_agent_discovered(db, outcome.candidate)
-    from preloop.models.crud import discovery_review
+    # A heartbeat records contact without changing the review inventory.
+    # Any evidence can carry an authoritative empty scope or a removal.
+    folded = bool(payload.replaces_workstation_id or org_runner_device)
+    if (
+        payload.evidence is not None
+        or payload.candidates
+        or outcomes
+        or linked_profiles
+        or folded
+    ):
+        from preloop.models.crud import discovery_review
 
-    discovery_review.reported(
-        db,
-        account.id,
-        payload.workstation_fingerprint,
-        folded=bool(payload.replaces_workstation_id or org_runner_device),
-    )
+        discovery_review.reported(
+            db, account.id, payload.workstation_fingerprint, folded=folded
+        )
     if (
         payload.evidence is not None
         and payload.evidence.schema_version >= 3

@@ -745,7 +745,7 @@ class CRUDDiscoveryDevice:
         account_id: UUID,
         fingerprint: str,
         reporting_device: models.ClaudeOrgDevice | None = None,
-    ) -> None:
+    ) -> bool:
         """Make a bootstrapped machine one device with one Claude Code.
 
         After the exchange the runner reports the Claude Code the plugin had
@@ -762,6 +762,10 @@ class CRUDDiscoveryDevice:
             fingerprint: The runner's workstation fingerprint.
             reporting_device: Owning device for an organization runner.
                 Its report can fold only that OS user's plugin profile.
+
+        Returns:
+            Whether the workstation has linked profiles. Even a report without
+            candidates can merge existing rows or retire plugin observations.
         """
         plugin = models.ClaudeOrgDevice
         devices = list(
@@ -810,6 +814,7 @@ class CRUDDiscoveryDevice:
             db.flush()
             self._adopt_enrollment(db, device=device, candidate=held)
         db.flush()
+        return bool(devices)
 
     def _adopt_enrollment(
         self,
