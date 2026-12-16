@@ -316,3 +316,21 @@ def test_api_scopes_by_permission(
     monkeypatch.setattr(api, "get_user_permissions", lambda *_: ["view_flows"])
     assert client.get(INBOX).json()["items"] == []
     assert client.get(COUNT).json()["waiting"] == 0
+
+
+def test_ask_user_carries_its_options(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A question from ask_user is a question with its options and free text."""
+    request(
+        db_session,
+        test_user,
+        workflow(db_session, test_user),
+        tool_name="ask_user",
+        tool_args={"question": "Which region?", "options": ["eu", "us"]},
+    )
+    asked = page(db_session, test_user, kind="questions")
+    assert asked[0]["evidence"]["question"] == "Which region?"
+    assert asked[0]["evidence"]["options"] == ["eu", "us"]
+    assert asked[0]["evidence"]["allow_free_text"] is True
+    assert page(db_session, test_user, kind="approvals") == []
