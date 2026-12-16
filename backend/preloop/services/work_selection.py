@@ -29,6 +29,7 @@ from preloop.models.crud import (
 )
 from preloop.models.crud.flow import CRUDFlow
 from preloop.models.crud.flow_execution import CRUDFlowExecution, STOPPABLE_RUN_STATES
+from preloop.schemas.work_selection import SelectionQueryScope
 from preloop.services import console_groups
 from preloop.services.member_scope import own_work_user_id
 from preloop.utils.audit import log_config_change
@@ -115,6 +116,23 @@ class _RunSelectionFilters(BaseModel, extra="forbid"):
     started_before: datetime | None = None
 
 
+def _matching_flows(
+    db: Session, user: Any, scope: SelectionQueryScope, *, ids: list[Any] | None = None
+) -> list[Any]:
+    """Intersect the stored filters and group with an optional frozen batch."""
+    group = scope.group
+    if group and group.by not in console_groups.FLOW_GROUP_DIMENSIONS:
+        raise ValueError(f"Unknown grouping {group.by!r}")
+    entries, _ = console_groups.flow_entries(
+        db, user, console_groups.FlowFilter.model_validate(scope.filters), ids=ids
+    )
+    return [
+        entry.flow.id
+        for entry in entries
+        if group is None or entry.keys[group.by][0] == group.key
+    ]
+
+
 def _query_ids(db: Session, user: Any, kind: str, scope: Any, limit: int) -> List[Any]:
     """Every target id a list filter (and optional group) matches."""
     filters = dict(scope.filters or {})
@@ -141,16 +159,7 @@ def _query_ids(db: Session, user: Any, kind: str, scope: Any, limit: int) -> Lis
             limit=limit,
         )
     if kind == "flow":
-        entries, _ = console_groups.flow_entries(
-            db,
-            user,
-            console_groups.FlowFilter.model_validate(filters),
-        )
-        if group is not None:
-            if group.by not in console_groups.FLOW_GROUP_DIMENSIONS:
-                raise ValueError(f"Unknown grouping {group.by!r}")
-            entries = [e for e in entries if e.keys[group.by][0] == group.key]
-        return [entry.flow.id for entry in entries]
+        return _matching_flows(db, user, scope)
     runners, _, owners = console_groups.runner_entries(
         db,
         user,
@@ -248,6 +257,10 @@ def _run_items(
 
 
 def _flow_outcome(db: Session, flow: Any, action: str) -> Tuple[str, Optional[str]]:
+    # A preset is a template, never a live target. Leave a way to restore a
+    # preset retired before this distinction was made.
+    if flow.is_preset and action != "restore":
+        return "blocked", "preset"
     retired = flow.retired_at is not None
     if action == "pause":
         if retired:
@@ -267,26 +280,33 @@ def _flow_outcome(db: Session, flow: Any, action: str) -> Tuple[str, Optional[st
     return ("eligible", None) if retired else ("already", "not_retired")
 
 
+def _visible_flow_targets(db: Session, user: Any, ids: list[Any]) -> dict[Any, Any]:
+    """Recheck visibility for a preview or a single page of stored receipts."""
+    rows = crud_flow.grouping_rows(
+        db, account_id=user.account_id, include_shared=True, ids=ids
+    )
+    return {
+        row.id: row
+        for row in console_groups.filter_viewable(
+            db, user, console_groups.VISIBLE_FLOW, rows
+        )
+    }
+
+
 def _flow_items(
     db: Session, user: Any, ids: List[Any], action: str, permitted: bool
 ) -> List[Dict[str, Any]]:
-    rows = {
-        row.id: row for row in crud_flow.grouping_rows(db, account_id=user.account_id)
-    }
-    visible = set(
-        row.id
-        for row in console_groups.filter_viewable(
-            db, user, console_groups.VISIBLE_FLOW, list(rows.values())
-        )
-    )
+    rows = _visible_flow_targets(db, user, ids)
     items = []
     for target in ids:
         flow = rows.get(target)
-        if flow is None or target not in visible:
+        if flow is None:
             continue
         reason: str | None
         if not permitted:
             outcome, reason = "blocked", "no_permission"
+        elif flow.account_id != user.account_id:
+            outcome, reason = "blocked", "shared_flow"
         else:
             outcome, reason = _flow_outcome(db, flow, action)
         items.append(
@@ -470,7 +490,7 @@ def _audit(
 
 
 def _apply_flow(
-    db: Session, user: Any, selection: Any, item: Any
+    db: Session, user: Any, selection: Any, item: Any, matches: set[Any] | None
 ) -> Tuple[str, Optional[str]]:
     flow = crud_flow.get(
         db, id=item.target_id, account_id=user.account_id, for_update=True
@@ -483,6 +503,8 @@ def _apply_flow(
         return "rejected", "no_permission"
     if str(flow.config_revision) != str(item.revision):
         return "changed", "revision_changed"
+    if matches is not None and item.target_id not in matches:
+        return "changed", "scope_changed"
     outcome, reason = _flow_outcome(db, flow, selection.action)
     if outcome == "already":
         return "already", reason
@@ -669,6 +691,11 @@ def _apply_pending(
         db, selection=selection, state="applying", idempotency_key=idempotency_key
     )
     permission = PERMISSION[selection.kind]
+    flow_scope = None
+    if selection.kind == "flow":
+        scope = selection.filters["scope"]
+        if scope["type"] == "query":
+            flow_scope = SelectionQueryScope.model_validate(scope)
     selected: set[str] = set()
     if selection.kind == "runner" and selection.action == "retire":
         selected = {
@@ -689,11 +716,20 @@ def _apply_pending(
             continue
         else:
             decisions = {}
+            # Run history and inherited pools can change membership without
+            # touching config_revision. Never add ids from a refreshed query.
+            matches = None
+            if flow_scope is not None:
+                matches = set(
+                    _matching_flows(
+                        db, user, flow_scope, ids=[item.target_id for item in batch]
+                    )
+                )
             for item in batch:
                 if not holds_permission(db, user, permission):
                     decisions[item.id] = ("rejected", "no_permission")
                 elif selection.kind == "flow":
-                    decisions[item.id] = _apply_flow(db, user, selection, item)
+                    decisions[item.id] = _apply_flow(db, user, selection, item, matches)
                 else:
                     decisions[item.id] = _apply_runner(
                         db, user, selection, item, selected
@@ -743,8 +779,9 @@ def receipt_views(
 ) -> list[dict[str, Any]]:
     """Preserve outcomes but redact names and subjects outside the current scope."""
     views = [item_view(item) for item in items]
-    if kind == "run":
-        visible = _visible_run_targets(db, user, [item.target_id for item in items])
+    if kind in ("run", "flow"):
+        resolve = _visible_run_targets if kind == "run" else _visible_flow_targets
+        visible = resolve(db, user, [item.target_id for item in items])
         for view in views:
             if view["target_id"] not in visible:
                 view.update(name=None, subject=None)

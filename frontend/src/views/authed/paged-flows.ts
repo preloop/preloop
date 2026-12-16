@@ -67,6 +67,8 @@ function project(summary: FlowSummary): FlowListItem {
   return withSafeIcon({
     id: summary.id,
     name: summary.name,
+    is_preset: summary.is_preset,
+    account_id: summary.account_id ?? undefined,
     is_enabled: summary.is_enabled,
     retired_at: summary.retired_at ?? null,
     description: summary.description ?? undefined,
@@ -307,6 +309,10 @@ export class PagedFlows {
     return this.allowed && hasPermission(this.session.permissions, permission);
   }
 
+  shared(row: FlowListItem): boolean {
+    return !!row.account_id && row.account_id !== this.cache.scope.account;
+  }
+
   get allowed(): boolean {
     return (
       !this.cache.disposed &&
@@ -428,7 +434,8 @@ export class PagedFlows {
     if (this.pauseSelection === null || !this.pausePager) return nothing;
     const pager = this.pausePager;
     const enabled = pager.rows.filter(
-      (row) => row.is_enabled && !row.retired_at
+      (row) =>
+        row.is_enabled && !row.retired_at && !row.is_preset && !this.shared(row)
     );
     const selected = enabled.find((row) => row.id === this.pauseSelection);
     return html`<sl-dialog

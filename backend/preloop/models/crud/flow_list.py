@@ -38,12 +38,9 @@ class FlowListQuery:
     triggers: dict[UUID, str]
     presets: dict[UUID, str]
 
-    def matching_ids(self, db: Session) -> set[UUID]:
-        """Match grouped rows in the same catalogue scope before pagination."""
-        query = db.query(models.Flow.id).filter(
-            models.Flow.account_id == self.account_id,
-            models.Flow.builtin_agent.is_(False),
-        )
+    def matching_ids(self, db: Session, *, visible: list[UUID]) -> set[UUID]:
+        """Match only the authorized catalogue, including read-only shares."""
+        query = db.query(models.Flow.id).filter(models.Flow.id.in_(visible))
         return {key for (key,) in self.apply(query, count=True)}
 
     def apply(self, query: Query, *, count: bool = False) -> Query:

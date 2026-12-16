@@ -173,6 +173,7 @@ describe('Work selection review and receipts', () => {
     click('.primary');
     await shown('.confirm');
     expect(JSON.parse(calls[0].body!).exclude_ids).to.deep.equal(['c']);
+    expect(text()).to.include('3 of 63 selected flows still match');
     expect(
       button('.confirm').textContent!.trim().replace(/\s+/g, ' ')
     ).to.equal('Pause 2 flows');
@@ -187,6 +188,65 @@ describe('Work selection review and receipts', () => {
     click('.primary');
     await waitUntil(() => done.calledOnce);
     expect(document.activeElement).to.equal(trigger);
+  });
+
+  it('does not confirm a group that grew past the selected count', async () => {
+    options.scopes = [
+      {
+        id: 'group',
+        count: 2,
+        label: 'Scheduled',
+        request: () => ({
+          ...request([]),
+          scope: {
+            type: 'query',
+            group: { by: 'state', key: 'enabled' },
+            filters: {},
+          },
+          exclude_ids: ['skip'],
+        }),
+      },
+    ];
+    dialog.open(options);
+    await shown('.step-title');
+    await waitUntil(() => text().includes('eligible'));
+    expect(text()).to.include('Scheduled');
+    expect(text()).to.include('1 excluded');
+    expect(text()).to.include('Select again');
+    expect(root.querySelector('.confirm')).not.to.exist;
+    expect(calls.some((c) => c.path.endsWith('/apply'))).to.be.false;
+  });
+
+  it('returns an expired group to the list without repeating the query', async () => {
+    const reselect = sinon.spy();
+    dialog.open({
+      ...options,
+      reselect,
+      scopes: [
+        {
+          id: 'group',
+          label: 'Enabled',
+          count: 3,
+          request: () => ({
+            ...request([]),
+            scope: {
+              type: 'query',
+              group: { by: 'state', key: 'enabled' },
+              filters: {},
+            },
+          }),
+        },
+      ],
+    });
+    await shown('.confirm');
+    respond = () => json({ detail: 'expired' }, 409);
+    click('.confirm');
+    await waitUntil(() => text().includes('This review expired.'));
+    expect(root.querySelector('.confirm')).not.to.exist;
+    expect(button('.primary').textContent).to.include('Select again');
+    click('.primary');
+    expect(reselect.calledOnce).to.be.true;
+    expect(calls.filter((c) => c.path.endsWith('/preview'))).to.have.length(1);
   });
 
   it('refuses stale scope and ignores stale preview replies after reopening', async () => {

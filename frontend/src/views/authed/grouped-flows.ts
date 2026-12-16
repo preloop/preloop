@@ -100,11 +100,13 @@ function runVariant(status: string): StatusTone {
   return 'neutral';
 }
 
-type FlowState = 'Enabled' | 'Paused' | 'Retired';
+type FlowState = 'Enabled' | 'Paused' | 'Draft' | 'Retired';
 
 function stateOf(flow: FlowItem): FlowState {
   if (flow.retired_at) return 'Retired';
-  return flow.is_enabled ? 'Enabled' : 'Paused';
+  if (!flow.is_enabled) return 'Paused';
+  if (!flow.trigger_event_source && !flow.last_run) return 'Draft';
+  return 'Enabled';
 }
 
 const SENTENCES: Record<Exclude<WorkAction, 'stop'>, string> = {
@@ -129,6 +131,49 @@ const RECEIPTS = {
   retire: 'Retired',
   restore: 'Restored, paused',
 } as const;
+
+type FlowAction = Exclude<WorkAction, 'stop'>;
+
+function flowIds(action: FlowAction, ids: string[]): WorkSelectionRequest {
+  return { kind: 'flow', action, scope: { type: 'ids', ids }, exclude_ids: [] };
+}
+
+/** The table and groups use the same review and retry only the failed IDs. */
+function flowReview(action: FlowAction, scope: ScopeChoice): WorkDialogOptions {
+  return {
+    kind: 'flow',
+    action,
+    title: `${VERBS[action]} ${scope.count === 1 ? 'flow' : 'flows'}`,
+    verb: VERBS[action],
+    noun: { one: 'flow', many: 'flows' },
+    sentence: SENTENCES[action],
+    scopes: [scope],
+    receipts: {
+      eligible: 'Will change',
+      applied: RECEIPTS[action],
+      already: 'Already in this state',
+      blocked: 'Blocked',
+      changed: 'Changed since the review',
+      failed: 'Failed',
+      rejected: 'Rejected',
+    },
+    retry: (ids) => flowIds(action, ids),
+  };
+}
+
+export function selectedFlowReview(
+  action: FlowAction,
+  rows: readonly { id: string; name: string }[]
+): WorkDialogOptions {
+  const ids = rows.map((row) => row.id);
+  return flowReview(action, {
+    id: 'ids',
+    label: rows.length === 1 ? rows[0].name : `${rows.length} selected flows`,
+    count: rows.length,
+    names: rows.map((row) => row.name),
+    request: () => flowIds(action, ids),
+  });
+}
 
 interface Place {
   key: string;
@@ -347,6 +392,12 @@ export class ConsoleFlowGroups extends LitElement {
     this.openMembers(key);
   }
 
+  /** A removed preset can move its instances into another group. */
+  presetRemoved(): void {
+    this.selection.clear();
+    this.changed();
+  }
+
   /** After any change: drop every Flows read and tell the list. */
   private changed(): void {
     this.cache.invalidate(...FLOW_GROUP_RESOURCES);
@@ -365,18 +416,12 @@ export class ConsoleFlowGroups extends LitElement {
   }
 
   private request(
-    action: WorkAction,
+    action: FlowAction,
     scope: 'ids' | 'group' | 'all'
   ): WorkSelectionRequest {
     const selection = this.selection;
     const exclude = [...selection.excluded.keys()];
-    if (scope === 'ids')
-      return {
-        kind: 'flow',
-        action,
-        scope: { type: 'ids', ids: [...selection.ids.keys()] },
-        exclude_ids: [],
-      };
+    if (scope === 'ids') return flowIds(action, [...selection.ids.keys()]);
     return {
       kind: 'flow',
       action,
@@ -399,6 +444,7 @@ export class ConsoleFlowGroups extends LitElement {
       this.isConnected &&
       !cache.disposed &&
       this.session?.cache === cache &&
+      this.can('view_flows') &&
       this.can('edit_flows') &&
       this.scopeKey === key;
   }
@@ -425,31 +471,15 @@ export class ConsoleFlowGroups extends LitElement {
     const currentScope = this.trackScope();
     const currentRows = selection.track();
     const options: WorkDialogOptions = {
+      ...flowReview(action, scope),
       isCurrent: () => currentScope() && currentRows(),
-      kind: 'flow',
-      action,
-      title: `${VERBS[action]} flows`,
-      verb: VERBS[action],
-      noun: { one: 'flow', many: 'flows' },
-      sentence: SENTENCES[action],
-      scopes: [scope],
+      reselect: () => {
+        if (!currentScope() || !currentRows()) return;
+        this.selection.clear();
+        this.changed();
+      },
       stale: selection.filtersKey !== '' && selection.filtersKey !== this.key,
       excluded: [...selection.excluded.values()],
-      receipts: {
-        eligible: 'Will change',
-        applied: RECEIPTS[action],
-        already: 'Already in this state',
-        blocked: 'Blocked',
-        changed: 'Changed since the review',
-        failed: 'Failed',
-        rejected: 'Rejected',
-      },
-      retry: (ids) => ({
-        kind: 'flow',
-        action,
-        scope: { type: 'ids', ids },
-        exclude_ids: [],
-      }),
       done: (progress) => {
         if (progress.counts.applied) {
           this.selection.clear();
@@ -543,6 +573,15 @@ export class ConsoleFlowGroups extends LitElement {
     const items: MenuItem[] = [{ label: 'Open flow', href }];
     const state = stateOf(flow);
     const busy = this.pending.has(flow.id);
+    if (flow.is_shared) return items;
+    if (flow.is_preset && state !== 'Retired') {
+      if (this.can('create_flows'))
+        items.push({
+          label: 'Use preset',
+          href: '/console/flows/new?preset_id=' + encodeURIComponent(flow.id),
+        });
+      return items;
+    }
     if (state !== 'Retired' && this.can('execute_flows'))
       items.push({
         label: 'Run now',
@@ -550,7 +589,7 @@ export class ConsoleFlowGroups extends LitElement {
         run: () => void this.run(flow),
       });
     if (this.can('edit_flows')) {
-      if (state === 'Enabled')
+      if (state === 'Enabled' || state === 'Draft')
         items.push({
           label: 'Pause',
           disabled: busy,
@@ -589,37 +628,10 @@ export class ConsoleFlowGroups extends LitElement {
       'work-selection-dialog'
     );
     if (!dialog) return;
-    const request = (): WorkSelectionRequest => ({
-      kind: 'flow',
-      action: 'retire',
-      scope: { type: 'ids', ids: [flow.id] },
-      exclude_ids: [],
-    });
     dialog.open(
       {
-        kind: 'flow',
-        action: 'retire',
-        title: 'Retire flow',
-        verb: 'Retire',
-        noun: { one: 'flow', many: 'flows' },
-        sentence: SENTENCES.retire,
-        scopes: [
-          {
-            id: 'ids',
-            label: flow.name,
-            count: 1,
-            names: [flow.name],
-            request,
-          },
-        ],
-        receipts: { applied: RECEIPTS.retire, blocked: 'Blocked' },
+        ...selectedFlowReview('retire', [flow]),
         isCurrent: this.trackScope(),
-        retry: (ids) => ({
-          kind: 'flow',
-          action: 'retire',
-          scope: { type: 'ids', ids },
-          exclude_ids: [],
-        }),
         done: (progress) => {
           if (progress.counts.applied) this.changed();
         },
@@ -668,22 +680,26 @@ export class ConsoleFlowGroups extends LitElement {
             void consoleRouteLoaders['flow-view']().catch(() => undefined)}
           >${flow.name}</a
         >
-        <span class="meta">${this.triggerLabel(flow)}</span>
+        <span class="meta"
+          >${flow.is_shared ? 'Shared · ' : flow.is_preset ? 'Saved preset · ' : ''}${this.triggerLabel(flow)}</span
+        >
       </span>
       <span class="facts">
         ${statusBadge(pending ?? state, state === 'Enabled' && !pending ? 'success' : 'neutral')}
         ${
-          run
-            ? html`<a
-                class="last-run"
-                href=${'/console/flows/executions/' + encodeURIComponent(run.id)}
-                title=${run.start_time ? formatLocalDateTime(run.start_time) : ''}
-                >${statusBadge(runWord(run.status), runVariant(run.status))}
-                ${run.start_time ? formatRelativeTime(run.start_time) : ''}</a
-              >`
-            : html`<span>Never run</span>`
+          flow.is_shared
+            ? html`<span>Last run unavailable</span>`
+            : run
+              ? html`<a
+                  class="last-run"
+                  href=${'/console/flows/executions/' + encodeURIComponent(run.id)}
+                  title=${run.start_time ? formatLocalDateTime(run.start_time) : ''}
+                  >${statusBadge(runWord(run.status), runVariant(run.status))}
+                  ${run.start_time ? formatRelativeTime(run.start_time) : ''}</a
+                >`
+              : html`<span>Never run</span>`
         }
-        <span class="medium-up">${plural(flow.total_runs ?? 0, 'run')}</span>
+        ${flow.is_shared ? nothing : html`<span class="medium-up">${plural(flow.total_runs ?? 0, 'run')}</span>`}
       </span>
       ${rowMenu(
         'flow:' + flow.id,
@@ -699,7 +715,7 @@ export class ConsoleFlowGroups extends LitElement {
     const parts = [group.detail ?? ''];
     if (group.latest_status)
       parts.push('Last run ' + runWord(group.latest_status).toLowerCase());
-    else parts.push('Never run');
+    else parts.push(group.has_shared ? 'Last run unavailable' : 'Never run');
     return parts.filter(Boolean).join(' · ');
   }
 
