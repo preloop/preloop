@@ -1917,8 +1917,10 @@ describe('Device fleet', () => {
       await header.updateComplete;
       const sw = view.shadowRoot.querySelector('.view-switch');
       const subtitle = view.shadowRoot.querySelector('[slot="description"]');
-      expect(sw.getBoundingClientRect().bottom).to.be.at.most(
-        subtitle.getBoundingClientRect().top
+      // Phones read title, sentence, then the actions: the switch follows
+      // the subtitle and never overlaps it.
+      expect(sw.getBoundingClientRect().top).to.be.at.least(
+        subtitle.getBoundingClientRect().bottom
       );
     } finally {
       await setViewport({ width: 1280, height: 800 });

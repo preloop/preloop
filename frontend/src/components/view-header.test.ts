@@ -208,6 +208,36 @@ describe('ViewHeader', () => {
     }
   });
 
+  it('reads title, sentence, then the action row on a phone', async () => {
+    const { element, cleanup } = await renderInPhoneFrame<ViewHeader>({
+      moduleUrl: new URL('./view-header.ts', import.meta.url).href,
+      tagName: 'view-header',
+      markup: `
+        <view-header
+          headerText="Runners"
+          description="See who can accept new work."
+        >
+          <button slot="main-column" id="primary">Add runner</button>
+        </view-header>
+      `,
+    });
+    try {
+      await (element as ViewHeader).updateComplete;
+      const root = element.shadowRoot!;
+      const title = root.querySelector('h1')!.getBoundingClientRect();
+      const sentence = root
+        .querySelector('.description')!
+        .getBoundingClientRect();
+      const action = element.querySelector('#primary')!.getBoundingClientRect();
+      expect(sentence.top).to.be.at.least(title.bottom - 1);
+      expect(action.top).to.be.at.least(sentence.bottom - 1);
+      // A lone action keeps its natural width rather than the full row.
+      expect(action.width).to.be.lessThan(PHONE_WIDTH / 2);
+    } finally {
+      cleanup();
+    }
+  });
+
   it('keeps the actions beside the title on a desktop viewport', async () => {
     const { element, frameWindow, cleanup } =
       await renderInPhoneFrame<ViewHeader>({

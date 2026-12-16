@@ -225,6 +225,40 @@ export class ViewHeader extends LitElement {
           flex-wrap: wrap;
           gap: var(--sl-spacing-small);
         }
+        /* One reading order on every phone page: title, the sentence, then
+           the action row, then the page tabs. */
+        .main-column {
+          display: flex;
+          flex-direction: column;
+        }
+        .main-column .header {
+          display: contents;
+        }
+        .main-column h1 {
+          order: 1;
+        }
+        .description,
+        ::slotted([slot='description']) {
+          order: 2;
+        }
+        ::slotted([slot='main-column']) {
+          order: 3;
+          margin-top: var(--sl-spacing-small);
+        }
+        /* A lone action keeps its natural width, like a row of actions. */
+        ::slotted(sl-button[slot='main-column']),
+        ::slotted(button[slot='main-column']),
+        ::slotted(a[slot='main-column']) {
+          width: auto;
+          align-self: flex-start;
+        }
+        ::slotted([slot='meta']) {
+          order: 4;
+        }
+        .main-column > nav,
+        .main-column > :not(.header, .description, slot) {
+          order: 5;
+        }
       }
     `,
   ];
