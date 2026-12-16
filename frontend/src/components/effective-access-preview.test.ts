@@ -1,4 +1,5 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import {
   EffectiveAccessPreview,
@@ -6,6 +7,10 @@ import {
 } from './effective-access-preview';
 import { ConnectedMcpClients } from './connected-mcp-clients';
 import './connected-mcp-clients';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../utils/console-preferences';
 
 const held: EffectiveAccess = {
   outcome: 'approval_required',
@@ -50,6 +55,7 @@ const held: EffectiveAccess = {
 
 describe('effective-access-preview', () => {
   afterEach(() => {
+    resetConsolePreferencesForTest();
     sinon.restore();
     localStorage.removeItem('accessToken');
   });
@@ -120,8 +126,9 @@ describe('effective-access-preview', () => {
     expect(root.textContent).to.contain('Saved scope');
   });
 
-  it('is registered by connected clients and shows inherited sets', async () => {
+  it('only loads the preview and shows inheritance in the opted-in frame', async () => {
     localStorage.setItem('accessToken', 'test');
+    let choices = 0;
     sinon.stub(window, 'fetch').callsFake(async (url) => {
       const path = String(url);
       if (path.endsWith('/connected-mcp-clients'))
@@ -142,7 +149,8 @@ describe('effective-access-preview', () => {
             },
           ])
         );
-      if (path.endsWith('/effective-access/choices'))
+      if (path.endsWith('/effective-access/choices')) {
+        choices++;
         return new Response(
           JSON.stringify({
             subjects: [
@@ -156,12 +164,22 @@ describe('effective-access-preview', () => {
             tools: [],
           })
         );
+      }
       return new Response(JSON.stringify([]));
     });
     const el = await fixture<ConnectedMcpClients>(
       html`<connected-mcp-clients></connected-mcp-clients>`
     );
     const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('table'));
+    const expectPreviousFrame = () => {
+      expect(root.querySelector('effective-access-preview')).to.equal(null);
+      expect(root.textContent).not.to.contain('Inherits');
+      expect(root.textContent).not.to.contain('Preview');
+    };
+    expectPreviousFrame();
+    expect(choices).to.equal(0);
+    setNewConsoleForTest(true);
     await waitUntil(() => root.querySelector('effective-access-preview'));
     expect(customElements.get('effective-access-preview')).to.equal(
       EffectiveAccessPreview
@@ -178,6 +196,15 @@ describe('effective-access-preview', () => {
     const button = [...root.querySelectorAll('sl-button')].find(
       (b) => b.textContent?.trim() === 'Preview'
     )!;
+    for (const width of [390, 820, 1280, 1440]) {
+      await setViewport({ width, height: 844 });
+      expect(el.scrollWidth, String(width)).to.be.at.most(el.clientWidth);
+      if (width < 768) {
+        const picker = preview.shadowRoot!.querySelector('select')!;
+        expect(picker.getBoundingClientRect().height).to.be.at.least(44);
+        expect(button.getBoundingClientRect().height).to.be.at.least(44);
+      }
+    }
     (button as HTMLElement).click();
     await preview.updateComplete;
     expect(
@@ -185,5 +212,9 @@ describe('effective-access-preview', () => {
         'select[aria-label="Who"]'
       )!.value
     ).to.equal('client|user-1:desk');
+    setNewConsoleForTest(false);
+    await el.updateComplete;
+    expectPreviousFrame();
+    expect(choices).to.equal(1);
   });
 });

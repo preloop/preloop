@@ -49,7 +49,8 @@ A bound key or sign-in client sees the same tool set at the account endpoint. Se
 
 ## Preview effective access
 
-Under **Tools → Connected clients**, **Preview effective access** shows what the
+In the new console, open **Connected clients** at `/console/agents/connections`.
+For administrators, **Preview effective access** shows what the
 MCP endpoint would decide for one member, agent or sign-in client calling one
 tool with sample arguments. **Preview** on a client row selects that client. The
 result is **Allowed**, **Approval required**, **Blocked** or **Cannot tell yet**.

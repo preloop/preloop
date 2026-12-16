@@ -57,6 +57,22 @@ The `Preloop Console` application is structured around a component-based archite
 *   **`vite.config.ts`**: Configuration for the Vite build tool.
 *   **`package.json`**: Defines project metadata, dependencies, and scripts for development, building, and testing.
 
+### Find and Add
+
+The console shell waits for the personal frame choice, membership and navigation
+permissions before loading `GET /api/v1/actions`. Add and Find intersect this
+catalogue with the forms available in the current navigation. The server supplies
+titles, phrases and permitted aliases. The console owns the links. Selecting a
+form opens its page and the domain handler checks permission again on save.
+
+Find sends session searches in the body of `POST /api/v1/sessions/query` and
+requests up to eight matches without transcript excerpts. A hosted result opens
+its conversation. A runtime result opens its exact session. Switching back,
+signing out or changing scope clears the launcher data and cancels pending reads.
+
+The [management bridge](mcp.md#management-bridge) reviews API operations
+independently of these menu entries.
+
 ### Route loading and refreshes
 
 The console uses the in-house router in `src/router` rather than

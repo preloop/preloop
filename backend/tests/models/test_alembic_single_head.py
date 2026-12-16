@@ -874,4 +874,9 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert codex_managed_scope.down_revision == zero_priced.revision
     set_rules = script.get_revision("20270217_tool_set_rules")
     assert set_rules.down_revision == codex_managed_scope.revision
-    assert script.get_heads() == [set_rules.revision]
+    branches = {"20270218_console_preference", "agent_holds", "work_16"}
+    for branch in branches:
+        assert script.get_revision(branch).down_revision == set_rules.revision
+    console_merge = script.get_revision("20270218_console_merge")
+    assert set(console_merge.down_revision) == branches
+    assert script.get_heads() == [console_merge.revision]

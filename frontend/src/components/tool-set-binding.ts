@@ -46,6 +46,7 @@ export class ToolSetBinding extends LitElement {
   }
   render() {
     return html`<select
+        part="select"
         aria-label="Tool set"
         ?disabled=${!this.sets || this.pending}
         @change=${this.bind}

@@ -70,6 +70,11 @@ export class ActionCatalogueStore {
   private pending?: CatalogueRead['refreshed'];
   private controller?: AbortController;
 
+  /** A transient refresh failure can leave the last authorized hit usable. */
+  get current(): ActionCatalogue | undefined {
+    return this.snapshot?.catalogue;
+  }
+
   clear(): void {
     this.controller?.abort();
     this.controller = undefined;
