@@ -1,4 +1,5 @@
 import { compilePath, normalizePath } from './router';
+import { personalAccessRequest } from './access-request-route';
 import type { Route, RouterLocation, RouterCommands } from './router';
 import type { CapabilityRoute } from './lazy-routes';
 import type { Capability } from './capabilities';
@@ -529,10 +530,16 @@ export function withConsoleAliases(children: readonly Route[]): Route[] {
       aliases.push({ ...route, path: alias.path });
     } else if (alias.path === 'people/access') {
       // The hierarchy adapter is optional. Refused calls always have a return path.
-      aliases.push({
-        path: alias.path,
+      const access = {
         component: alias.component,
         load: () => import('./views/authed/hierarchy/access-grants-view'),
+      };
+      aliases.push({ ...access, path: alias.path });
+      aliases.push({
+        ...access,
+        path: alias.legacy,
+        matchesSearch: (params) =>
+          isNewConsole() && !!personalAccessRequest(params),
       });
     } else if (alias.capability) {
       // Without the capability, keep the address from being read as a
