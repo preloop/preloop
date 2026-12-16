@@ -483,6 +483,17 @@ export class SessionsCollection extends LitElement {
     } finally {
       if (!signal.aborted) this.starting = false;
     }
+    if (this.runnerError) void this.focusRunnerError();
+  }
+
+  /**
+   * When the dialog cannot open, the reason takes focus so a keyboard or
+   * screen reader user is not left on the page body (button or address).
+   */
+  private async focusRunnerError(): Promise<void> {
+    await this.updateComplete;
+    if (!this.isConnected || !this.runnerError) return;
+    this.renderRoot.querySelector<HTMLElement>('.runner-error')?.focus();
   }
 
   private async closeRunnerDialog(): Promise<void> {
@@ -584,14 +595,30 @@ export class SessionsCollection extends LitElement {
           <div class="meta">${sessionsShape.state}</div>
         </div>
         <div class="actions">
-          ${this.canStartSession ? html`<button class="new-session" @click=${this.startSession} ?disabled=${this.starting}>${this.starting ? 'Loading runners…' : 'New session'}</button>` : nothing}
+          ${
+            this.canStartSession
+              ? html`<button
+                  class="new-session"
+                  @click=${this.startSession}
+                  aria-disabled=${this.starting ? 'true' : 'false'}
+                >
+                  ${this.starting ? 'Loading runners…' : 'New session'}
+                </button>`
+              : nothing
+          }
           <a class="button" href="/console/sessions/worker-results"
             >Worker results</a
           >
           <button @click=${() => this.dialogs.show('save')}>Save view</button>
         </div>
       </header>
-      ${this.runnerError ? html`<p role="alert">${this.runnerError}</p>` : nothing}
+      ${
+        this.runnerError
+          ? html`<p class="runner-error" role="alert" tabindex="-1">
+              ${this.runnerError}
+            </p>`
+          : nothing
+      }
       <div class="toolbar">
         <label class="search"
           ><sl-icon name="search"></sl-icon>
