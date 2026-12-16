@@ -13,6 +13,7 @@ export interface AccessEvidence {
   tool_set?: string | null;
   requested?: string | null;
   reason?: string | null;
+  agent_access?: boolean;
   refused_case_id?: string | null;
   preview_revision?: string | null;
 }
@@ -149,7 +150,7 @@ export class InboxAccess extends LitElement {
           size="small"
           variant="success"
           @click=${() => this.give(evidence, true)}
-          >Give access</sl-button
+          >${evidence.agent_access ? 'Review access' : 'Give access'}</sl-button
         >
         <sl-button size="small" @click=${() => this.give(evidence, false)}
           >Deny</sl-button

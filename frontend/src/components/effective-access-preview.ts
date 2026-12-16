@@ -353,6 +353,12 @@ export function outcomeSentence(result: EffectiveAccess): string {
  */
 @customElement('effective-access-preview')
 export class EffectiveAccessPreview extends LitElement {
+  /** A held proposal can only be evaluated by its owner-bound server route. */
+  @property({ attribute: false }) heldReview: {
+    request_id: string;
+    digest: string;
+    revision: string;
+  } | null = null;
   @property({ attribute: false }) subject: PreviewSubject | null = null;
   /** Display name of `subject`, used in the heading. */
   @property({ attribute: false }) subjectName = '';
@@ -635,6 +641,7 @@ export class EffectiveAccessPreview extends LitElement {
       this.subject,
       this.invitee,
       this.fixedCaller,
+      this.heldReview,
       this.toolId,
       this.toolSetId,
       this.arguments,
@@ -758,23 +765,38 @@ export class EffectiveAccessPreview extends LitElement {
       subject?.kind !== 'invitee' &&
       (this.assign || !!this.proposed);
     const check = async (saved: boolean): Promise<EffectiveAccess> => {
+      const held = this.heldReview;
       const response = await fetchWithAuth(
-        `${REST_API_PREFIX}/effective-access/preview`,
+        held
+          ? `${REST_API_PREFIX}/agent/holds/${encodeURIComponent(held.request_id)}/preview`
+          : `${REST_API_PREFIX}/effective-access/preview`,
         {
           method: 'POST',
           signal,
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            subject,
-            ...(subject?.kind === 'invitee' ? { invitee: this.invitee } : {}),
-            tool_id: toolId,
-            arguments: args,
-            schema_revision: this.schema?.revision,
-            tool_set_id: saved ? null : this.toolSetId || null,
-            proposed: saved ? null : this.proposed,
-            assign: !saved && this.assign,
-            ...(!saved && this.keyBinding ? { key_binding: true } : {}),
-          }),
+          body: JSON.stringify(
+            held
+              ? {
+                  digest: held.digest,
+                  revision: held.revision,
+                  tool_id: toolId,
+                  arguments: args,
+                  schema_revision: this.schema?.revision,
+                }
+              : {
+                  subject,
+                  ...(subject.kind === 'invitee'
+                    ? { invitee: this.invitee }
+                    : {}),
+                  tool_id: toolId,
+                  arguments: args,
+                  schema_revision: this.schema?.revision,
+                  tool_set_id: saved ? null : this.toolSetId || null,
+                  proposed: saved ? null : this.proposed,
+                  assign: !saved && this.assign,
+                  ...(!saved && this.keyBinding ? { key_binding: true } : {}),
+                }
+          ),
         }
       );
       if (!response.ok) throw new ApiError('Preview failed.', response.status);
@@ -808,6 +830,10 @@ export class EffectiveAccessPreview extends LitElement {
       if (ticket !== this.request) return;
       const status = error instanceof ApiError ? error.status : 0;
       if ([401, 403].includes(status)) return this.deny();
+      if (this.heldReview && [404, 409].includes(status)) {
+        this.dispatchEvent(new CustomEvent('review-stale'));
+        return;
+      }
       if (status === 409 && this.schema) {
         void this.selectTool(toolId);
         this.error = 'Tool inputs changed. Review the fields and test again.';
@@ -1305,7 +1331,7 @@ export class EffectiveAccessPreview extends LitElement {
     }
     if (!this.expanded) {
       return html`<sl-button size="small" @click=${this.openBlock}
-        >Test a call</sl-button
+        >${this.heldReview ? 'Try another call' : 'Test a call'}</sl-button
       >`;
     }
     const toolId = this.composed ? this.toolId : this.pickedTool;

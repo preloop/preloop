@@ -101,7 +101,7 @@ def describe_event(
     user: models.User,
 ) -> dict[str, Any]:
     """Show an approval alongside the caller, even when the decider is unknown."""
-    entry, log, actor, approval, decider, consent = item
+    entry, log, actor, approval, decider, undone = item
     details = redact(log.details or {}) if log else {}
     if log and log.details:
         # Numeric metering counts are safe even though credential redaction
@@ -162,7 +162,9 @@ def describe_event(
         }
     reason = None
     if via:
-        if not owner:
+        if undone:
+            reason = "This change was already undone."
+        elif not owner:
             reason = "Only the person who made this change can undo it."
         elif not log.change_id or not details.get("inverse_ref"):
             reason = (

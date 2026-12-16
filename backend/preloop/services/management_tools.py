@@ -218,6 +218,41 @@ def intent_key(operation_id: str, arguments: dict[str, Any]) -> str:
     return digest([operation_id, arguments])
 
 
+def request_scope(
+    caller: UserContext,
+    grant: Admission,
+    op: Operation,
+    request_id: UUID,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    """Bind preview and dispatch to the same runtime, operation and inputs."""
+    scope: dict[str, Any] = {
+        **grant.scope(),
+        "caller": digest(
+            [
+                caller.api_key_id,
+                caller.oauth_client_id,
+                caller.flow_execution_id,
+                caller.runtime_session_id,
+                caller.credential_type,
+                caller.tool_set_slug,
+            ]
+        ),
+        "operation_id": op.operation_id,
+        "method": op.method,
+        "template": op.template,
+        "request_id": str(request_id),
+        "arguments": arguments,
+    }
+
+    if getattr(caller, "builtin_agent", False) is True:
+        # A public key identifier, never the secret. The human dispatcher
+        # re-resolves its validity, binding and current surface before use.
+        scope["runtime_key_id"] = caller.api_key_id
+        scope["tool_set"] = caller.tool_set_slug
+    return scope
+
+
 class ManagementBridge:
     """In-process broker. Only a trusted host can supply live admission."""
 
@@ -380,30 +415,7 @@ class ManagementBridge:
         read = self.manifest.operations[plan.read_operation_id]
         if read.kind != Kind.READ or read.method != "GET":
             raise ToolError("An authorized read is required.")
-        scope = {
-            **grant.scope(),
-            "caller": digest(
-                [
-                    caller.api_key_id,
-                    caller.oauth_client_id,
-                    caller.flow_execution_id,
-                    caller.runtime_session_id,
-                    caller.credential_type,
-                    caller.tool_set_slug,
-                ]
-            ),
-            "operation_id": operation_id,
-            "method": op.method,
-            "template": op.template,
-            "request_id": str(request_id),
-            "arguments": arguments,
-        }
-
-        if getattr(caller, "builtin_agent", False) is True:
-            # A public key identifier, never the secret. The human dispatcher
-            # re-resolves its validity, binding and current surface before use.
-            scope["runtime_key_id"] = caller.api_key_id
-            scope["tool_set"] = caller.tool_set_slug
+        scope = request_scope(caller, grant, op, request_id, arguments)
 
         def lookup(db: Session) -> models.AgentHold | None:
             """Read the scoped journal without trusting a client-supplied hold id."""

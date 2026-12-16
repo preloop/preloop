@@ -21,6 +21,13 @@ class AccessRequest(Base):
             unique=True,
             postgresql_where=text("state = 'pending'"),
         ),
+        Index(
+            "uq_pending_agent_access",
+            "account_id",
+            "requester_id",
+            unique=True,
+            postgresql_where=text("agent_access AND state = 'pending'"),
+        ),
         Index("ix_access_request_queue", "account_id", "state", "created_at", "id"),
     )
 
@@ -29,6 +36,10 @@ class AccessRequest(Base):
     )
     requester_id: Mapped[UUID] = mapped_column(
         ForeignKey("user.id", ondelete="CASCADE")
+    )
+    # Agent requests refer to the audit refusal, never to an approval case.
+    agent_access: Mapped[bool] = mapped_column(
+        default=False, server_default=text("false")
     )
     case_id: Mapped[UUID]
     server_id: Mapped[UUID | None]

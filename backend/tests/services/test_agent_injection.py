@@ -614,7 +614,11 @@ async def test_separate_interactive_consent(rig: Fixture, approve: bool) -> None
         == 409
     )
     assert rig.enabled(flow)
-    data = {"digest": card.json()["digest"], "approve": approve}
+    data = {
+        "digest": card.json()["digest"],
+        "revision": card.json()["revision"],
+        "approve": approve,
+    }
     decision = rig.client.post(path, json=data)
     assert decision.status_code == 200, decision.text
     assert decision.json()["status"] == ("committed" if approve else "cancelled")
@@ -878,6 +882,8 @@ async def test_runtime_cannot_use_decision_or_governance_routes(
         "approval-requests/decide-batch",
         f"approval-requests/{uuid4()}/decide",
         f"agent/holds/{uuid4()}",
+        f"agent/holds/{uuid4()}/preview",
+        "agent/access-request",
         "kill-switch/resume",
     ):
         with pytest.raises(HTTPException) as error:
