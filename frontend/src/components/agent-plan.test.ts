@@ -236,6 +236,116 @@ describe('Frozen changes in the agent panel', () => {
     expect(root.querySelectorAll('footer sl-button')).to.have.length(1);
     expect(root.textContent).to.contain('independent approval');
   });
+  it('rechecks the independent case by read and uses only the fresh owner revision', async () => {
+    const id = '11111111-2222-4333-8444-555555555555';
+    let ready = false;
+    read = async () =>
+      response(
+        plan({
+          status: 'awaiting',
+          held: 1,
+          items: [{ ...row, held: true }],
+          review: {
+            revision: (ready ? 'c' : 'b').repeat(64),
+            samples: [],
+            workflow: !ready,
+            workflow_status: ready ? 'approved' : 'waiting',
+            cases: [id],
+          },
+        })
+      );
+    const root = await mount();
+    await waitUntil(() => !!root.querySelector('footer button'));
+    expect(root.querySelector('a')?.getAttribute('href')).to.equal(
+      '/console/approvals/' + id
+    );
+    expect(root.querySelector('footer [variant=primary]')).to.equal(null);
+    ready = true;
+    root.querySelector<HTMLButtonElement>('footer button')!.click();
+    await waitUntil(() => !!root.querySelector('footer [variant=primary]'));
+    expect(root.textContent).to.contain('Independent approval verified');
+    expect(writes).to.have.length(0);
+    expect(root.activeElement?.tagName).to.equal('H3');
+    root.querySelector<HTMLElement>('footer [variant=primary]')!.click();
+    await waitUntil(() => writes.length === 1);
+    expect(writes).to.deep.equal([
+      { action: 'approve', digest: plan().digest, revision: 'c'.repeat(64) },
+    ]);
+  });
+
+  it('keeps an unavailable workflow blocked, with denial and no invented case', async () => {
+    read = async () =>
+      response(
+        plan({
+          status: 'awaiting',
+          held: 1,
+          review: {
+            revision: 'c'.repeat(64),
+            samples: [],
+            workflow: true,
+            workflow_status: 'unavailable',
+            cases: [],
+          },
+        })
+      );
+    const root = await mount();
+    await waitUntil(() => !!root.textContent?.includes('Deny'));
+    expect(root.textContent).to.include('cannot verify');
+    expect(
+      root.querySelector('[variant=primary],a[href*="approvals"]')
+    ).to.equal(null);
+    expect(writes).to.have.length(0);
+  });
+
+  it('discards an old independent review after a failed or revoked refresh', async () => {
+    read = async () =>
+      response(
+        plan({
+          status: 'awaiting',
+          held: 1,
+          review: {
+            revision: 'c'.repeat(64),
+            samples: [],
+            workflow: true,
+            workflow_status: 'waiting',
+            cases: [],
+          },
+        })
+      );
+    const root = await mount();
+    await waitUntil(() => !!root.querySelector('footer button'));
+    read = async () => response({}, 503);
+    root.querySelector<HTMLButtonElement>('footer button')!.click();
+    await waitUntil(() => !!root.querySelector('[role=alert] button'));
+    expect(root.querySelector('footer')).to.equal(null);
+    read = async () => response({}, 403);
+    root.querySelector<HTMLButtonElement>('[role=alert] button')!.click();
+    await waitUntil(() => !root.querySelector('article'));
+    expect(root.activeElement?.getAttribute('role')).to.equal('alert');
+    expect(root.querySelector('button,sl-button')).to.equal(null);
+    expect(writes).to.have.length(0);
+  });
+
+  it('refuses inconsistent workflow state or an untrusted case path', async () => {
+    read = async () =>
+      response(
+        plan({
+          status: 'awaiting',
+          held: 1,
+          review: {
+            revision: 'c'.repeat(64),
+            samples: [],
+            workflow: false,
+            workflow_status: 'waiting',
+            cases: ['../other'],
+          },
+        })
+      );
+    const root = await mount();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.querySelector('footer,a')).to.equal(null);
+  });
+
   it('drops delayed results when access is lost', async () => {
     let finish!: (r: Response) => void;
     read = () => new Promise((resolve) => (finish = resolve));

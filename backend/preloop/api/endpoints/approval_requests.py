@@ -172,6 +172,29 @@ def _resolve_form_answer(
     return answer, comment or decision.effective_comment
 
 
+async def _bind_plan_vote(
+    service: ApprovalService, request: Request, user: User, row: ApprovalRequest
+) -> None:
+    """Supply interactive identity only to this request's locked vote."""
+    service.plan_voter = None
+    if isinstance(row.rule_context, dict) and row.rule_context.get("agent_plan"):
+        from preloop.services.builtin_conversation import human
+        from preloop.models.crud import action_plan
+
+        human(user, request.headers.get("authorization", ""))
+        if _decision_channel(request, user) != AUTHENTICATED_DECISION_CHANNEL:
+            raise HTTPException(403, "Use your signed-in console session.")
+        # Owner decisions and routed votes lock the plan before any cases.
+        try:
+            plan_id = uuid.UUID(str(row.rule_context["agent_plan"]))
+        except ValueError as exc:
+            raise HTTPException(403, "Invalid plan review.") from exc
+        await service.db.run_sync(
+            lambda db: action_plan.for_vote(db, user.account_id, plan_id)
+        )
+        service.plan_voter = (row.id, user.id, user.person_id)
+
+
 def _reject_managed_maintenance_decision(
     current_user: User, approval_request: ApprovalRequest
 ) -> None:
@@ -1021,6 +1044,7 @@ async def approve_request(
 
         _reject_managed_publication_decision(current_user, approval_request)
         _reject_managed_maintenance_decision(current_user, approval_request)
+        await _bind_plan_vote(approval_service, request, current_user, approval_request)
 
         _require_scopable(approval_request, decision.scope)
 
@@ -1125,6 +1149,7 @@ async def decline_request(
 
         _reject_managed_publication_decision(current_user, approval_request)
         _reject_managed_maintenance_decision(current_user, approval_request)
+        await _bind_plan_vote(approval_service, request, current_user, approval_request)
 
         # Decline (pass user_id for quorum tracking)
         updated = await approval_service.decline_request(
@@ -1233,6 +1258,7 @@ async def decide_request(
 
         _reject_managed_publication_decision(current_user, approval_request)
         _reject_managed_maintenance_decision(current_user, approval_request)
+        await _bind_plan_vote(approval_service, request, current_user, approval_request)
 
         answer, comment = _resolve_form_answer(
             approval_request,
@@ -1419,6 +1445,9 @@ async def decide_requests_batch(
         try:
             _reject_managed_publication_decision(current_user, approval_request)
             _reject_managed_maintenance_decision(current_user, approval_request)
+            await _bind_plan_vote(
+                approval_service, request, current_user, approval_request
+            )
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
             results.append(
