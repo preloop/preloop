@@ -1306,3 +1306,20 @@ describe('ToolsEditorComponent – organisation', () => {
     });
   });
 });
+
+describe('ToolsEditorComponent in a side column', () => {
+  it('wraps server headers by its own width, not only the viewport', async () => {
+    const el = await fixture<ToolsEditorComponent>(
+      html`<div style="width: 320px">
+        <tools-editor-component mode="scoped"></tools-editor-component>
+      </div>`
+    ).then((d) => d.querySelector('tools-editor-component')!);
+    expect(getComputedStyle(el).containerType).to.equal('inline-size');
+    const rules = [...el.shadowRoot!.adoptedStyleSheets]
+      .flatMap((sheet) => [...sheet.cssRules])
+      .filter((rule) => rule.constructor.name === 'CSSContainerRule')
+      .flatMap((rule) => [...(rule as CSSGroupingRule).cssRules])
+      .map((rule) => (rule as CSSStyleRule).selectorText);
+    expect(rules.some((s) => s.includes('.section-header'))).to.be.true;
+  });
+});

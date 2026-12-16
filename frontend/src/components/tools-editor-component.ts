@@ -307,6 +307,8 @@ export class ToolsEditorComponent extends LitElement {
     }
     :host {
       display: block;
+      /* Narrow hosts (a side column) wrap like a phone does. */
+      container-type: inline-size;
     }
     .tool-groups {
       display: flex;
@@ -666,6 +668,17 @@ export class ToolsEditorComponent extends LitElement {
       padding: 2rem;
       text-align: center;
       color: var(--console-meta-color);
+    }
+    @container (max-width: 600px) {
+      .section-header,
+      .section-toggle,
+      .section-actions {
+        flex-wrap: wrap;
+      }
+      .section-meta,
+      .section-actions {
+        margin-left: 0;
+      }
     }
     @media (max-width: 600px) {
       .section-header {
