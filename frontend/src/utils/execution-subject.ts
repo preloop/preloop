@@ -257,3 +257,40 @@ export const executionSubjectCss = `
 export function isSafeSubjectUrl(url: string): boolean {
   return /^(https?:\/\/|\/(?!\/))/i.test(url.trim());
 }
+
+/**
+ * The run case title: one sentence naming the flow, what happened and the
+ * subject. "Posted" is said only with a provider receipt; a finished run
+ * without one says it finished.
+ */
+export function executionCaseSentence(
+  exec: ExecutionSubjectSource & { status?: string | null },
+  flowName: string,
+  { verified = false }: { verified?: boolean } = {}
+): string {
+  const subject = subjectOf(exec);
+  const on = subject ? ` on ${subject}` : '';
+  const name = flowName.trim() || 'This run';
+  switch ((exec.status || '').toUpperCase()) {
+    case 'PENDING':
+    case 'STARTING':
+    case 'INITIALIZING':
+    case 'RUNNING':
+      return `${name} is running${on}`;
+    case 'WAITING_FOR_HUMAN':
+    case 'PARKED':
+      return `${name} is waiting${on}`;
+    case 'FAILED':
+    case 'TIMEOUT':
+      return `${name} could not finish${on}`;
+    case 'CANCELLED':
+    case 'STOPPED':
+      return `${name} was stopped${on}`;
+    case 'SUCCEEDED':
+      return verified
+        ? `${name} posted a review${on}`
+        : `${name} finished${on}`;
+    default:
+      return `${name}${on}`;
+  }
+}
