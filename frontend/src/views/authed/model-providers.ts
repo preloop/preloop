@@ -89,6 +89,26 @@ export interface ModelFormRequest {
   signal: AbortSignal;
 }
 
+/**
+ * A provider's name, told apart from other connections with the same name:
+ * by ownership when that differs, otherwise by its place in the list.
+ */
+export function providerName(row: ModelRow, rows: readonly ModelRow[]): string {
+  const same = rows.filter((other) => other.name === row.name);
+  if (same.length < 2) return row.name;
+  const owners = same.filter((other) => other.ownership === row.ownership);
+  if (owners.length === 1) return `${row.name} · ${row.ownership}`;
+  const place = same.findIndex((other) => other.id === row.id) + 1;
+  return place > 1 ? `${row.name} · connection ${place}` : row.name;
+}
+
+/** "2 stored credentials", "Mixed · 1 stored", "Missing". */
+export function signInFact(row: ModelRow): string {
+  const stored = `${row.configured} stored ${row.configured === 1 ? 'credential' : 'credentials'}`;
+  if (row.credentials === 'Stored') return stored;
+  return row.configured ? `${row.credentials} · ${stored}` : row.credentials;
+}
+
 @customElement('model-directory')
 export class ModelDirectory extends LitElement {
   @property({ attribute: false }) connection = '';
@@ -573,7 +593,7 @@ export class ModelDirectory extends LitElement {
         ${own && this.can('delete_ai_models') ? button('Delete') : nothing}
       </div>`;
   }
-  private row(row: ModelRow): ConsoleRow {
+  private row(row: ModelRow, rows: readonly ModelRow[] = []): ConsoleRow {
     const status =
       row.health === 'Failing'
         ? 'Failing'
@@ -602,12 +622,12 @@ export class ModelDirectory extends LitElement {
       });
       return {
         id: row.id,
-        name: row.name,
+        name: providerName(row, rows),
         href: '/console/models?' + params,
         facts: [
           chip,
           formatCount(row.models),
-          row.credentials + ' · ' + row.configured + ' stored',
+          signInFact(row),
           row.quote ? 'Available' : 'Manual',
         ],
         actions: html`<p>
@@ -734,20 +754,29 @@ export class ModelDirectory extends LitElement {
                 <button @click=${() => (this.dense = !this.dense)}>
                   ${this.dense ? 'Comfortable rows' : 'Compact rows'}
                 </button>
-                ${['provider', 'tokens', 'cost'].map(
-                  (c) =>
-                    html`<label
-                      ><input
-                        type="checkbox"
-                        .checked=${this.columns.includes(c)}
-                        @change=${() => {
-                          this.columns = this.columns.includes(c)
-                            ? this.columns.filter((v) => v !== c)
-                            : [...this.columns, c];
-                        }}
-                      />${c}</label
-                    >`
-                )}
+                <fieldset class="columns" ?disabled=${this.cards}>
+                  <legend>Columns</legend>
+                  ${(
+                    [
+                      ['provider', 'Provider'],
+                      ['tokens', 'Tokens'],
+                      ['cost', 'Cost'],
+                    ] as const
+                  ).map(
+                    ([c, label]) =>
+                      html`<label
+                        ><input
+                          type="checkbox"
+                          .checked=${this.columns.includes(c)}
+                          @change=${() => {
+                            this.columns = this.columns.includes(c)
+                              ? this.columns.filter((v) => v !== c)
+                              : [...this.columns, c];
+                          }}
+                        />${label}</label
+                      >`
+                  )}
+                </fieldset>
                 ${
                   this.can('delete_ai_models')
                     ? html`<button
@@ -919,7 +948,7 @@ export class ModelDirectory extends LitElement {
                 .columns=${!this.providers && this.cards && !this.embedded ? [] : cols.map((label, i) => ({ label, sort: sorts[i], numeric: ['Cost', 'Tokens', 'Models'].includes(label) }))}
                 .label=${label}
                 .rows=${pager.rows}
-                .present=${(r: ModelRow) => this.row(r)}
+                .present=${(r: ModelRow) => this.row(r, pager.rows)}
                 .loading=${!pager.ready && !pager.pageFailed}
                 .fetching=${pager.loading}
                 .more=${pager.hasMore}
@@ -939,6 +968,25 @@ export class ModelDirectory extends LitElement {
     consoleDialogStyles,
     modelStyles,
     css`
+      fieldset.columns {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        border: 0;
+        margin: 0;
+        padding: 0;
+      }
+      fieldset.columns legend {
+        float: left;
+        padding: 0;
+        margin-inline-end: var(--sl-spacing-x-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      fieldset.columns[disabled] {
+        opacity: 0.6;
+      }
       console-windowed-list {
         --console-list-height: calc(100dvh - 21rem);
       }
