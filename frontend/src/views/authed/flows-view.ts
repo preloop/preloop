@@ -1,3 +1,5 @@
+import { hasPermission } from '../../permissions';
+import { pressConsoleLink } from '../../console-transition';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
   GROUPING_KEY,
@@ -523,6 +525,9 @@ export class FlowsView extends LitElement {
         .flow-tools {
           flex: 1 1 36rem;
           min-width: 0;
+        }
+        .page-actions sl-button.pending::part(base) {
+          background: var(--console-hover-tint);
         }
         .page-actions,
         .extra-filters,
@@ -2472,6 +2477,28 @@ export class FlowsView extends LitElement {
       'var(--hit)',
     ].join(' ');
     const shape = flowsRoute(this.consoleSession!);
+    const warmDecision = (event: Event): void => {
+      const link = event
+        .composedPath()
+        .find(
+          (node): node is HTMLElement =>
+            node instanceof HTMLElement && node.hasAttribute('href')
+        );
+      const href = link?.getAttribute('href');
+      if (
+        !this.consoleSession ||
+        !hasPermission(this.consoleSession.permissions, 'view_flows') ||
+        (href !== '/console/flows/proposals' &&
+          href !== '/console/flows/settings')
+      )
+        return;
+      const cache = this.consoleSession.cache;
+      void import('./flow-decisions')
+        .then(({ warmDecisions }) =>
+          warmDecisions(cache, href.endsWith('/settings'))
+        )
+        .catch(() => undefined);
+    };
     const sort = this.query.sort[0];
     const headers = renderListHeaders(this.table);
     const headerIds = this.table.headers.map((header) => header.column.id);
@@ -2480,6 +2507,8 @@ export class FlowsView extends LitElement {
     return html`<console-route-skeleton
         class="paged"
         ?grouped=${grouped}
+        @focusin=${warmDecision}
+        @pointerover=${warmDecision}
         .shape=${{ ...shape, columns: undefined, tools: undefined, filters: [] }}
         .busy=${grouped ? !this.groupCount : !pager.ready && !pager.pageFailed}
         .empty=${grouped ? false : empty && !this.hasActiveFilters}
@@ -2494,7 +2523,7 @@ export class FlowsView extends LitElement {
             }}
             >Presets</sl-button
           >
-          ${shape.tools?.map((link) => html`<sl-button size="small" href=${consoleHref(link.href)}>${link.label}</sl-button>`)}
+          ${shape.tools?.map((link) => html`<sl-button size="small" @pointerdown=${pressConsoleLink} href=${consoleHref(link.href)}>${link.label}</sl-button>`)}
         </div>
         <div slot="filters" class="flow-tools">
           ${this.renderToolbar()}

@@ -92,6 +92,18 @@ def action_for_operation(
         if price and any(b.operation_id == operation_id for b in price.related):
             return price
         return None
+    if "governor.open" in matches or "governor.edit" in matches:
+        # Editing stays local. A read can only open the saved settings.
+        return matches.get("governor.open")
+    if "proposal.accept" in matches or "proposal.reject" in matches:
+        if (
+            set(effect) != {"decision", "note"}
+            or effect["decision"] not in ("accept", "reject")
+            or not isinstance(effect["note"], str)
+            or not effect["note"].strip()
+        ):
+            return None
+        return matches.get(f"proposal.{effect['decision']}")
     if "flow.create" in matches:
         from preloop.services.platform_review import MODE_OFF, platform_review_mode
 

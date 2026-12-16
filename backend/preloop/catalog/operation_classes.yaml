@@ -922,6 +922,12 @@
   read_fleet_usage_api_v1_fleet_usage_get
 - H GET /api/v1/flow-change-proposals
   list_proposals_api_v1_flow_change_proposals_get
+- H GET /api/v1/flow-change-proposals/count
+  count_proposals_api_v1_flow_change_proposals_count_get
+- H GET /api/v1/flow-change-proposals/summaries
+  proposal_summaries_api_v1_flow_change_proposals_summaries_get
+- H GET /api/v1/flow-change-proposals/targets
+  proposal_targets_api_v1_flow_change_proposals_targets_get
 - H GET /api/v1/flow-change-proposals/{digest}
   get_proposal_api_v1_flow_change_proposals__digest__get
 - H POST /api/v1/flow-change-proposals/{digest}/decision
@@ -948,6 +954,10 @@
   replace_flow_governor_api_v1_flow_governor_put
 - R POST /api/v1/flow-governor/evaluate
   evaluate_flow_governor_api_v1_flow_governor_evaluate_post
+- R GET /api/v1/flow-governor/flows
+  list_participants_api_v1_flow_governor_flows_get
+- R GET /api/v1/flow-governor/flows/count
+  count_participants_api_v1_flow_governor_flows_count_get
 - R GET /api/v1/flows
   read_flows_api_v1_flows_get
 - W POST /api/v1/flows

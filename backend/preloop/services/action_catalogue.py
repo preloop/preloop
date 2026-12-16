@@ -93,8 +93,9 @@ class ActionAccess:
 
 
 # Aliases retain the originating page's additional permission.
-ALIAS_PERMISSIONS = {"agent.create": "manage_agents", "rule.derive": "manage_policies"}
+ALIAS_PERMISSIONS = {"agent.create": "manage_agents", "rule.derive": "view_approvals"}
 FEATURES = {
+    "connection.signin": {"interactive_member"},
     "person.invite": {"user_management", "team_management"},
     "invitation.cancel": {"user_management", "team_management"},
     "person.deactivate": {"user_management"},

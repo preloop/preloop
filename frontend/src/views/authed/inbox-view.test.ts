@@ -514,6 +514,21 @@ describe('Inbox, the routed queue', () => {
     expect(root(view).querySelectorAll('article').length).to.equal(100);
   });
 
+  it('clears the linked governor hold without exposing a search identifier', async () => {
+    const view = await mount(
+      '/console/inbox',
+      '?kind=limits&q=governor-hold%3Aflow&item=governor-hold%3Aflow'
+    );
+    await ready(view);
+    const clear = root(view).querySelector<HTMLElement>('.filters sl-button')!;
+    expect(clear.textContent).to.contain('Show all holds');
+    clear.click();
+    await waitUntil(() => root(view).querySelector('input[type=search]'));
+    expect(
+      root(view).querySelector<HTMLInputElement>('input[type=search]')!.value
+    ).to.equal('');
+  });
+
   it('opens a directly linked item', async () => {
     const view = await mount(
       '/console/inbox',

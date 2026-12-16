@@ -54,9 +54,9 @@ def test_complete_inventory(openapi: dict[str, Any]) -> None:
     """Check primary and related methods, operation ids and dialog schemas."""
     catalogue = definitions()
     assert catalogue.version == 2
-    assert len({a.id for a in catalogue.actions}) == 64
+    assert len({a.id for a in catalogue.actions}) == 74
     assert Counter(a.status for a in catalogue.actions) == {
-        "existing": 61,
+        "existing": 71,
         "plugin-client": 3,
     }
     for action in catalogue.actions:
@@ -351,7 +351,7 @@ def test_permission_intersection_and_visibility_revision(
     elevated = access(
         *actor.permissions,
         "manage_agents",
-        "manage_policies",
+        "view_approvals",
         "ci.can_manage",
         "tool_sets.can_manage",
         "edit_flows",
@@ -438,6 +438,18 @@ def test_conditional_inputs_and_aliases(openapi: dict[str, Any]) -> None:
         ("rule.create", {"action": "allow"}, "rule.create"),
         ("rule.disable", {"is_enabled": True}, "rule.enable"),
         ("agent.pause", {"lifecycle_action": "resume"}, "agent.resume"),
+        (
+            "proposal.accept",
+            {"decision": "reject", "note": "Keep it."},
+            "proposal.reject",
+        ),
+        (
+            "proposal.reject",
+            {"decision": "accept", "note": "Use it."},
+            "proposal.accept",
+        ),
+        ("proposal.accept", {"decision": "accept"}, None),
+        ("governor.edit", {}, "governor.open"),
         ("agent.pause", {"display_name": "Reviewer"}, "agent.rename"),
         ("agent.pause", {"display_name": "Reviewer", "owner_user_id": "another"}, None),
         ("access.give", {"tool_set_id": None}, "access.revoke"),
@@ -624,3 +636,19 @@ def test_invitation_undo_is_only_for_pending_invites(openapi: dict[str, Any]) ->
             invitation_pending=pending,
         )
         assert bool(inverse) == pending
+
+
+def test_personal_signin_and_rule_suggestions(openapi: dict[str, Any]) -> None:
+    """Personal setup and routed suggestions grant no management operations."""
+    member = catalogue_for(openapi, access(features=("interactive_member",)))
+    personal = member.find("connection.signin")
+    assert personal and personal.apply == "GET /api/v1/agents/connections/setup"
+    assert not personal.held_for_agent and not personal.related
+    assert not member.find("agent.connect")
+    assert not catalogue_for(openapi, access()).find("connection.signin")
+    reviewer = catalogue_for(openapi, access("view_approvals", "decide_approvals"))
+    assert reviewer.find("rule.propose") and not reviewer.find("rule.derive")
+    assert not reviewer.find("rule.create")
+    manager = catalogue_for(openapi, access("view_approvals", "manage_tools"))
+    assert manager.find("rule.derive") is manager.find("rule.create")
+    assert not manager.find("rule.propose")
