@@ -160,6 +160,10 @@ export class WorkCase extends LitElement {
       .grid > * {
         min-width: 0;
       }
+      :host([compact]) {
+        /* A window has no shell gutter of its own. */
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+      }
       :host([compact]) .grid {
         grid-template-columns: minmax(0, 1fr);
       }
