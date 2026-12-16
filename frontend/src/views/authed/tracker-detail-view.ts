@@ -623,7 +623,12 @@ export class TrackerDetailView extends LitElement {
   }
 
   private _updateUrl() {
-    if (!window.location.pathname.includes('/console/trackers/')) {
+    // Both the old path and its Flows path (new navigation) mount this view.
+    const path = window.location.pathname;
+    if (
+      !path.includes('/console/trackers/') &&
+      !path.includes('/console/flows/trackers/')
+    ) {
       return;
     }
     const params = new URLSearchParams();

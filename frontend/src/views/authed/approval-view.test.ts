@@ -2220,6 +2220,23 @@ describe('ApprovalView', () => {
     );
   });
 
+  it('reads the request id from the new approvals path on connection', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/console/approvals/req-7?token=tok-123'
+    );
+    fetchStub = createFetchStub({ request: null });
+    const element = document.createElement('approval-view') as ApprovalView;
+    document.body.append(element);
+    try {
+      expect((element as any).requestId).to.equal('req-7');
+    } finally {
+      element.remove();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
   it('hides the flow grant checkbox on the signed-out token page', async () => {
     window.history.replaceState(
       {},

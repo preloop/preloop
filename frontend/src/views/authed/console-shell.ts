@@ -48,6 +48,21 @@ import '../../components/plan-choice-screen';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import { LOCATION_CHANGED, Router } from '../../router';
 import { planPageUrl, premiumFeatureLabel } from '../../utils/premium-features';
+import {
+  addActions,
+  findPages,
+  navOwner,
+  navigationFoot,
+  navigationTree,
+  type NavAccess,
+} from '../../components/console-navigation';
+import '../../components/console-navigation';
+import {
+  isNewConsole,
+  revealEntry,
+  subscribeConsolePreferences,
+} from '../../utils/console-preferences';
+import { legacyConsolePath } from '../../console-route-aliases';
 
 /** Nav items that require at least one of the listed permissions when RBAC is on. */
 const NAV_PERMISSIONS: Record<string, string[]> = {
@@ -135,6 +150,16 @@ export function isWindowChromeRequested(search: string): boolean {
  */
 const SIDEBAR_WIDTH_PX = 250;
 
+/**
+ * The new frame's in-flow offset, by width: the 232 px sidebar from
+ * 1200 px, the 64 px rail from 768 px, nothing on a phone.
+ */
+export function newFrameOffset(width: number): number {
+  if (width >= 1200) return 232;
+  if (width >= 768) return 64;
+  return 0;
+}
+
 // static styles = [formStyles, css`
 //     h2 {}
 
@@ -214,6 +239,18 @@ export class ConsoleShell extends LitElement {
   /** Unexpired pending approvals, published by the header for the badge. */
   @state()
   private _pendingApprovalsCount = 0;
+
+  /** The person's frame choice (old or new chrome around the same page). */
+  @state()
+  private _newFrame = isNewConsole();
+
+  /** The new frame's drawer (labels over the page, rail and phone). */
+  @state()
+  private _drawerOpen = false;
+
+  private _drawerTrigger: HTMLElement | null = null;
+  private _unsubscribePreferences?: () => void;
+  private _onResize = () => this._publishMainOffset();
 
   private _mediaQuery?: MediaQueryList;
   private _mediaQueryHandler?: (e: MediaQueryListEvent) => void;
@@ -313,6 +350,28 @@ export class ConsoleShell extends LitElement {
           display: block;
           opacity: 1;
         }
+      }
+
+      /* New frame: the phone Menu sits in the top bar below 768 px only;
+         the rail and the sidebar carry their own. */
+      .frame-menu {
+        display: none;
+        place-items: center;
+        min-width: 44px;
+        min-height: 44px;
+        background: none;
+        border: 0;
+        color: inherit;
+        cursor: pointer;
+        font-size: 18px;
+      }
+      @media (max-width: 767px) {
+        .frame-new .frame-menu {
+          display: grid;
+        }
+      }
+      .frame-new .main-view .main-content {
+        scroll-padding: 18px;
       }
 
       .main-view {
@@ -669,6 +728,11 @@ export class ConsoleShell extends LitElement {
     };
     this._mediaQuery.addEventListener('change', this._mediaQueryHandler);
     window.addEventListener('popstate', this._handleLocationChanged);
+    window.addEventListener('resize', this._onResize);
+    this._unsubscribePreferences = subscribeConsolePreferences(
+      this._handlePreferencesChanged
+    );
+    this._newFrame = isNewConsole();
     this._currentPath = window.location.pathname;
 
     void ciAdministration
@@ -795,7 +859,8 @@ export class ConsoleShell extends LitElement {
   }
 
   private _deniedPermissionForPath(path: string): string | null {
-    const normalized = this._normalizePath(path);
+    // A new-navigation path is gated as the page it mounts.
+    const normalized = legacyConsolePath(this._normalizePath(path));
     // Flag-hidden Policies page: same permission-denied surface as an RBAC
     // block, so a direct URL never renders an empty shell.
     if (
@@ -858,7 +923,93 @@ export class ConsoleShell extends LitElement {
     this.renderRoot.querySelector<HTMLElement>('#console-nav-toggle')?.focus();
   };
 
+  /**
+   * The frame choice changed (this tab's person menu, or another tab). Only
+   * the chrome changes: the routed child, its draft, focus and scroll stay.
+   */
+  private _handlePreferencesChanged = () => {
+    const next = isNewConsole();
+    if (next === this._newFrame) return;
+    this._newFrame = next;
+    this._drawerOpen = false;
+    this._navigationAnnouncement = next
+      ? 'New console. Switch back from your person menu.'
+      : 'Previous console. Try the new console from your person menu.';
+    this._publishMainOffset();
+  };
+
+  private _openDrawer = (event: Event) => {
+    const detail = (event as CustomEvent<{ trigger?: HTMLElement }>).detail;
+    this._drawerTrigger =
+      (typeof detail === 'object' && detail?.trigger) ||
+      (event.currentTarget as HTMLElement | null);
+    this._drawerOpen = true;
+  };
+
+  private _closeDrawer = async () => {
+    if (!this._drawerOpen) return;
+    this._drawerOpen = false;
+    await this.updateComplete;
+    this._drawerTrigger?.focus();
+    this._drawerTrigger = null;
+  };
+
+  private _openFind = async () => {
+    await this.updateComplete;
+    this.renderRoot
+      .querySelector<HTMLElement & { focus(): void }>('console-find')
+      ?.focus();
+  };
+
+  /** What the new frame may show, from the same reads as the old one. */
+  private _navAccess(): NavAccess {
+    return {
+      can: (permissions) =>
+        this._permissionsLoaded &&
+        !this._profileUnavailable &&
+        hasAnyPermission(this._permissions, [...permissions]),
+      feature: (name) => this.features[name] === true,
+      capability: (name) =>
+        hasCapability(
+          this.features,
+          name as Parameters<typeof hasCapability>[1]
+        ),
+      fleetAllowed: this._fleetAllowed,
+      superuser: this._isSuperuser,
+      ciSetup: this._ciSetupAvailable,
+    };
+  }
+
+  /**
+   * Phase 1 hook for the page transition (issue 05 fills it in). Called once
+   * per navigation of the outlet; the frame itself never animates the page.
+   */
+  protected outletTransitionHook(_path: string): void {}
+
+  /**
+   * Phase 1 hook for the outlet skeleton (issue 05 replaces the body). Shown
+   * while the profile and features that gate the page are still loading.
+   */
+  protected outletSkeletonHook(): TemplateResult {
+    return html`<route-loading></route-loading>`;
+  }
+
   private _handleKeydown = (event: KeyboardEvent) => {
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      event.key.toLowerCase() === 'k' &&
+      this._newFrame &&
+      !this._windowMode
+    ) {
+      event.preventDefault();
+      void this._openFind();
+      return;
+    }
+    if (event.key === 'Escape' && this._drawerOpen) {
+      event.preventDefault();
+      void this._closeDrawer();
+      return;
+    }
     if (event.key === 'Escape' && this._isMobile && this._sidebarOpen) {
       event.preventDefault();
       void this._dismissDrawer();
@@ -945,6 +1096,10 @@ export class ConsoleShell extends LitElement {
   private _handleLocationChanged = (event?: Event) => {
     this._fullBleed = false;
     this._currentPath = window.location.pathname;
+    this._drawerOpen = false;
+    const owner = navOwner(this._currentPath);
+    if (owner) revealEntry(owner);
+    this.outletTransitionHook(this._currentPath);
     this._windowMode = isWindowChromeRequested(window.location.search);
     this._publishMainOffset();
     if (event?.type === 'popstate') {
@@ -991,7 +1146,8 @@ export class ConsoleShell extends LitElement {
   }
 
   private _isNavActive(href: string, exact = false): boolean {
-    const current = this._normalizePath(this._currentPath);
+    // The old frame keeps its active link on the new path of the same page.
+    const current = legacyConsolePath(this._normalizePath(this._currentPath));
     const target = this._normalizePath(href);
     // A Talk page continues a conversation: it belongs to Sessions, the
     // conversations home, not to the agent it happens to address.
@@ -1113,6 +1269,11 @@ export class ConsoleShell extends LitElement {
    * itself on the content area by reading this one value.
    */
   private _publishMainOffset() {
+    if (this._newFrame) {
+      const px = this._windowMode ? 0 : newFrameOffset(window.innerWidth);
+      this.style.setProperty('--console-main-offset', `${px}px`);
+      return;
+    }
     const offset =
       this._sidebarOpen && !this._isMobile && !this._windowMode
         ? `${SIDEBAR_WIDTH_PX}px`
@@ -1136,6 +1297,8 @@ export class ConsoleShell extends LitElement {
     this.removeEventListener('console-view-updated', this._handleHeadingReady);
     window.removeEventListener(LOCATION_CHANGED, this._handleLocationChanged);
     window.removeEventListener('popstate', this._handleLocationChanged);
+    window.removeEventListener('resize', this._onResize);
+    this._unsubscribePreferences?.();
     window.removeEventListener(
       PENDING_APPROVALS_EVENT,
       this._handlePendingApprovals
@@ -1211,460 +1374,468 @@ export class ConsoleShell extends LitElement {
         aria-atomic="true"
         >${this._navigationAnnouncement}</span
       >
-      <div class="console-container">
+      <div class="console-container ${this._newFrame ? 'frame-new' : ''}">
         ${
           this._windowMode
             ? nothing
-            : html`<div class="sidebar-wrapper">
-                <div
-                  class="sidebar-backdrop ${this._sidebarOpen ? 'visible' : ''}"
-                  @click=${this._dismissDrawer}
-                  aria-hidden="true"
-                ></div>
-                <!-- Hidden means out of the tab order too: a collapsed
+            : this._newFrame
+              ? this._renderNewNavigation()
+              : html`<div class="sidebar-wrapper">
+                  <div
+                    class="sidebar-backdrop ${this._sidebarOpen ? 'visible' : ''}"
+                    @click=${this._dismissDrawer}
+                    aria-hidden="true"
+                  ></div>
+                  <!-- Hidden means out of the tab order too: a collapsed
                      sidebar (desktop) or a closed drawer (mobile) is inert,
                      so focus never lands on a link nobody can see. -->
-                <nav
-                  id="console-nav"
-                  class="sidebar ${this._sidebarOpen ? 'open' : 'closed'}"
-                  aria-label="Console navigation"
-                  ?inert=${!this._sidebarOpen}
-                >
-                  <div class="logo">
-                    <a href="/console" @click=${this._closeSidebar}
-                      ><logo-component></logo-component
-                    ></a>
-                  </div>
-                  <ul class="nav-list">
-                    ${this._renderNavLink(
-                      '/console',
-                      html`
-                        <span class="nav-row">
-                          <sl-icon name="house" slot="prefix"></sl-icon>
-                          <span class="sidebar-label">Overview</span>
-                        </span>
-                      `,
-                      true
-                    )}
-                    ${this._renderNavLink(
-                      '/console/agents',
-                      html`
-                        <span class="nav-row">
-                          <sl-icon name="robot" slot="prefix"></sl-icon>
-                          <span class="sidebar-label">Agents</span>
-                        </span>
-                      `
-                    )}
-                    ${
-                      this._canAccess('/console/runtime-sessions')
-                        ? this._renderNavLink(
-                            '/console/runtime-sessions',
-                            html`
-                              <span class="nav-row">
-                                <sl-icon
-                                  name="chat-left-text"
-                                  slot="prefix"
-                                ></sl-icon>
-                                <span class="sidebar-label">Sessions</span>
-                              </span>
-                            `
-                          )
-                        : nothing
-                    }
-                    ${this._renderNavLink(
-                      '/console/flows',
-                      html`
-                        <span class="nav-row">
-                          <sl-icon
-                            src="/images/flow.svg"
-                            slot="prefix"
-                          ></sl-icon>
-                          <span class="sidebar-label">Flows</span>
-                        </span>
-                      `
-                    )}
-                    ${this._renderNavLink(
-                      '/console/ai-models',
-                      html`
-                        <span class="nav-row">
-                          <sl-icon name="cpu" slot="prefix"></sl-icon>
-                          <span class="sidebar-label">Models</span>
-                        </span>
-                      `
-                    )}
-                    ${this._renderNavLink(
-                      '/console/tools',
-                      html`
-                        <span class="nav-row">
-                          <sl-icon name="tools" slot="prefix"></sl-icon>
-                          <span class="sidebar-label">Tools</span>
-                        </span>
-                      `
-                    )}
-                    ${
-                      this._canShowPolicies()
-                        ? this._renderNavLink(
-                            '/console/policies',
-                            html`
-                              <span class="nav-row">
-                                <sl-icon
-                                  name="shield-lock"
-                                  slot="prefix"
-                                ></sl-icon>
-                                <span class="sidebar-label">Policies</span>
-                              </span>
-                            `
-                          )
-                        : nothing
-                    }
-                    ${this._renderNavLink(
-                      '/console/trackers',
-                      html`
-                        <span class="nav-row">
-                          <sl-icon
-                            src="/images/git.svg"
-                            slot="prefix"
-                          ></sl-icon>
-                          <span class="sidebar-label">Trackers</span>
-                        </span>
-                      `
-                    )}
-                    ${
-                      this._canAccess('/console/cost/spend') ||
-                      this._canAccess('/console/cost/gateway')
-                        ? html`
-                            <li class="nav-section-item">
-                              <details
-                                class="nav-section"
-                                ?open=${this._isNavActive('/console/cost')}
-                              >
-                                <summary>
-                                  <sl-icon name="cash-coin"></sl-icon>
-                                  <span class="sidebar-label">Cost</span>
-                                </summary>
-                                <ul class="nav-list">
-                                  ${this._renderNavLink(
-                                    '/console/cost/spend',
-                                    html`<span
-                                      class="nav-row"
-                                      title="What did we pay, and for which agents, models and people?"
-                                      >Spend</span
-                                    >`
-                                  )}
-                                  ${this._renderNavLink(
-                                    '/console/cost/gateway',
-                                    html`<span
-                                      class="nav-row"
-                                      title="How much traffic went through the gateway, and how close is it to the rate limits?"
-                                      >Gateway traffic</span
-                                    >`
-                                  )}
-                                </ul>
-                              </details>
-                            </li>
-                          `
-                        : nothing
-                    }
-                    ${
-                      this._hasAuditSection()
-                        ? html`
-                            <li class="nav-section-item">
-                              <details
-                                class="nav-section"
-                                ?open=${this._isAuditActive()}
-                              >
-                                <summary>
-                                  <sl-icon name="journal-text"></sl-icon>
-                                  <span class="sidebar-label">Audit</span>
-                                  ${
-                                    // The Approvals badge sits inside the
-                                    // group, so a closed group repeats the
-                                    // count on its header.
-                                    this._pendingApprovalsCount > 0 &&
-                                    this._canAccess('/console/approvals')
-                                      ? html`<sl-badge
-                                          class="nav-section-badge"
-                                          variant="primary"
-                                          pill
-                                          >${this._pendingApprovalsCount}</sl-badge
-                                        >`
-                                      : nothing
-                                  }
-                                </summary>
-                                <ul class="nav-list">
-                                  ${this._renderNavLink(
-                                    '/console/approvals',
-                                    html`<span class="nav-row"
-                                      >Approvals${
-                                        this._pendingApprovalsCount > 0
-                                          ? html`<sl-badge
-                                              slot="suffix"
-                                              variant="primary"
-                                              pill
-                                              >${this._pendingApprovalsCount}</sl-badge
-                                            >`
-                                          : nothing
-                                      }</span
-                                    >`
-                                  )}
-                                  ${
-                                    this._canAccess('/console/runtime-sessions')
-                                      ? html`<li>
-                                          <a
-                                            class="sidebar-link"
-                                            href="/console/runtime-sessions"
-                                            @click=${this._handleNavClick}
-                                            ><span class="nav-row"
-                                              >Session explorer</span
-                                            ></a
-                                          >
-                                        </li>`
-                                      : nothing
-                                  }
-                                  ${
-                                    this._canShowWeeklyReview()
-                                      ? this._renderNavLink(
-                                          '/console/governance',
-                                          html`<span
-                                            class="nav-row"
-                                            title="What last week's agent sessions did against your AI usage policy"
-                                            >Weekly review</span
-                                          >`
-                                        )
-                                      : nothing
-                                  }
-                                  ${this._renderNavLink(
-                                    '/console/delivery-reports',
-                                    html`<span
-                                      class="nav-row"
-                                      title="What landed each period and what the evidence supports against stated criteria"
-                                      >Delivery reports</span
-                                    >`
-                                  )}
-                                  ${
-                                    this._canShowAuditEvents()
-                                      ? this._renderNavLink(
-                                          '/console/audit',
-                                          html`<span class="nav-row"
-                                            >All events</span
-                                          >`
-                                        )
-                                      : nothing
-                                  }
-                                  ${this._renderNavLink(
-                                    '/console/artifacts',
-                                    html`<span class="nav-row">Artifacts</span>`
-                                  )}
-                                  ${
-                                    this._permissionsLoaded
-                                      ? this._renderNavLink(
-                                          '/console/settings/records',
-                                          html`<span class="nav-row"
-                                            >Records</span
-                                          >`
-                                        )
-                                      : ''
-                                  }
-                                </ul>
-                              </details>
-                            </li>
-                          `
-                        : nothing
-                    }
-                    <li class="nav-section-item">
-                      <details
-                        class="nav-section"
-                        ?open=${this._isSettingsActive()}
-                      >
-                        <summary>
-                          <sl-icon name="gear"></sl-icon>
-                          <span class="sidebar-label">Settings</span>
-                        </summary>
-                        <ul class="nav-list">
-                          ${this._renderNavGroup('Account', [
-                            // Account holds the account name and the session
-                            // artifact storage card, which every edition has
-                            // and core pages link to. It used to hang off
-                            // user_management, a flag only plugins set, so an
-                            // open-source install had no way in from the nav.
-                            this._renderNavLink(
-                              '/console/settings/account',
-                              html`<span class="nav-row">Account</span>`
-                            ),
-                            // Plans exist only where something is sold. Without
-                            // the billing plugin the deployment has no catalog,
-                            // no subscription and nothing for this page to say.
-                            // It sits under Account because that is what it is
-                            // about: what this account pays for.
-                            this.features.billing
-                              ? this._renderNavLink(
-                                  '/console/settings/plan',
-                                  html`<span class="nav-row">Plan</span>`
-                                )
-                              : nothing,
-                            // Subscription logins (Claude, ChatGPT/Codex) and
-                            // how much of each usage window they have left.
-                            this._renderNavLink(
-                              '/console/settings/subscriptions',
-                              html`<span class="nav-row">Subscriptions</span>`
-                            ),
-                            // Deliver Preloop to every seat of a Claude Team
-                            // or Enterprise organization via managed settings.
-                            this._renderNavLink(
-                              '/console/settings/claude-organization',
-                              html`<span class="nav-row"
-                                >Claude organization</span
-                              >`
-                            ),
-                          ])}
-                          ${this._renderNavGroup('People & access', [
-                            hasCapability(this.features, 'fleet_coverage')
-                              ? this._renderNavLink(
-                                  '/console/settings/device-fleet',
-                                  html`<span class="nav-row"
-                                    >Device fleet</span
-                                  >`
-                                )
-                              : nothing,
-                            this.features.user_management
-                              ? this._renderNavLink(
-                                  '/console/settings/users',
-                                  html`<span class="nav-row">Users</span>`
-                                )
-                              : nothing,
-                            this.features.rbac === true
-                              ? this._renderNavLink(
-                                  '/console/settings/roles',
-                                  html`<span class="nav-row">Roles</span>`
-                                )
-                              : nothing,
-                            this.features.team_management
-                              ? this._renderNavLink(
-                                  '/console/settings/teams',
-                                  html`<span class="nav-row">Teams</span>`
-                                )
-                              : nothing,
-                            this.features.user_management ||
-                            this.features.team_management
-                              ? this._renderNavLink(
-                                  '/console/settings/invitations',
-                                  html`<span class="nav-row">Invitations</span>`
-                                )
-                              : nothing,
-                            // Served by an extension plugin; the capability in
-                            // /features is the only switch. Subaccounts have no
-                            // entry: they are created from the Account page,
-                            // and people and teams get access to them from the
-                            // Users and Teams pages. This page is the overview
-                            // of every grant.
-                            hasCapability(this.features, 'account_hierarchy')
-                              ? this._renderNavLink(
-                                  '/console/settings/access-grants',
-                                  html`<span class="nav-row"
-                                    >Access grants</span
-                                  >`
-                                )
-                              : nothing,
-                            this._renderNavLink(
-                              '/console/settings/compliance',
-                              html`<span class="nav-row">Compliance</span>`
-                            ),
-                          ])}
-                          ${this._renderNavGroup('Developers', [
-                            this._ciSetupAvailable
-                              ? this._renderNavLink(
-                                  '/console/settings/ci-identities',
-                                  html`<span class="nav-row"
-                                    >CI identities</span
-                                  >`
-                                )
-                              : nothing,
-                            this._renderNavLink(
-                              '/console/settings/api-keys',
-                              html`<span class="nav-row">API keys</span>`
-                            ),
-                            this._renderNavLink(
-                              '/console/settings/runners',
-                              html`<span class="nav-row">Runners</span>`
-                            ),
-                            this._renderNavLink(
-                              '/console/settings/flows',
-                              html`<span class="nav-row">Flows</span>`
-                            ),
-                            this._renderNavLink(
-                              '/console/settings/webhooks',
-                              html`<span class="nav-row">Webhooks</span>`
-                            ),
-                            hasCapability(this.features, 'chat_connections')
-                              ? this._renderNavLink(
-                                  '/console/settings/chat',
-                                  html`<span class="nav-row"
-                                    >Chat connections</span
-                                  >`
-                                )
-                              : nothing,
-                            hasCapability(
-                              this.features,
-                              'anthropic_inference_hooks'
+                  <nav
+                    id="console-nav"
+                    class="sidebar ${this._sidebarOpen ? 'open' : 'closed'}"
+                    aria-label="Console navigation"
+                    ?inert=${!this._sidebarOpen}
+                  >
+                    <div class="logo">
+                      <a href="/console" @click=${this._closeSidebar}
+                        ><logo-component></logo-component
+                      ></a>
+                    </div>
+                    <ul class="nav-list">
+                      ${this._renderNavLink(
+                        '/console',
+                        html`
+                          <span class="nav-row">
+                            <sl-icon name="house" slot="prefix"></sl-icon>
+                            <span class="sidebar-label">Overview</span>
+                          </span>
+                        `,
+                        true
+                      )}
+                      ${this._renderNavLink(
+                        '/console/agents',
+                        html`
+                          <span class="nav-row">
+                            <sl-icon name="robot" slot="prefix"></sl-icon>
+                            <span class="sidebar-label">Agents</span>
+                          </span>
+                        `
+                      )}
+                      ${
+                        this._canAccess('/console/runtime-sessions')
+                          ? this._renderNavLink(
+                              '/console/runtime-sessions',
+                              html`
+                                <span class="nav-row">
+                                  <sl-icon
+                                    name="chat-left-text"
+                                    slot="prefix"
+                                  ></sl-icon>
+                                  <span class="sidebar-label">Sessions</span>
+                                </span>
+                              `
                             )
-                              ? this._renderNavLink(
-                                  '/console/settings/inference-hooks',
-                                  html`<span class="nav-row"
-                                    >Inference hooks</span
-                                  >`
-                                )
-                              : nothing,
-                          ])}
-                          ${this._renderNavGroup('Personal', [
-                            this._renderNavLink(
-                              '/console/settings/profile',
-                              html`<span class="nav-row">Profile</span>`
-                            ),
-                            this._renderNavLink(
-                              '/console/settings/security',
-                              html`<span class="nav-row">Security</span>`
-                            ),
-                            this._renderNavLink(
-                              '/console/settings/appearance',
-                              html`<span class="nav-row">Appearance</span>`
-                            ),
-                            this._renderNavLink(
-                              '/console/settings/notification-preferences',
-                              html`<span class="nav-row">Notifications</span>`
-                            ),
-                          ])}
-                        </ul>
-                      </details>
-                    </li>
-                    <!-- The kill switch sits outside Settings, at the foot of
+                          : nothing
+                      }
+                      ${this._renderNavLink(
+                        '/console/flows',
+                        html`
+                          <span class="nav-row">
+                            <sl-icon
+                              src="/images/flow.svg"
+                              slot="prefix"
+                            ></sl-icon>
+                            <span class="sidebar-label">Flows</span>
+                          </span>
+                        `
+                      )}
+                      ${this._renderNavLink(
+                        '/console/ai-models',
+                        html`
+                          <span class="nav-row">
+                            <sl-icon name="cpu" slot="prefix"></sl-icon>
+                            <span class="sidebar-label">Models</span>
+                          </span>
+                        `
+                      )}
+                      ${this._renderNavLink(
+                        '/console/tools',
+                        html`
+                          <span class="nav-row">
+                            <sl-icon name="tools" slot="prefix"></sl-icon>
+                            <span class="sidebar-label">Tools</span>
+                          </span>
+                        `
+                      )}
+                      ${
+                        this._canShowPolicies()
+                          ? this._renderNavLink(
+                              '/console/policies',
+                              html`
+                                <span class="nav-row">
+                                  <sl-icon
+                                    name="shield-lock"
+                                    slot="prefix"
+                                  ></sl-icon>
+                                  <span class="sidebar-label">Policies</span>
+                                </span>
+                              `
+                            )
+                          : nothing
+                      }
+                      ${this._renderNavLink(
+                        '/console/trackers',
+                        html`
+                          <span class="nav-row">
+                            <sl-icon
+                              src="/images/git.svg"
+                              slot="prefix"
+                            ></sl-icon>
+                            <span class="sidebar-label">Trackers</span>
+                          </span>
+                        `
+                      )}
+                      ${
+                        this._canAccess('/console/cost/spend') ||
+                        this._canAccess('/console/cost/gateway')
+                          ? html`
+                              <li class="nav-section-item">
+                                <details
+                                  class="nav-section"
+                                  ?open=${this._isNavActive('/console/cost')}
+                                >
+                                  <summary>
+                                    <sl-icon name="cash-coin"></sl-icon>
+                                    <span class="sidebar-label">Cost</span>
+                                  </summary>
+                                  <ul class="nav-list">
+                                    ${this._renderNavLink(
+                                      '/console/cost/spend',
+                                      html`<span
+                                        class="nav-row"
+                                        title="What did we pay, and for which agents, models and people?"
+                                        >Spend</span
+                                      >`
+                                    )}
+                                    ${this._renderNavLink(
+                                      '/console/cost/gateway',
+                                      html`<span
+                                        class="nav-row"
+                                        title="How much traffic went through the gateway, and how close is it to the rate limits?"
+                                        >Gateway traffic</span
+                                      >`
+                                    )}
+                                  </ul>
+                                </details>
+                              </li>
+                            `
+                          : nothing
+                      }
+                      ${
+                        this._hasAuditSection()
+                          ? html`
+                              <li class="nav-section-item">
+                                <details
+                                  class="nav-section"
+                                  ?open=${this._isAuditActive()}
+                                >
+                                  <summary>
+                                    <sl-icon name="journal-text"></sl-icon>
+                                    <span class="sidebar-label">Audit</span>
+                                    ${
+                                      // The Approvals badge sits inside the
+                                      // group, so a closed group repeats the
+                                      // count on its header.
+                                      this._pendingApprovalsCount > 0 &&
+                                      this._canAccess('/console/approvals')
+                                        ? html`<sl-badge
+                                            class="nav-section-badge"
+                                            variant="primary"
+                                            pill
+                                            >${this._pendingApprovalsCount}</sl-badge
+                                          >`
+                                        : nothing
+                                    }
+                                  </summary>
+                                  <ul class="nav-list">
+                                    ${this._renderNavLink(
+                                      '/console/approvals',
+                                      html`<span class="nav-row"
+                                        >Approvals${
+                                          this._pendingApprovalsCount > 0
+                                            ? html`<sl-badge
+                                                slot="suffix"
+                                                variant="primary"
+                                                pill
+                                                >${this._pendingApprovalsCount}</sl-badge
+                                              >`
+                                            : nothing
+                                        }</span
+                                      >`
+                                    )}
+                                    ${
+                                      this._canAccess(
+                                        '/console/runtime-sessions'
+                                      )
+                                        ? html`<li>
+                                            <a
+                                              class="sidebar-link"
+                                              href="/console/runtime-sessions"
+                                              @click=${this._handleNavClick}
+                                              ><span class="nav-row"
+                                                >Session explorer</span
+                                              ></a
+                                            >
+                                          </li>`
+                                        : nothing
+                                    }
+                                    ${
+                                      this._canShowWeeklyReview()
+                                        ? this._renderNavLink(
+                                            '/console/governance',
+                                            html`<span
+                                              class="nav-row"
+                                              title="What last week's agent sessions did against your AI usage policy"
+                                              >Weekly review</span
+                                            >`
+                                          )
+                                        : nothing
+                                    }
+                                    ${this._renderNavLink(
+                                      '/console/delivery-reports',
+                                      html`<span
+                                        class="nav-row"
+                                        title="What landed each period and what the evidence supports against stated criteria"
+                                        >Delivery reports</span
+                                      >`
+                                    )}
+                                    ${
+                                      this._canShowAuditEvents()
+                                        ? this._renderNavLink(
+                                            '/console/audit',
+                                            html`<span class="nav-row"
+                                              >All events</span
+                                            >`
+                                          )
+                                        : nothing
+                                    }
+                                    ${this._renderNavLink(
+                                      '/console/artifacts',
+                                      html`<span class="nav-row"
+                                        >Artifacts</span
+                                      >`
+                                    )}
+                                    ${
+                                      this._permissionsLoaded
+                                        ? this._renderNavLink(
+                                            '/console/settings/records',
+                                            html`<span class="nav-row"
+                                              >Records</span
+                                            >`
+                                          )
+                                        : ''
+                                    }
+                                  </ul>
+                                </details>
+                              </li>
+                            `
+                          : nothing
+                      }
+                      <li class="nav-section-item">
+                        <details
+                          class="nav-section"
+                          ?open=${this._isSettingsActive()}
+                        >
+                          <summary>
+                            <sl-icon name="gear"></sl-icon>
+                            <span class="sidebar-label">Settings</span>
+                          </summary>
+                          <ul class="nav-list">
+                            ${this._renderNavGroup('Account', [
+                              // Account holds the account name and the session
+                              // artifact storage card, which every edition has
+                              // and core pages link to. It used to hang off
+                              // user_management, a flag only plugins set, so an
+                              // open-source install had no way in from the nav.
+                              this._renderNavLink(
+                                '/console/settings/account',
+                                html`<span class="nav-row">Account</span>`
+                              ),
+                              // Plans exist only where something is sold. Without
+                              // the billing plugin the deployment has no catalog,
+                              // no subscription and nothing for this page to say.
+                              // It sits under Account because that is what it is
+                              // about: what this account pays for.
+                              this.features.billing
+                                ? this._renderNavLink(
+                                    '/console/settings/plan',
+                                    html`<span class="nav-row">Plan</span>`
+                                  )
+                                : nothing,
+                              // Subscription logins (Claude, ChatGPT/Codex) and
+                              // how much of each usage window they have left.
+                              this._renderNavLink(
+                                '/console/settings/subscriptions',
+                                html`<span class="nav-row">Subscriptions</span>`
+                              ),
+                              // Deliver Preloop to every seat of a Claude Team
+                              // or Enterprise organization via managed settings.
+                              this._renderNavLink(
+                                '/console/settings/claude-organization',
+                                html`<span class="nav-row"
+                                  >Claude organization</span
+                                >`
+                              ),
+                            ])}
+                            ${this._renderNavGroup('People & access', [
+                              hasCapability(this.features, 'fleet_coverage')
+                                ? this._renderNavLink(
+                                    '/console/settings/device-fleet',
+                                    html`<span class="nav-row"
+                                      >Device fleet</span
+                                    >`
+                                  )
+                                : nothing,
+                              this.features.user_management
+                                ? this._renderNavLink(
+                                    '/console/settings/users',
+                                    html`<span class="nav-row">Users</span>`
+                                  )
+                                : nothing,
+                              this.features.team_management
+                                ? this._renderNavLink(
+                                    '/console/settings/teams',
+                                    html`<span class="nav-row">Teams</span>`
+                                  )
+                                : nothing,
+                              this.features.user_management ||
+                              this.features.team_management
+                                ? this._renderNavLink(
+                                    '/console/settings/invitations',
+                                    html`<span class="nav-row"
+                                      >Invitations</span
+                                    >`
+                                  )
+                                : nothing,
+                              // Served by an extension plugin; the capability in
+                              // /features is the only switch. Subaccounts have no
+                              // entry: they are created from the Account page,
+                              // and people and teams get access to them from the
+                              // Users and Teams pages. This page is the overview
+                              // of every grant.
+                              hasCapability(this.features, 'account_hierarchy')
+                                ? this._renderNavLink(
+                                    '/console/settings/access-grants',
+                                    html`<span class="nav-row"
+                                      >Access grants</span
+                                    >`
+                                  )
+                                : nothing,
+                              this._renderNavLink(
+                                '/console/settings/compliance',
+                                html`<span class="nav-row">Compliance</span>`
+                              ),
+                            ])}
+                            ${this._renderNavGroup('Developers', [
+                              this._ciSetupAvailable
+                                ? this._renderNavLink(
+                                    '/console/settings/ci-identities',
+                                    html`<span class="nav-row"
+                                      >CI identities</span
+                                    >`
+                                  )
+                                : nothing,
+                              this._renderNavLink(
+                                '/console/settings/api-keys',
+                                html`<span class="nav-row">API keys</span>`
+                              ),
+                              this._renderNavLink(
+                                '/console/settings/runners',
+                                html`<span class="nav-row">Runners</span>`
+                              ),
+                              this._renderNavLink(
+                                '/console/settings/flows',
+                                html`<span class="nav-row">Flows</span>`
+                              ),
+                              this._renderNavLink(
+                                '/console/settings/webhooks',
+                                html`<span class="nav-row">Webhooks</span>`
+                              ),
+                              hasCapability(this.features, 'chat_connections')
+                                ? this._renderNavLink(
+                                    '/console/settings/chat',
+                                    html`<span class="nav-row"
+                                      >Chat connections</span
+                                    >`
+                                  )
+                                : nothing,
+                              hasCapability(
+                                this.features,
+                                'anthropic_inference_hooks'
+                              )
+                                ? this._renderNavLink(
+                                    '/console/settings/inference-hooks',
+                                    html`<span class="nav-row"
+                                      >Inference hooks</span
+                                    >`
+                                  )
+                                : nothing,
+                            ])}
+                            ${this._renderNavGroup('Personal', [
+                              this._renderNavLink(
+                                '/console/settings/profile',
+                                html`<span class="nav-row">Profile</span>`
+                              ),
+                              this._renderNavLink(
+                                '/console/settings/security',
+                                html`<span class="nav-row">Security</span>`
+                              ),
+                              this._renderNavLink(
+                                '/console/settings/appearance',
+                                html`<span class="nav-row">Appearance</span>`
+                              ),
+                              this._renderNavLink(
+                                '/console/settings/notification-preferences',
+                                html`<span class="nav-row">Notifications</span>`
+                              ),
+                            ])}
+                          </ul>
+                        </details>
+                      </li>
+                      <!-- The kill switch sits outside Settings, at the foot of
                          the nav: an operator in an incident reaches it in one
                          click instead of expanding Settings and scanning past
                          a dozen configuration pages. -->
-                    ${this._renderNavLink(
-                      '/console/settings/emergency',
-                      html`<span class="nav-row nav-emergency">
-                        <sl-icon
-                          name="exclamation-octagon"
-                          slot="prefix"
-                        ></sl-icon>
-                        <span class="sidebar-label">Emergency</span>
-                      </span>`
-                    )}
-                  </ul>
-                </nav>
-              </div>`
+                      ${this._renderNavLink(
+                        '/console/settings/emergency',
+                        html`<span class="nav-row nav-emergency">
+                          <sl-icon
+                            name="exclamation-octagon"
+                            slot="prefix"
+                          ></sl-icon>
+                          <span class="sidebar-label">Emergency</span>
+                        </span>`
+                      )}
+                    </ul>
+                  </nav>
+                </div>`
         }
 
-        <div class="main-view ${this._windowMode ? 'window-mode' : ''}">
+        <div
+          class="main-view ${this._windowMode ? 'window-mode' : ''}"
+          ?inert=${this._newFrame && this._drawerOpen}
+        >
           ${
             this._windowMode
               ? nothing
               : html`<console-header
                     ?overview=${this._isNavActive('/console', true)}
+                    ?new-frame=${this._newFrame}
                   >
+                    ${this._newFrame ? this._renderNewTopBarSlots() : nothing}
                     <button
                       id="console-nav-toggle"
                       class="nav-toggle-button"
+                      style=${this._newFrame ? 'display:none' : ''}
                       slot="nav-toggle"
                       type="button"
                       aria-controls="console-nav"
@@ -1721,7 +1892,7 @@ export class ConsoleShell extends LitElement {
               // A routed view is a light-DOM child, so dropping the slot only
               // hides it: views that carry data also check before fetching.
               if (!this._featuresLoaded || !this._permissionsLoaded) {
-                return html`<route-loading></route-loading>`;
+                return this.outletSkeletonHook();
               }
               const denied = this._deniedPermissionForPath(this._currentPath);
               return denied
@@ -1731,8 +1902,57 @@ export class ConsoleShell extends LitElement {
                 : html`<slot></slot>`;
             })()}
           </div>
+          ${
+            this._newFrame && !this._windowMode
+              ? html`<console-bottom-bar
+                  .owner=${navOwner(this._currentPath)}
+                  .waiting=${this._pendingApprovalsCount}
+                  @console-nav-open=${this._openDrawer}
+                  @console-find-open=${this._openFind}
+                ></console-bottom-bar>`
+              : nothing
+          }
         </div>
       </div>
     `;
+  }
+
+  /** Sidebar, rail and drawer of the new frame. */
+  private _renderNewNavigation(): TemplateResult {
+    const loading = !this._featuresLoaded || !this._permissionsLoaded;
+    const access = this._navAccess();
+    return html`<console-navigation
+      .tree=${loading ? [] : navigationTree(access)}
+      .foot=${loading ? [] : navigationFoot(access)}
+      .owner=${navOwner(this._currentPath)}
+      .waiting=${this._pendingApprovalsCount}
+      ?open=${this._drawerOpen}
+      ?loading=${loading}
+      @console-nav-open=${this._openDrawer}
+      @console-nav-close=${this._closeDrawer}
+    ></console-navigation>`;
+  }
+
+  /**
+   * The new top bar's own pieces, slotted into today's header: the phone
+   * Menu, Find (page lookup) and Add (existing forms). Account, Find and
+   * Add get their full versions in a later change.
+   */
+  private _renderNewTopBarSlots(): TemplateResult {
+    const access = this._navAccess();
+    const tree = navigationTree(access);
+    const foot = navigationFoot(access);
+    return html`<button
+        class="frame-menu"
+        slot="nav-toggle"
+        type="button"
+        aria-label="Menu"
+        aria-expanded=${this._drawerOpen ? 'true' : 'false'}
+        @click=${this._openDrawer}
+      >
+        <sl-icon name="list" aria-hidden="true"></sl-icon>
+      </button>
+      <console-find slot="find" .pages=${findPages(tree, foot)}></console-find>
+      <console-add slot="add" .actions=${addActions(tree)}></console-add>`;
   }
 }

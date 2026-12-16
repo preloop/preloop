@@ -1,0 +1,437 @@
+import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
+
+import { invalidateApiCaches } from '../../api';
+import { PENDING_APPROVALS_EVENT } from '../../components/console-header';
+import { LOCATION_CHANGED } from '../../router';
+import {
+  navOwner,
+  navigationFoot,
+  navigationTree,
+  type NavAccess,
+} from '../../components/console-navigation';
+import {
+  isNewConsole,
+  resetConsolePreferencesForTest,
+  setNewConsole,
+} from '../../utils/console-preferences';
+import './console-shell';
+import { newFrameOffset, type ConsoleShell } from './console-shell';
+import { resetPricingContentForTests } from '../../utils/pricing-content';
+
+function json(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function access(overrides: Partial<NavAccess> = {}): NavAccess {
+  return {
+    can: () => true,
+    feature: () => true,
+    capability: () => true,
+    fleetAllowed: true,
+    superuser: false,
+    ciSetup: true,
+    ...overrides,
+  };
+}
+
+describe('console navigation tree', () => {
+  it('keeps the fixed order and its section headings', () => {
+    expect(navigationTree(access()).map((e) => e.id)).to.eql([
+      'home',
+      'inbox',
+      'agents',
+      'people',
+      'devices',
+      'tools',
+      'models',
+      'rules',
+      'flows',
+      'runs',
+      'sessions',
+      'audit',
+      'spend',
+      'reports',
+    ]);
+    expect(navigationFoot(access()).map((e) => e.id)).to.eql([
+      'invite',
+      'settings',
+      'emergency',
+    ]);
+  });
+
+  it('gates entries by permission and capability', () => {
+    const reader = access({
+      can: (perms) => perms.includes('view_audit_logs'),
+      capability: () => false,
+      feature: () => false,
+    });
+    expect(navigationTree(reader).map((e) => e.id)).to.eql([
+      'home',
+      'inbox',
+      'audit',
+    ]);
+    const foot = navigationFoot(reader);
+    // No kill switch permission: no Emergency stop; Settings opens Personal.
+    expect(foot.map((e) => e.id)).to.eql(['settings']);
+    expect(foot[0]!.href).to.equal('/console/settings/personal');
+    expect(
+      navigationFoot(
+        access({ can: (p) => p.includes('manage_kill_switch') })
+      ).some((e) => e.id === 'emergency')
+    ).to.equal(true);
+    // Devices needs the capability and the fleet read.
+    expect(
+      navigationTree(access({ fleetAllowed: false })).some(
+        (e) => e.id === 'devices'
+      )
+    ).to.equal(false);
+    // Rules needs the console flag or an instance admin.
+    expect(
+      navigationTree(access({ feature: (n) => n !== 'policies_console' })).some(
+        (e) => e.id === 'rules'
+      )
+    ).to.equal(false);
+  });
+
+  it('opens Settings on Account when allowed', () => {
+    expect(
+      navigationFoot(access()).find((e) => e.id === 'settings')!.href
+    ).to.equal('/console/settings/account');
+  });
+
+  it('marks the same owner for both path sets', () => {
+    const pairs: Array<[string, string, string]> = [
+      ['/console/policies', '/console/rules', 'rules'],
+      ['/console/ai-models/m-1', '/console/models/m-1', 'models'],
+      ['/console/settings/users', '/console/people', 'people'],
+      ['/console/flows/executions/e-1', '/console/runs/e-1', 'runs'],
+      ['/console/trackers/t-1', '/console/flows/trackers/t-1', 'flows'],
+      ['/console/settings/runners', '/console/flows/runners', 'flows'],
+      ['/console/cost/spend', '/console/spend', 'spend'],
+      ['/console/settings/records', '/console/audit/records', 'audit'],
+      ['/console/delivery-reports', '/console/reports/delivery', 'reports'],
+      [
+        '/console/settings/compliance',
+        '/console/reports/compliance',
+        'reports',
+      ],
+      ['/console/attention', '/console/inbox', 'inbox'],
+      ['/console/approval/r-1', '/console/approvals/r-1', 'inbox'],
+      ['/console/settings/emergency', '/console/emergency', 'emergency'],
+      ['/console/settings/profile', '/console/settings/personal', 'settings'],
+      ['/console/settings/device-fleet', '/console/devices', 'devices'],
+      [
+        '/console/settings/ci-identities',
+        '/console/agents/connections/ci',
+        'agents',
+      ],
+    ];
+    for (const [legacy, next, owner] of pairs) {
+      expect(navOwner(legacy), legacy).to.equal(owner);
+      expect(navOwner(next), next).to.equal(owner);
+    }
+    // Old Talk links stay with Sessions; a typo has no owner.
+    expect(navOwner('/console/agents/a-1/talk')).to.equal('sessions');
+    expect(navOwner('/console/no-such-page')).to.equal(null);
+  });
+
+  it('publishes the in-flow offset by width', () => {
+    const cases: Array<[number, number]> = [
+      [360, 0],
+      [390, 0],
+      [767, 0],
+      [768, 64],
+      [820, 64],
+      [1199, 64],
+      [1200, 232],
+      [1280, 232],
+      [1439, 232],
+      [1440, 232],
+    ];
+    for (const [width, offset] of cases) {
+      expect(newFrameOffset(width), String(width)).to.equal(offset);
+    }
+  });
+});
+
+describe('console frame in the shell', () => {
+  let fetchStub: sinon.SinonStub;
+
+  beforeEach(() => {
+    resetPricingContentForTests();
+    resetConsolePreferencesForTest();
+    (window as any).BRAND_CONFIG = {
+      name: 'Preloop',
+      domain: 'example.com',
+      company: { legal_name: 'Example', address: '', city: '' },
+      branding: {
+        logo_light: '/logo.svg',
+        logo_dark: '/logo-dark.svg',
+        favicon: '/favicon.ico',
+        primary_color: '#000',
+        gradient_product: '',
+        gradient_ai: '',
+      },
+      social: { twitter: '', linkedin: '', instagram: '' },
+    };
+    invalidateApiCaches();
+    localStorage.setItem('accessToken', 'test-access-token');
+    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/v1/features')) {
+        return json({ plugins: [], features: { policies_console: true } });
+      }
+      if (url.endsWith('/api/v1/auth/users/me')) {
+        return json({
+          username: 'test',
+          email: 'test@example.com',
+          email_verified: true,
+          permissions: null,
+        });
+      }
+      if (
+        url.startsWith('/api/v1/flows/executions') ||
+        url.startsWith('/api/v1/approval-requests') ||
+        url.endsWith('/api/v1/trackers')
+      ) {
+        return json([]);
+      }
+      return json({});
+    });
+    window.history.replaceState({}, '', '/console/rules');
+  });
+
+  afterEach(async () => {
+    fetchStub.restore();
+    resetConsolePreferencesForTest();
+    localStorage.removeItem('accessToken');
+    window.history.replaceState({}, '', '/');
+    await setViewport({ width: 1280, height: 800 });
+  });
+
+  async function mount(): Promise<ConsoleShell> {
+    const el = await fixture<ConsoleShell>(
+      html`<console-shell><div class="routed-child">child</div></console-shell>`
+    );
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('slot:not([name])'),
+      'outlet ready'
+    );
+    return el;
+  }
+
+  function nav(el: ConsoleShell) {
+    return el.shadowRoot!.querySelector('console-navigation')!;
+  }
+
+  it('keeps the old frame when the choice is unset', async () => {
+    expect(isNewConsole()).to.equal(false);
+    const el = await mount();
+    expect(el.shadowRoot!.querySelector('#console-nav')).to.exist;
+    expect(nav(el)).to.equal(null);
+    // The old frame marks Policies active on the new Rules path.
+    const active = el.shadowRoot!.querySelector('a.sidebar-link.active');
+    expect(active?.getAttribute('href')).to.equal('/console/policies');
+  });
+
+  for (const [width, side] of [
+    [1440, 232],
+    [1280, 232],
+    [1200, 232],
+    [1199, 64],
+    [820, 64],
+    [768, 64],
+    [767, 0],
+    [390, 0],
+    [360, 0],
+  ] as const) {
+    it(`lays out the new frame at ${width} px`, async () => {
+      await setViewport({ width, height: 800 });
+      setNewConsole(true);
+      const el = await mount();
+      const navigation = nav(el);
+      await navigation.updateComplete;
+      const aside =
+        navigation.shadowRoot!.querySelector<HTMLElement>('aside.static')!;
+      expect(Math.round(aside.getBoundingClientRect().width)).to.equal(side);
+      expect(el.style.getPropertyValue('--console-main-offset')).to.equal(
+        `${side}px`
+      );
+      const bar =
+        el.shadowRoot!.querySelector<HTMLElement>('console-bottom-bar')!;
+      expect(getComputedStyle(bar).display === 'none').to.equal(width >= 768);
+      const header = el.shadowRoot!.querySelector('console-header')!;
+      await header.updateComplete;
+      const top =
+        header.shadowRoot!.querySelector<HTMLElement>('.header-container')!;
+      expect(Math.round(top.getBoundingClientRect().height)).to.equal(
+        width >= 768 ? 56 : 54
+      );
+      if (width >= 768) {
+        const row = navigation.shadowRoot!.querySelector<HTMLElement>(
+          'aside.static a.nav-item'
+        )!;
+        expect(Math.round(row.getBoundingClientRect().height)).to.equal(33);
+      } else {
+        for (const target of bar.shadowRoot!.querySelectorAll<HTMLElement>(
+          'a, button'
+        )) {
+          const box = target.getBoundingClientRect();
+          expect(box.width).to.be.at.least(44);
+          expect(box.height).to.be.at.least(44);
+        }
+      }
+    });
+  }
+
+  it('marks the current owner and prints only headed sections', async () => {
+    setNewConsole(true);
+    const el = await mount();
+    const root = nav(el).shadowRoot!;
+    await nav(el).updateComplete;
+    const current = root.querySelectorAll('aside.static [aria-current="page"]');
+    expect(current.length).to.equal(1);
+    expect(current[0]!.getAttribute('data-entry')).to.equal('rules');
+    const labels = [...root.querySelectorAll('aside.static .nav-label')].map(
+      (n) => n.textContent!.trim()
+    );
+    // No device fleet capability here: Who still has Agents and People.
+    expect(labels).to.eql(['Who', 'May use', 'Work', 'Record']);
+    const foot = [...root.querySelectorAll('aside.static .foot a')].map((a) =>
+      a.getAttribute('data-entry')
+    );
+    expect(foot).to.include('settings');
+    expect(foot.at(-1)).to.equal('emergency');
+  });
+
+  it('switches frames in place without replacing the routed child', async () => {
+    const el = await mount();
+    const child = el.querySelector('.routed-child');
+    const main = el.shadowRoot!.querySelector('#console-main');
+    setNewConsole(true);
+    await el.updateComplete;
+    expect(nav(el)).to.exist;
+    expect(el.querySelector('.routed-child')).to.equal(child);
+    expect(el.shadowRoot!.querySelector('#console-main')).to.equal(main);
+    setNewConsole(false);
+    await el.updateComplete;
+    expect(nav(el)).to.equal(null);
+    expect(el.querySelector('.routed-child')).to.equal(child);
+    expect(el.shadowRoot!.querySelector('#console-main')).to.equal(main);
+  });
+
+  it('opens the drawer, makes the page inert, and returns focus on Escape', async () => {
+    await setViewport({ width: 820, height: 800 });
+    setNewConsole(true);
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    const trigger = navigation.shadowRoot!.querySelector<HTMLButtonElement>(
+      'aside.static .compact'
+    )!;
+    trigger.focus();
+    trigger.click();
+    await el.updateComplete;
+    await navigation.updateComplete;
+    const drawer =
+      navigation.shadowRoot!.querySelector<HTMLElement>('aside.vnav')!;
+    expect(drawer.getAttribute('role')).to.equal('dialog');
+    expect(drawer.getAttribute('aria-label')).to.equal('Menu');
+    expect(
+      el.shadowRoot!.querySelector<HTMLElement>('.main-view')!.inert
+    ).to.equal(true);
+    await waitUntil(
+      () =>
+        navigation.shadowRoot!.activeElement === drawer.querySelector('.close'),
+      'focus moves to Close'
+    );
+    drawer.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    expect(navigation.shadowRoot!.querySelector('aside.vnav')).to.equal(null);
+    expect(navigation.shadowRoot!.activeElement).to.equal(trigger);
+  });
+
+  it('shows the routed waiting count on Inbox', async () => {
+    setNewConsole(true);
+    const el = await mount();
+    window.dispatchEvent(
+      new CustomEvent(PENDING_APPROVALS_EVENT, { detail: 3 })
+    );
+    await el.updateComplete;
+    await nav(el).updateComplete;
+    const count = nav(el).shadowRoot!.querySelector(
+      'aside.static [data-entry="inbox"] .count'
+    );
+    expect(count?.textContent?.trim()).to.equal('3');
+  });
+
+  it('keeps the skip link, the main target and the banners', async () => {
+    setNewConsole(true);
+    const el = await mount();
+    const root = el.shadowRoot!;
+    expect(root.querySelector('a.skip-link')).to.exist;
+    expect(root.querySelector('#console-main')).to.exist;
+    const order = [
+      ...root.querySelectorAll(
+        'kill-switch-banner, approval-bypass-banner, runner-policy-banner, usage-nudge-banner'
+      ),
+    ].map((n) => n.localName);
+    expect(order).to.eql([
+      'kill-switch-banner',
+      'approval-bypass-banner',
+      'runner-policy-banner',
+      'usage-nudge-banner',
+    ]);
+  });
+
+  it('draws no navigation in window mode', async () => {
+    setNewConsole(true);
+    window.history.replaceState({}, '', '/console/sessions?window=1');
+    const el = await mount();
+    expect(nav(el)).to.equal(null);
+    expect(el.shadowRoot!.querySelector('console-bottom-bar')).to.equal(null);
+  });
+
+  it('gates a new path by the page it mounts', async () => {
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/v1/features')) {
+        return json({ plugins: [], features: { policies_console: true } });
+      }
+      if (url.endsWith('/api/v1/auth/users/me')) {
+        return json({
+          username: 'test',
+          email: 'test@example.com',
+          email_verified: true,
+          permissions: ['view_agents'],
+        });
+      }
+      return json([]);
+    });
+    window.history.replaceState({}, '', '/console/spend');
+    setNewConsole(true);
+    const el = await fixture<ConsoleShell>(
+      html`<console-shell><div>child</div></console-shell>`
+    );
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('permission-denied'),
+      'denied like /console/cost/spend'
+    );
+    window.history.replaceState({}, '', '/console/agents');
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await waitUntil(() => el.shadowRoot!.querySelector('slot:not([name])'));
+  });
+});
