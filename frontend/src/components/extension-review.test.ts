@@ -448,6 +448,73 @@ describe('Grouped extension decisions', () => {
     expect(api.callsTo(directory)).to.have.length(0);
     expect(root.textContent).to.contain('cannot save');
   });
+  it('links failed writes only to fingerprint evidence and never infers a missing machine', async () => {
+    const displayHostname = 'host.example.com';
+    api = mockApi({
+      routes: [
+        page(),
+        {
+          path: '/api/v1/agents/discovery-summary',
+          body: {
+            failed: 1,
+            missing: 1,
+            failed_device: 'b'.repeat(64),
+            missing_device: displayHostname,
+          },
+        },
+      ],
+    });
+    const el = await fixture(
+      html`<extension-directory
+        .session=${session}
+        address=${inventory}
+      ></extension-directory>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() =>
+      root.querySelector('.notice')?.textContent?.includes('1 missing report')
+    );
+    expect(root.querySelectorAll('.notice')).to.have.length(1);
+    const notice = root.querySelector('.notice')!;
+    const links = [...notice.querySelectorAll('a')];
+    const expected = [
+      '/console/agents/extensions/claude_code/skill/lookup?review=1',
+      '/console/devices/' + 'b'.repeat(64) + '?tab=evidence',
+    ];
+    expect(links.map((link) => link.getAttribute('href'))).to.deep.equal(
+      expected
+    );
+    for (const [index, link] of links.entries()) {
+      const url = new URL(link.href);
+      expect(url.origin).to.equal(location.origin);
+      expect(url.href).to.equal(location.origin + expected[index]);
+    }
+    expect(notice.textContent).to.contain('1 missing report');
+    expect(notice.outerHTML).not.to.contain(displayHostname);
+    expect(root.querySelector('sl-menu-item[value=types]')).to.exist;
+    expect(root.querySelector('sl-menu-item[value=approval]')).to.exist;
+  });
+  it('pins the directory view without search text or a device fingerprint', async () => {
+    setNewConsoleForTest(true);
+    setConsoleSession(session);
+    api = mockApi({ routes: [page()] });
+    const address =
+      inventory +
+      '?view=decisions&state=legacy&source_kind=git&query=private&sort=-devices';
+    const el = await fixture(
+      html`<extension-directory
+        .session=${session}
+        address=${address}
+      ></extension-directory>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.textContent?.includes('50 of 212'));
+    const control =
+      root.querySelector<import('./pin-view').PinView>('pin-view');
+    expect(control?.pin?.href).to.equal(
+      '/console/agents/extensions?sort=-devices&source_kind=git&state=legacy&view=decisions'
+    );
+  });
   it('renders only the visible page window, counts independently and drops hidden selections on a filter change', async () => {
     api = mockApi({ routes: [page()] });
     const el = await fixture(
