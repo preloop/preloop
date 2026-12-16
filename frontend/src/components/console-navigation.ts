@@ -647,11 +647,17 @@ export class ConsoleNavigation extends LitElement {
         width: 232px;
         flex: none;
       }
+      /* A full-size target (44 px in the drawer) around a 24 px mark. */
       .logo {
-        display: block;
-        height: 24px;
-        margin: 8px 20px 14px;
+        display: flex;
+        align-items: center;
+        align-self: flex-start;
+        min-height: var(--frame-hit);
+        margin: 4px 20px 10px;
         flex: none;
+      }
+      .logo logo-component {
+        height: 24px;
       }
       .compact {
         display: none;
@@ -699,15 +705,19 @@ export class ConsoleNavigation extends LitElement {
         color: var(--console-meta-color);
         font-variant-numeric: tabular-nums;
       }
+      /* The link spans the whole row, so the active tint and the count reach
+         the right edge; the chevron sits over the link's end padding. */
       .group-row {
-        display: flex;
-        align-items: center;
+        position: relative;
       }
-      .group-row a {
-        min-width: 0;
+      .group-row > .nav-item {
+        padding-right: var(--frame-hit);
       }
       .expand {
-        flex: none;
+        position: absolute;
+        top: 50%;
+        right: 0;
+        transform: translateY(-50%);
         width: var(--frame-hit);
         height: var(--frame-hit);
         display: grid;
@@ -720,10 +730,12 @@ export class ConsoleNavigation extends LitElement {
       .expand:hover {
         background: var(--console-hover-tint);
       }
+      /* Dimmed at rest, never hidden: a mouse user must see that the group
+         holds more pages (the Approvals list lives only there). */
       @media (pointer: fine) {
         .group-row:not(:hover):not(:focus-within)
           .expand[aria-expanded='false'] {
-          opacity: 0;
+          opacity: 0.55;
         }
       }
       .more-panel {
@@ -954,10 +966,40 @@ export class ConsoleNavigation extends LitElement {
   };
 
   private _onKeydown = (event: KeyboardEvent): void => {
+    if (event.key === 'Tab') {
+      this._wrapFocus(event);
+      return;
+    }
     if (event.key !== 'Escape') return;
     event.stopPropagation();
     this._requestClose();
   };
+
+  /**
+   * Keep Tab inside the open drawer: it is a modal dialog, and the page
+   * behind it is inert, so leaving it would land on the document edge.
+   *
+   * @param event The Tab keydown inside the drawer.
+   */
+  private _wrapFocus(event: KeyboardEvent): void {
+    const drawer = event.currentTarget as HTMLElement;
+    const targets = [
+      ...drawer.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled])'
+      ),
+    ].filter((el) => el.getClientRects().length > 0);
+    if (!targets.length) return;
+    const first = targets[0]!;
+    const last = targets[targets.length - 1]!;
+    const active = this.shadowRoot?.activeElement ?? null;
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
 
   private _follow(event: MouseEvent, href: string): void {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button) {

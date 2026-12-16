@@ -1,8 +1,10 @@
 import { aTimeout, expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
-import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
-
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { invalidateApiCaches } from '../../api';
 import {
   PHONE_WIDTH,
@@ -1600,6 +1602,33 @@ describe('AttentionView', () => {
     expect(el.shadowRoot!.querySelector('.dismiss-dropdown')).to.not.exist;
     expect(el.shadowRoot!.querySelector('#dismissed')).to.not.exist;
     expect(el.shadowRoot!.querySelector('#flows')).to.exist;
+  });
+
+  describe('approvals link', () => {
+    const link = (el: Element) =>
+      el.shadowRoot!.querySelector<HTMLAnchorElement>('a.approvals-link');
+    afterEach(() => resetConsolePreferencesForTest());
+
+    it('links to the approvals list in the new frame', async () => {
+      setNewConsoleForTest(true);
+      permissions = ['view_flows', 'view_approvals'];
+      const el = await mount();
+      expect(link(el)?.getAttribute('href')).to.equal(
+        '/console/inbox/approvals'
+      );
+    });
+
+    it('omits it without view_approvals', async () => {
+      setNewConsoleForTest(true);
+      permissions = ['view_flows'];
+      expect(link(await mount())).to.equal(null);
+    });
+
+    it("leaves today's frame unchanged", async () => {
+      setNewConsoleForTest(false);
+      permissions = ['view_flows', 'view_approvals'];
+      expect(link(await mount())).to.equal(null);
+    });
   });
 
   // Every member can read the inbox, but only `manage_agents` may write a

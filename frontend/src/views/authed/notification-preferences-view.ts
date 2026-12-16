@@ -5,7 +5,7 @@ import { loadCapabilities } from '../../capabilities';
 import { REST_API_PREFIX } from '../../api-path';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { ConsoleStatus } from '../../controllers/console-status';
-import { html, css, unsafeCSS } from 'lit';
+import { html, css, nothing, unsafeCSS } from 'lit';
 import {
   listChatConnections,
   listChatDeliveries,
@@ -1092,10 +1092,21 @@ export class NotificationPreferencesView extends AuthedElement {
     return html`
       ${
         isNewConsole()
-          ? html`<view-header
-              headerText="Notifications"
-              description="Manage how you receive approval request notifications"
-            ></view-header>`
+          ? html`<view-header headerText="Notifications">
+              <p slot="description">
+                Manage how you receive approval request notifications.
+                ${
+                  // Today's page links here; keep the shortcut.
+                  this.chatAvailable
+                    ? html`<a
+                        class="chat-shortcut"
+                        href=${consoleHref('/console/settings/chat')}
+                        >Chat connections</a
+                      >`
+                    : nothing
+                }
+              </p>
+            </view-header>`
           : html`<div class="header">
               <h1>Notifications</h1>
               <p>Manage how you receive approval request notifications</p>

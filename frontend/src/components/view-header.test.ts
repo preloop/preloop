@@ -245,6 +245,58 @@ describe('ViewHeader', () => {
     expect(el.shadowRoot?.querySelector('.description')).to.equal(null);
   });
 
+  it('shows the page tabs for a routed view that renders into light DOM', async () => {
+    // A view without a shadow root (CI identities) still owns its header,
+    // and the shell itself sits in the app's shadow root.
+    const app = (await fixture(html`<div></div>`)) as HTMLElement;
+    const appRoot = app.attachShadow({ mode: 'open' });
+    appRoot.innerHTML =
+      '<console-shell><light-routed-view><div></div></light-routed-view></console-shell>';
+    const shell = appRoot.querySelector('console-shell') as HTMLElement & {
+      pageNavigation?: unknown;
+    };
+    shell.querySelector('div')!.append(document.createElement('view-header'));
+    shell.pageNavigation = {
+      tabs: [
+        { label: 'Agents', href: '/console/agents' },
+        { label: 'Connections', href: '/console/agents/connections' },
+      ],
+      current: 'Connections',
+    };
+    shell.dispatchEvent(new Event('console-page-changed'));
+    const header = shell.querySelector('view-header') as ViewHeader;
+    await header.updateComplete;
+    const tabs = [...header.shadowRoot!.querySelectorAll('nav.tabs a')];
+    expect(tabs.map((a) => a.textContent!.trim())).to.deep.equal([
+      'Agents',
+      'Connections',
+    ]);
+    expect(tabs[1]!.getAttribute('aria-current')).to.equal('page');
+  });
+
+  it('prints a tab count beside its label', async () => {
+    const shell = (await fixture(
+      html`<console-shell
+        ><light-routed-view
+          ><view-header headerText="Tools"></view-header></light-routed-view
+      ></console-shell>`
+    )) as HTMLElement & { pageNavigation?: unknown };
+    shell.pageNavigation = {
+      tabs: [
+        { label: 'Servers', href: '/console/tools' },
+        { label: 'Tool sets', href: '/console/tools/tool-sets' },
+      ],
+      current: 'Servers',
+    };
+    const header = shell.querySelector('view-header') as ViewHeader;
+    header.tabCounts = { Servers: 12 };
+    shell.dispatchEvent(new Event('console-page-changed'));
+    await header.updateComplete;
+    const tabs = [...header.shadowRoot!.querySelectorAll('nav.tabs a')];
+    expect(tabs[0]!.querySelector('.tab-count')!.textContent).to.equal('12');
+    expect(tabs[1]!.querySelector('.tab-count')).to.equal(null);
+  });
+
   describe('document title', () => {
     let originalTitle: string;
 

@@ -623,6 +623,38 @@ describe('ToolsView (approvals + conditions)', () => {
     });
   }
 
+  it('counts tools on the new page tabs and points to the moved tabs', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools');
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !el['loading']);
+      await el.updateComplete;
+      const header = el.shadowRoot!.querySelector('view-header') as any;
+      expect(Object.keys(header.tabCounts)).to.deep.equal([
+        'Servers',
+        'Native tools',
+      ]);
+      expect(header.tabCounts.Servers).to.equal(el['_mcpTools']().length);
+      const hrefs = [
+        ...el.shadowRoot!.querySelectorAll('.moved-pointers a'),
+      ].map((a) => a.getAttribute('href'));
+      expect(hrefs).to.deep.equal([
+        '/console/agents/connections',
+        '/console/rules/approval-workflows',
+      ]);
+    } finally {
+      resetConsolePreferencesForTest();
+      history.replaceState({}, '', previous);
+    }
+    const old = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !old['loading']);
+    const oldHeader = old.shadowRoot!.querySelector('view-header') as any;
+    expect(oldHeader.tabCounts).to.deep.equal({});
+    expect(old.shadowRoot!.querySelector('.moved-pointers')).to.equal(null);
+  });
+
   it('opens the workflow editor from an approval readiness fix link', async () => {
     const previous = location.href;
     history.replaceState({}, '', '/console/tools?tab=mcp&edit_workflow=new');

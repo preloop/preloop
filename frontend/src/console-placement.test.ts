@@ -557,6 +557,37 @@ describe('console placement', () => {
     ).to.deep.equal(['Delivery', 'Compliance']);
   });
 
+  it('files CI connections and a hidden Plan link under their tabs', () => {
+    const noBilling = {
+      can: () => true,
+      feature: (name: string) => name !== 'billing',
+      capability: () => true,
+      fleetAllowed: true,
+      superuser: false,
+      ciSetup: true,
+    };
+    for (const path of [
+      '/console/agents/connections/ci',
+      '/console/settings/ci-identities',
+    ]) {
+      const ci = consolePage(path, '', noBilling);
+      expect(ci.tabs.map((item) => item.label)).to.deep.equal([
+        'Agents',
+        'Connections',
+        'Extensions',
+      ]);
+      expect(ci.current).to.equal('Connections');
+    }
+    for (const path of [
+      '/console/settings/account/plan',
+      '/console/settings/plan',
+    ]) {
+      const plan = consolePage(path, '', noBilling);
+      expect(plan.tabs.map((item) => item.label)).to.include('Account');
+      expect(plan.current).to.equal('Account');
+    }
+  });
+
   it('drops every optional alias on reload without its plugin', async () => {
     await router.setRoutes(
       [
