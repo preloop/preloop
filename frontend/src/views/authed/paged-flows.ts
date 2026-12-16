@@ -38,6 +38,7 @@ import { enterConsolePage } from '../../console-transition';
 import { hasPermission } from '../../permissions';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { formatRelativeTime } from '../../utils/date';
+import { randomUuid } from '../../utils/random-uuid';
 
 import type { ExecutionSubjectSource } from '../../utils/execution-subject';
 import { type FlowListSession } from './flows-route';
@@ -52,7 +53,7 @@ export interface FlowQuery {
 
 const anchors = new WeakMap<
   ConsoleReadCache,
-  { anchor?: ListAnchor; query: FlowQuery; since?: string }
+  { anchor?: ListAnchor; query: FlowQuery; since?: string; visit?: string }
 >();
 const initial: FlowQuery = {
   filters: { query: '', presets: [], statuses: [] },
@@ -258,10 +259,29 @@ export class PagedFlows {
     this.cache = session.cache;
     this.writes = new ConsoleWrites(this.cache);
     this.changed = changed;
+    // A lazy leaf can connect before the shell marks Back, so the list also
+    // recognises its own history entry. Only an opaque id goes into history.
+    const listed = /^\/console\/flows\/?$/.test(location.pathname);
+    const visit = listed
+      ? (history.state as { flowsVisit?: string } | null)?.flowsVisit
+      : undefined;
+    this.visit = listed ? visit || randomUuid() : undefined;
+    if (listed && !visit)
+      history.replaceState(
+        { ...history.state, flowsVisit: this.visit },
+        '',
+        location.href
+      );
+    this.back =
+      !!session.back || (!!visit && anchors.get(this.cache)?.visit === visit);
   }
 
+  private readonly visit?: string;
+  /** This visit returns to the list: Back, Forward or the same entry. */
+  private readonly back: boolean;
+
   get backQuery(): FlowQuery | undefined {
-    return this.session.back ? anchors.get(this.cache)?.query : undefined;
+    return this.back ? anchors.get(this.cache)?.query : undefined;
   }
 
   private grouped = false;
@@ -275,7 +295,7 @@ export class PagedFlows {
     if (!grouped) this.groupSince = undefined;
     else if (!this.groupSince || this.query?.range !== query.range) {
       const previous =
-        !this.key && this.session.back ? anchors.get(this.cache) : undefined;
+        !this.key && this.back ? anchors.get(this.cache) : undefined;
       this.groupSince = previous?.since ?? rangeStartDate(query.range);
     }
     this.grouped = grouped;
@@ -346,7 +366,7 @@ export class PagedFlows {
         this.cleanup.push(enterConsolePage(skeleton));
       await skeleton.updateComplete;
       if (!this.connected) return;
-      const anchor = this.session.back && anchors.get(this.cache)?.anchor;
+      const anchor = this.back && anchors.get(this.cache)?.anchor;
       if (anchor && this.list) await this.list.restore(anchor);
       else skeleton.focusHeading();
     });
@@ -361,6 +381,7 @@ export class PagedFlows {
         anchor,
         query: this.query,
         since: this.groupSince,
+        visit: this.visit,
       });
     if (this.cache.disposed) anchors.delete(this.cache);
     this.pending.clear();

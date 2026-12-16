@@ -21,8 +21,14 @@ import { formatUsd, formatUsdExact } from '../../utils/money';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
-import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
-import { guard } from 'lit/directives/guard.js';
+import {
+  LitElement,
+  html,
+  css,
+  nothing,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
 import { Router, type RouterCommands, type RouterLocation } from '../../router';
@@ -98,6 +104,7 @@ import type { ResourceAction } from '../../components/resource-actions.ts';
 import { actionsFor } from '../../actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import { isNewConsole } from '../../utils/console-preferences';
+import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import type { Flow } from '../../types';
 import { consoleDialogStyles } from '../../styles/console-dialog';
@@ -2626,6 +2633,17 @@ export class FlowView extends LitElement {
    * The flow page in the new console. Title, tabs, neighbour slots and the
    * receipt slots paint at once; content fills in place.
    */
+  /** The flow page draws its own heading, so it names the tab itself. */
+  protected updated(changed: PropertyValues): void {
+    super.updated(changed);
+    if (!this.consolePage || this.loadError) return;
+    const title = this.flowReady ? this.flow?.name || 'Flow' : 'Flow';
+    if (this.titled !== title)
+      document.title = pageTitle((this.titled = title));
+  }
+
+  private titled = '';
+
   private renderConsolePage() {
     if (this.loadError) return this.renderConsoleProblem();
     const loading = !this.flowReady;

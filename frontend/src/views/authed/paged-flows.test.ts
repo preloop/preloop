@@ -339,6 +339,40 @@ describe('Flows shared list behind the personal switch', () => {
     );
   });
 
+  it('returns focus to the row on Back when the leaf connects before the Back mark', async () => {
+    history.replaceState(null, '', '/console/flows');
+    const first = await mount(cache);
+    await waitUntil(() => !!list(first)?.rows.length);
+    const entry = history.state;
+    const previous = list(first)!;
+    await nextFrame();
+    previous
+      .shadowRoot!.querySelector<HTMLAnchorElement>('[data-id="flow-4"] a')!
+      .focus();
+    await nextFrame();
+    first.remove();
+    // Open a flow, then Back: the same history entry returns, while the
+    // shell has not marked the traversal yet when the leaf connects.
+    history.pushState(null, '', '/console/flows/flow-4');
+    history.replaceState(entry, '', '/console/flows');
+    const back = await mount(cache);
+    await waitUntil(
+      () =>
+        list(back)
+          ?.shadowRoot?.activeElement?.closest('[data-id]')
+          ?.getAttribute('data-id') === 'flow-4',
+      'focus returns to the opened row',
+      { timeout: 3000 }
+    );
+    // A new visit to the list from the sidebar starts at the heading.
+    back.remove();
+    history.pushState(null, '', '/console/flows');
+    const fresh = await mount(cache);
+    await waitUntil(() => !!list(fresh)?.rows.length);
+    await nextFrame();
+    expect(list(fresh)?.shadowRoot?.activeElement ?? null).to.equal(null);
+  });
+
   it('never restores an earlier permitted page after a 403 refresh', async () => {
     const first = await mount(cache);
     await waitUntil(() => !!list(first)?.rows.length);
