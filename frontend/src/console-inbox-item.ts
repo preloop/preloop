@@ -191,13 +191,34 @@ export function readInboxPage(
   return readJson(`${INBOX}?${query(filters, extra)}`, signal);
 }
 
-/** Waiting and decided counts, independent of paging. */
+/** Share the aggregate across filters, the pager, Home and the frame.
+ * Only an unfiltered waiting count can update the navigation badge. */
 export function readInboxCounts(
   filters: Partial<Pick<InboxFilters, 'q' | 'range'>> = {},
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cache = currentConsoleSession()?.cache
 ): Promise<InboxCounts> {
-  const params = query({ q: filters.q, range: filters.range });
-  return readJson(`${INBOX}/count${params ? '?' + params : ''}`, signal);
+  const { q = '', range = '30d' } = filters;
+  const params = query({ q, range: range === '30d' ? undefined : range });
+  const url = `${INBOX}/count${params ? '?' + params : ''}`;
+  if (!cache) return readJson(url, signal);
+  const scope = bindCount();
+  return cache.read(
+    { resource: 'console.inbox.count', filters: { q }, range },
+    async (request) => {
+      const counts = await readJson<InboxCounts>(url, request);
+      request.throwIfAborted();
+      if (
+        !q &&
+        scope === generation &&
+        cache === boundCache &&
+        currentConsoleSession()?.enabled
+      )
+        publish(counts.waiting, !!counts.partial);
+      return counts;
+    },
+    signal
+  ).refresh;
 }
 
 /** Advisory rows hidden by a dismissal that still matches their evidence. */
@@ -233,15 +254,31 @@ let boundCache:
 let release: (() => void) | undefined;
 let generation = 0;
 
+/** Preserve the numeric event used by the classic frame. */
+export class InboxCountEvent extends CustomEvent<number> {
+  constructor(
+    count: number,
+    readonly partial: boolean
+  ) {
+    super(INBOX_COUNT_EVENT, { detail: count });
+  }
+}
+
+let published: number | undefined;
+let partial = false;
+let pendingDelta = 0;
+
 /** Drop counts, unfinished reads and optimistic deltas with the old membership. */
 function resetInboxCount(): void {
   generation++;
   release?.();
   boundCache = undefined;
   release = undefined;
+  const clear = published !== undefined;
   published = undefined;
-  reading = undefined;
   pendingDelta = 0;
+  partial = false;
+  if (clear) window.dispatchEvent(new InboxCountEvent(0, false));
 }
 
 function bindCount(): number {
@@ -254,16 +291,12 @@ function bindCount(): number {
   return generation;
 }
 
-let published: number | undefined;
-let reading: Promise<number | undefined> | undefined;
-let pendingDelta = 0;
-
-function publish(count: number): void {
+function publish(count: number, incomplete = partial): void {
+  if (!Number.isSafeInteger(count) || count < 0) return;
   published = count;
+  partial = incomplete;
   window.dispatchEvent(
-    new CustomEvent<number>(INBOX_COUNT_EVENT, {
-      detail: Math.max(0, count + pendingDelta),
-    })
+    new InboxCountEvent(Math.max(0, count + pendingDelta), partial)
   );
 }
 
@@ -275,19 +308,16 @@ export function inboxWaiting(): number | undefined {
 }
 
 /** Re-read the routed waiting count and publish it to the badge. */
-export function refreshInboxCount(): Promise<number | undefined> {
+export async function refreshInboxCount(): Promise<number | undefined> {
   const scope = bindCount();
-  reading ??= readInboxCounts()
-    .then((counts) => {
-      if (scope !== generation) return undefined;
-      publish(counts.waiting);
-      return counts.waiting;
-    })
-    .catch(() => undefined)
-    .finally(() => {
-      if (scope === generation) reading = undefined;
-    });
-  return reading;
+  try {
+    const counts = await readInboxCounts();
+    if (scope !== generation) return undefined;
+    if (!boundCache) publish(counts.waiting, !!counts.partial);
+    return counts.waiting;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

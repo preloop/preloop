@@ -2,10 +2,19 @@ import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
-import type { InboxRow } from '../console-inbox-item';
 import { confirmDialog } from './confirm-dialog';
 import { decideMCPFinding, type MCPFinding } from '../mcp-findings-api';
-import { hasPermission, type UserPermissions } from '../permissions';
+import { currentConsoleSession } from '../console-session';
+import {
+  INBOX_CHANGED_EVENT,
+  refreshInboxCount,
+  type InboxRow,
+} from '../console-inbox-item';
+import {
+  hasAnyPermission,
+  hasPermission,
+  type UserPermissions,
+} from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { POLICY_NOTICE_HREF } from '../utils/attention-policy';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
@@ -124,7 +133,20 @@ export class InboxNotice extends LitElement {
         font-size: var(--console-text-meta);
         color: var(--sl-color-danger-700);
       }
+      .inventory {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+        column-gap: var(--sl-spacing-medium);
+      }
       @media (max-width: 767px) {
+        .inventory {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .actions sl-button {
+          --sl-input-height-small: 44px;
+        }
         .actions sl-button,
         .actions a {
           min-height: 44px;
@@ -155,8 +177,8 @@ export class InboxNotice extends LitElement {
     );
   }
 
-  private facts(rows: Fact[]): unknown {
-    return html`<dl>
+  private facts(rows: Fact[], style = ''): unknown {
+    return html`<dl class=${style}>
       ${rows.map(
         ([label, value]) =>
           html`<div class="fact">
@@ -430,11 +452,39 @@ export class InboxNotice extends LitElement {
       </div>`;
   }
 
+  private canActOnFinding(
+    finding: MCPFinding,
+    action: 'approve' | 'ignore'
+  ): boolean {
+    return (
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'view_mcp_findings') &&
+      hasPermission(
+        this.permissions,
+        action === 'approve' ? 'approve_mcp_servers' : 'ignore_mcp_findings'
+      ) &&
+      finding.state === 'open' &&
+      !this.saved &&
+      (this.finding
+        ? this.finding === finding
+        : this.row?.eligible === true &&
+          this.row.state === 'waiting' &&
+          this.row.id === 'mcp:' + finding.id &&
+          this.evidence.finding === finding)
+    );
+  }
+
   private async decideMcp(
     finding: MCPFinding,
     action: 'approve' | 'ignore'
   ): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || !this.canActOnFinding(finding, action)) return;
+    const cache = currentConsoleSession()?.cache;
+    const current = () =>
+      this.isConnected &&
+      !cache?.disposed &&
+      currentConsoleSession()?.cache === cache &&
+      this.canActOnFinding(finding, action);
     this.busy = true;
     this.error = '';
     try {
@@ -448,17 +498,15 @@ export class InboxNotice extends LitElement {
           : 'The evidence will stay recorded. The finding returns in 7 days unless resolved.',
         confirmLabel: approve ? 'Approve inventory' : 'Ignore for 7 days',
       });
-      if (
-        !confirmed ||
-        !this.isConnected ||
-        finding !== (this.finding ?? this.evidence.finding) ||
-        !hasPermission(
-          this.permissions,
-          approve ? 'approve_mcp_servers' : 'ignore_mcp_findings'
-        )
-      )
-        return;
-      await decideMCPFinding(finding.id, action);
+      if (!confirmed || !current()) return;
+      const controller = new AbortController();
+      const release = cache?.onDispose(() => controller.abort());
+      try {
+        await decideMCPFinding(finding.id, action, controller.signal);
+      } finally {
+        release?.();
+      }
+      if (!current()) return;
       this.saved =
         action === 'approve'
           ? 'Saved. This registry revision is approved.'
@@ -466,7 +514,15 @@ export class InboxNotice extends LitElement {
       this.dispatchEvent(
         new CustomEvent('inbox-decided', { bubbles: true, composed: true })
       );
+      cache?.invalidate(
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox'
+      );
+      window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+      void refreshInboxCount();
     } catch (error) {
+      if (!current()) return;
       this.error =
         error instanceof Error ? error.message : 'Could not save the decision.';
     } finally {
@@ -477,26 +533,48 @@ export class InboxNotice extends LitElement {
   private renderMcp(): unknown {
     const finding =
       this.finding ?? (this.evidence.finding as MCPFinding | undefined);
+    if (
+      this.permissions === undefined ||
+      !hasPermission(this.permissions, 'view_mcp_findings')
+    )
+      return nothing;
     if (!finding) return html`<p>${this.row.detail}</p>`;
-    const open = finding.state === 'open' && !this.saved;
+    const status =
+      finding.state === 'ignored' && finding.ignored_until
+        ? html`Ignored until ${formatLocalDateTime(finding.ignored_until)}`
+        : finding.state === 'ignored'
+          ? 'Ignored'
+          : finding.state === 'resolved'
+            ? 'Resolved'
+            : 'Open';
     return html`<p>${finding.limitation}</p>
-      ${this.facts([
-        ['Registry ID', html`<code>${finding.server_id}</code>`],
+      ${this.facts(
         [
-          'Evidence',
-          finding.evidence_class === 'observed_call'
-            ? 'Completed routed call'
-            : 'Configuration only',
+          ['Status', status],
+          ['Registry ID', html`<code>${finding.server_id}</code>`],
+          [
+            'Registry revision',
+            html`<code>${finding.registry_revision}</code>`,
+          ],
+          [
+            'Evidence',
+            finding.evidence_class === 'observed_call'
+              ? 'Completed routed call'
+              : 'Configuration only',
+          ],
+          ['Approval', finding.approval_state],
+          ['Person', finding.person_id || 'Unknown'],
+          ...(finding.agent_id ? [['Agent', finding.agent_id] as Fact] : []),
+          ['First seen', when(finding.first_seen_at)],
+          ['Last seen', when(finding.last_seen_at)],
         ],
-        ['Approval', finding.approval_state],
-        ['Person', finding.person_id || 'Unknown'],
-        ['Last seen', when(finding.last_seen_at)],
-      ])}
+        'inventory'
+      )}
       ${this.saved ? html`<p role="status">${this.saved}</p>` : nothing}
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       <div class="actions">
         ${
-          open && hasPermission(this.permissions, 'approve_mcp_servers')
+          this.canActOnFinding(finding, 'approve')
             ? html`<sl-button
                 size="small"
                 ?disabled=${this.busy}
@@ -506,7 +584,7 @@ export class InboxNotice extends LitElement {
             : nothing
         }
         ${
-          open && hasPermission(this.permissions, 'ignore_mcp_findings')
+          this.canActOnFinding(finding, 'ignore')
             ? html`<sl-button
                 size="small"
                 ?disabled=${this.busy}
@@ -515,7 +593,12 @@ export class InboxNotice extends LitElement {
               >`
             : nothing
         }
-        <a href="/console/tools?tab=mcp">Open servers</a>
+        ${
+          hasAnyPermission(this.permissions, ['view_tools', 'view_policies']) &&
+          hasPermission(this.permissions, 'view_mcp_servers')
+            ? html`<a href="/console/tools?tab=mcp">Open servers</a>`
+            : nothing
+        }
       </div>`;
   }
 

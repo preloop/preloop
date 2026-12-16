@@ -46,8 +46,17 @@ def bounded(
     return rows[:limit]
 
 
+@dataclass(frozen=True)
+class InboxSourcePage:
+    """A bounded plugin read whose result may be incomplete before filtering."""
+
+    items: list[InboxEntry]
+    possibly_truncated: bool
+
+
 InboxSource = Callable[
-    [Session, models.User, "InboxAccess", datetime], "list[InboxEntry]"
+    [Session, models.User, "InboxAccess", datetime],
+    "list[InboxEntry] | InboxSourcePage",
 ]
 
 
@@ -69,7 +78,8 @@ def register_inbox_source(name: str, read: InboxSource) -> None:
 
     Args:
         name: Stable source name, for replacement on plugin reload.
-        read: Reader returning :class:`InboxEntry` rows.
+        read: Reader returning :class:`InboxEntry` rows or an
+            :class:`InboxSourcePage` when the source has a limit.
     """
     _SOURCES[:] = [source for source in _SOURCES if source.name != name]
     _SOURCES.append(_Registered(name, read))
@@ -349,13 +359,30 @@ def notice_entries(
         model_failure_entries,
     ):
         entries.extend(read(db, user, access, now, coverage))
+    if not _SOURCES:
+        return entries
+    seen = {entry.id for entry in entries}
     for source in list(_SOURCES):
-        entries.extend(source.read(db, user, access, now))
+        if source.name == "mcp_findings" and not access.view_mcp_findings:
+            continue
+        result = source.read(db, user, access, now)
+        if isinstance(result, InboxSourcePage):
+            if coverage is not None and result.possibly_truncated:
+                coverage.partial = True
+            result = result.items
+        for entry in result:
+            if entry.evidence.get("source") == "mcp" and not access.view_mcp_findings:
+                continue
+            if entry.id in seen:
+                continue
+            seen.add(entry.id)
+            entries.append(entry)
     return entries
 
 
 __all__ = [
     "InboxSource",
+    "InboxSourcePage",
     "model_failure_entries",
     "notice_entries",
     "policy_entries",
