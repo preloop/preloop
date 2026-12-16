@@ -6372,6 +6372,66 @@ def _attach_flow_detail_history(db: Session, flow: Any, current_user: User) -> N
     ]
 
 
+@router.get("/flows/{flow_id}/review-cost")
+@require_permission("view_flows")
+def read_flow_review_cost(
+    *,
+    db: Session = Depends(get_db),
+    flow_id: uuid.UUID,
+    days: int = Query(default=30, ge=1, le=365),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Cost per posted review over a range, with its numerator and denominator.
+
+    ``per_review`` is given only when every attempt request was priced and at
+    least one review was posted; otherwise the subtotal is labelled partial
+    and no exact average is returned.
+
+    Args:
+        db: Database session.
+        flow_id: Reviewer flow.
+        days: Range in days, ending now.
+        current_user: Caller.
+
+    Returns:
+        Range, cost, attempts, posted reviews, unpriced requests, completeness,
+        ``per_review`` and the first and latest posted receipts in range.
+    """
+    from preloop.models.crud import crud_tracker, review_scope
+
+    flow = crud_flow.get(db, id=flow_id, account_id=current_user.account_id)
+    if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
+        raise HTTPException(status_code=404, detail="Flow not found")
+    provider = None
+    if flow.trigger_event_source and _is_uuid(flow.trigger_event_source):
+        tracker = crud_tracker.get(
+            db,
+            id=uuid.UUID(flow.trigger_event_source),
+            account_id=current_user.account_id,
+        )
+        if tracker is not None:
+            provider = str(getattr(tracker.tracker_type, "value", tracker.tracker_type))
+    since = datetime.utcnow() - timedelta(days=days)
+    summary = review_scope.posted_review_cost(
+        db,
+        account_id=current_user.account_id,
+        flow_id=flow.id,
+        provider=provider,
+        since=since,
+    )
+    complete = summary["unpriced_requests"] == 0
+    return {
+        "days": days,
+        **summary,
+        "complete": complete,
+        "per_review": (
+            round(summary["cost"] / summary["posted"], 4)
+            if complete and summary["posted"]
+            else None
+        ),
+    }
+
+
 @router.post(
     "/flows/{flow_id}/webhook-secret/rotate",
     response_model=schemas.FlowResponse,

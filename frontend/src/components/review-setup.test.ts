@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import { invalidateUserProfileCache } from '../api';
 import './review-setup';
 import {
+  costSentence,
   receiptLine,
   reviewEvents,
   supportsReviewer,
@@ -454,5 +455,70 @@ describe('Review setup helpers', () => {
     expect(supportsReviewer({ ...base, is_shared: true } as AIModel)).to.equal(
       false
     );
+  });
+});
+
+describe('Cost per review', () => {
+  const base = {
+    days: 30,
+    cost: 0.1,
+    attempts: 3,
+    posted: 2,
+    unpriced_requests: 0,
+    complete: true,
+    per_review: 0.05,
+    first_posted: {
+      execution_id: 'run-1',
+      repository: 'example/api',
+      pull_request: '7',
+      created_at: null,
+    },
+    latest_posted: {
+      execution_id: 'run-3',
+      repository: 'example/api',
+      pull_request: '8',
+      created_at: null,
+    },
+  };
+
+  it('states numerator and denominator and never invents an average', () => {
+    expect(costSentence(base)).to.include('Est. $0.05 per review');
+    expect(costSentence(base)).to.include('2 posted reviews and 3 attempts');
+    const partial = {
+      ...base,
+      complete: false,
+      per_review: null,
+      unpriced_requests: 2,
+    };
+    expect(costSentence(partial)).to.include('Partial');
+    expect(costSentence(partial)).not.to.include('per review:');
+    const none = { ...base, posted: 0, per_review: null };
+    expect(costSentence(none)).to.include('No posted reviews');
+    expect(costSentence({ ...none, attempts: 0, cost: 0 })).to.equal(
+      'No attempts in 30 days.'
+    );
+  });
+
+  it('links the first and latest posted review cases', async () => {
+    localStorage.setItem('accessToken', 'synthetic');
+    sinon.stub(window, 'fetch').callsFake(
+      async () =>
+        new Response(JSON.stringify(base), {
+          headers: { 'Content-Type': 'application/json' },
+        })
+    );
+    try {
+      const el = await fixture<
+        HTMLElement & { updateComplete: Promise<boolean> }
+      >(html`<review-cost .flowId=${'flow'}></review-cost>`);
+      await waitUntil(() => el.shadowRoot!.textContent!.includes('Est.'));
+      expect(el.shadowRoot!.querySelector('a[href="/console/runs/run-1"]')).to
+        .exist;
+      expect(el.shadowRoot!.querySelector('a[href="/console/runs/run-3"]')).to
+        .exist;
+    } finally {
+      sinon.restore();
+      localStorage.removeItem('accessToken');
+    }
   });
 });

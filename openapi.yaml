@@ -31203,6 +31203,62 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/flows/{flow_id}/review-cost:
+    get:
+      tags:
+      - Flows
+      summary: Read Flow Review Cost
+      description: "Cost per posted review over a range, with its numerator and denominator.\n\
+        \n``per_review`` is given only when every attempt request was priced and at\n\
+        least one review was posted; otherwise the subtotal is labelled partial\n\
+        and no exact average is returned.\n\nArgs:\n    db: Database session.\n  \
+        \  flow_id: Reviewer flow.\n    days: Range in days, ending now.\n    current_user:\
+        \ Caller.\n\nReturns:\n    Range, cost, attempts, posted reviews, unpriced\
+        \ requests, completeness,\n    ``per_review`` and the first and latest posted\
+        \ receipts in range."
+      operationId: read_flow_review_cost_api_v1_flows__flow_id__review_cost_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      - name: days
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 365
+          minimum: 1
+          default: 30
+          title: Days
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Flow Review Cost Api V1 Flows  Flow Id  Review
+                  Cost Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/{flow_id}/webhook-secret/rotate:
     post:
       tags:

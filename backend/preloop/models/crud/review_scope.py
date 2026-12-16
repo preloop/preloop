@@ -1,6 +1,7 @@
 """Reviewer event reservations and the coverage reads of hosted review setup."""
 
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -218,4 +219,108 @@ def first_published(
         "pull_request": row.pull_request,
         "provider_review_id": row.provider_review_id,
         "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def posted_review_cost(
+    db: Session,
+    *,
+    account_id: UUID,
+    flow_id: UUID,
+    provider: str | None,
+    since: datetime,
+) -> dict[str, Any]:
+    """Sum attributable attempt cost over distinct posted reviews.
+
+    The numerator is the metered cost of every attempt of the flow since
+    ``since`` that was not skipped. The denominator counts distinct pull
+    requests with a publication receipt from the reviewer's provider that
+    carries the provider's review id. Requests without a price are counted
+    apart, so an incomplete subtotal is never presented as exact.
+
+    Args:
+        db: Database session.
+        account_id: Caller's account.
+        flow_id: Reviewer flow.
+        provider: Tracker type the reviewer posts to, None when unknown.
+        since: Start of the range.
+
+    Returns:
+        ``cost``, ``attempts``, ``posted``, ``unpriced_requests``,
+        ``first_posted`` and ``latest_posted``.
+    """
+    execution = models.FlowExecution
+    usage = models.ApiUsage
+    receipt = models.ReviewPublicationReceipt
+    attempt_ids = (
+        db.query(execution.id)
+        .join(models.Flow, models.Flow.id == execution.flow_id)
+        .filter(
+            execution.flow_id == flow_id,
+            models.Flow.account_id == account_id,
+            execution.status != "SKIPPED",
+            execution.start_time >= since,
+        )
+        .subquery()
+    )
+    attempts = db.query(func.count()).select_from(attempt_ids).scalar() or 0
+    priced = usage.estimated_cost.isnot(None) & (
+        usage.cost_source.is_(None) | (usage.cost_source != "unpriced")
+    )
+    cost, unpriced = (
+        db.query(
+            func.coalesce(
+                func.sum(usage.estimated_cost).filter(priced),
+                0.0,
+            ),
+            func.count(usage.id).filter(~priced),
+        )
+        .filter(usage.flow_execution_id.in_(db.query(attempt_ids.c.id)))
+        .one()
+    )
+    posted_rows: list[Any] = []
+    posted = 0
+    if provider:
+        matching = (
+            db.query(receipt)
+            .join(execution, execution.id == receipt.execution_id)
+            .filter(
+                receipt.account_id == account_id,
+                execution.flow_id == flow_id,
+                func.lower(receipt.provider) == provider.lower(),
+                receipt.provider_review_id.isnot(None),
+                receipt.created_at >= since,
+            )
+        )
+        posted = (
+            matching.with_entities(
+                func.count(
+                    func.distinct(
+                        func.concat(receipt.repository, "#", receipt.pull_request)
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+        first = matching.order_by(receipt.created_at.asc()).first()
+        latest = matching.order_by(receipt.created_at.desc()).first()
+        posted_rows = [first, latest]
+
+    def serialise(row: Any) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        return {
+            "execution_id": str(row.execution_id),
+            "repository": row.repository,
+            "pull_request": row.pull_request,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+
+    return {
+        "cost": float(cost or 0.0),
+        "attempts": int(attempts),
+        "posted": int(posted),
+        "unpriced_requests": int(unpriced or 0),
+        "first_posted": serialise(posted_rows[0]) if posted_rows else None,
+        "latest_posted": serialise(posted_rows[1]) if posted_rows else None,
     }

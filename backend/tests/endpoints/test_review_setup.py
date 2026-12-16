@@ -343,3 +343,98 @@ def test_only_a_matching_provider_receipt_counts_as_posted(
     assert posted["provider_review_id"] == "12"
     assert posted["execution_id"] == str(run.id)
     assert skipped.id != run.id
+
+
+def _usage(db_session, test_user, execution, cost, source="catalog"):
+    db_session.add(
+        models.ApiUsage(
+            account_id=test_user.account_id,
+            flow_execution_id=execution.id,
+            endpoint="/v1/responses",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            action_type="model_request",
+            estimated_cost=cost,
+            cost_source=source,
+        )
+    )
+
+
+def _attempt(db_session, flow_id, status="SUCCEEDED"):
+    row = crud_flow_execution.create(
+        db_session,
+        obj_in=FlowExecutionCreate(
+            flow_id=uuid.UUID(flow_id),
+            status=status,
+            trigger_event_details={"source": "github"},
+        ),
+    )
+    db_session.flush()
+    return row
+
+
+def _post(db_session, test_user, execution, pull, provider="github", review=1):
+    crud_review_publication_receipt.record(
+        db_session,
+        account_id=test_user.account_id,
+        execution_id=execution.id,
+        provider=provider,
+        repository="example/api",
+        pull_request=pull,
+        review_action="comment",
+        provider_review_id=review,
+    )
+    db_session.flush()
+
+
+def test_cost_per_review_divides_metered_attempts_by_distinct_posts(
+    client, db_session, test_user, model, preset
+):
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow_id = _enable(client, tracker, project, model).json()["flow_id"]
+    url = f"/api/v1/flows/{flow_id}/review-cost?days=30"
+
+    empty = client.get(url).json()
+    assert empty["posted"] == 0 and empty["per_review"] is None
+
+    first, retry, other = (_attempt(db_session, flow_id) for _ in range(3))
+    _usage(db_session, test_user, first, 0.03)
+    _usage(db_session, test_user, retry, 0.05)
+    _usage(db_session, test_user, other, 0.02)
+    _post(db_session, test_user, first, 7, review=1)
+    # A duplicate delivery on the same pull request counts once.
+    _post(db_session, test_user, retry, 7, review=2)
+    _post(db_session, test_user, other, 8, review=3)
+    # Another provider's receipt is not this reviewer's post.
+    _post(db_session, test_user, other, 9, provider="gitlab", review=4)
+    db_session.flush()
+
+    body = client.get(url).json()
+
+    assert body["attempts"] == 3
+    assert body["posted"] == 2
+    assert body["cost"] == pytest.approx(0.10)
+    assert body["complete"] is True
+    assert body["per_review"] == pytest.approx(0.05)
+    assert body["first_posted"]["pull_request"] == "7"
+
+
+def test_unpriced_attempts_make_the_subtotal_partial(
+    client, db_session, test_user, model, preset
+):
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow_id = _enable(client, tracker, project, model).json()["flow_id"]
+    run = _attempt(db_session, flow_id)
+    _usage(db_session, test_user, run, 0.04)
+    _usage(db_session, test_user, run, None, source="unpriced")
+    _post(db_session, test_user, run, 7)
+
+    body = client.get(f"/api/v1/flows/{flow_id}/review-cost").json()
+
+    assert body["unpriced_requests"] == 1
+    assert body["complete"] is False
+    assert body["per_review"] is None
+    assert body["cost"] == pytest.approx(0.04)

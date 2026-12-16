@@ -14,7 +14,7 @@
  * 4. Receipt: first and latest attempts; only a provider receipt is "Posted".
  */
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
@@ -35,7 +35,9 @@ import {
   enableReview,
   newRequestId,
   readReviewCoverage,
+  readReviewCost,
   readReviewReceipts,
+  type ReviewCost,
   type ReviewCoverage,
   type ReviewReceipts,
   type ReviewTrigger,
@@ -1085,8 +1087,126 @@ export class ReviewSetup extends LitElement {
   }
 }
 
+/** Words for the cost of a reviewer, never an invented exact average. */
+export function costSentence(cost: ReviewCost): string {
+  const money = (value: number) => `$${value.toFixed(2)}`;
+  if (!cost.posted)
+    return cost.attempts
+      ? `${money(cost.cost)} over ${cost.attempts} attempts. No posted reviews in ${cost.days} days.`
+      : `No attempts in ${cost.days} days.`;
+  if (!cost.complete)
+    return `Partial: ${money(cost.cost)} subtotal over ${cost.posted} posted reviews. ${cost.unpriced_requests} requests unpriced, so no exact average.`;
+  return `Est. ${money(cost.per_review ?? 0)} per review: ${money(cost.cost)} over ${cost.posted} posted reviews and ${cost.attempts} attempts in ${cost.days} days.`;
+}
+
+/**
+ * Cost per review on the flow page: attributable attempt cost over distinct
+ * posted reviews, with the first and latest posted review linked.
+ */
+@customElement('review-cost')
+export class ReviewCostCard extends LitElement {
+  static styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      :host {
+        display: block;
+      }
+      section {
+        display: grid;
+        gap: var(--sl-spacing-x-small);
+        padding: var(--sl-spacing-medium) 0;
+      }
+      h2 {
+        margin: 0;
+        font-size: var(--console-text-section);
+        font-weight: 600;
+      }
+      p {
+        margin: 0;
+      }
+      .meta {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      a {
+        color: var(--console-link-color, var(--sl-color-primary-600));
+      }
+    `,
+  ];
+
+  @property() flowId = '';
+  @state() private cost: ReviewCost | null = null;
+  @state() private failed = false;
+  private controller?: AbortController;
+
+  protected updated(changed: Map<string, unknown>): void {
+    if (changed.has('flowId') && this.flowId) void this.load();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.controller?.abort();
+  }
+
+  private async load(): Promise<void> {
+    this.controller?.abort();
+    const controller = (this.controller = new AbortController());
+    this.failed = false;
+    try {
+      const cost = await readReviewCost(this.flowId, 30, controller.signal);
+      if (!controller.signal.aborted) this.cost = cost;
+    } catch {
+      if (!controller.signal.aborted) this.failed = true;
+    }
+  }
+
+  render() {
+    const cost = this.cost;
+    const link = (label: string, ref: ReviewCost['first_posted']) =>
+      ref
+        ? html`<a href=${consoleHref(`/console/runs/${ref.execution_id}`)}
+            >${label}: ${ref.repository} #${ref.pull_request}</a
+          >`
+        : nothing;
+    const later =
+      cost?.latest_posted &&
+      cost.latest_posted.execution_id !== cost.first_posted?.execution_id;
+    return html`<section
+      aria-labelledby="cost-title"
+      aria-busy=${String(!cost && !this.failed)}
+    >
+      <h2 id="cost-title">Cost per review</h2>
+      ${
+        this.failed
+          ? html`<p role="alert">
+              Could not read the cost.
+              <sl-button size="small" @click=${() => void this.load()}
+                >Retry</sl-button
+              >
+            </p>`
+          : cost
+            ? html`<p>${costSentence(cost)}</p>
+                <p class="meta">
+                  ${link('First posted', cost.first_posted)}
+                  ${
+                    later
+                      ? html` · ${link('Latest posted', cost.latest_posted)}`
+                      : nothing
+                  }
+                </p>
+                <p class="meta">
+                  Only reviews the tracker confirmed count as posted. The setup
+                  estimate is separate.
+                </p>`
+            : html`<p class="meta">Last 30 days</p>`
+      }
+    </section>`;
+  }
+}
+
 declare global {
   interface HTMLElementTagNameMap {
     'review-setup': ReviewSetup;
+    'review-cost': ReviewCostCard;
   }
 }
