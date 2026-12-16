@@ -152,10 +152,7 @@ describe('console-header in the new frame', () => {
     const root = el.shadowRoot!;
     expect(root.querySelector('.help-menu')).to.equal(null);
     expect(root.querySelector('.attention-link')).to.equal(null);
-    const bell = root
-      .querySelector('.notification-button')!
-      .closest('sl-dropdown')!;
-    expect(getComputedStyle(bell).display).to.equal('none');
+    expect(root.querySelector('.notification-button')).to.be.null;
     const help = root.querySelector('[data-testid="person-help"]');
     expect(help?.textContent).to.contain('Help');
     expect(
@@ -163,6 +160,146 @@ describe('console-header in the new frame', () => {
     ).to.contain('Documentation');
     expect(root.textContent).to.contain('Notifications');
     expect(root.textContent).not.to.contain('Notification preferences');
+  });
+
+  it('keeps session notices across a refresh and clears them on identity change', async () => {
+    const original = window.fetch;
+    window.fetch = async (input, init) =>
+      String(input).includes('/flows/executions?')
+        ? Response.json([
+            {
+              id: 'run',
+              flow_id: 'flow',
+              flow_name: 'Example run',
+              status: 'RUNNING',
+              start_time: new Date().toISOString(),
+            },
+          ])
+        : original(input, init);
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header new-frame .canViewRuns=${true}></console-header>`
+    );
+    el['_userNotifications'] = [
+      {
+        id: 'one',
+        type: 'system',
+        message: 'Review the change',
+        title: 'Example notice',
+        read: false,
+        created_at: new Date().toISOString(),
+      },
+    ];
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { altKey: true, key: 'i' })
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('sl-dialog[open] .execution-item')
+    );
+    expect(
+      el.shadowRoot!.querySelector('.notification-item')?.textContent
+    ).to.contain('Example notice');
+    expect(
+      el.shadowRoot!.querySelector('.execution-item')?.textContent
+    ).to.contain('Example run');
+    window.dispatchEvent(new Event('auth-change'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).not.to.contain('Example notice');
+    expect(el['_userNotifications']).to.be.empty;
+  });
+
+  it('reviews waiting decisions on demand in place and refreshes the total after a vote', async () => {
+    const original = window.fetch;
+    let pending = true;
+    const requests: string[] = [];
+    window.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/console/inbox/count'))
+        return Response.json({
+          scope: 'current',
+          count: pending ? 1250 : 1249,
+        });
+      if (url.endsWith('/approval-requests/one/approve')) {
+        expect(init?.method).to.equal('POST');
+        pending = false;
+        return Response.json({ status: 'approved' });
+      }
+      if (url.includes('/approval-requests?')) {
+        requests.push(url);
+        return Response.json(
+          pending
+            ? [
+                {
+                  id: 'one',
+                  tool_name: 'check',
+                  requested_at: new Date().toISOString(),
+                  status: 'pending',
+                },
+              ]
+            : []
+        );
+      }
+      return original(input, init);
+    };
+    const seen: number[] = [];
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header
+        new-frame
+        .inboxScope=${'current'}
+        .canDecide=${true}
+        @inbox-count=${(e: CustomEvent<number>) => seen.push(e.detail)}
+      ></console-header>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => seen.includes(1250));
+    expect(requests).to.be.empty;
+    const page = location.href;
+    root.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+    await waitUntil(() =>
+      root.querySelector('sl-dialog[open] .approval-actions sl-button')
+    );
+    expect(requests[0]).to.contain('inbox=true');
+    root.querySelector<HTMLElement>('.approval-actions sl-button')!.click();
+    await waitUntil(() => seen.includes(1249));
+    expect(location.href).to.equal(page);
+    expect(root.querySelector('.approval-item')).to.be.null;
+    el.inboxScope = '';
+    await el.updateComplete;
+    expect(root.querySelector('sl-dialog[open]')).to.be.null;
+    expect(root.querySelector('[aria-keyshortcuts="Alt+I"]')).to.be.null;
+  });
+
+  it('ignores late count responses and never accepts a different scope', async () => {
+    const original = window.fetch;
+    const reads: ((r: Response) => void)[] = [];
+    window.fetch = (input, init) =>
+      String(input).endsWith('/console/inbox/count')
+        ? new Promise<Response>((resolve) => reads.push(resolve))
+        : original(input, init);
+    const seen: (number | null)[] = [];
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header
+        new-frame
+        .inboxScope=${'first'}
+        @inbox-count=${(e: CustomEvent<number | null>) => seen.push(e.detail)}
+      ></console-header>`
+    );
+    await waitUntil(() => reads.length > 0);
+    const first = reads.length;
+    el.inboxScope = 'second';
+    await waitUntil(() => reads.length > first);
+    reads[reads.length - 1](Response.json({ scope: 'second', count: 1250 }));
+    await waitUntil(() => seen.includes(1250));
+    for (const resolve of reads.slice(0, first))
+      resolve(Response.json({ scope: 'first', count: 51 }));
+    const second = reads.length;
+    window.dispatchEvent(new Event('focus'));
+    await waitUntil(() => reads.length > second);
+    reads[reads.length - 1](Response.json({ scope: 'first', count: 12 }));
+    await waitUntil(() => seen[seen.length - 1] == null);
+    expect(seen.filter((n) => n != null)).to.deep.equal([1250]);
   });
 
   it('keeps the bell and help in the old frame', async () => {

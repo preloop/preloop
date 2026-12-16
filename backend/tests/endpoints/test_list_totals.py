@@ -245,3 +245,23 @@ def test_flow_choice_scopes() -> None:
         setattr(flow, field, original)
     config["repositories"] = [{"project_id": "a"}, {"project_id": "a"}]
     assert choices() is None
+
+
+def test_find_flow_by_name(
+    client: TestClient, account_flows: list[models.Flow]
+) -> None:
+    """Apply name search before the page limit and treat patterns literally."""
+    path = "/api/v1/flows/summary"
+    page = client.get(path, params={"q": "SHOWN-flow-4", "limit": 1})
+    assert page.headers["X-Total-Count"] == "1"
+    assert [row["id"] for row in page.json()] == [str(account_flows[4].id)]
+    assert client.get(path, params={"q": "%"}).json() == []
+
+
+def test_find_flow_respects_authorizer(
+    client: TestClient, account_flows: list[models.Flow], hide_odd_flows: None
+) -> None:
+    """Hidden names cannot be enumerated through results or their totals."""
+    page = client.get("/api/v1/flows/summary", params={"q": "hidden"})
+    assert page.headers["X-Total-Count"] == "0"
+    assert page.json() == []

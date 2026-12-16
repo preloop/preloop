@@ -1,7 +1,14 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
-import { getAccountAgents } from '../api';
+import { formatRelativeTime } from '../utils/date';
+import {
+  getAccountAgents,
+  getAccountRuntimeSessions,
+  getFlowSummaries,
+} from '../api';
+import { consolePage } from './console-page';
+import { warmDestination } from './navigation-more';
 import { Router } from '../router';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { legacyConsolePath } from '../console-route-aliases';
@@ -70,6 +77,10 @@ export interface FindResult {
   detail: string;
   icon: string;
   href: string;
+  /** Heading for a scoped name match. */
+  group?: string;
+  /** Previous names stay searchable without appearing in the result. */
+  aliases?: readonly string[];
   /** Leading phrases that select an action (`invite`). */
   phrases?: readonly string[];
 }
@@ -82,7 +93,13 @@ export interface FindGroup {
 function ranked(query: string, rows: readonly FindResult[]): FindResult[] {
   const seen = new Set<string>();
   return rows
-    .map((row) => ({ row, rank: rankFindLabel(query, row.label, row.phrases) }))
+    .map((row) => ({
+      row,
+      rank: Math.min(
+        rankFindLabel(query, row.label, row.phrases),
+        ...(row.aliases ?? []).map((alias) => rankFindLabel(query, alias))
+      ),
+    }))
     .filter(({ rank }) => rank < NO_MATCH)
     .sort(
       (a, b) =>
@@ -112,11 +129,16 @@ export function findGroups(
   if (!normalizeFindText(query)) {
     return [{ label: 'Pages', results: [...pages] }];
   }
+  const groups = new Map<string, FindResult[]>();
+  for (const match of ranked(query, objects)) {
+    const label = match.group ?? 'Agents';
+    const rows = groups.get(label) ?? [];
+    rows.push(match);
+    groups.set(label, rows);
+  }
   return [
-    {
-      label: 'Pages and objects',
-      results: ranked(query, [...pages, ...objects]),
-    },
+    { label: 'Pages', results: ranked(query, pages) },
+    ...Array.from(groups, ([label, results]) => ({ label, results })),
     { label: 'Actions', results: ranked(query, actions) },
   ].filter((group) => group.results.length > 0);
 }
@@ -124,17 +146,45 @@ export function findGroups(
 // ---------------------------------------------------------------------------
 // Pages and Add descriptors
 
+const previousNames: Readonly<Record<string, readonly string[]>> = {
+  '/console': ['overview', 'dashboard'],
+  '/console/inbox': ['attention'],
+  '/console/people': ['users', 'user management'],
+  '/console/rules': ['policies'],
+  '/console/rules/policy-file': ['yaml', 'preview policy file'],
+  '/console/spend': ['cost', 'costs'],
+  '/console/spend/gateway': ['api usage'],
+  '/console/runs': ['executions', 'flow executions'],
+  '/console/sessions': ['runtime sessions'],
+  '/console/sessions?view=continue': ['resume conversations', 'conversations'],
+  '/console/agents/connections': ['connected clients', 'agent connections'],
+  '/console/people/access': ['access grants'],
+  '/console/flows': ['pause', 'pause flow', 'resume flow'],
+  '/console/agents/connections/ci': ['ci identities'],
+  '/console/tools': ['mcp tools', 'mcp servers'],
+  '/console/models': ['ai models'],
+  '/console/settings/account?tab=sso': ['sso', 'single sign on'],
+  '/console/settings/personal/notifications': ['notification preferences'],
+};
+
 /** Find's page rows for the permitted tree and foot. */
 export function pageResults(
   tree: readonly NavEntry[],
-  foot: readonly NavEntry[]
+  foot: readonly NavEntry[],
+  access: NavAccess
 ): FindResult[] {
   const rows = new Map<string, FindResult>();
   for (const entry of [...tree, ...foot]) {
     const add = (label: string, href: string, detail: string) => {
-      if (rows.has(href)) return;
+      const existing = rows.get(href);
+      if (existing) {
+        if (existing.label !== label)
+          existing.aliases = [...(existing.aliases ?? []), label];
+        return;
+      }
       rows.set(href, {
         kind: 'page',
+        aliases: previousNames[href],
         id: href,
         label,
         detail,
@@ -149,6 +199,26 @@ export function pageResults(
     );
     for (const link of entry.links) {
       add(link.label, link.href, `Page · ${entry.label}`);
+    }
+    // Read the same tabs as the destination, including sections only
+    // exposed on a nested page. Never synthesize a route from a query.
+    const destinations = [entry.href];
+    if (
+      entry.id === 'flows' &&
+      entry.links.some((link) => link.href === '/console/flows/trackers')
+    )
+      destinations.push('/console/flows/trackers');
+    if (entry.id === 'tools' && !tree.some((item) => item.id === 'rules'))
+      destinations.push('/console/rules/approval-workflows');
+    for (const href of destinations) {
+      const [path, query] = href.split('?');
+      const page = consolePage(path, query ?? '', access);
+      for (const tab of [
+        ...page.tabs,
+        ...(page.sections ?? []),
+        ...(page.more ?? []),
+      ])
+        add(tab.label, tab.href, `Page · ${entry.label}`);
     }
   }
   return [...rows.values()];
@@ -212,7 +282,7 @@ const ADD_SPECS: readonly AddSpec[] = [
     place: 'Models',
     icon: 'cpu',
     href: '/console/models',
-    phrases: ['add a model', 'add model', 'new model'],
+    phrases: ['add a model', 'add model', 'new model', 'connect a model'],
     entry: 'models',
     allowed: (a) => a.can(['create_ai_models']),
   },
@@ -232,7 +302,16 @@ const ADD_SPECS: readonly AddSpec[] = [
     place: 'Flows',
     icon: 'diagram-3',
     href: '/console/flows/new',
-    phrases: ['new flow', 'create a flow', 'add a flow'],
+    phrases: [
+      'new flow',
+      'create a flow',
+      'create flow',
+      'add a flow',
+      'build',
+      'build a flow',
+      'presets',
+      'preset',
+    ],
     entry: 'flows',
     link: '/console/flows',
     allowed: (a) => a.can(['create_flows']),
@@ -281,7 +360,10 @@ export function actionResults(actions: readonly AddAction[]): FindResult[] {
     kind: 'action',
     id: action.id,
     label: action.label,
-    detail: `${action.place} · Review before saving`,
+    detail:
+      action.id === 'flow.create'
+        ? 'Opens the flow editor and presets'
+        : `Opens ${action.place}`,
     icon: action.icon,
     href: action.href,
     phrases: action.phrases,
@@ -298,8 +380,8 @@ export type ObjectSearch = (
 ) => Promise<FindResult[]>;
 
 /** Agents by name, from the agents list the person can already read. */
-export const searchAgents: ObjectSearch = async (query) => {
-  const response = await getAccountAgents({ query, limit: 8 });
+export const searchAgents: ObjectSearch = async (query, signal) => {
+  const response = await getAccountAgents({ query, limit: 8 }, signal);
   return response.items.map((agent) => ({
     kind: 'object',
     id: `agent:${agent.id}`,
@@ -311,6 +393,77 @@ export const searchAgents: ObjectSearch = async (query) => {
     href: `/console/agents/${encodeURIComponent(agent.id)}`,
   }));
 };
+
+export const searchFlows: ObjectSearch = async (query, signal) => {
+  const rows = await getFlowSummaries({ query, limit: 8, signal });
+  return rows.map((flow) => ({
+    kind: 'object',
+    group: 'Flows',
+    id: 'flow:' + flow.id,
+    label: flow.name,
+    detail: flow.is_enabled ? 'Flow · Enabled' : 'Flow · Paused',
+    icon: 'diagram-2',
+    href: '/console/flows/' + encodeURIComponent(flow.id),
+  }));
+};
+
+/** Read session identity only. Search text stays out of the URL and only
+ * the label, distinguishing details and destination enter the result cache. */
+const searchSessionNames: ObjectSearch = async (query, signal) => {
+  const { items } = await getAccountRuntimeSessions(
+    { query, limit: 8 },
+    signal
+  );
+  return items
+    .filter((row) => row.title)
+    .map((row) => {
+      const time = row.last_activity_at || row.started_at;
+      return {
+        kind: 'object',
+        group: 'Sessions',
+        id: 'session:' + row.id,
+        label: row.title!,
+        detail: [
+          'Session',
+          row.agent_name || row.flow_name,
+          time && formatRelativeTime(time),
+          row.activity_status?.replace(/_/g, ' '),
+          row.id.slice(-6),
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        icon: 'chat-left-text',
+        href: '/console/sessions?sessionId=' + encodeURIComponent(row.id),
+      };
+    });
+};
+
+/** The available name searches are independent. Keep successful matches
+ * and a retry when a sibling read fails. */
+class PartialSearch extends Error {
+  constructor(readonly matches: FindResult[]) {
+    super('Some matches are unavailable.');
+  }
+}
+
+export function nameSearch(access: NavAccess): ObjectSearch | null {
+  const sources: ObjectSearch[] = [];
+  if (access.can(['view_agents'])) sources.push(searchAgents);
+  if (access.can(['view_flows'])) sources.push(searchFlows);
+  if (access.can(['view_runtime_sessions'])) sources.push(searchSessionNames);
+  if (!sources.length) return null;
+  return async (query, signal) => {
+    const results = await Promise.allSettled(
+      sources.map((search) => search(query, signal))
+    );
+    const matches = results.flatMap((result) =>
+      result.status === 'fulfilled' ? result.value : []
+    );
+    if (results.some((result) => result.status === 'rejected'))
+      throw new PartialSearch(matches);
+    return matches;
+  };
+}
 
 const CACHE_LIMIT = 50;
 const objectCache = new Map<string, FindResult[]>();
@@ -443,6 +596,7 @@ const launcherStyles = css`
   .item .grow {
     flex: 1;
     min-width: 0;
+    overflow-wrap: anywhere;
   }
   .item:hover,
   .item:focus-visible,
@@ -525,6 +679,7 @@ export class ConsoleFindDialog extends LitElement {
   @query('input.words') private _input?: HTMLInputElement;
   @query('button.trigger') private _trigger?: HTMLButtonElement;
 
+  @property({ attribute: false }) warm?: (href: string) => void;
   private _returnFocus: HTMLElement | null = null;
   private _timer: ReturnType<typeof setTimeout> | undefined;
   private _controller: AbortController | null = null;
@@ -737,6 +892,8 @@ export class ConsoleFindDialog extends LitElement {
   override disconnectedCallback(): void {
     document.removeEventListener('keydown', this._onShortcut);
     this._cancelSearch();
+    this._objects = [];
+    this._query = '';
     super.disconnectedCallback();
   }
 
@@ -759,6 +916,8 @@ export class ConsoleFindDialog extends LitElement {
       this._cancelSearch();
       this._objects = [];
       this._query = '';
+      this._active = 0;
+      this._searchFailed = false;
     }
   }
 
@@ -777,7 +936,7 @@ export class ConsoleFindDialog extends LitElement {
     this._searchFailed = false;
     this._cancelSearch();
     const q = normalizeFindText(value);
-    if (!q || !this.search) {
+    if (!q || !this.search || q.length > 200) {
       this._objects = [];
       return;
     }
@@ -803,8 +962,10 @@ export class ConsoleFindDialog extends LitElement {
       cachePut(key, rows);
       this._objects = rows;
       this._searchFailed = false;
-    } catch {
+    } catch (error) {
       if (generation !== this._generation) return;
+      objectCache.delete(key);
+      this._objects = error instanceof PartialSearch ? error.matches : [];
       this._searchFailed = true;
     } finally {
       if (generation === this._generation) {
@@ -823,10 +984,16 @@ export class ConsoleFindDialog extends LitElement {
     return groups.flatMap((group) => group.results);
   }
 
+  private _warm(result: FindResult): void {
+    warmDestination(result.href);
+    this.warm?.(result.href);
+  }
+
   private _choose(result: FindResult | undefined): void {
     if (!result) return;
     this._returnFocus = null;
     this.close();
+    this.dispatchEvent(new CustomEvent('find-open', { detail: result.href }));
     Router.go(result.href);
   }
 
@@ -836,9 +1003,15 @@ export class ConsoleFindDialog extends LitElement {
       if (!flat.length) return;
       const step = event.key === 'ArrowDown' ? 1 : -1;
       this._active = (this._active + step + flat.length) % flat.length;
+      this._warm(flat[this._active]);
+      void this.updateComplete.then(() =>
+        this.renderRoot
+          .querySelector('[aria-selected=true]')
+          ?.scrollIntoView({ block: 'nearest' })
+      );
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      this._choose(flat[this._active]);
+      this._choose(flat[Math.min(this._active, flat.length - 1)]);
     } else if (event.key === 'Escape') {
       event.preventDefault();
       this.close();
@@ -871,6 +1044,27 @@ export class ConsoleFindDialog extends LitElement {
     const listId = `${this._uid}-list`;
     const optionId = (i: number) => `${this._uid}-opt-${i}`;
     const count = flat.length;
+    const kinds = ['pages'];
+    if (
+      this.search &&
+      this.pages.some((page) => page.href === '/console/agents')
+    )
+      kinds.push('agents');
+    if (
+      this.search &&
+      this.pages.some((page) => page.href === '/console/flows')
+    )
+      kinds.push('flows');
+    if (
+      this.search &&
+      this.pages.some((page) => page.href === '/console/sessions')
+    )
+      kinds.push('sessions');
+    if (this.actions.length) kinds.push('actions');
+    const last = kinds.pop();
+    const prompt = kinds.length
+      ? `Find ${kinds.join(', ')} and ${last}`
+      : 'Find pages';
     return html`${this._renderTrigger()}
       <dialog
         aria-labelledby="${this._uid}-title"
@@ -885,7 +1079,7 @@ export class ConsoleFindDialog extends LitElement {
         ${
           this._open
             ? html`<header>
-                  <h2 id="${this._uid}-title">Find or ask</h2>
+                  <h2 id="${this._uid}-title">Find</h2>
                   <button
                     class="icon-button"
                     type="button"
@@ -903,9 +1097,10 @@ export class ConsoleFindDialog extends LitElement {
                       type="text"
                       role="combobox"
                       autocomplete="off"
+                      maxlength="200"
                       spellcheck="false"
-                      aria-label="Find a page, object or action"
-                      placeholder="Find a page, object or action"
+                      aria-label=${prompt}
+                      placeholder=${prompt}
                       aria-expanded=${count > 0 ? 'true' : 'false'}
                       aria-controls=${listId}
                       aria-autocomplete="list"
@@ -938,6 +1133,7 @@ export class ConsoleFindDialog extends LitElement {
                               aria-selected=${isActive ? 'true' : 'false'}
                               data-kind=${result.kind}
                               data-href=${result.href}
+                              @pointerenter=${() => this._warm(result)}
                               @mousemove=${() => (this._active = i)}
                               @click=${() => this._choose(result)}
                             >
@@ -972,9 +1168,14 @@ export class ConsoleFindDialog extends LitElement {
                         >
                           <sl-icon name="search" aria-hidden="true"></sl-icon>
                           <span class="grow"
-                            >Looking for more matches<span class="meta"
-                              >Pages above are ready to open.</span
-                            ></span
+                            >${
+                              count
+                                ? html`Looking for more matches<span
+                                      class="meta"
+                                      >You can open a match now.</span
+                                    >`
+                                : 'Searching…'
+                            }</span
                           >
                         </div>`
                       : nothing
@@ -994,11 +1195,11 @@ export class ConsoleFindDialog extends LitElement {
                       : nothing
                   }
                   ${
-                    hasQuery && !count && !this._searching
-                      ? html`<p class="meta">
-                          No matching page or action. Change the words or choose
-                          a result.
-                        </p>`
+                    hasQuery &&
+                    !count &&
+                    !this._searching &&
+                    !this._searchFailed
+                      ? html`<p class="meta">No matches. Try another name.</p>`
                       : nothing
                   }
                   <div class="sr-only" role="status" aria-live="polite">
@@ -1199,6 +1400,8 @@ export class ConsoleAddMenu extends LitElement {
                     data-id=${action.id}
                     data-label=${action.label}
                     data-href=${action.href}
+                    @pointerenter=${() => warmDestination(action.href)}
+                    @focus=${() => warmDestination(action.href)}
                     @click=${() => this._choose(action)}
                   >
                     <sl-icon name=${action.icon} aria-hidden="true"></sl-icon>

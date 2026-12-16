@@ -2849,7 +2849,8 @@ export async function getAccountGatewayUsageSearch(
 }
 
 export async function getAccountRuntimeSessions(
-  params: RuntimeSessionListParams = {}
+  params: RuntimeSessionListParams = {},
+  signal?: AbortSignal
 ): Promise<AccountRuntimeSessionListResponse> {
   const { query, ...filters } = params;
   const response = await fetchWithAuth(
@@ -2859,6 +2860,7 @@ export async function getAccountRuntimeSessions(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query }),
+          ...(signal && { signal, passive: true }),
         }
       : undefined
   );
@@ -2973,10 +2975,12 @@ export async function searchRuntimeSessions(
 }
 
 export async function getAccountAgents(
-  params: ManagedAgentListParams = {}
+  params: ManagedAgentListParams = {},
+  signal?: AbortSignal
 ): Promise<AccountManagedAgentListResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/agents${buildManagedAgentListQuery(params)}`
+    `${REST_API_PREFIX}/agents${buildManagedAgentListQuery(params)}`,
+    signal ? { signal, passive: true } : undefined
   );
   if (!response.ok) {
     throw new ApiError('Failed to fetch managed agents', response.status);
@@ -5046,8 +5050,11 @@ export async function getUserProfile(): Promise<UserProfile> {
   return userProfileInflight;
 }
 
-export async function getAccountDetails() {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/account/details');
+export async function getAccountDetails(options?: { passive: boolean }) {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/account/details',
+    options
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch account details');
   }
@@ -5878,6 +5885,8 @@ export interface FlowSummary {
 /** List presentation metadata; statistics are opt-in, configurations omitted. */
 export async function getFlowSummaries(
   options: {
+    query?: string;
+    signal?: AbortSignal;
     includeStats?: boolean;
     statsSince?: string;
     skip?: number;
@@ -5885,6 +5894,7 @@ export async function getFlowSummaries(
   } = {}
 ): Promise<FlowSummary[]> {
   const params = new URLSearchParams();
+  if (options.query) params.set('q', options.query);
   if (options.includeStats !== undefined) {
     params.set('include_stats', String(options.includeStats));
   }
@@ -5893,7 +5903,8 @@ export async function getFlowSummaries(
   if (options.limit !== undefined) params.set('limit', String(options.limit));
   const query = params.toString() ? `?${params.toString()}` : '';
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/summary${query}`
+    `${REST_API_PREFIX}/flows/summary${query}`,
+    options.signal ? { signal: options.signal, passive: true } : undefined
   );
   if (!response.ok)
     throw new ApiError('Failed to fetch flow summaries', response.status);
@@ -9075,6 +9086,7 @@ export async function listApprovalRequests(params?: {
   runtime_session_id?: string;
   /** Leave out requests the signed-in user already voted on. */
   awaiting_me?: boolean;
+  inbox?: boolean;
   uncollected_human_items?: boolean;
   limit?: number;
   skip?: number;
@@ -9083,6 +9095,7 @@ export async function listApprovalRequests(params?: {
   if (params?.status) queryParams.append('status', params.status);
   if (params?.uncollected_human_items)
     queryParams.append('uncollected_human_items', 'true');
+  if (params?.inbox) queryParams.append('inbox', 'true');
   if (params?.awaiting_me) queryParams.append('awaiting_me', 'true');
   if (params?.execution_id)
     queryParams.append('execution_id', params.execution_id);
@@ -9136,6 +9149,9 @@ export function buildApprovalDecisionBody(
   return body;
 }
 
+// Refresh a waiting total even when the live connection is unavailable.
+export const APPROVAL_DECIDED = 'preloop-approval-decided';
+
 export async function approveRequest(
   requestId: string,
   commentOrOptions?: string | ApprovalDecisionOptions
@@ -9155,6 +9171,7 @@ export async function approveRequest(
       { status: response.status, detail: errorData.detail }
     );
   }
+  window.dispatchEvent(new Event(APPROVAL_DECIDED));
   return response.json();
 }
 
@@ -9177,6 +9194,7 @@ export async function declineRequest(
       { status: response.status, detail: errorData.detail }
     );
   }
+  window.dispatchEvent(new Event(APPROVAL_DECIDED));
   return response.json();
 }
 
@@ -9220,6 +9238,7 @@ export async function decideApprovalsBatch(
       extractErrorMessage(errorData, 'Failed to record the decisions')
     );
   }
+  window.dispatchEvent(new Event(APPROVAL_DECIDED));
   return response.json();
 }
 
