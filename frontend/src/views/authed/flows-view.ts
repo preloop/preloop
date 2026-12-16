@@ -562,6 +562,13 @@ export class FlowsView extends LitElement {
           flex: 1 1 100%;
           min-width: 0;
           margin-top: var(--sl-spacing-x-small);
+          min-height: var(--hit);
+        }
+        /* The first page may arrive before the independent count chooses
+           grouping. Leave room for the flat List/Cards switch in either mode. */
+        .paged list-toolbar::part(views) {
+          min-width: 9.5rem;
+          min-height: var(--hit);
         }
         /* The selection bar takes the toolbar over, as for the filters. */
         .paged:has(console-flow-groups[selecting]) .page-links,
@@ -607,6 +614,13 @@ export class FlowsView extends LitElement {
           width: 9rem;
           max-width: 100%;
         }
+        /* Share the row with search and the reserved view switcher. */
+        .flow-tools list-toolbar sl-select {
+          width: 8rem;
+        }
+        .paged::part(count) {
+          min-width: 6rem;
+        }
         .flow-tools time-range-select {
           width: 5rem;
         }
@@ -644,24 +658,32 @@ export class FlowsView extends LitElement {
           .paged::part(toolbar) {
             position: relative;
           }
-          .paged[flat]::part(count) {
+          .paged::part(count) {
             position: absolute;
-            bottom: var(--sl-spacing-small);
             right: 0;
             min-width: 0;
           }
-          /* Only the table has a sort row beside which to put the count. */
-          .paged:not([flat]) .flow-tools {
-            flex: 1 1 0;
+          .paged[flat]::part(count) {
+            bottom: var(--sl-spacing-small);
+          }
+          /* Only the table has a sort row. Reserve the count on the first
+             row for groups while letting the page links use the full width. */
+          .paged:not([flat])::part(count) {
+            top: 0;
+            min-width: 10ch;
+          }
+          .paged list-toolbar:not([selecting]) {
+            width: calc(100% - 7rem);
+          }
+          .paged list-toolbar::part(views) {
+            min-width: 0;
           }
           .page-links {
             flex-wrap: wrap;
           }
           .group-note {
             flex: 1 1 100%;
-          }
-          .paged:not([flat])::part(count) {
-            min-width: 10ch;
+            order: 1;
           }
           .page-actions {
             gap: var(--sl-spacing-x-small);
@@ -2743,6 +2765,7 @@ export class FlowsView extends LitElement {
                 ? html`<span class="group-note">${this.groupNote}</span>`
                 : nothing
             }
+            ${pinControl('flows', { group: this.groupBy || 'none', status: this.filters.statuses, preset: this.filters.presets, range: this.range, sort: this.query.sort, view: this.currentView })}
             ${shape.tools
               ?.filter((link) => link.label === 'Flow settings')
               .map(
@@ -3118,6 +3141,9 @@ export class FlowsView extends LitElement {
   // --- Rendering ---
 
   render() {
+    // The routed leaf awaits the shell session. Lit can render in that gap,
+    // building a classic toolbar only to discard it on the next microtask.
+    if (!this.attached && flowListSession()?.enabled) return nothing;
     if (this.paged) return this.renderPaged(this.paged);
     // Every run in flight, queued ones included: a run waiting for a worker
     // is the one an operator most often wants to see and stop, and it used
@@ -3484,7 +3510,6 @@ export class FlowsView extends LitElement {
               >`
             : this.renderFilters()
         }
-        ${this.paged ? pinControl('flows', { group: this.groupBy || 'none', status: this.filters.statuses, preset: this.filters.presets, range: this.range, sort: this.query.sort, view: this.currentView }) : nothing}
         ${this.paged ? nothing : html` <span slot="count">${this.isLoading ? '' : this.resultsLabel}</span>`}
         ${this.renderBulkBar()}
       </list-toolbar>

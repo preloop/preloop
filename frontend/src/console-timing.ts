@@ -46,7 +46,15 @@ export function assess(samples: Sample[], expected: number, mode: Mode) {
 /** Both sets of measurements must independently satisfy the same gates. */
 export function assessTimings(samples: Sample[], expected: number, mode: Mode) {
   const raw = assess(
-    samples.map((s) => ({ ...s, ...s.raw })),
+    // JSON omits undefined fields. Never inherit a verified observation when
+    // replaying an incomplete raw measurement.
+    samples.map((s) => ({
+      ...s,
+      paint: s.raw?.paint,
+      content: s.raw?.content,
+      feedback: s.raw?.feedback,
+      sections: s.raw?.sections ?? {},
+    })),
     expected,
     mode
   );
@@ -71,6 +79,8 @@ export interface Tick {
   frame?: number;
   tree?: number;
   presented?: boolean;
+  incomplete?:
+    'STATE_PRESENTED_PARTIAL' | 'STATE_DROPPED' | 'STATE_NO_UPDATE_DESIRED';
 }
 
 /** Historical desktop comparison only. Never use as proof of display. */
@@ -113,6 +123,17 @@ const intervals = new Set([
   'Activation',
   submitStage,
   'InputLatency::TouchStart',
+]);
+// Diagnostic main-thread work can overlap. It never establishes frame identity.
+const work = new Set([
+  'EventDispatch',
+  'EvaluateScript',
+  'FunctionCall',
+  'FireAnimationFrame',
+  'UpdateLayoutTree',
+  'Layout',
+  'PrePaint',
+  'Paint',
 ]);
 const marks =
   /^console-(input|paint|feedback|tab-tint|content|plan|attention|usage|inventory|gateway|activity|delivery|compliance)$/;
@@ -161,6 +182,15 @@ export function timingTick(event: Record<string, unknown>): Tick | undefined {
       tick.sequence = numberField(report?.frame_sequence);
       tick.source = numberField(report?.frame_source);
       tick.presented = report?.state === 'STATE_PRESENTED_ALL';
+      // Preserve why a reporter failed the full presentation check. This
+      // diagnostic never qualifies an incomplete carrier as a display.
+      const state = report?.state;
+      if (
+        state === 'STATE_PRESENTED_PARTIAL' ||
+        state === 'STATE_DROPPED' ||
+        state === 'STATE_NO_UPDATE_DESIRED'
+      )
+        tick.incomplete = state;
     } else if (name === 'AnimationFrame::Presentation') {
       const frame = args?.begin_frame_id as Record<string, unknown> | undefined;
       tick.sequence = numberField(frame?.sequence_number);
@@ -169,6 +199,9 @@ export function timingTick(event: Record<string, unknown>): Tick | undefined {
   } else if (name === 'ProxyMain::BeginMainFrame' && ph === 'X') {
     tick.sequence = numberField(args?.begin_frame_id);
     tick.dur = numberField(event.dur);
+  } else if (work.has(name) && ph === 'X') {
+    tick.dur = numberField(event.dur);
+    if (tick.dur === undefined) return;
   } else if (
     (name === 'BeginMainThreadFrame' || name === 'ActivateLayerTree') &&
     ph === 'I'
@@ -338,10 +371,15 @@ export function frameTimeline(
       })
     );
     if (!report?.begin.source) return { unverified: 'frame reporter' };
-    if (!report.begin.presented)
-      return { unverified: 'dropped, partial or coalesced frame' };
     const sent = stage(report, 'SendBeginMainFrameToCommit');
     const commit = stage(report, 'Commit');
+    // A render can end at the send stage while a compositor-only fork with
+    // the same sequence submits the previous tree. Neither that display nor
+    // an animation callback with zero frame identity proves the marked update.
+    if (!commit && sent?.end === report.end)
+      return { unverified: 'render without commit' };
+    if (!report.begin.presented)
+      return { unverified: 'dropped, partial or coalesced frame' };
     if (!sent || !commit || sent.end !== commit.begin.ts)
       return { unverified: 'commit' };
     const activation = stage(report, 'Activation');

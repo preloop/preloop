@@ -5,11 +5,18 @@ import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import { consoleRouteLoadingRenderer } from '../../console-loading';
+import { Router } from '../../router';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import type { ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
+import {
+  resetConsolePreferencesForTest,
+  setConsoleFramesAvailable,
+  takeInitialViews,
+} from '../../utils/console-preferences';
 import type { FlowsView } from './flows-view';
 import './flows-view';
 import type { ConsoleFlowGroups } from './grouped-flows';
@@ -184,6 +191,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     history.replaceState(null, '', location.pathname);
     resetConfirmDialogForTests();
     setConsoleSession(null);
+    resetConsolePreferencesForTest();
     sinon.restore();
     cache.dispose();
     localStorage.clear();
@@ -331,6 +339,71 @@ describe('Grouped Flows and retirement on the new console', () => {
     );
   });
 
+  it('connects only the chosen toolbar on a routed cold visit', async () => {
+    localStorage.removeItem('preloop.console.flows.group');
+    setConsoleSession({ enabled: true, cache, permissions: ALL });
+    const toolbar = customElements.get('list-toolbar')!;
+    const render = sinon.spy(toolbar.prototype, 'render');
+    const view = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+    await waitUntil(() =>
+      groups(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const current = view.shadowRoot!.querySelector('list-toolbar')!;
+    expect(current).to.exist;
+    expect(new Set(render.thisValues).size).to.equal(1);
+    expect(render.firstCall.thisValue).to.equal(current);
+  });
+
+  it('does not fade a visible import skeleton back to transparent on handoff', async () => {
+    localStorage.removeItem('preloop.console.flows.group');
+    setConsoleSession({ enabled: true, cache, permissions: ALL });
+    const outlet = await fixture<HTMLElement>(html`<div></div>`);
+    const router = new Router(outlet);
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const old = location.href;
+    try {
+      router.setLoadingRenderer(consoleRouteLoadingRenderer);
+      await router.setRoutes(
+        [
+          {
+            path: '/console',
+            component: 'test-shell',
+            children: [
+              { path: 'start', component: 'test-start' },
+              { path: 'flows', component: 'flows-view', load: () => ready },
+            ],
+          },
+        ],
+        true
+      );
+      await router.render('/console/start');
+      const visit = router.render('/console/flows');
+      await waitUntil(() => {
+        const pending = outlet.querySelector('console-route-skeleton');
+        return (
+          pending?.shadowRoot?.activeElement?.localName === 'h1' &&
+          !pending.style.viewTransitionName
+        );
+      });
+      release();
+      await visit;
+      const view = outlet.querySelector('flows-view')!;
+      await waitUntil(() =>
+        groups(view)?.shadowRoot?.querySelector('button.toggle')
+      );
+      const shape = view.shadowRoot!.querySelector('console-route-skeleton')!;
+      expect(shape.shadowRoot!.activeElement?.localName).to.equal('h1');
+      expect(shape.getAnimations().length).to.equal(0);
+    } finally {
+      release();
+      router.unsubscribe();
+      history.replaceState(null, '', old);
+    }
+  });
+
   it('opens a large account grouped by preset only when no view was chosen', async () => {
     localStorage.removeItem('preloop.console.flows.group');
     flowTotal = 300;
@@ -358,6 +431,92 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(groups(view)).to.equal(null);
     expect(view.shadowRoot!.querySelector('.group-note')).to.equal(null);
   });
+
+  for (const width of [390, 1280]) {
+    it(`keeps filters and links still through a late pin and grouping decision at ${width}px`, async () => {
+      await setViewport({ width, height: 900 });
+      localStorage.removeItem('preloop.console.flows.group');
+      setConsoleSession({ enabled: true, cache, permissions: ALL });
+      const prefs = {
+        scope: 'own',
+        new_console: true,
+        revision: 'r'.repeat(64),
+        pin_scope: 'personal',
+        pins: [],
+        revealed: [],
+        sections: {},
+      };
+      let finishPins!: (value: Response) => void;
+      const pins = new Promise<Response>((resolve) => {
+        finishPins = resolve;
+      });
+      fetchStub
+        .withArgs(sinon.match(/console\/me$/))
+        .onFirstCall()
+        .resolves(json(prefs))
+        .onSecondCall()
+        .returns(pins);
+      await setConsoleFramesAvailable(true);
+      takeInitialViews();
+      let finishSize!: (value: Response) => void;
+      fetchStub.withArgs(sinon.match(/\/flows\?limit=0$/)).returns(
+        new Promise((resolve) => {
+          finishSize = resolve;
+        })
+      );
+      const view = await mount();
+      // Match the content pane after the shell's sidebar and page padding.
+      view.style.width = width === 390 ? '358px' : '984px';
+      const root = view.shadowRoot!;
+      await waitUntil(() =>
+        root
+          .querySelector('flow-windowed-list')
+          ?.shadowRoot?.querySelector('tr[data-id]')
+      );
+      await nextFrame();
+      const filter = root.querySelector(
+        'list-toolbar sl-button[aria-expanded], .preset-filter'
+      )!;
+      const settings = root.querySelector('.page-links sl-button[href]')!;
+      const pin = root.querySelector('pin-view')!;
+      const input = root
+        .querySelector('list-toolbar')!
+        .shadowRoot!.querySelector('sl-input')!
+        .shadowRoot!.querySelector('input')!;
+      const style = getComputedStyle(input);
+      const canvas = document.createElement('canvas').getContext('2d')!;
+      canvas.font = style.font;
+      expect(
+        input.clientWidth -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight),
+        'room for the search prompt'
+      ).to.be.at.least(canvas.measureText(input.placeholder).width);
+      const positions = () =>
+        [filter, settings].map((el) => {
+          const { x, y, width } = el.getBoundingClientRect();
+          expect(width).to.be.greaterThan(0);
+          return [x, y];
+        });
+      expect(pin.hidden).to.be.true;
+      const initial = positions();
+      finishSize(json([], 200, '500'));
+      await waitUntil(() =>
+        groups(view)?.shadowRoot?.querySelector('button.toggle')
+      );
+      await nextFrame();
+      const grouped = positions();
+      finishPins(json(prefs));
+      await waitUntil(() => pin.shadowRoot?.querySelector('button'));
+      await nextFrame();
+      expect(positions(), 'personal views').to.deep.equal(grouped);
+      expect(grouped, 'initial grouping').to.deep.equal(initial);
+      const box = pin.getBoundingClientRect();
+      const link = settings.getBoundingClientRect();
+      expect(box.width).to.be.greaterThan(0);
+      expect(box.right <= link.left || box.bottom <= link.top).to.be.true;
+    });
+  }
 
   for (const width of [390, 820, 1280]) {
     it(`reserves the grouped controls during separate count reads at ${width}px`, async () => {
