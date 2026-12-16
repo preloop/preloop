@@ -79,17 +79,17 @@ function rangeProblem(
   if (!Number.isInteger(first) || first < 1 || first > total)
     return {
       field: 'first',
-      text: `From must be a turn from 1 to ${total}. This session has ${turns}.`,
+      text: `From must be a turn from 1 to ${number(total)}. This session has ${turns}.`,
     };
   if (through != null && (!Number.isInteger(through) || through < 1))
     return {
       field: 'through',
-      text: `Through must be a turn from 1 to ${total}.`,
+      text: `Through must be a turn from 1 to ${number(total)}.`,
     };
   if ((through ?? total) > total)
     return {
       field: 'through',
-      text: `This session has ${turns}; try ${first} to ${total}.`,
+      text: `This session has ${turns}; try ${number(first)} to ${number(total)}.`,
     };
   if (first > (through ?? total))
     return { field: 'first', text: 'From must not be after Through.' };
@@ -371,7 +371,7 @@ export class CaseOptimization {
     if (!this.scope.requests)
       return {
         field: 'range',
-        text: `No captured requests in turns ${first} to ${through} for these sources. Tick more sources or widen the range.`,
+        text: `No captured requests in turns ${number(first)} to ${number(through)} for these sources. Tick more sources or widen the range.`,
       };
     if (this.scope.too_large) {
       const fits = this.scope.fits_through;
@@ -383,15 +383,15 @@ export class CaseOptimization {
       if (fits >= first)
         return {
           field: 'range',
-          text: `Too much recorded content for one analysis. Up to about ${number(fits - first + 1)} turns from turn ${first}; try ${first} to ${fits}.`,
+          text: `Too much recorded content for one analysis. Up to about ${number(fits - first + 1)} turns from turn ${number(first)}; try ${number(first)} to ${number(fits)}.`,
           fit: fits,
         };
       return {
         field: 'range',
         text:
-          `Turn ${first} alone holds too much recorded content to analyze.` +
+          `Turn ${number(first)} alone holds too much recorded content to analyze.` +
           (first < this.scope.total
-            ? ` Start from turn ${first + 1}, or untick sources.`
+            ? ` Start from turn ${number(first + 1)}, or untick sources.`
             : ' Untick sources to make it smaller.'),
       };
     }
@@ -922,7 +922,8 @@ export class CaseOptimization {
                     @click=${() =>
                       this.change({ ...selection, through: problem.fit! })}
                   >
-                    Use turns ${selection.first} to ${problem.fit}
+                    Use turns ${number(selection.first)} to
+                    ${number(problem.fit)}
                   </button>`
                 : nothing
             }
@@ -948,7 +949,10 @@ export class CaseOptimization {
         <summary>Analysis scope</summary>
         <fieldset ?disabled=${this.busy}>
           <div class="fields">
-            ${field('first', 'From')}${field('through', 'Through')}
+            <div class="range">
+              ${field('first', 'From')}${field('through', 'Through')}
+              ${said(['first', 'through'])}
+            </div>
             <label class="field"
               >Model
               <select
@@ -961,7 +965,7 @@ export class CaseOptimization {
               </select>
             </label>
           </div>
-          ${said(['first', 'through', 'model'])}
+          ${said(['model'])}
           <div
             class="line"
             role="group"
@@ -1009,8 +1013,14 @@ export class CaseOptimization {
       </details>
       <div class="line">
         <span class="meta" role="status"
-          >Turns ${selection.first || '–'} to ${selection.through || '–'} of
-          ${number(data.total)} ·
+          >${
+            ['first', 'through'].includes(
+              rangeProblem(selection, data.total)?.field ?? ''
+            )
+              ? `Range to fix · ${number(data.total)} turns in this session`
+              : `Turns ${number(selection.first)} to ${number(selection.through ?? data.total)} of ${number(data.total)}`
+          }
+          ·
           ${all ? 'All sources' : sources.map((k) => SOURCES[k as keyof typeof SOURCES]).join(', ') || 'No sources'}
           · ${model?.name ?? 'No eligible model'}
           ${this.pending ? '· Checking…' : rangeProblem(selection, data.total) ? '' : '· ' + number(data.requests) + ' captured requests'}</span
@@ -1021,8 +1031,8 @@ export class CaseOptimization {
                 class="link"
                 @click=${() => this.change(data.previous!)}
               >
-                Previous result · Turns ${data.previous.first} to
-                ${data.previous.through}
+                Previous result · Turns ${number(data.previous.first)} to
+                ${number(data.previous.through ?? data.total)}
               </button>`
             : nothing
         }
@@ -1217,6 +1227,17 @@ export class CaseOptimization {
 export const caseOptimizationStyles = css`
   .analysis .problem {
     margin: 4px 0 0;
+    color: var(--sl-color-warning-700);
+  }
+  .analysis .range {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    min-width: 0;
+  }
+  .analysis .range .problem {
+    grid-column: 1/-1;
+    margin: 0;
   }
   .analysis {
     font-size: var(--console-text-body);
@@ -1305,7 +1326,7 @@ export const caseOptimizationStyles = css`
   }
   .analysis .fields {
     display: grid;
-    grid-template-columns: 1fr 1fr 3fr;
+    grid-template-columns: 2fr 3fr;
     gap: 12px;
     margin-bottom: 8px;
   }
@@ -1394,10 +1415,7 @@ export const caseOptimizationStyles = css`
   }
   @media (max-width: 767px) {
     .analysis .fields {
-      grid-template-columns: 1fr 1fr;
-    }
-    .analysis .field:last-child {
-      grid-column: 1/-1;
+      grid-template-columns: 1fr;
     }
     .analysis .metrics {
       grid-template-columns: 1fr;

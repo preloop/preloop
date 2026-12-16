@@ -12,7 +12,7 @@ import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { SessionCase } from '../session-reader-api';
-import { retentionText } from '../work-case-api';
+import { formatEstimate, retentionText } from '../work-case-api';
 import { formatRelativeTime } from '../utils/date';
 
 const STATE_WORDS: Record<SessionCase['result']['state'], string> = {
@@ -74,11 +74,7 @@ export function costText(cost: SessionCase['cost']): string {
   const requests = plural(cost.requests, 'model request', 'model requests');
   if (cost.estimated_cost === null)
     return requests + ' · No price is known for them.';
-  const amount =
-    'Est. ' +
-    cost.estimated_cost.toFixed(cost.estimated_cost < 1 ? 4 : 2) +
-    ' ' +
-    cost.currency;
+  const amount = 'Est. ' + formatEstimate(cost.estimated_cost, cost.currency);
   return amount + ' · ' + requests;
 }
 
