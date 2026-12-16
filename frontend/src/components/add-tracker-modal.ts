@@ -1,5 +1,12 @@
 import { parseUTCDate } from '../utils/date';
-import { LitElement, html, css, type PropertyValues } from 'lit';
+import {
+  can,
+  providers,
+  previewRule,
+  workRequest,
+  type WorkItem,
+} from '../views/authed/tracker-work-data';
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import * as api from '../api';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -409,6 +416,86 @@ export class AddTrackerModal extends LitElement {
   static styles = [
     consoleDialogStyles,
     css`
+      .guided {
+        --width: 37rem;
+        --sl-input-height-medium: 32px;
+        --sl-input-font-size-medium: var(--console-text-body);
+        --header-spacing: var(--sl-spacing-large);
+        --body-spacing: var(--sl-spacing-large);
+      }
+      .guided::part(title) {
+        font-size: var(--console-text-card-title);
+        font-weight: 600;
+        line-height: 1.55;
+      }
+      .guided::part(header) {
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      .guided::part(footer) {
+        border-top: 1px solid var(--console-hairline);
+        padding: var(--sl-spacing-medium) var(--sl-spacing-large);
+      }
+      .guide {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--sl-spacing-medium);
+        font-size: var(--console-text-body);
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      .guide sl-input,
+      .guide sl-select,
+      .guide p,
+      .guide ul {
+        margin: 0;
+      }
+      .step {
+        font-size: var(--console-text-eyebrow);
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+        color: var(--console-meta-color);
+      }
+      .guide .rights,
+      .guide small {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .guide .rights {
+        display: grid;
+        gap: var(--sl-spacing-x-small);
+      }
+      .guide .rights b {
+        color: var(--sl-color-neutral-900);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .guided {
+          --sl-input-height-medium: 44px;
+          --sl-input-height-small: 44px;
+        }
+        .guide sl-checkbox::part(base),
+        .guide summary,
+        .guide a {
+          display: flex;
+          align-items: center;
+          min-height: 44px;
+          min-width: 44px;
+        }
+      }
+      @media (max-width: 767px) {
+        .guided::part(panel) {
+          width: 100vw;
+          max-width: none;
+          height: 100dvh;
+          max-height: none;
+          border-radius: 0;
+        }
+        .guided::part(body) {
+          flex: 1;
+        }
+        .guided::part(base) {
+          left: 0;
+        }
+      }
       .error {
         color: var(--sl-color-danger-700);
       }
@@ -435,6 +522,10 @@ export class AddTrackerModal extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    if (this.guided && !this.tracker) {
+      this.includeFutureProjects = false;
+      this.trackerName = 'GitHub';
+    }
     if (this.tracker) {
       this.trackerName = this.tracker.name;
       this.trackerType = this.tracker.tracker_type;
@@ -629,6 +720,7 @@ export class AddTrackerModal extends LitElement {
         'bitbucket_connect_tracker_name',
         this.trackerName.trim()
       );
+      if (this.guided) this.dispatchEvent(new CustomEvent('tracker-consent'));
       this._navigate(start.authorization_url);
     } catch (error: any) {
       this.errorMessage =
@@ -668,6 +760,12 @@ export class AddTrackerModal extends LitElement {
             detail: { tracker: { id: this.managedTrackerId } },
           })
         );
+        if (this.guided) {
+          this.connectedId = this.managedStatus.tracker_id;
+          this.step = 4;
+          await this.verifyTargets();
+          return;
+        }
         this.closeModal(true);
         return;
       }
@@ -770,7 +868,9 @@ export class AddTrackerModal extends LitElement {
       { connectionDetails: this.bitbucketConnectionDetails() }
     );
     if (!response.success) {
-      this.errorMessage = response.message.split('\n')[0];
+      this.errorMessage = this.guided
+        ? 'Check this host and sign-in.'
+        : response.message.split('\n')[0];
       return false;
     }
     this.orgs = response.orgs;
@@ -829,6 +929,7 @@ export class AddTrackerModal extends LitElement {
         this.managedTrackerId,
         '/console/trackers'
       );
+      if (this.guided) this.dispatchEvent(new CustomEvent('tracker-consent'));
       this._navigate(start.authorization_url);
     } catch (error: any) {
       this.errorMessage =
@@ -911,6 +1012,7 @@ export class AddTrackerModal extends LitElement {
         'jira_connect_tracker_name',
         this.trackerName.trim()
       );
+      if (this.guided) this.dispatchEvent(new CustomEvent('tracker-consent'));
       this._navigate(start.authorization_url);
     } catch (error: any) {
       this.errorMessage =
@@ -948,6 +1050,12 @@ export class AddTrackerModal extends LitElement {
             detail: { tracker: { id: this.jiraStatus.tracker_id } },
           })
         );
+        if (this.guided) {
+          this.connectedId = this.jiraStatus.tracker_id;
+          this.step = 4;
+          await this.verifyTargets();
+          return;
+        }
         this.closeModal(true);
         return;
       }
@@ -1038,7 +1146,9 @@ export class AddTrackerModal extends LitElement {
       trackerId
     );
     if (!response.success) {
-      this.errorMessage = response.message.split('\n')[0];
+      this.errorMessage = this.guided
+        ? 'Check this host and sign-in.'
+        : response.message.split('\n')[0];
       return false;
     }
     this.orgs = response.orgs;
@@ -1061,6 +1171,7 @@ export class AddTrackerModal extends LitElement {
         this.jiraManagedTrackerId,
         '/console/trackers'
       );
+      if (this.guided) this.dispatchEvent(new CustomEvent('tracker-consent'));
       this._navigate(start.authorization_url);
     } catch (error: any) {
       this.errorMessage =
@@ -1145,7 +1256,9 @@ export class AddTrackerModal extends LitElement {
   }
 
   private installationLabel(installation: api.GitHubInstallation): string {
-    const label = `${installation.target_login} (${installation.target_type})`;
+    const label =
+      `${installation.target_login} (${installation.target_type})` +
+      (this.guided ? ` · ${installation.installation_id}` : '');
     if (this.installationAlreadyTracking(installation)) {
       return `${label} (already tracking)`;
     }
@@ -1170,7 +1283,7 @@ export class AddTrackerModal extends LitElement {
     // Offline managed edit never renders the tree and makes no provider calls.
     if (
       this.step !== 2 ||
-      this.authMethod === 'github_app' ||
+      (this.authMethod === 'github_app' && !this.guided) ||
       this.managedOfflineEdit
     ) {
       return;
@@ -1195,7 +1308,9 @@ export class AddTrackerModal extends LitElement {
     // Auto-trigger tracker creation when coming from GitHub App OAuth callback
     if (this.githubInstallationId && !this.tracker) {
       // Small delay to let the dialog render, then auto-save
-      setTimeout(() => this.testConnection(), 200);
+      setTimeout(() => {
+        if (this.isConnected) void this.testConnection();
+      }, 200);
     } else if (this.bitbucketConnectHandle) {
       void this.completeBitbucketConnect();
     } else if (this.jiraConnectHandle) {
@@ -1219,7 +1334,476 @@ export class AddTrackerModal extends LitElement {
       }, 100);
     }
   }
+  @property({ type: Boolean }) guided = false;
+  @property() requestedProject = '';
+  @state() private repositoryFilter = '';
+  @state() private displayLimit = 50;
+  @state() private connectedId = '';
+  @state() private receipts: WorkItem[] = [];
+  @state() private affected: string[] = [];
+  @state() private policySamples: string[] = [];
+  @state() private incomplete = true;
+  private returnedProject = '';
+
+  private get selection(): Array<{
+    org: string;
+    id: string;
+    name: string;
+    can_register_hook?: boolean;
+    can_post_review?: boolean;
+  }> {
+    return this.orgs.flatMap((org) =>
+      this.selectedOrgs[org.id]
+        ? (this.projects[org.id] ?? [])
+            .filter((p) => this.selectedProjects[org.id]?.[p.id])
+            .map((p) => ({
+              ...p,
+              org: org.name,
+              id: this.projectScopeIdentifier(p),
+            }))
+        : []
+    );
+  }
+
+  private async scopedProjects(org: string): Promise<any[]> {
+    if (this.authMethod === 'github_app' && !this.tracker) {
+      return workRequest(
+        '/work/installations/' +
+          encodeURIComponent(this.githubInstallationId ?? '') +
+          '/projects'
+      );
+    }
+    return this._api.listProjectsForOrg(
+      this.trackerType,
+      this.trackerToken,
+      org,
+      this.trackerUrl,
+      this.trackerUsername,
+      this.tracker?.id ??
+        this.managedTrackerId ??
+        this.jiraManagedTrackerId ??
+        undefined,
+      this.connectionOptions()
+    );
+  }
+
+  private async revalidateSelection(): Promise<boolean> {
+    if (this.managedOfflineEdit) return true;
+    if (!this.selection.length) {
+      this.errorMessage = 'Select an accessible repository.';
+      return false;
+    }
+    const selected = this.orgs.filter((org) => this.selectedOrgs[org.id]);
+    if (!selected.length) {
+      this.errorMessage = 'Select an accessible repository.';
+      return false;
+    }
+    for (const org of selected) {
+      const current = await this.scopedProjects(org.id);
+      const ids = new Set(current.map((p) => this.projectScopeIdentifier(p)));
+      const previous = this.projects[org.id] ?? [];
+      if (
+        !current.length ||
+        previous.some(
+          (p) =>
+            this.selectedProjects[org.id]?.[p.id] &&
+            !ids.has(this.projectScopeIdentifier(p))
+        ) ||
+        (this.includeFutureProjects &&
+          (previous.length !== current.length ||
+            previous.some((p) => !ids.has(this.projectScopeIdentifier(p)))))
+      ) {
+        this.errorMessage =
+          'Repository access changed. Check this sign-in and select the scope again.';
+        this.step = 1;
+        this.projects = {};
+        this.projectLoadState = {};
+        this.selectedProjects = {};
+        this.selectedOrgs = {};
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private async previewScope(): Promise<void> {
+    if (this.isLoading) return;
+    this.isLoading = true;
+    this.errorMessage = '';
+    try {
+      if (!(await this.revalidateSelection())) return;
+      if (this.tracker && can('view_flows')) {
+        const result = await workRequest<{ items: WorkItem[] }>(
+          '/work/trackers?tracker_id=' + this.tracker.id
+        );
+        this.affected = result.items[0]?.flows?.map((f) => f.name) ?? [];
+      }
+      this.step = 3;
+      this.policySamples = [];
+      const repository = this.selection[0]?.id;
+      if (repository) {
+        this.policySamples = await Promise.all([
+          previewRule('search_issues', 'Read project issues', {
+            project: repository,
+            query: 'open',
+            limit: 1,
+          }),
+          previewRule(
+            'add_comment',
+            this.trackerType === 'jira'
+              ? 'Comment on an issue'
+              : 'Comment on a review',
+            {
+              target: this.selection[0].name + '#1',
+              comment: 'Review',
+            }
+          ),
+        ]);
+      }
+    } catch {
+      this.errorMessage =
+        'We could not verify this connection. Retry the scope check.';
+    } finally {
+      this.isLoading = false;
+    }
+  }
+
+  private async verifyTargets(): Promise<void> {
+    if (!this.connectedId) return;
+    this.incomplete = true;
+    this.returnedProject = '';
+    this.isLoading = true;
+    this.errorMessage = '';
+    try {
+      const path =
+        '/work/trackers?projects=true&tracker_id=' +
+        encodeURIComponent(this.connectedId) +
+        (this.requestedProject
+          ? '&preferred=' + encodeURIComponent(this.requestedProject)
+          : '');
+      const data = await workRequest<{
+        items: WorkItem[];
+        nextCursor: string | null;
+      }>(path);
+      if (!this.isConnected) return;
+      const chosen = this.selection;
+      this.receipts = data.items;
+      this.incomplete =
+        !!data.nextCursor ||
+        chosen.some(
+          (item) => !data.items.some((row) => row.identifier === item.id)
+        );
+      this.returnedProject =
+        data.items.find(
+          (p) =>
+            p.identifier === this.requestedProject ||
+            p.id === this.requestedProject
+        )?.id ||
+        (!this.requestedProject ? data.items[0]?.id : '') ||
+        '';
+      if (can('edit_trackers')) {
+        for (const row of this.receipts) {
+          if (!this.isConnected) return;
+          if (
+            this.verified(row) ||
+            ['registered', 'provider'].includes(row.subscription || '')
+          )
+            continue;
+          try {
+            const result = await workRequest<{ subscription: string }>(
+              '/work/trackers/' + this.connectedId + '/hooks/' + row.id,
+              undefined,
+              {}
+            );
+            this.receipts = this.receipts.map((p) =>
+              p.id === row.id
+                ? {
+                    ...row,
+                    state: result.subscription,
+                    subscription: result.subscription,
+                  }
+                : p
+            );
+          } catch {
+            this.errorMessage =
+              'Check webhook permissions and retry. Only missing subscriptions will be retried.';
+          }
+        }
+      }
+      if (this.requestedProject && !this.returnedProject)
+        this.errorMessage =
+          'The requested repository has not synced. Check your selection and retry.';
+      else if (this.incomplete)
+        this.errorMessage =
+          'Some repositories are still syncing. Open Projects to inspect all subscriptions.';
+    } catch {
+      this.errorMessage = 'We could not verify this connection. Check again.';
+    } finally {
+      this.isLoading = false;
+    }
+  }
+
+  private scopeSelector(): unknown {
+    if (this.managedOfflineEdit) return this.renderStep2();
+    const filter = this.repositoryFilter.toLowerCase();
+    const all = this.orgs.flatMap((org) =>
+      (this.projects[org.id] ?? []).map((project) => ({ org, project }))
+    );
+    const visible = all.filter(({ org, project }) =>
+      [org.name, project.group, project.name]
+        .join(' ')
+        .toLowerCase()
+        .includes(filter)
+    );
+    const set = (org: string, id: string, value: boolean) => {
+      this.selectedProjects = {
+        ...this.selectedProjects,
+        [org]: { ...this.selectedProjects[org], [id]: value },
+      };
+      this.selectedOrgs = {
+        ...this.selectedOrgs,
+        [org]: Object.values(this.selectedProjects[org]).some(Boolean),
+      };
+    };
+    return html`<b>Choose only the repositories you need.</b>
+      <sl-input
+        label="Find a repository"
+        placeholder="Organization or repository"
+        .value=${this.repositoryFilter}
+        @sl-input=${(e: Event) => {
+          this.repositoryFilter = (e.target as SlInput).value;
+          this.displayLimit = 50;
+        }}
+      ></sl-input>
+      ${this.orgs
+        .filter((org) => !this.projects[org.id])
+        .slice(0, this.displayLimit)
+        .map(
+          (org) =>
+            html`<sl-button
+              ?disabled=${this.isLoading}
+              @click=${() => this.loadProjects(org.id, undefined, { retry: true })}
+              >${this.projectLoadState[org.id] === 'failed' ? 'Retry' : 'List projects'}
+              · ${org.name}</sl-button
+            >`
+        )}
+      ${
+        visible.length
+          ? html`<sl-checkbox
+              .checked=${visible.every(({ org, project }) => this.selectedProjects[org.id]?.[project.id])}
+              @sl-change=${(e: Event) => visible.forEach(({ org, project }) => set(org.id, project.id, (e.target as HTMLInputElement).checked))}
+              >Select all matching repositories</sl-checkbox
+            >`
+          : nothing
+      }
+      ${visible
+        .slice(0, this.displayLimit)
+        .map(
+          ({ org, project }) =>
+            html`<sl-checkbox
+              .checked=${!!this.selectedProjects[org.id]?.[project.id]}
+              @sl-change=${(e: Event) => set(org.id, project.id, (e.target as HTMLInputElement).checked)}
+              >${org.name} /
+              ${project.group ? project.group + ' / ' : ''}${project.name}</sl-checkbox
+            >`
+        )}
+      ${Math.max(this.orgs.length, visible.length) > this.displayLimit ? html`<sl-button @click=${() => (this.displayLimit += 50)}>Load more</sl-button>` : nothing}
+      ${!this.orgs.length || (this.orgs.length === 1 && this.projects[this.orgs[0].id]?.length === 0) ? html`<p>No repositories are visible. Ask a provider admin for access.</p>` : nothing}
+      <sl-checkbox
+        .checked=${this.includeFutureProjects}
+        @sl-change=${(e: Event) => (this.includeFutureProjects = (e.target as HTMLInputElement).checked)}
+        >Include future projects in the selected organizations</sl-checkbox
+      >
+      <small
+        >${this.selection.length} selected · Read pull requests and receive
+        changes through hooks.</small
+      >`;
+  }
+
+  private scopePreview(): unknown {
+    const app = this.authMethod === 'github_app';
+    const method = app
+      ? 'GitHub App'
+      : this.isManagedBitbucket || this.isManagedJira
+        ? 'Managed sign-in'
+        : 'Scoped token';
+    const grant = (value?: boolean) =>
+      value === true
+        ? 'Allowed'
+        : value === false
+          ? 'Refused'
+          : 'Cannot tell yet';
+    return html`<b>${this.trackerName} · ${method}</b>
+      ${
+        this.managedOfflineEdit
+          ? this.renderStep2()
+          : html`<ul>
+              ${this.selection.map(
+                (p) =>
+                  html`<li>
+                    ${p.org} / ${p.name} · Readable<br />
+                    <small
+                      >Hooks ·
+                      ${app ? 'Provider-managed' : grant(p.can_register_hook)}
+                      ${this.trackerType === 'jira' ? nothing : html` · Post review · ${grant(p.can_post_review)}`}</small
+                    >
+                  </li>`
+              )}
+            </ul>`
+      }
+      ${this.includeFutureProjects ? html`<p>New projects in these organizations will be included automatically.</p>` : nothing}
+      ${this.tracker ? html`<p>Affected flows · ${this.affected.join(', ') || (can('view_flows') ? 'None' : 'Ask an admin to review flow access.')}</p>` : nothing}
+      <b>What this allows</b>
+      <p>
+        ${this.managedOfflineEdit ? 'Cannot tell yet · Stored scope only.' : 'Allowed · The sign-in can see the selected repositories.'}
+      </p>
+      <p>
+        ${app ? 'GitHub manages the installation hook.' : 'Cannot tell yet · Hook setup needs provider permission. Ask a provider admin if it is refused.'}
+      </p>
+      ${this.trackerType === 'jira' ? nothing : html`<p>Posting a review requires a separate provider grant.</p>`}
+      <p>Refused · Repositories outside this selection are out of scope.</p>
+      ${
+        this.policySamples.length
+          ? html`<small
+                >Current rules for your sign-in ·
+                ${this.selection[0]?.name}</small
+              >
+              ${this.policySamples.map((sample) => html`<div>${sample}</div>`)}`
+          : nothing
+      }
+      <p>Preloop will read the selection and subscribe to its events.</p>`;
+  }
+
+  private verified(row: WorkItem): boolean {
+    return (
+      !!row.delivered_at &&
+      !['manual', 'denied'].includes(row.subscription || '')
+    );
+  }
+
+  private hookMessage(row: WorkItem): string {
+    if (this.verified(row)) return 'Verified · Event received.';
+    if (row.subscription === 'registered')
+      return 'Hook registered. Waiting for the first event.';
+    if (row.subscription === 'provider')
+      return 'Provider-managed hook. Waiting for the first event.';
+    if (row.state === 'pending') return 'Checking hook setup.';
+    return (
+      (row.delivered_at ? 'An earlier event arrived. ' : '') +
+      'Ask a provider admin to grant webhook access, then check again.'
+    );
+  }
+
+  private guidedDialog(): unknown {
+    const ready =
+      !this.incomplete &&
+      !!this.returnedProject &&
+      this.receipts.length > 0 &&
+      this.receipts.every((row) => this.verified(row));
+    const next = async () => {
+      if (this.isLoading) return;
+      if (this.step === 1) {
+        if (!this.trackerName.trim())
+          this.trackerName = providers[this.trackerType];
+        if (
+          this.trackerType === 'bitbucket_dc' &&
+          (!this.bitbucketDcRepositoryId || !this.trackerUsername)
+        ) {
+          this.errorMessage = 'Enter the repository ID and reviewer user slug.';
+          return;
+        }
+        this.projects = {};
+        this.projectLoadState = {};
+        await this.testConnection();
+        if (
+          Number(this.step) === 2 &&
+          this.orgs.length === 1 &&
+          !this.projects[this.orgs[0].id]
+        )
+          await this.loadProjects(this.orgs[0].id);
+      } else if (this.step === 2) await this.previewScope();
+      else if (this.step === 3) await this.handleSave();
+      else if (ready) this.closeModal(true);
+      else await this.verifyTargets();
+    };
+    return html`<sl-dialog
+      class="guided"
+      label="Connect a tracker"
+      @sl-request-close=${(event: Event) => {
+        event.preventDefault();
+        this.closeModal();
+      }}
+    >
+      <div slot="label">
+        <div class="step">Step ${this.step} of 4</div>
+        ${this.tracker ? 'Reconnect tracker' : 'Connect a tracker'}
+      </div>
+      <div class="guide">
+        ${
+          this.step === 1
+            ? html`<strong>Choose which repositories Preloop may read.</strong>
+                <div class="rights">
+                  <div>
+                    <b>GitHub</b> · App hooks are managed for you. Tokens need
+                    repository webhook access.
+                  </div>
+                  <div>
+                    <b>GitLab</b> · Preloop creates hooks with Maintainer
+                    access, including on private hosts.
+                  </div>
+                  <div>
+                    <b>Azure DevOps</b> · Preloop creates service hooks with
+                    Edit subscriptions. Otherwise ask a project admin.
+                  </div>
+                  <div>
+                    <b>Bitbucket</b> · Cloud and Data Center need webhook or
+                    repository admin rights for automatic setup.
+                  </div>
+                  <div>
+                    <b>Jira</b> · For issue work. A site admin may need to add
+                    the hook.
+                  </div>
+                </div>
+                ${this.renderStep1()}`
+            : this.step === 2
+              ? this.scopeSelector()
+              : this.step === 3
+                ? this.scopePreview()
+                : html` <b
+                      >${ready ? 'Connection verified' : 'Tracker connected'}</b
+                    >
+                    ${this.receipts.length ? this.receipts.map((row) => html`<div><b>${row.name}</b> · ${this.hookMessage(row)}</div>`) : html`<p>Sync pending. Check again after the first project sync.</p>`}
+                    ${this.warningMessages.map((message) => html`<p>${message}</p>`)}`
+        }
+        ${this.errorMessage ? html`<p role="alert">${this.errorMessage}</p>` : nothing}
+      </div>
+      <div slot="footer">
+        ${
+          this.step > 1 && this.step < 4
+            ? html`<sl-button
+                ?disabled=${this.isLoading}
+                @click=${() => {
+                  this.errorMessage = '';
+                  this.step--;
+                }}
+                >Back</sl-button
+              >`
+            : nothing
+        }
+        ${this.step === 4 && !ready && this.returnedProject ? html`<sl-button ?disabled=${this.isLoading} @click=${() => this.closeModal(true)}>Use while waiting</sl-button>` : nothing}
+        <sl-button
+          variant="primary"
+          ?disabled=${this.isBitbucketDcEditBlocked || this.isLoading || this.managedBusy}
+          .loading=${this.isLoading}
+          @click=${next}
+          >${['', 'Continue', 'Check scope', this.tracker ? 'Save changes' : 'Connect tracker', ready ? 'Use tracker' : 'Check again'][this.step]}</sl-button
+        >
+      </div>
+    </sl-dialog>`;
+  }
+
   render() {
+    if (this.guided) return this.guidedDialog();
     return html`
       <sl-dialog
         label="${this.tracker ? 'Edit' : 'Add'} Tracker"
@@ -1286,10 +1870,12 @@ export class AddTrackerModal extends LitElement {
     this.isLoading = true;
     this.errorMessage = '';
     try {
-      sessionStorage.setItem(
-        'github_oauth_redirect_back',
-        window.location.pathname + window.location.search
-      );
+      if (this.guided) this.dispatchEvent(new CustomEvent('tracker-consent'));
+      else
+        sessionStorage.setItem(
+          'github_oauth_redirect_back',
+          window.location.pathname + window.location.search
+        );
 
       const { authorization_url, state } = await this._api.getGitHubAuthUrl();
       // Store state for CSRF validation on callback
@@ -1328,11 +1914,25 @@ export class AddTrackerModal extends LitElement {
         autofocus
       ></sl-input>
       <sl-select
-        label="Type"
+        label=${this.guided ? 'Provider' : 'Type'}
         name="type"
         .value=${this.trackerType}
-        ?disabled=${this.isBitbucketDcEditBlocked}
+        ?disabled=${this.isBitbucketDcEditBlocked || (this.guided && !!this.tracker)}
         @sl-change=${(e: any) => {
+          if (this.guided) {
+            if (
+              !this.trackerName ||
+              this.trackerName === providers[this.trackerType]
+            )
+              this.trackerName = providers[e.target.value];
+            this.trackerToken = '';
+            this.authMethod = 'api_token';
+            this.githubInstallationId = null;
+            this.projects = {};
+            this.selectedOrgs = {};
+            this.selectedProjects = {};
+            this.errorMessage = '';
+          }
           this.trackerType = e.target.value;
           const urlInput = this.shadowRoot?.querySelector(
             'sl-input[name="url"]'
@@ -1456,7 +2056,7 @@ export class AddTrackerModal extends LitElement {
               ? html`
                   <div style="margin-bottom: 1rem;">
                     <sl-button
-                      variant="primary"
+                      variant=${this.guided ? 'default' : 'primary'}
                       size="large"
                       @click=${this.startGitHubOAuth}
                       .loading=${this.isLoading}
@@ -1767,7 +2367,9 @@ export class AddTrackerModal extends LitElement {
       this.trackerUrl = AZURE_DEVOPS_URL;
       return details;
     } catch (error: any) {
-      this.errorMessage = error.message;
+      this.errorMessage = this.guided
+        ? 'We could not verify this connection. Check this host and sign-in.'
+        : error.message;
       return null;
     }
   }
@@ -2453,7 +3055,9 @@ export class AddTrackerModal extends LitElement {
       this.trackerUrl = details.instance_url;
       return details;
     } catch (error: any) {
-      this.errorMessage = error.message;
+      this.errorMessage = this.guided
+        ? 'We could not verify this connection. Check this host and sign-in.'
+        : error.message;
       return null;
     }
   }
@@ -2697,7 +3301,9 @@ export class AddTrackerModal extends LitElement {
           this.tracker.id
         );
         if (!response.success) {
-          this.errorMessage = response.message.split('\n')[0];
+          this.errorMessage = this.guided
+            ? 'Check this host and sign-in.'
+            : response.message.split('\n')[0];
           return;
         }
         if (!response.orgs || response.orgs.length === 0) {
@@ -2744,6 +3350,10 @@ export class AddTrackerModal extends LitElement {
           this.selectedOrgs[org.id] = true;
         }
 
+        if (this.guided) {
+          this.step = 2;
+          return;
+        }
         await this.handleSave();
       } else {
         // Standard API token flow
@@ -2756,14 +3366,18 @@ export class AddTrackerModal extends LitElement {
           this.connectionOptions()
         );
         if (!response.success) {
-          this.errorMessage = response.message.split('\n')[0];
+          this.errorMessage = this.guided
+            ? 'Check this host and sign-in.'
+            : response.message.split('\n')[0];
           return;
         }
         this.orgs = response.orgs;
         this.step = 2;
       }
     } catch (error: any) {
-      this.errorMessage = error.message;
+      this.errorMessage = this.guided
+        ? 'We could not verify this connection. Check this host and sign-in.'
+        : error.message;
     } finally {
       this.isLoading = false;
     }
@@ -2792,8 +3406,7 @@ export class AddTrackerModal extends LitElement {
       }
       return;
     }
-    // GitHub App auth doesn't support per-project listing - access is at installation level
-    if (this.authMethod === 'github_app') {
+    if (!this.guided && this.authMethod === 'github_app') {
       return;
     }
     this.projectLoadState = { ...this.projectLoadState, [orgId]: 'loading' };
@@ -2804,18 +3417,33 @@ export class AddTrackerModal extends LitElement {
       item.loading = true;
     }
     try {
-      const projects = await this._api.listProjectsForOrg(
-        this.trackerType,
-        this.trackerToken,
-        orgId,
-        this.trackerUrl,
-        this.trackerUsername,
-        this.tracker?.id ??
-          (this.isManagedBitbucket ? this.managedTrackerId : undefined) ??
-          (this.isManagedJira ? this.jiraManagedTrackerId : undefined),
-        this.connectionOptions()
-      );
+      const projects = this.guided
+        ? await this.scopedProjects(orgId)
+        : await this._api.listProjectsForOrg(
+            this.trackerType,
+            this.trackerToken,
+            orgId,
+            this.trackerUrl,
+            this.trackerUsername,
+            this.tracker?.id ??
+              (this.isManagedBitbucket ? this.managedTrackerId : undefined) ??
+              (this.isManagedJira ? this.jiraManagedTrackerId : undefined),
+            this.connectionOptions()
+          );
       this.projects = { ...this.projects, [orgId]: projects };
+      if (this.guided && this.requestedProject) {
+        const match = projects.find(
+          (item: { id: string }) =>
+            this.projectScopeIdentifier(item) === this.requestedProject
+        );
+        if (match) {
+          this.selectedOrgs = { ...this.selectedOrgs, [orgId]: true };
+          this.selectedProjects = {
+            ...this.selectedProjects,
+            [orgId]: { [match.id]: true },
+          };
+        }
+      }
       this.projectLoadState = { ...this.projectLoadState, [orgId]: 'loaded' };
       if (this.selectedOrgs[orgId]) {
         if (!this.includeFutureProjects) {
@@ -2858,6 +3486,12 @@ export class AddTrackerModal extends LitElement {
       if (item) {
         item.loading = false;
         item.lazy = false;
+      }
+      if (this.guided && this.requestedProject) {
+        for (const p of this.projects[orgId] ?? [])
+          if (this.projectScopeIdentifier(p) === this.requestedProject) {
+            this.selectedProjects[orgId][p.id] = true;
+          }
       }
       this.requestUpdate();
     }
@@ -3140,6 +3774,11 @@ export class AddTrackerModal extends LitElement {
     }
 
     try {
+      if (this.guided) {
+        if (!(await this.revalidateSelection())) return;
+        trackerData.repository_hooks = true;
+        trackerData.meta_data = { repository_hooks: true };
+      }
       let response;
       const existingId =
         this.tracker?.id ?? this.managedTrackerId ?? this.jiraManagedTrackerId;
@@ -3147,6 +3786,26 @@ export class AddTrackerModal extends LitElement {
         response = await this._api.updateTracker(existingId, trackerData);
       } else {
         response = await this._api.addTracker(trackerData);
+      }
+
+      if (this.guided) {
+        this.connectedId = response.id || existingId;
+        if (!this.connectedId) throw Error('Tracker unavailable');
+        this.trackerToken = '';
+        this.warningMessages = response.warnings ?? [];
+        this.dispatchEvent(
+          new CustomEvent(existingId ? 'tracker-updated' : 'tracker-added', {
+            detail: {
+              tracker: {
+                id: this.connectedId,
+                unlocked_tool_names: response.unlocked_tool_names,
+              },
+            },
+          })
+        );
+        this.step = 4;
+        await this.verifyTargets();
+        return;
       }
 
       // Check for warnings in response and display them before closing
@@ -3170,7 +3829,9 @@ export class AddTrackerModal extends LitElement {
       );
       this.closeModal(true);
     } catch (error: any) {
-      this.errorMessage = error.message;
+      this.errorMessage = this.guided
+        ? 'We could not verify this connection. Check this host and sign-in.'
+        : error.message;
     } finally {
       this.isLoading = false;
     }
@@ -3183,8 +3844,18 @@ export class AddTrackerModal extends LitElement {
     const event = new CustomEvent('close-modal', {
       bubbles: true,
       composed: true,
-      detail: { success },
+      detail: this.guided
+        ? {
+            success,
+            trackerId:
+              this.connectedId ||
+              this.managedTrackerId ||
+              this.jiraStatus?.tracker_id,
+            project: this.returnedProject,
+          }
+        : { success },
     });
+    if (this.guided) this.trackerToken = '';
     this.dispatchEvent(event);
     this.opened = false;
   }
