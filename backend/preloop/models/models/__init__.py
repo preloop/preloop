@@ -157,6 +157,8 @@ from .tool_access_rule import ToolAccessRule
 from .notification_preferences import NotificationPreferences
 from .console_preference import ConsoleAccountPreference, ConsolePreference
 from .work_selection import WorkSelection, WorkSelectionItem
+from .console_outcome import OUTCOME_CHOICES, ConsoleOutcome
+from .console_plan import PLAN_STEP_KEYS, ConsolePlanStep
 from .user_guide_preference import UserGuidePreference
 from .registration_token import RegistrationToken
 from .team import Team, TeamMembership
@@ -621,3 +623,9 @@ from .extension_policy_delivery import ExtensionPolicyDelivery
 from .session_supervision import SessionOutcome, SessionSpawn
 
 __all__ += ["SessionOutcome", "SessionSpawn"]
+__all__ += [
+    "ConsoleOutcome",
+    "ConsolePlanStep",
+    "OUTCOME_CHOICES",
+    "PLAN_STEP_KEYS",
+]

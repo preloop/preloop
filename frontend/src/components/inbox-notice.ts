@@ -494,6 +494,13 @@ export class InboxNotice extends LitElement {
   render(): unknown {
     if (!this.row) return nothing;
     switch (noticeSource(this.row)) {
+      case 'assignments': {
+        const { step } = this.row.evidence as { step: string };
+        return html`<p>${this.row.detail}</p>
+          <div class="actions">
+            <a href=${`/console/plan#${encodeURIComponent(step)}`}>Open step</a>
+          </div>`;
+      }
       case 'flow':
         return this.renderFlow();
       case 'budget':

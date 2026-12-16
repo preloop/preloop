@@ -23,6 +23,7 @@ from preloop.models.crud import (
     tool_sets,
 )
 from preloop.models.crud.user_invitation import split_ids
+from preloop.models.crud import console_plan as crud_console_plan
 from preloop.models.db.session import get_db_session
 from preloop.plugins.base import get_plugin_manager
 from preloop.schemas.invitation import (
@@ -1011,6 +1012,10 @@ def _redeem(
             )
         except LookupError as exc:
             raise _stale() from exc
+
+    # Rollout steps handed to this invitation move to the new member in the
+    # same commit, once; the step's rights come only from the roles above.
+    crud_console_plan.route_accepted_invitation(db, locked, user)
 
     crud_audit_log.log_action(
         db,

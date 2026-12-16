@@ -48,6 +48,18 @@ describe('inbox-notice', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('opens the assigned step without trusting a supplied URL', async () => {
+    const element = await mount(
+      row('assignments', {
+        step: 'controls',
+        href: 'https://example.com/',
+      })
+    );
+    expect(
+      element.shadowRoot!.querySelector('a')?.getAttribute('href')
+    ).to.equal('/console/plan#controls');
+  });
+
   it('names the source of core and registered rows', () => {
     expect(noticeSource(row('failures', { flow_id: 'f' }))).to.equal('flow');
     expect(noticeSource(row('limits', { price_gap: true }))).to.equal(

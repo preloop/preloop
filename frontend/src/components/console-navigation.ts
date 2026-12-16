@@ -466,7 +466,7 @@ export function navigationFoot(access: NavAccess): NavEntry[] {
 }
 
 const OWNERS: ReadonlyArray<[RegExp, NavEntryId]> = [
-  [/^\/console$/, 'home'],
+  [/^\/console(\/(start|plan))?$/, 'home'],
   [/^\/console\/(attention|approvals|approval)(\/|$)/, 'inbox'],
   // A Talk page continues a conversation: Sessions owns it.
   [/^\/console\/agents\/[^/]+\/talk$/, 'sessions'],
@@ -1188,9 +1188,6 @@ export class ConsoleNavigation extends LitElement {
   }
 
   render(): TemplateResult {
-    const agents = [...this._sidebar.visible, ...this._sidebar.dormant].some(
-      (entry) => entry.id === 'agents'
-    );
     return html`${this._side(false)}
     ${
       this.open
@@ -1207,7 +1204,7 @@ export class ConsoleNavigation extends LitElement {
         ? html`<navigation-more
             .entries=${this._sidebar.dormant}
             .showAll=${this._all}
-            .start=${this.canStart ? (agents ? '/console/agents?onboard=govern' : '/console') : null}
+            .start=${this.canStart ? '/console/start' : null}
             @more-close=${async () => {
               this._moreOpen = false;
               await this.updateComplete;

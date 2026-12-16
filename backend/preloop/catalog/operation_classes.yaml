@@ -1680,3 +1680,15 @@
   page_seats_api_v1_account_subscriptions_seats_get
 - H GET /api/v1/agent/conversations/{conversation_id}/{section}
   conversation_activity_api_v1_agent_conversations__conversation_id___section__get
+- R GET /api/v1/console/outcomes
+  read_outcomes_api_v1_console_outcomes_get
+- P PUT /api/v1/console/outcomes
+  merge_outcomes_api_v1_console_outcomes_put
+- H POST /api/v1/console/outcomes/dismiss
+  look_around_first_api_v1_console_outcomes_dismiss_post
+- R GET /api/v1/console/plan
+  read_plan_api_v1_console_plan_get
+- P PATCH /api/v1/console/plan/steps/{key}
+  change_step_api_v1_console_plan_steps__key__patch
+- R GET /api/v1/console/plan/people
+  find_people_api_v1_console_plan_people_get
