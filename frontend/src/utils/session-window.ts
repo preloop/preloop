@@ -211,7 +211,10 @@ export function openSessionWindow(
   event: MouseEvent,
   account: string,
   id: string,
-  options: Pick<SessionLinkOptions, 'mode' | 'turn' | 'requests'> = {}
+  options: Pick<
+    SessionLinkOptions,
+    'mode' | 'turn' | 'requests' | 'compose'
+  > = {}
 ): SessionWindowOutcome {
   if (
     event.defaultPrevented ||
