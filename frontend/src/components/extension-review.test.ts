@@ -449,6 +449,7 @@ describe('Grouped extension decisions', () => {
     expect(root.textContent).to.contain('cannot save');
   });
   it('links failed writes only to fingerprint evidence and never infers a missing machine', async () => {
+    const displayHostname = 'host.example.com';
     api = mockApi({
       routes: [
         page(),
@@ -458,7 +459,7 @@ describe('Grouped extension decisions', () => {
             failed: 1,
             missing: 1,
             failed_device: 'b'.repeat(64),
-            missing_device: 'host.example.com',
+            missing_device: displayHostname,
           },
         },
       ],
@@ -470,17 +471,26 @@ describe('Grouped extension decisions', () => {
       ></extension-directory>`
     );
     const root = el.shadowRoot!;
-    await waitUntil(() => !!root.querySelector('.notice a'));
-    const links = [...root.querySelectorAll<HTMLAnchorElement>('.notice a')];
-    expect(links.map((a) => a.getAttribute('href'))).to.include(
-      '/console/devices/' + 'b'.repeat(64) + '?tab=evidence'
+    await waitUntil(() =>
+      root.querySelector('.notice')?.textContent?.includes('1 missing report')
     );
-    expect(root.querySelector('.notice')?.textContent).to.contain(
-      '1 missing report'
+    expect(root.querySelectorAll('.notice')).to.have.length(1);
+    const notice = root.querySelector('.notice')!;
+    const links = [...notice.querySelectorAll('a')];
+    const expected = [
+      '/console/agents/extensions/claude_code/skill/lookup?review=1',
+      '/console/devices/' + 'b'.repeat(64) + '?tab=evidence',
+    ];
+    expect(links.map((link) => link.getAttribute('href'))).to.deep.equal(
+      expected
     );
-    expect(links.some((a) => a.href.includes('host.example.com'))).to.equal(
-      false
-    );
+    for (const [index, link] of links.entries()) {
+      const url = new URL(link.href);
+      expect(url.origin).to.equal(location.origin);
+      expect(url.href).to.equal(location.origin + expected[index]);
+    }
+    expect(notice.textContent).to.contain('1 missing report');
+    expect(notice.outerHTML).not.to.contain(displayHostname);
     expect(root.querySelector('sl-menu-item[value=types]')).to.exist;
     expect(root.querySelector('sl-menu-item[value=approval]')).to.exist;
   });
