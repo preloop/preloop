@@ -8,7 +8,7 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Optional, Dict, Any, List, Set
 from urllib.parse import urljoin
 
@@ -33,6 +33,7 @@ from preloop.models.schemas.approval_request import (
     ApprovalRequestUpdate,
     utc_isoformat,
 )
+from preloop.models.crud import crud_work_case
 from preloop.models.crud.approval_request import (
     crud_approval_request,
     get_approval_request_async,
@@ -627,6 +628,9 @@ class ApprovalService:
         self.db = db
         self.base_url = base_url
         self._token_bearer_id = token_bearer_id
+        # A returned terminal row may belong to a competing decision. Track
+        # whether this call committed the resolution, including expiry.
+        self.resolved_in_this_call = False
 
     # Broadcast event names that are v1 webhook events. "vote_received" and
     # "escalated" are progress, not decisions, and have no v1 event; adding
@@ -1316,6 +1320,7 @@ class ApprovalService:
                 )
             )
         await self.db.commit()
+        self.resolved_in_this_call = update.status in self._TERMINAL_STATUSES
         await self.db.refresh(approval_request)
         await self._end_read_transaction()
 
@@ -1851,6 +1856,28 @@ class ApprovalService:
         )
         return {"external_result": stored}
 
+    async def _guard_vote(
+        self,
+        request: ApprovalRequest,
+        user_id: uuid.UUID | None,
+        *,
+        approving: bool,
+    ) -> ApprovalRequest | None:
+        """Authorize under lock and release read locks on a no-op decision."""
+        await self._require_decision_route(request, user_id, approving=approving)
+        guarded = await self._reject_if_not_actionable(request)
+        if guarded is not None:
+            await self._end_read_transaction()
+            return guarded
+
+        # A link contributes at most one anonymous vote across both actions.
+        voter = str(user_id) if user_id else "anonymous"
+        if any(r.get("user_id") == voter for r in request.responses or []):
+            logger.info("Ignoring repeated vote on approval %s", request.id)
+            await self._end_read_transaction()
+            return request
+        return None
+
     async def approve_request(
         self,
         request_id: uuid.UUID,
@@ -1886,108 +1913,71 @@ class ApprovalService:
         Returns:
             Updated approval request or None if not found
         """
-        # Get approval request with row-level lock to prevent concurrent vote updates
+        self.resolved_in_this_call = False
         approval_request = await self.get_approval_request_for_update(request_id)
         if not approval_request:
             return None
 
-        await self._require_decision_route(approval_request, user_id, approving=True)
-        comment = self._item_decision_text(approval_request, comment, approving=True)
-
-        # Do not re-decide an already-resolved or expired request.
-        guarded = await self._reject_if_not_actionable(approval_request)
+        guarded = await self._guard_vote(approval_request, user_id, approving=True)
         if guarded is not None:
             return guarded
 
+        comment = self._item_decision_text(approval_request, comment, approving=True)
         result_fields = await self._external_decision_fields(approval_request, result)
-
-        # Get the approval workflow to check quorum requirements
         approval_workflow = approval_request.approval_workflow
         approvals_required = (
             approval_workflow.approvals_required if approval_workflow else 1
         )
-
-        # Record this vote
-        responses = list(approval_request.responses or [])
-
-        # Handle the vote based on whether we have user_id
-        if user_id:
-            user_id_str = str(user_id)
-            already_voted = any(r.get("user_id") == user_id_str for r in responses)
-            if already_voted:
-                logger.warning(f"User {user_id} already voted on request {request_id}")
-                return approval_request
-
-            # Add the vote with user tracking
-            responses.append(
-                {
-                    "user_id": user_id_str,
-                    "decision": "approved",
-                    "comment": comment,
-                    "timestamp": datetime.utcnow().isoformat(),
-                }
+        accepted_at = datetime.now(UTC)
+        if user_id is None and approvals_required == 1:
+            # Immediate resolution for single-approval workflows
+            await self._record_event(
+                approval_request_id=request_id,
+                account_id=approval_request.account_id,
+                event_type="vote_received",
+                detail=(
+                    "Approval vote received (token-based)"
+                    + self._channel_suffix(channel)
+                ),
+                comment=comment,
             )
-        else:
-            # No user_id (e.g., public token-based approval)
-            # For quorum=1, resolve immediately.
-            if approvals_required == 1:
-                # Immediate resolution for single-approval workflows
-                await self._record_event(
-                    approval_request_id=request_id,
-                    account_id=approval_request.account_id,
-                    event_type="vote_received",
-                    detail=(
-                        "Approval vote received (token-based)"
-                        + self._channel_suffix(channel)
-                    ),
-                    comment=comment,
-                )
-                await self._record_event(
-                    approval_request_id=request_id,
-                    account_id=approval_request.account_id,
-                    event_type="approval_complete",
-                    detail="Approval request approved",
-                )
-                update = ApprovalRequestUpdate(
-                    **self._item_decision_fields(approval_request, channel),
-                    status="approved",
-                    approver_comment=comment,
-                    **result_fields,
-                    structured_answer=structured_answer,
-                    resolved_at=datetime.utcnow(),
-                    approval_scope=scope,
-                )
-                updated_request = await self.update_approval_request(request_id, update)
-                if updated_request:
-                    await self._broadcast_approval_update(updated_request, "approved")
-                return updated_request
-            else:
-                # For quorum > 1 without user_id, only allow ONE anonymous vote per request
-                # to prevent a single actor from satisfying quorum by voting multiple times.
-                # Check for ANY anonymous vote (approve OR decline) to prevent double-voting.
-                anonymous_already_voted = any(
-                    r.get("user_id") == "anonymous" for r in responses
-                )
-                if anonymous_already_voted:
-                    logger.warning(
-                        f"Duplicate anonymous vote attempt for request {request_id}. "
-                        "Anonymous user already voted. Use authenticated endpoints for additional votes."
-                    )
-                    return approval_request
+            await self._record_event(
+                approval_request_id=request_id,
+                account_id=approval_request.account_id,
+                event_type="approval_complete",
+                detail="Approval request approved",
+            )
+            update = ApprovalRequestUpdate(
+                **self._item_decision_fields(approval_request, channel),
+                status="approved",
+                approver_comment=comment,
+                **result_fields,
+                structured_answer=structured_answer,
+                resolved_at=datetime.utcnow(),
+                approval_scope=scope,
+            )
+            crud_work_case.record_decision_evidence(
+                approval_request,
+                actor_id=None,
+                decision="approved",
+                channel=channel,
+                at=accepted_at,
+                status="approved",
+            )
+            updated_request = await self.update_approval_request(request_id, update)
+            if updated_request:
+                await self._broadcast_approval_update(updated_request, "approved")
+            return updated_request
 
-                # Add the single allowed anonymous vote
-                responses.append(
-                    {
-                        "user_id": "anonymous",
-                        "decision": "approved",
-                        "comment": comment,
-                        "timestamp": datetime.utcnow().isoformat(),
-                    }
-                )
-                logger.warning(
-                    f"Anonymous approval for request {request_id} with quorum={approvals_required}. "
-                    "Additional votes require authenticated endpoints."
-                )
+        responses = list(approval_request.responses or [])
+        responses.append(
+            {
+                "user_id": str(user_id) if user_id else "anonymous",
+                "decision": "approved",
+                "comment": comment,
+                "timestamp": accepted_at.replace(tzinfo=None).isoformat(),
+            }
+        )
 
         # Count approvals
         approval_count = sum(1 for r in responses if r.get("decision") == "approved")
@@ -2014,7 +2004,17 @@ class ApprovalService:
         )
 
         # Check if quorum is met
-        if approval_count >= approvals_required:
+        resolves = approval_count >= approvals_required
+        approval_request.responses = responses
+        crud_work_case.record_decision_evidence(
+            approval_request,
+            actor_id=user_id,
+            decision="approved",
+            channel=channel,
+            at=accepted_at,
+            status="approved" if resolves else "pending",
+        )
+        if resolves:
             # Quorum met - resolve as approved
             update = ApprovalRequestUpdate(
                 **self._item_decision_fields(approval_request, channel),
@@ -2025,8 +2025,6 @@ class ApprovalService:
                 resolved_at=datetime.utcnow(),
                 approval_scope=scope,
             )
-            # Update responses in the database
-            approval_request.responses = responses
 
             await self._record_event(
                 approval_request_id=request_id,
@@ -2049,7 +2047,6 @@ class ApprovalService:
             return updated_request
         else:
             # Quorum not met yet - just record the vote and broadcast progress
-            approval_request.responses = responses
             if result_fields:
                 from preloop.models.crud import external_approval as handoff_crud
 
@@ -2104,106 +2101,69 @@ class ApprovalService:
         Returns:
             Updated approval request or None if not found
         """
-        # Get approval request with row-level lock to prevent concurrent vote updates
+        self.resolved_in_this_call = False
         approval_request = await self.get_approval_request_for_update(request_id)
         if not approval_request:
             return None
 
-        await self._require_decision_route(approval_request, user_id, approving=False)
-        comment = self._item_decision_text(approval_request, comment, approving=False)
-
-        # Do not re-decide an already-resolved or expired request.
-        guarded = await self._reject_if_not_actionable(approval_request)
+        guarded = await self._guard_vote(approval_request, user_id, approving=False)
         if guarded is not None:
             return guarded
 
+        comment = self._item_decision_text(approval_request, comment, approving=False)
         result_fields = await self._external_decision_fields(approval_request, result)
-
-        # Get the approval workflow to check quorum requirements
         approval_workflow = approval_request.approval_workflow
         approvals_required = (
             approval_workflow.approvals_required if approval_workflow else 1
         )
-
-        # Record this vote
-        responses = list(approval_request.responses or [])
-
-        # Handle the vote based on whether we have user_id
-        if user_id:
-            user_id_str = str(user_id)
-            already_voted = any(r.get("user_id") == user_id_str for r in responses)
-            if already_voted:
-                logger.warning(f"User {user_id} already voted on request {request_id}")
-                return approval_request
-
-            # Add the vote with user tracking
-            responses.append(
-                {
-                    "user_id": user_id_str,
-                    "decision": "declined",
-                    "comment": comment,
-                    "timestamp": datetime.utcnow().isoformat(),
-                }
+        accepted_at = datetime.now(UTC)
+        if user_id is None and approvals_required == 1:
+            # Immediate resolution for single-approval workflows
+            await self._record_event(
+                approval_request_id=request_id,
+                account_id=approval_request.account_id,
+                event_type="vote_received",
+                detail=(
+                    "Decline vote received (token-based)"
+                    + self._channel_suffix(channel)
+                ),
+                comment=comment,
             )
-        else:
-            # No user_id (e.g., public token-based decline)
-            # For quorum=1, resolve immediately.
-            if approvals_required == 1:
-                # Immediate resolution for single-approval workflows
-                await self._record_event(
-                    approval_request_id=request_id,
-                    account_id=approval_request.account_id,
-                    event_type="vote_received",
-                    detail=(
-                        "Decline vote received (token-based)"
-                        + self._channel_suffix(channel)
-                    ),
-                    comment=comment,
-                )
-                await self._record_event(
-                    approval_request_id=request_id,
-                    account_id=approval_request.account_id,
-                    event_type="approval_complete",
-                    detail="Approval request declined",
-                )
-                update = ApprovalRequestUpdate(
-                    **self._item_decision_fields(approval_request, channel),
-                    status="declined",
-                    approver_comment=comment,
-                    **result_fields,
-                    resolved_at=datetime.utcnow(),
-                )
-                updated_request = await self.update_approval_request(request_id, update)
-                if updated_request:
-                    await self._broadcast_approval_update(updated_request, "declined")
-                return updated_request
-            else:
-                # For quorum > 1 without user_id, only allow ONE anonymous vote per request
-                # to prevent a single actor from forcing a decline by voting multiple times.
-                # Check for ANY anonymous vote (approve OR decline) to prevent double-voting.
-                anonymous_already_voted = any(
-                    r.get("user_id") == "anonymous" for r in responses
-                )
-                if anonymous_already_voted:
-                    logger.warning(
-                        f"Duplicate anonymous vote attempt for request {request_id}. "
-                        "Anonymous user already voted. Use authenticated endpoints for additional votes."
-                    )
-                    return approval_request
+            await self._record_event(
+                approval_request_id=request_id,
+                account_id=approval_request.account_id,
+                event_type="approval_complete",
+                detail="Approval request declined",
+            )
+            update = ApprovalRequestUpdate(
+                **self._item_decision_fields(approval_request, channel),
+                status="declined",
+                approver_comment=comment,
+                **result_fields,
+                resolved_at=datetime.utcnow(),
+            )
+            crud_work_case.record_decision_evidence(
+                approval_request,
+                actor_id=None,
+                decision="declined",
+                channel=channel,
+                at=accepted_at,
+                status="declined",
+            )
+            updated_request = await self.update_approval_request(request_id, update)
+            if updated_request:
+                await self._broadcast_approval_update(updated_request, "declined")
+            return updated_request
 
-                # Add the single allowed anonymous vote
-                responses.append(
-                    {
-                        "user_id": "anonymous",
-                        "decision": "declined",
-                        "comment": comment,
-                        "timestamp": datetime.utcnow().isoformat(),
-                    }
-                )
-                logger.warning(
-                    f"Anonymous decline for request {request_id} with quorum={approvals_required}. "
-                    "Additional votes require authenticated endpoints."
-                )
+        responses = list(approval_request.responses or [])
+        responses.append(
+            {
+                "user_id": str(user_id) if user_id else "anonymous",
+                "decision": "declined",
+                "comment": comment,
+                "timestamp": accepted_at.replace(tzinfo=None).isoformat(),
+            }
+        )
 
         # Count votes
         approval_count = sum(1 for r in responses if r.get("decision") == "approved")
@@ -2258,7 +2218,17 @@ class ApprovalService:
 
         timeout_veto = getattr(approval_request, "timeout_decision", None) == "approve"
         single_decline = getattr(approval_workflow, "close_on_decline", False) is True
-        if should_decline or timeout_veto or single_decline:
+        resolves = should_decline or timeout_veto or single_decline
+        approval_request.responses = responses
+        crud_work_case.record_decision_evidence(
+            approval_request,
+            actor_id=user_id,
+            decision="declined",
+            channel=channel,
+            at=accepted_at,
+            status="declined" if resolves else "pending",
+        )
+        if resolves:
             update = ApprovalRequestUpdate(
                 **self._item_decision_fields(approval_request, channel),
                 status="declined",
@@ -2266,8 +2236,6 @@ class ApprovalService:
                 **result_fields,
                 resolved_at=datetime.utcnow(),
             )
-            # Update responses in the database
-            approval_request.responses = responses
 
             await self._record_event(
                 approval_request_id=request_id,
@@ -2297,7 +2265,6 @@ class ApprovalService:
             return updated_request
         else:
             # Still possible to reach quorum - just record the vote
-            approval_request.responses = responses
             if result_fields:
                 from preloop.models.crud import external_approval as handoff_crud
 

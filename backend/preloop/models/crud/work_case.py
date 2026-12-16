@@ -15,7 +15,6 @@ from typing import Any, Optional, Sequence
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, load_only
-from sqlalchemy.orm.attributes import flag_modified
 
 from ..models.approval_event import ApprovalEvent
 from ..models.approval_request import ApprovalRequest
@@ -126,48 +125,30 @@ class CRUDWorkCase:
 
     def record_decision_evidence(
         self,
-        db: Session,
+        request: ApprovalRequest,
         *,
-        account_id: Any,
-        request_id: Any,
-        actor_id: Any,
+        actor_id: uuid.UUID | None,
         decision: str,
         channel: Optional[str],
         at: datetime,
-    ) -> Optional[dict[str, Any]]:
-        """Freeze the redacted rule snapshot and append this vote.
+        status: str,
+    ) -> dict[str, Any]:
+        """Stage evidence on the row locked and authorized by the vote transaction.
 
-        The rule snapshot is taken on the first vote and kept, so a later
-        rule edit cannot change why this request was held. Votes keep only
-        actor id, decision, channel and time. Arguments are never copied.
+        The caller has accepted a new vote. Replace the JSON value so it is
+        persisted with the response and timeline on the same commit.
 
         Args:
-            db: Database session.
-            account_id: The request's account.
-            request_id: The decided request.
-            actor_id: The person who voted.
-            decision: ``approved`` or ``declined``.
-            channel: Where the vote came from (console, chat, phone).
+            request: The locked approval request.
+            actor_id: The voter, or None for a request-specific link.
+            decision: The accepted approval or decline.
+            channel: Where the vote came from.
             at: When the vote was accepted.
+            status: The resulting request status, including pending quorum.
 
         Returns:
-            The stored evidence, or None when the request is missing.
+            The redacted first rule snapshot and accepted votes.
         """
-        request_uuid = _uuid(request_id)
-        if request_uuid is None:
-            return None
-        # Lock the row: two approvers voting at once must both be kept.
-        request = (
-            db.query(ApprovalRequest)
-            .filter(
-                ApprovalRequest.id == request_uuid,
-                ApprovalRequest.account_id == account_id,
-            )
-            .with_for_update()
-            .first()
-        )
-        if request is None:
-            return None
         current = request.decision_evidence
         evidence: dict[str, Any] = (
             dict(current)
@@ -192,10 +173,8 @@ class CRUDWorkCase:
             }
         )
         evidence["votes"] = votes
-        evidence["status"] = request.status
+        evidence["status"] = status
         request.decision_evidence = evidence
-        flag_modified(request, "decision_evidence")
-        db.flush()
         return evidence
 
     def run(

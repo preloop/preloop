@@ -1,14 +1,16 @@
 """Approval writers must enforce the current route, including after a notice."""
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import create_access_token
@@ -26,7 +28,11 @@ from preloop.models.crud import (
     crud_user,
     owner_consent,
 )
-from preloop.models.db.session import SyncApprovalSession, get_db_session
+from preloop.models.db.session import (
+    SyncApprovalSession,
+    get_async_db_session,
+    get_db_session,
+)
 from preloop.services.approval_service import ApprovalService
 from tests.endpoints.test_approval_scope import _agent_and_session
 from tests.permission_helpers import grant_permission
@@ -96,6 +102,7 @@ def _untouched(db: Session, row: models.ApprovalRequest) -> None:
     db.refresh(row)
     assert row.status == "pending"
     assert not row.responses
+    assert row.decision_evidence is None
     assert row.approval_scope is None
     assert row.resolved_at is None
     assert not crud_approval_event.get_by_request(db, approval_request_id=row.id)
@@ -140,6 +147,98 @@ def test_batch_checks_each_route(
     assert accepted["ok"]
     assert accepted["status"] == ("approved" if approve else "declined")
     _untouched(db_session, denied)
+    db_session.refresh(allowed)
+    assert allowed.decision_evidence
+    assert allowed.decision_evidence["status"] == accepted["status"]
+    assert len(allowed.decision_evidence["votes"]) == 1
+
+
+@pytest.mark.parametrize(
+    "path,approve",
+    [("approve", True), ("decline", False), ("decide", True), ("decide", False)],
+)
+def test_pending_replay_preserves_only_the_accepted_vote(
+    api: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    approve: bool,
+) -> None:
+    """A repeat or reversal cannot change the first vote or run its effects."""
+    row = _pending(
+        db_session, test_user, users=[test_user.id, uuid4(), uuid4()], quorum=2
+    )
+    crud_approval_workflow.update(
+        db_session, db_obj=row.approval_workflow, obj_in={"close_on_decline": False}
+    )
+    route = f"/approval-requests/{row.id}"
+    decision = "approved" if approve else "declined"
+    body = {"approved": approve, "comment": "first response"}
+    first = api.post(f"{route}/{path}", json=body)
+    assert first.status_code == 200 and first.json()["status"] == "pending"
+    db_session.refresh(row)
+    original = row.decision_evidence
+    assert original and original["status"] == "pending"
+    advance = AsyncMock()
+    monkeypatch.setattr(approval_requests, "_advance_security_maintenance", advance)
+    for endpoint, choice in ((path, approve), ("decide", not approve)):
+        replay = api.post(
+            f"{route}/{endpoint}",
+            json={"approved": choice, "comment": "ignored"},
+            headers={"User-Agent": "preloop-cli/1"},
+        )
+        assert replay.status_code == 200
+        assert replay.json()["status"] == "pending"
+        assert replay.json()["my_decision"] == decision
+    batch = api.post(
+        "/approval-requests/decide-batch",
+        json={"ids": [str(row.id)], "approved": approve},
+    )
+    assert batch.json()["results"][0]["status"] == "pending"
+    crud_approval_workflow.update(
+        db_session,
+        db_obj=row.approval_workflow,
+        obj_in={"approver_user_ids": [uuid4()]},
+    )
+    assert api.post(f"{route}/{path}", json=body).status_code == 403
+    db_session.refresh(row)
+    assert row.responses and len(row.responses) == 1
+    assert row.responses[0]["comment"] == "first response"
+    assert row.decision_evidence == original
+    [vote] = original["votes"]
+    assert vote == {
+        "actor_id": str(test_user.id),
+        "channel": "console",
+        "decision": decision,
+        "at": datetime.fromisoformat(row.responses[0]["timestamp"])
+        .replace(tzinfo=UTC)
+        .isoformat(),
+    }
+    [event] = crud_approval_event.get_by_request(db_session, approval_request_id=row.id)
+    assert event.event_type == "vote_received" and event.actor_id == test_user.id
+    advance.assert_not_awaited()
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_overdue_decision_records_expiry_without_a_vote(
+    api: TestClient, db_session: Session, test_user: models.User, approve: bool
+) -> None:
+    """Only the expiry belongs in history when the deadline wins."""
+    row = _pending(db_session, test_user, users=[test_user.id])
+    crud_approval_request.update(
+        db_session,
+        db_obj=row,
+        obj_in={"expires_at": datetime.utcnow() - timedelta(minutes=1)},
+    )
+    response = api.post(
+        f"/approval-requests/{row.id}/decide", json={"approved": approve}
+    )
+    assert response.status_code == 200 and response.json()["status"] == "expired"
+    db_session.refresh(row)
+    assert not row.responses and row.decision_evidence is None
+    [event] = crud_approval_event.get_by_request(db_session, approval_request_id=row.id)
+    assert event.event_type == "expired"
 
 
 def test_team_membership_is_live_for_each_quorum_vote(
@@ -176,6 +275,12 @@ def test_team_membership_is_live_for_each_quorum_vote(
     assert [vote["user_id"] for vote in row.responses] == [str(test_user.id)]
     crud_team.add_member(db_session, team_id=team.id, user_id=second.id)
     assert api.post(path).json()["status"] == "approved"
+    db_session.refresh(row)
+    assert row.decision_evidence and row.decision_evidence["status"] == "approved"
+    assert [vote["actor_id"] for vote in row.decision_evidence["votes"]] == [
+        str(test_user.id),
+        str(second.id),
+    ]
 
 
 @pytest.mark.parametrize("change", ["assignment", "deactivation", "permission"])
@@ -309,6 +414,12 @@ def test_link_delegation_is_request_specific_and_checks_any_bearer(
     assert api.post(path, params=params).status_code == 200
     db_session.refresh(row)
     assert row.status == ("approved" if route == "approve" else "declined")
+    assert api.post(path, params=params).status_code == 400
+    db_session.refresh(row)
+    assert row.decision_evidence
+    [vote] = row.decision_evidence["votes"]
+    assert vote["actor_id"] is None
+    assert vote["decision"] == row.status and vote["channel"] == "token_url"
 
 
 def test_link_and_bearer_do_not_supply_two_quorum_votes(
@@ -321,9 +432,17 @@ def test_link_and_bearer_do_not_supply_two_quorum_votes(
     assert api.post(path, params=params).json()["status"] == "pending"
     del api.headers["Authorization"]
     assert api.post(path, params=params).json()["status"] == "pending"
+    reversal = api.post(
+        f"/approval/{row.id}/decide", params=params, json={"action": "decline"}
+    )
+    assert reversal.json()["status"] == "pending"
     db_session.refresh(row)
     assert row.responses
     assert [vote["user_id"] for vote in row.responses] == ["anonymous"]
+    assert row.decision_evidence
+    [vote] = row.decision_evidence["votes"]
+    assert vote["actor_id"] is None
+    assert vote["decision"] == "approved" and vote["channel"] == "token_url"
 
 
 def test_question_correction_still_needs_the_current_route(
@@ -394,3 +513,196 @@ def test_unrouted_decision_cannot_create_a_scope_grant(
     assert not crud_approval_scope_grant.list_active_for_agent(
         db_session, account_id=test_user.account_id, managed_agent_id=agent.id
     )
+
+
+def test_late_approval_cannot_remember_another_voters_decision(
+    api: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A competing one-time approval wins between the route read and lock."""
+    second = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "username": "second",
+            "email": "second@example.com",
+            "email_verified": True,
+        },
+    )
+    grant_permission(db_session, second, "decide_approvals")
+    row = _pending(db_session, test_user, users=[test_user.id, second.id])
+    agent, _ = _agent_and_session(db_session, test_user)
+    crud_approval_request.update(
+        db_session, db_obj=row, obj_in={"managed_agent_id": agent.id}
+    )
+    lock = ApprovalService.get_approval_request_for_update
+
+    async def resolve_first(
+        service: ApprovalService, request_id: UUID
+    ) -> models.ApprovalRequest | None:
+        monkeypatch.setattr(ApprovalService, "get_approval_request_for_update", lock)
+        winner = ApprovalService(service.db, "")
+        await winner.approve_request(request_id, user_id=second.id, channel="mobile")
+        return await lock(service, request_id)
+
+    monkeypatch.setattr(
+        ApprovalService, "get_approval_request_for_update", resolve_first
+    )
+    response = api.post(
+        f"/approval-requests/{row.id}/approve", json={"scope": "always"}
+    )
+    assert response.status_code == 200 and response.json()["status"] == "approved"
+    assert response.json()["my_decision"] is None
+    db_session.refresh(row)
+    assert row.approval_scope == "once" and row.decision_evidence
+    [vote] = row.decision_evidence["votes"]
+    assert vote["actor_id"] == str(second.id) and vote["channel"] == "mobile"
+    assert not crud_approval_scope_grant.list_active_for_agent(
+        db_session, account_id=test_user.account_id, managed_agent_id=agent.id
+    )
+
+
+def test_timeout_approval_cannot_grant_the_late_callers_scope(
+    api: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An automatic resolution has no human vote or remembered scope."""
+    row = _pending(db_session, test_user, users=[test_user.id])
+    agent, _ = _agent_and_session(db_session, test_user)
+    deadline = datetime.utcnow() - timedelta(seconds=1)
+    crud_approval_workflow.update(
+        db_session,
+        db_obj=row.approval_workflow,
+        obj_in={"timeout_decision": "approve", "timeout_seconds": 300},
+    )
+    crud_approval_request.update(
+        db_session,
+        db_obj=row,
+        obj_in={
+            "managed_agent_id": agent.id,
+            "timeout_decision": "approve",
+            "requested_at": deadline - timedelta(seconds=300),
+            "expires_at": deadline,
+        },
+    )
+    response = api.post(
+        f"/approval-requests/{row.id}/approve", json={"scope": "always"}
+    )
+    assert response.status_code == 200 and response.json()["status"] == "approved"
+    db_session.refresh(row)
+    assert row.auto_approved_reason == models.AutoApprovedReason.TIMEOUT
+    assert not row.responses and row.decision_evidence is None
+    assert not crud_approval_scope_grant.list_active_for_agent(
+        db_session, account_id=test_user.account_id, managed_agent_id=agent.id
+    )
+
+
+def test_failed_vote_rolls_back_evidence_and_batch_continues(
+    api: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error before commit rolls back the vote, its snapshot and timeline."""
+    failed = _pending(db_session, test_user, users=[test_user.id])
+    good = _pending(db_session, test_user, users=[test_user.id])
+    lifecycle = AsyncMock(side_effect=[RuntimeError("write failed"), None])
+    broadcast = AsyncMock()
+    monkeypatch.setattr(ApprovalService, "_enqueue_lifecycle", lifecycle)
+    monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", broadcast)
+    response = api.post(
+        "/approval-requests/decide-batch",
+        json={"ids": [str(failed.id), str(good.id)], "approved": True},
+    )
+    assert response.status_code == 200
+    rejected, accepted = response.json()["results"]
+    assert not rejected["ok"] and accepted["ok"]
+    _untouched(db_session, failed)
+    db_session.refresh(good)
+    assert good.decision_evidence and len(good.decision_evidence["votes"]) == 1
+    broadcast.assert_awaited_once()
+    assert broadcast.await_args and broadcast.await_args.args[0].id == good.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_voter", [True, False])
+async def test_concurrent_votes_share_one_locked_history(
+    approval_db_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    same_voter: bool,
+) -> None:
+    """Two independent sessions start from the same stale pending request."""
+    broadcast = AsyncMock()
+    release = AsyncMock()
+    lifecycle = AsyncMock()
+    monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", broadcast)
+    monkeypatch.setattr(ApprovalService, "_release_parked_executions", release)
+    monkeypatch.setattr(ApprovalService, "_enqueue_lifecycle", lifecycle)
+    with Session(approval_db_engine) as db:
+        account = crud_account.create(db, obj_in={"organization_name": "Quorum"})
+        account_id = account.id
+        try:
+            voters = []
+            for _ in range(2):
+                handle = uuid4().hex
+                voter = crud_user.create(
+                    db,
+                    obj_in={
+                        "account_id": account_id,
+                        "username": handle,
+                        "email": f"{handle}@example.com",
+                        "email_verified": True,
+                    },
+                )
+                grant_permission(db, voter, "decide_approvals")
+                voters.append(voter.id)
+            row = _pending(db, voter, users=voters, quorum=2)
+            request_id = row.id
+            barrier = asyncio.Barrier(2)
+
+            async def cast(actor: UUID, channel: str) -> None:
+                async with get_async_db_session() as session:
+                    service = ApprovalService(session, "")
+                    stale = await service.get_approval_request(request_id)
+                    assert stale and stale.status == "pending"
+                    await barrier.wait()
+                    updated = await service.approve_request(
+                        request_id, user_id=actor, channel=channel
+                    )
+                    assert updated is not None
+                    if same_voter:
+                        assert updated.status == "pending"
+
+            async with asyncio.timeout(10):
+                await asyncio.gather(
+                    cast(voters[0], "mobile"),
+                    cast(voters[0] if same_voter else voters[1], "console"),
+                )
+            db.refresh(row)
+            assert row.status == ("pending" if same_voter else "approved")
+            assert row.responses and row.decision_evidence
+            evidence = row.decision_evidence
+            assert evidence["status"] == row.status
+            expected = 1 if same_voter else 2
+            assert len(evidence["votes"]) == len(row.responses) == expected
+            assert [v["actor_id"] for v in evidence["votes"]] == [
+                r["user_id"] for r in row.responses
+            ]
+            events = crud_approval_event.get_by_request(
+                db, approval_request_id=request_id
+            )
+            votes = [e for e in events if e.event_type == "vote_received"]
+            assert len(votes) == expected
+            for event, vote in zip(votes, evidence["votes"], strict=True):
+                assert str(event.actor_id) == vote["actor_id"]
+                assert event.detail.endswith(f"via {vote['channel']}")
+            assert broadcast.await_count == expected
+            assert release.await_count == lifecycle.await_count == int(not same_voter)
+            if not same_voter:
+                assert set(voters) == {event.actor_id for event in votes}
+                assert lifecycle.await_args
+                assert lifecycle.await_args.kwargs["approver_id"] == votes[-1].actor_id
+        finally:
+            db.rollback()
+            crud_account.purge(db, account_id=str(account_id))
