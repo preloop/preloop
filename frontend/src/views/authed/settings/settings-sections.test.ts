@@ -5,6 +5,8 @@ import './appearance-view';
 import type { SharedResourceView } from '../hierarchy/shared-resource-view';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
+import { loadShoelaceTokens } from '../../../utils/test-shoelace-theme';
 import { invalidateApiCaches } from '../../../api';
 import { consolePage } from '../../../components/console-page';
 import {
@@ -304,6 +306,24 @@ describe('Settings in the new console', () => {
     expect(all().labels![0].textContent!.trim()).to.equal(
       'Select all loaded keys'
     );
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    try {
+      await loadShoelaceTokens();
+      await setViewport({ width: 390, height: 844 });
+      const search =
+        root.querySelector<HTMLInputElement>('input[type=search]')!;
+      const state = root.querySelector('select')!;
+      const toolbar = search.closest('.settings-controls')!;
+      const box = search.getBoundingClientRect();
+      expect(box.width).to.be.greaterThan(150);
+      expect(state.getBoundingClientRect().top).to.equal(box.top);
+      expect(all().labels![0].getBoundingClientRect().top).to.be.at.least(
+        box.bottom
+      );
+      expect(toolbar.scrollWidth).to.equal(toolbar.clientWidth);
+    } finally {
+      await setViewport(viewport);
+    }
     all().click();
     await view.updateComplete;
     expect(view.selection.count).to.equal(50);
