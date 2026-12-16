@@ -191,7 +191,7 @@ export function baseHrefPrefix(): string {
 }
 
 /** Compile `/console/agents/:agentId` (or `(.*)`) into a matcher. */
-function compilePath(path: string): { pattern: RegExp; keys: string[] } {
+export function compilePath(path: string): { pattern: RegExp; keys: string[] } {
   const keys: string[] = [];
   if (path.includes('(.*)')) {
     // The wildcard is relative to where it sits: `/(.*)` matches anything,
