@@ -69,6 +69,47 @@ describe('ConsolePager', () => {
     expect(back.count).to.equal(undefined);
   });
 
+  it('keeps the snapshot on Back and retries the failed part only', async () => {
+    const page = sinon
+      .stub()
+      .onFirstCall()
+      .resolves({ items: [{ id: 'a' }], nextCursor: 'snapshot' })
+      .onThirdCall()
+      .rejects(new Error('offline'))
+      .resolves({ items: [{ id: 'b' }], nextCursor: null });
+    const count = sinon.stub().resolves({ matched: 2, total: 2 });
+    const create = (): ConsolePager<{ id: string }> =>
+      new ConsolePager(
+        cache,
+        { resource: 'sessions' },
+        { page, count },
+        () => {}
+      );
+    const pager = create();
+    await pager.refresh();
+    await pager.loadMore();
+    pager.disconnect();
+    const back = create();
+    await back.refresh(true);
+    expect(back.rows.map((row) => row.id)).to.deep.equal(['a', 'b']);
+    expect(back.pageFailed).to.be.true;
+    await back.retry();
+    expect(back.pageFailed).to.be.false;
+    expect(page.args.map(([cursor]) => cursor)).to.deep.equal([
+      null,
+      'snapshot',
+      'snapshot',
+      'snapshot',
+    ]);
+    count.onThirdCall().rejects(new Error('offline'));
+    await back.refresh(true);
+    await waitUntil(() => back.countFailed);
+    await back.retry();
+    expect(back.countFailed).to.be.false;
+    expect(page.callCount).to.equal(5);
+    expect(count.callCount).to.equal(4);
+  });
+
   it('ignores a superseded generation and prevents a looping continuation', async () => {
     type Page = CursorPage<{ id: string }>;
     let finish!: (page: Page) => void;

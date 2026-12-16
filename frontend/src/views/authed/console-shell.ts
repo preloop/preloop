@@ -1,3 +1,4 @@
+import { sessionsShape, sessionsPath } from './sessions-route';
 import {
   beginOverviewShell,
   closeOverviewShell,
@@ -1111,15 +1112,21 @@ export class ConsoleShell extends LitElement {
     this._currentSearch = window.location.search;
     // A bare Sessions address has a different default in each frame.
     // Pin the open list before a switch so reloading keeps the same reader.
-    if (this._currentPath === '/console/sessions') {
+    let remountList = false;
+    if (this._permissionsLoaded && this._currentPath === '/console/sessions') {
       const url = new URL(window.location.href);
-      if (next && this.firstElementChild?.localName === 'agent-sessions-view')
-        url.searchParams.set('view', 'continue');
-      if (
-        !next &&
-        this.firstElementChild?.localName === 'runtime-sessions-view'
-      )
-        url.pathname = '/console/runtime-sessions';
+      const conversations =
+        this.firstElementChild?.localName === 'agent-sessions-view';
+      if (next && conversations) url.searchParams.set('view', 'continue');
+      if (!next) {
+        // A cold visit can mount the conversation host before the frame
+        // choice resolves. The old All sessions page needs the runtime host.
+        const showConversations =
+          url.searchParams.get('view') === 'continue' &&
+          !url.searchParams.has('sessionId');
+        remountList = conversations !== showConversations;
+        if (!showConversations) url.pathname = '/console/runtime-sessions';
+      }
       window.history.replaceState(window.history.state, '', url);
       this._currentPath = url.pathname;
       this._currentSearch = url.search;
@@ -1130,7 +1137,14 @@ export class ConsoleShell extends LitElement {
       if (next) this._loadNavigation();
     }
     // Regenerate frame-dependent links without disconnecting the view.
-    if (this.firstElementChild instanceof LitElement)
+    if (remountList)
+      void router.render(
+        window.location.pathname +
+          window.location.search +
+          window.location.hash,
+        { history: 'replace' }
+      );
+    else if (this.firstElementChild instanceof LitElement)
       this.firstElementChild.requestUpdate();
     this._drawerOpen = false;
     this._navigationAnnouncement = next
@@ -1175,6 +1189,12 @@ export class ConsoleShell extends LitElement {
     try {
       path = new URL(href, window.location.origin).pathname;
     } catch {
+      return;
+    }
+    if (sessionsPath(path)) {
+      void import('./sessions-collection')
+        .then(({ warmSessions }) => warmSessions(session))
+        .catch(() => undefined);
       return;
     }
     if (legacyConsolePath(path) !== '/console/flows') return;
@@ -1223,6 +1243,14 @@ export class ConsoleShell extends LitElement {
    * where the route declares one; everything else keeps route-loading.
    */
   protected outletSkeletonHook(): TemplateResult {
+    if (
+      this._newFrame &&
+      sessionsPath(this._currentPath) &&
+      !new URLSearchParams(this._currentSearch).has('sessionId')
+    )
+      return html`<console-route-skeleton
+        .shape=${sessionsShape}
+      ></console-route-skeleton>`;
     if (
       this._newFrame &&
       legacyConsolePath(this._currentPath) === '/console/flows'

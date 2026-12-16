@@ -124,16 +124,18 @@ const journeys = (frame: Frame): Journey[] => {
     },
     {
       name: 'Sessions',
-      link: 'a[href="/console/runtime-sessions"]',
+      link: modern
+        ? 'a[href="/console/sessions"]'
+        : 'a[href="/console/runtime-sessions"]',
       leaf: 'runtime-sessions-view',
-      useful: '.session-card .title',
-      list: '.session-card',
-      api: /^runtime-sessions$/,
+      useful: modern ? 'tr.data[data-id] .title' : '.session-card .title',
+      list: modern ? 'tr.data[data-id]' : '.session-card',
+      api: modern ? /^sessions\/query$/ : /^runtime-sessions$/,
     },
     {
       name: 'Session detail',
       source: '/runtime-sessions',
-      link: '.session-select',
+      link: modern ? 'session-table .subject' : '.session-select',
       leaf: 'runtime-sessions-view',
       useful: '.session-heading .session-id,.session-facts',
       inline: true,
@@ -270,7 +272,11 @@ async function control(page: Page, journey: Journey): Promise<Locator> {
     !journey.source &&
     !(await links
       .first()
-      .evaluate((el) => !el.closest('[inert]'), undefined, { timeout: 1000 })
+      .evaluate(
+        (el) => el.getClientRects().length > 0 && !el.closest('[inert]'),
+        undefined,
+        { timeout: 1000 }
+      )
       .catch(() => false))
   ) {
     await page
@@ -348,6 +354,17 @@ async function measure(
     const resource = url.pathname
       .replace(/^\/api\/v1\//, '')
       .replace(/\/$/, '');
+    if (
+      resource === 'sessions/query' &&
+      journey.api?.test(resource) &&
+      response.ok() &&
+      response.request().method() === 'POST'
+    ) {
+      // Record only page size and count intent. Never retain search words.
+      const { limit, count_only } = response.request().postDataJSON();
+      reads.push({ at, size: count_only ? 'count' : String(limit) });
+      return;
+    }
     if (!journey.api || !response.ok() || response.request().method() !== 'GET')
       return;
     if (journey.api.test(resource))
@@ -452,6 +469,67 @@ async function measure(
     await client.detach();
   }
 }
+
+test('Sessions keeps page 50 ordered and restores the focused row on Back', async ({
+  browser,
+}) => {
+  const storageState = await signIn(browser, 'northwind-scale', 'new');
+  const context = await browser.newContext({
+    baseURL,
+    storageState,
+    viewport: { width: 1440, height: 900 },
+  });
+  try {
+    await localOnly(context);
+    const page = await context.newPage();
+    await page.goto('/console/sessions');
+    const list = page.locator('session-table');
+    const body = list.locator('tbody');
+    const count = page.locator('sessions-collection .count');
+    for (let i = 1; i <= 50; i++) {
+      await expect(count).toContainText(
+        (i * 50).toLocaleString('en-US') + ' of '
+      );
+      if (i < 50) await body.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    }
+    const summary = await list.evaluate((el) => {
+      const { rows } =
+        el as import('../src/components/session-table').SessionTable;
+      return {
+        distinct: new Set(rows.map((row) => row.id)).size,
+        ordered: rows.every((row, i) => {
+          if (!i) return true;
+          const previous = rows[i - 1];
+          if ((previous.state === 'live') !== (row.state === 'live'))
+            return previous.state === 'live';
+          const elapsed =
+            Date.parse(previous.last_activity_at) -
+            Date.parse(row.last_activity_at);
+          return elapsed > 0 || (elapsed === 0 && previous.id > row.id);
+        }),
+      };
+    });
+    expect(summary).toEqual({ distinct: 2500, ordered: true });
+    expect(await list.locator('tr.data').count()).toBeLessThan(100);
+    await body.evaluate(
+      (el) => (el.scrollTop = el.scrollHeight - el.clientHeight)
+    );
+    const link = list.locator('.subject').nth(7);
+    await link.focus();
+    const href = await link.getAttribute('href');
+    const offset = await body.evaluate((el) => el.scrollTop);
+    await link.press('Enter');
+    await page
+      .locator('preloop-session-observer')
+      .first()
+      .waitFor({ state: 'attached' });
+    await page.goBack();
+    await expect(list.locator('.subject:focus')).toHaveAttribute('href', href!);
+    expect(await body.evaluate((el) => el.scrollTop)).toBeCloseTo(offset, 0);
+  } finally {
+    await context.close();
+  }
+});
 
 for (const frame of ['old', 'new'] as const)
   test.describe(frame, () => {

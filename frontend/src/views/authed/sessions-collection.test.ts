@@ -1,0 +1,687 @@
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
+import sinon from 'sinon';
+import { invalidateApiCaches } from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+import { router } from '../../router';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
+import { openSessionWindow, sessionHref } from '../../utils/session-window';
+import {
+  type SessionQuery,
+  type SessionRow,
+  type SavedSessionView,
+} from '../../session-reader-api';
+import { type SessionTable } from '../../components/session-table';
+import { type SessionViews } from '../../components/session-views';
+import { criteriaLink, readCriteria } from './session-criteria';
+import { type SessionsCollection, warmSessions } from './sessions-collection';
+import './sessions-collection';
+import './agent-sessions-view';
+import './runtime-sessions-view';
+
+const path = '/api/v1/sessions/query';
+const saved = '/api/v1/runtime-sessions/search/saved';
+const view: SavedSessionView = {
+  id: 'view-one',
+  name: 'Current',
+  query: '',
+  mode: 'keyword',
+  visibility: 'private',
+  filters: { version: 2, state: 'live', can_continue: true },
+  owned_by_caller: true,
+};
+function session(index = 0): SessionRow {
+  return {
+    id: 's-' + index,
+    runtime_session_id: 's-' + index,
+    conversation_id: null,
+    flow_id: null,
+    execution_id: null,
+    title: 'Review ' + index,
+    display_title: 'Review ' + index,
+    terminal_location:
+      index === 0 ? { multiplexer: 'herdr', tab_label: ' notes\u0001 ' } : null,
+    source: 'cli',
+    state: index < 4 ? 'live' : 'ended',
+    agent_id: null,
+    agent_kind: null,
+    agent_name: 'Example agent',
+    model: 'Example model',
+    started_at: '2026-01-01T10:00:00Z',
+    last_activity_at: '2026-01-01T10:04:12Z',
+    last_exchange_at: null,
+    duration_seconds: 252,
+    turn_count: 8,
+    request_count: 99,
+    estimated_cost: 0.04,
+    can_continue: index === 0,
+    control: {
+      version: 'v',
+      delivery: 'queue',
+      mode: null,
+      turn_state: null,
+      controller: 'unknown',
+      can_release: false,
+      queued_prompts: 2,
+      owner: false,
+      offline_reason: 'offline',
+      remaining_turns: null,
+      idle_deadline: null,
+    },
+    match_id: null,
+    excerpt: null,
+  };
+}
+const page = (rows: SessionRow[] = [session()]) => ({
+  items: rows,
+  total: 123,
+  next_cursor: null,
+});
+function json(body: unknown, status = 200): Response {
+  return new Response(status === 204 ? null : JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+const find = <T extends HTMLElement = HTMLElement>(
+  el: HTMLElement,
+  selector: string
+): T => el.shadowRoot!.querySelector<T>(selector)!;
+function button(el: HTMLElement, text: string): HTMLButtonElement {
+  return Array.from(el.shadowRoot!.querySelectorAll('button')).find(
+    (b) => b.textContent?.trim().replace(/\s+/g, ' ') === text
+  )!;
+}
+
+describe('Sessions collection', () => {
+  let cache: ConsoleReadCache;
+  let read: (
+    query: SessionQuery,
+    signal: AbortSignal
+  ) => Response | Promise<Response>;
+  let requests: SessionQuery[];
+  let views: (
+    url: string,
+    method: string,
+    body: unknown
+  ) => Response | Promise<Response>;
+  const mount = (
+    search = '',
+    permissions: string[] | null = null
+  ): Promise<SessionsCollection> =>
+    fixture(
+      html`<sessions-collection
+        .session=${{ cache, permissions, enabled: true }}
+        .search=${search}
+      ></sessions-collection>`
+    );
+  const table = (el: HTMLElement): SessionTable =>
+    find<SessionTable>(el, 'session-table');
+  const dialogs = (el: HTMLElement): SessionViews =>
+    find<SessionViews>(el, 'session-views');
+  beforeEach(async () => {
+    await loadShoelaceTokens();
+    cache = new ConsoleReadCache({
+      person: 'operator',
+      effectivePerson: 'reader',
+      scope: 'own',
+      account: 'example',
+      accessRevision: 'one',
+    });
+    localStorage.setItem('accessToken', 'test-only');
+    requests = [];
+    read = (q) =>
+      json(q.count_only ? { total: q.filters?.state ? 4 : 20418 } : page());
+    views = () => json({ items: [view], total: 1 });
+    sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = new URL(String(input), location.origin).pathname;
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+      if (url === path) {
+        requests.push(body);
+        return read(body, init!.signal!);
+      }
+      if (url.startsWith(saved)) return views(url, init?.method ?? 'GET', body);
+      if (url === '/api/v1/runners')
+        return json([
+          { id: 'runner-1', name: 'Example runner', status: 'online' },
+        ]);
+      if (url.endsWith('/session-options'))
+        return json({
+          online: true,
+          sessions_available: true,
+          harnesses: [
+            { harness: 'example', display_name: 'Example agent', models: [] },
+          ],
+          authorized_directories: [{ id: 'one', label: 'Example workspace' }],
+          checkout_sources: [],
+          limits: { active: 0, max_concurrent: 2 },
+        });
+      return json({ items: [], total: 0 });
+    });
+  });
+  afterEach(() => {
+    setConsoleSession(null);
+    cache.dispose();
+    sinon.restore();
+    localStorage.clear();
+    invalidateApiCaches();
+  });
+
+  for (const width of [360, 390, 767, 768, 820, 1199, 1200, 1280, 1440]) {
+    it(`uses measured two-line slots, real links and compact actions at ${width}px`, async () => {
+      await setViewport({ width, height: 844 });
+      let finish!: (response: Response) => void;
+      read = (q) =>
+        q.count_only
+          ? json({ total: 20418 })
+          : new Promise((resolve) => (finish = resolve));
+      const el = await mount();
+      const t = table(el);
+      const placeholder = find(t, 'tr[data-skeleton-row]');
+      const top = placeholder.getBoundingClientRect().top;
+      expect(find(el, '.count').textContent?.trim()).to.equal('');
+      expect(el.shadowRoot!.querySelector('.primary')).to.equal(null);
+      expect(button(el, 'Save view')).to.exist;
+      finish(
+        json({
+          ...page(Array.from({ length: 50 }, (_, i) => session(i))),
+          next_cursor: 'next',
+        })
+      );
+      await waitUntil(() => !!find(t, '.subject'));
+      await nextFrame();
+      const first = find(t, 'tr.data[data-id]');
+      expect(first.getBoundingClientRect().top).to.be.closeTo(top, 1);
+      expect(t.shadowRoot!.querySelectorAll('tr.data').length).to.be.lessThan(
+        30
+      );
+      expect(find(el, '.count').textContent).to.contain(
+        '50 of 20,418 sessions'
+      );
+      expect(find(t, 'table').getAttribute('aria-rowcount')).to.equal('20419');
+      expect(find(t, '.subject').getAttribute('href')).to.equal(
+        '/console/sessions/s-0?mode=live'
+      );
+      expect(find(t, '.title').textContent).to.equal('notes · Review 0');
+      const action = find(t, '.window');
+      expect(action.getAttribute('aria-label')).to.include('notes · Review 0');
+      expect(action.getAttribute('href')).to.equal(
+        '/console/sessions/s-0?window=1&mode=live'
+      );
+      expect(action.offsetWidth).to.equal(width < 768 ? 44 : 32);
+      expect(action.offsetHeight).to.equal(width < 768 ? 44 : 32);
+      expect(action.getBoundingClientRect().right).to.be.at.most(
+        find(t, '.action').getBoundingClientRect().right
+      );
+      expect(t.scrollWidth).to.be.at.most(t.clientWidth + 1);
+      expect(find(t, '.small').innerText.replace(/\s+/g, ' ')).to.contain(
+        'Example agent · Example model · 8 turns · 4m 12s'
+      );
+      expect(find(t, '.small').offsetWidth > 0).to.equal(width < 768);
+      expect(find(t, 'td.cost').offsetWidth > 0).to.equal(width >= 1200);
+      expect(find(t, 'td.cost').textContent).to.include('est. $0.04');
+      expect(find(t, 'td.num').textContent).to.equal('8');
+      expect(first.getAttribute('aria-rowindex')).to.equal('2');
+      expect(requests.map((q) => q.limit)).to.deep.equal([50, 50]);
+      expect(requests.filter((q) => q.count_only)).to.have.length(1);
+    });
+  }
+
+  it('opens the authorized runner picker on a phone without sending a message', async () => {
+    await setViewport({ width: 360, height: 844 });
+    const el = await mount('', [
+      'view_runtime_sessions',
+      'control_managed_agent',
+    ]);
+    button(el, 'New session').click();
+    await waitUntil(() => !!find(el, 'new-runner-session-dialog'));
+    const dialog = find(el, 'new-runner-session-dialog');
+    await waitUntil(() => !!find(dialog, '.directory'));
+    await nextFrame();
+    expect(dialog.hasAttribute('collection')).to.equal(true);
+    expect(find(dialog, '.directory').textContent).to.contain(
+      'Example workspace'
+    );
+    const workspace = find(dialog, '.workspace-kind');
+    expect(workspace.scrollWidth).to.be.at.most(workspace.clientWidth + 1);
+    expect(
+      (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .some((call) => String(call.args[0]).endsWith('/sessions'))
+    ).to.be.false;
+  });
+
+  it('warms a single page, reuses it immediately and retries a stale page', async () => {
+    let attempts = 0;
+    read = (q) =>
+      q.count_only
+        ? json({ total: 1 })
+        : ++attempts === 2
+          ? json({}, 503)
+          : json(page([session(attempts)]));
+    warmSessions({ cache, enabled: true, permissions: null });
+    await waitUntil(() => attempts === 1);
+    const el = await mount();
+    await waitUntil(() => !!find(el, '[role=alert]'));
+    expect(find(table(el), '.title').textContent).to.equal('Review 1');
+    expect(find(el, '[role=alert]').textContent).to.include(
+      'Showing results saved'
+    );
+    button(el, 'Retry').click();
+    await waitUntil(
+      () => find(table(el), '.title')?.textContent === 'Review 3'
+    );
+  });
+
+  it('applies the same server filters to results and matched count and folds a hosted alias across pages', async () => {
+    const hosted = {
+      ...session(),
+      id: 'thread-a',
+      conversation_id: 'a',
+      runtime_session_id: null,
+    };
+    read = (q) =>
+      json(
+        q.count_only
+          ? { total: 2 }
+          : q.cursor
+            ? page([{ ...session(), conversation_id: 'a' }, session(9)])
+            : { ...page([hosted]), next_cursor: 'signed' }
+      );
+    const el = await mount('?view=continue&state=live&agent_id=a');
+    await waitUntil(() => !!find(table(el), '.more'));
+    const first = requests.find((q) => !q.count_only)!;
+    expect(first.filters).to.include({
+      state: 'live',
+      agent_id: 'a',
+      can_continue: true,
+    });
+    expect(
+      requests.some(
+        (q) =>
+          q.count_only && q.filters?.can_continue && q.filters?.state === 'live'
+      )
+    ).to.equal(true);
+    find(table(el), '.more').click();
+    await waitUntil(() => table(el).rows.length === 2);
+    expect(requests.some((q) => q.cursor === 'signed')).to.equal(true);
+    expect(table(el).rows.map((r) => r.id)).to.deep.equal(['s-0', 's-9']);
+    expect(find(el, '.count').textContent).to.contain('2 of 2');
+    find(el, '[aria-label="Remove Live"]').click();
+    await waitUntil(() =>
+      requests.some(
+        (q) =>
+          !q.count_only && !q.filters?.state && q.filters?.can_continue === true
+      )
+    );
+  });
+
+  it('keeps current names while waiting, aborts old text and links each excerpt to its own turn', async () => {
+    let late!: (r: Response) => void;
+    let previous!: AbortSignal;
+    read = (q, signal) => {
+      if (q.count_only) return json({ total: 2 });
+      if (q.query === 'Review 1') {
+        previous = signal;
+        return new Promise((resolve) => (late = resolve));
+      }
+      return json(
+        q.query
+          ? {
+              ...page([
+                {
+                  ...session(3),
+                  excerpt: '<mark>match</mark>',
+                  match_id: 't3',
+                },
+              ]),
+              coverage: 'names_only',
+            }
+          : page([session(), session(1)])
+      );
+    };
+    const el = await mount();
+    await waitUntil(() => table(el).rows.length === 2);
+    const input = find<HTMLInputElement>(el, 'input');
+    const type = (value: string): void => {
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    };
+    type('Review 1');
+    await nextFrame();
+    expect(table(el).rows.map((r) => r.id)).to.deep.equal(['s-1']);
+    expect(requests.length).to.equal(2);
+    await waitUntil(() => !!previous);
+    type('different');
+    expect(previous.aborted).to.equal(true);
+    await waitUntil(() => !!find(table(el), '.excerpt a'));
+    late(json(page()));
+    await nextFrame();
+    expect(find(table(el), '.excerpt a').getAttribute('href')).to.equal(
+      '/console/sessions/s-3?mode=live&turn=t3'
+    );
+    expect(el.shadowRoot!.textContent).to.include('Only names matched.');
+    expect(location.search).not.to.include('different');
+  });
+
+  it('clears rows and open dialogs if access is revoked during paging', async () => {
+    read = (q) =>
+      q.cursor ? json({}, 403) : json({ ...page(), next_cursor: 'next' });
+    const el = await mount();
+    await waitUntil(() => !!find(table(el), '.more'));
+    await dialogs(el).show('save');
+    find(table(el), '.more').click();
+    await waitUntil(() => cache.disposed);
+    expect(el.shadowRoot!.textContent).to.include(
+      'This account has not given you session visibility.'
+    );
+    expect(table(el)).to.equal(null);
+    expect(dialogs(el)).to.equal(null);
+  });
+
+  it('distinguishes empty from no matches and offers only authorized controls', async () => {
+    read = () => json({ ...page([]), total: 0 });
+    const el = await mount('?state=ended', [
+      'view_runtime_sessions',
+      'view_agents',
+    ]);
+    await waitUntil(() => !!find(el, '.empty'));
+    expect(find(el, '.empty').textContent).to.include('No sessions match');
+    button(el, 'Clear filters').click();
+    await waitUntil(() => !!find(el, 'a[href="/console/agents"]'));
+    expect(table(el)).to.equal(null);
+    expect(!!button(el, 'New session')).to.equal(false);
+    await dialogs(el).show('save');
+    expect(find(dialogs(el), '[name=account]')).to.equal(null);
+  });
+
+  it('opens the state details by keyboard and keeps restricted costs and search words out of the link', async () => {
+    const el = await mount('?q=words', ['view_runtime_sessions']);
+    await waitUntil(() => !!find(table(el), '.details'));
+    const trigger = find(table(el), '.details');
+    trigger.focus();
+    trigger.click();
+    const d = dialogs(el);
+    await waitUntil(() => !!find(d, 'dialog[open]'));
+    const text = find(d, 'dl').textContent!;
+    expect(text).to.include('Can queue');
+    expect(text).to.include('Queued prompts');
+    expect(text).not.to.include('Cost');
+    expect(find(table(el), '.cost')).to.equal(null);
+    expect(
+      find<HTMLElement & { value: string }>(d, 'sl-copy-button').value
+    ).to.equal(location.origin + sessionHref('s-0'));
+    button(d, 'Close').click();
+    expect(table(el).shadowRoot!.activeElement === trigger).to.equal(true);
+  });
+
+  it('applies one state and continuation, independent source and kind, dates and sort from the dialog', async () => {
+    const el = await mount('?start_date=invalid&relative_minutes=Infinity');
+    const d = dialogs(el);
+    await d.show('filters');
+    for (const name of ['live', 'idle', 'can_continue']) {
+      find(d, 'input[name=' + name + ']').click();
+      await d.updateComplete;
+    }
+    expect(find<HTMLInputElement>(d, '[name=live]').checked).to.equal(false);
+    for (const [name, value] of [
+      ['sort', 'requests'],
+      ['source', 'desktop_agent'],
+      ['agent_kind', 'cursor'],
+      ['range', '10080'],
+    ]) {
+      const select = find<HTMLSelectElement>(d, '[name=' + name + ']');
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+      await d.updateComplete;
+    }
+    button(d, 'Apply filters').click();
+    await waitUntil(() => requests.some((q) => q.filters?.state === 'idle'));
+    const filters = requests.find((q) => q.filters?.state === 'idle')!.filters;
+    expect(filters).to.deep.equal({
+      version: 2,
+      state: 'idle',
+      can_continue: true,
+      sort: 'requests',
+      source: 'desktop_agent',
+      agent_kind: 'cursor',
+      relative_minutes: 10080,
+    });
+    expect(el.shadowRoot!.querySelectorAll('button.remove')).to.have.length(6);
+  });
+
+  it('waits for confirmation before sharing or deleting a view', async () => {
+    let confirm!: (result: Response) => void;
+    let removed = false;
+    views = (_url, method, body) => {
+      if (method === 'DELETE') {
+        removed = true;
+        return json({}, 204);
+      }
+      expect(body).to.deep.equal({ name: view.name, visibility: 'account' });
+      return new Promise((resolve) => (confirm = resolve));
+    };
+    const el = await mount();
+    const d = dialogs(el);
+    await d.show('edit', undefined, view);
+    find(d, '[name=account]').click();
+    await d.updateComplete;
+    button(d, 'Save changes').click();
+    await waitUntil(() => !!confirm);
+    expect(!!find(d, 'dialog[open]')).to.equal(true);
+    confirm(json({ ...view, visibility: 'account' }));
+    await waitUntil(() => !find(d, 'dialog[open]'));
+    await d.show('edit', undefined, view);
+    button(d, 'Delete view').click();
+    await d.updateComplete;
+    expect(removed).to.equal(false);
+    expect(d.shadowRoot!.textContent?.replace(/\s+/g, ' ')).to.include(
+      'Removes this view for its readers.'
+    );
+    button(d, 'Delete view').click();
+    await waitUntil(() => removed);
+  });
+
+  it('keeps new results behind Refresh until requested', async () => {
+    const el = await mount();
+    await waitUntil(() => !!find(table(el), '.subject'));
+    const notify = (unifiedWebSocketManager.subscribe as sinon.SinonStub)
+      .firstCall.args[1];
+    read = (q) => json(q.count_only ? { total: 1 } : page([session(7)]));
+    notify({});
+    await el.updateComplete;
+    expect(table(el).rows[0].id).to.equal('s-0');
+    button(el, 'Refresh').click();
+    await waitUntil(() => table(el).rows[0]?.id === 's-7');
+  });
+
+  it('saves private criteria only and reruns the server definition, even when the session was removed', async () => {
+    let written: unknown;
+    views = (url, method, body) => {
+      if (url === saved && method === 'POST') {
+        written = body;
+        return json(view, 201);
+      }
+      if (url.endsWith('/run'))
+        return json({ saved_search: view, search: page([]) });
+      return json({ items: [view], total: 1 });
+    };
+    const el = await mount('?view=continue&state=live');
+    const d = dialogs(el);
+    const trigger = button(el, 'Save view');
+    trigger.focus();
+    trigger.click();
+    await waitUntil(() => !!find(d, 'dialog[open]'));
+    const field = find<HTMLInputElement>(d, 'input[name=name]');
+    expect(field.value).to.equal('');
+    expect(find<HTMLInputElement>(d, '[name=account]').checked).to.equal(false);
+    field.value = 'Current';
+    field.dispatchEvent(new Event('input'));
+    button(d, 'Save view').click();
+    await waitUntil(() => !!written && !!find(el, '.empty'));
+    expect(written).to.deep.equal({
+      name: 'Current',
+      query: '',
+      visibility: 'private',
+      filters: { version: 2, state: 'live', can_continue: true },
+    });
+    expect(el.shadowRoot!.activeElement === trigger).to.equal(true);
+    expect(el.shadowRoot!.textContent).to.include('Private view');
+    button(el, 'Clear filters').click();
+    await waitUntil(() => el.shadowRoot!.textContent!.includes('Changed'));
+    expect(button(el, 'Update view')).to.exist;
+  });
+
+  it('previews sharing and rolls a refused rename back without losing focus', async () => {
+    let refuse!: (value: Response) => void;
+    views = (url, method) =>
+      method === 'PATCH'
+        ? new Promise((resolve) => (refuse = resolve))
+        : url.endsWith('/run')
+          ? json({ saved_search: view, search: page() })
+          : json({ items: [view], total: 1 });
+    const el = await mount();
+    const d = dialogs(el);
+    await d.show('views');
+    await waitUntil(() => !!button(d, 'Current · Private'));
+    button(d, 'Current · Private').click();
+    await waitUntil(() => !!button(el, 'Current'));
+    await nextFrame();
+    await d.show('edit', undefined, view);
+    const account = find<HTMLInputElement>(d, '[name=account]');
+    account.click();
+    await d.updateComplete;
+    expect(d.shadowRoot!.textContent).to.include(
+      'The account can read this search text.'
+    );
+    account.click();
+    const field = find<HTMLInputElement>(d, '[name=name]');
+    field.value = 'Other';
+    field.dispatchEvent(new Event('input'));
+    button(d, 'Save changes').click();
+    await waitUntil(() => !!button(el, 'Other'));
+    refuse(json({}, 409));
+    await waitUntil(() => !!button(el, 'Current'));
+    expect(d.shadowRoot!.textContent).to.include('Use a different view name.');
+    expect(d.shadowRoot!.activeElement === field).to.equal(true);
+  });
+
+  it('allows another viewer to rerun a shared definition without offering edits', async () => {
+    const shared = { ...view, visibility: 'account', owned_by_caller: false };
+    let ran = false;
+    views = (url) => {
+      if (url.endsWith('/run')) {
+        ran = true;
+        return json({ saved_search: shared, search: page([session(5)]) });
+      }
+      return json({ items: [shared], total: 1 });
+    };
+    const el = await mount('', ['view_runtime_sessions']);
+    const d = dialogs(el);
+    await d.show('views');
+    await waitUntil(() => !!button(d, 'Current · Shared'));
+    expect(!!button(d, 'Edit')).to.equal(false);
+    button(d, 'Current · Shared').click();
+    await waitUntil(() => ran && table(el)?.rows[0]?.id === 's-5');
+    find(el, '[aria-label="Remove Can continue"]').click();
+    await el.updateComplete;
+    expect(!!button(el, 'Update view')).to.equal(false);
+  });
+
+  it('uses the same collection in both opted-in route hosts and makes no legacy list calls', async () => {
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    for (const tag of ['runtime-sessions-view', 'agent-sessions-view']) {
+      const host = document.createElement(tag);
+      document.body.appendChild(host);
+      try {
+        await waitUntil(() => !!find(host, 'sessions-collection'));
+      } finally {
+        host.remove();
+      }
+    }
+    expect(
+      (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .every((c) => String(c.args[0]).endsWith(path))
+    ).to.equal(true);
+  });
+
+  it('hands a typed thread to the hosted reader without a history loop', async () => {
+    const before = location.href;
+    const id = '00000000-0000-4000-8000-000000000001';
+    const render = sinon.stub(router, 'render').resolves();
+    const host = document.createElement('runtime-sessions-view');
+    try {
+      history.replaceState(
+        null,
+        '',
+        '?sessionId=thread-' + id + '&window=1&mode=live#position'
+      );
+      setConsoleSession({ enabled: true, permissions: null, cache });
+      document.body.appendChild(host);
+      await waitUntil(() => render.called);
+      expect(render.firstCall.args).to.deep.equal([
+        '/console/flow-conversations/' +
+          id +
+          '/talk?window=1&mode=live#position',
+        { history: 'replace' },
+      ]);
+      expect(requests).to.be.empty;
+    } finally {
+      host.remove();
+      history.replaceState(null, '', before);
+    }
+  });
+
+  it('preserves legacy filters and shares words only on explicit request', () => {
+    const c = readCriteria(
+      '?q=words&view=continue&source_type=cursor&range=last-7&workspace_id=w&status=ended&has_artifacts=any&sort=requests'
+    );
+    expect(c.filters).to.include({
+      agent_kind: 'cursor',
+      can_continue: true,
+      relative_minutes: 10080,
+      sort: 'requests',
+      state: 'ended',
+      workspace_id: 'w',
+      has_artifacts: 'any',
+    });
+    expect(criteriaLink(c)).not.to.include('words');
+    expect(readCriteria(new URL(criteriaLink(c, true)).search)).to.deep.equal(
+      c
+    );
+  });
+
+  it('focuses one popup per account and session, falls back to a tab and respects link gestures', async () => {
+    await setViewport({ width: 1280, height: 900 });
+    const focus = sinon.spy();
+    const open = sinon.stub(window, 'open').returns({
+      focus,
+      closed: false,
+      location: { href: location.origin + sessionHref('a', null, true) },
+    } as unknown as Window);
+    const gesture = (init: MouseEventInit = {}): MouseEvent =>
+      new MouseEvent('click', { cancelable: true, ...init });
+    openSessionWindow(gesture({ metaKey: true }), 'one', 'a');
+    expect(open.called).to.equal(false);
+    openSessionWindow(gesture(), 'one', 'a');
+    openSessionWindow(gesture(), 'one', 'a');
+    expect(focus.callCount).to.equal(2);
+    expect(open.callCount).to.equal(1);
+    expect(open.firstCall.args.slice(0, 2)).to.deep.equal([
+      sessionHref('a', null, true),
+      'preloop-session-one-a',
+    ]);
+    open.returns(null);
+    const blocked = gesture();
+    openSessionWindow(blocked, 'two', 'a');
+    expect(open.lastCall.args[1]).to.equal('_blank');
+    expect(blocked.defaultPrevented).to.equal(false);
+    await setViewport({ width: 390, height: 844 });
+    openSessionWindow(gesture(), 'two', 'a');
+    expect(open.callCount).to.equal(3);
+  });
+});
