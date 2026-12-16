@@ -839,6 +839,11 @@ describe('console frame in the shell', () => {
       href: '/console/models',
     });
     expect(find().actions[0].phrases).to.include('connect a model');
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    await el.updateComplete;
+    expect(add().actions.map((row) => row.id)).to.eql(['model.add']);
     expect(find().actions.map((row) => row.id)).to.eql(['model.add']);
     catalogue.callsFake(async () => new Response(null, { status: 403 }));
     await find().open();
@@ -936,6 +941,21 @@ describe('console frame in the shell', () => {
     el.remove();
     expect(session.cache.disposed).to.equal(true);
     expect(currentConsoleSession()).to.equal(null);
+  });
+
+  it('keeps the new frame and its cache through a token refresh', async () => {
+    choice = true;
+    const el = await mount();
+    await waitUntil(() => currentConsoleSession()?.enabled, 'session');
+    const session = currentConsoleSession()!;
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    await el.updateComplete;
+    expect(session.cache.disposed).to.equal(false);
+    expect(currentConsoleSession()?.cache).to.equal(session.cache);
+    expect(isNewConsole()).to.equal(true);
+    expect(el.shadowRoot!.querySelector('console-navigation')).to.exist;
   });
 
   it('cross-fades a newly routed page only in the new frame', async () => {

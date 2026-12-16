@@ -202,22 +202,18 @@ export class PagedFlows {
     this.host.requestUpdate();
   }
 
-  private warm(row: FlowRow, index: number): () => void {
-    return warmOnIntent({
-      cache: this.cache,
-      allowed: () => this.connected && this.allowed,
-      load: consoleRouteLoaders['flow-view'],
-      query: { resource: 'flow.summary', filters: { id: row.id } },
-      summary: async (signal) => {
-        // There is no per-id summary endpoint. Check the id at the known
-        // position and never warm the full editor response.
-        const response = await read(`/summary?skip=${index}&limit=1`, signal);
-        const [summary] = (await response.json()) as FlowSummary[];
-        if (summary?.id !== row.id) throw new Error('Flow moved');
-        return project(summary);
-      },
+  /**
+   * Row intent only fetches the detail page's module. There is no per-id
+   * summary endpoint, and an offset read can miss after inserts or deletes,
+   * so a row never warms data.
+   */
+  private rowModule?: Promise<unknown>;
+  private warmRow = (): void => {
+    if (this.cache.disposed || !this.connected || !this.allowed) return;
+    this.rowModule ??= consoleRouteLoaders['flow-view']().catch(() => {
+      this.rowModule = undefined;
     });
-  }
+  };
 
   private async toggle(row: FlowRow, button: HTMLButtonElement): Promise<void> {
     if (
@@ -319,7 +315,7 @@ export class PagedFlows {
       id: row.id,
       name: row.name,
       href,
-      warm: this.warm(row, index),
+      warm: this.warmRow,
       facts: [state, row.trigger, last, row.runs?.toLocaleString() ?? '—'],
       actions: hasPermission(this.session.permissions, 'edit_flows')
         ? html` <button

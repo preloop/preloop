@@ -126,7 +126,7 @@ describe('Flows shared list behind the personal switch', () => {
     });
   }
 
-  it('warms a single safe summary on focus or hover and makes a paused row pending before restoring a refusal', async () => {
+  it('warms only the detail module on focus or hover and makes a paused row pending before restoring a refusal', async () => {
     const view = await mount(cache);
     await waitUntil(() => !!list(view));
     const root = list(view)!.shadowRoot!;
@@ -135,9 +135,9 @@ describe('Flows shared list behind the personal switch', () => {
     link.focus();
     await nextFrame();
     expect(load.calledOnce).to.be.true;
-    expect(fetchStub.lastCall.args[0]).to.equal(
-      '/api/v1/flows/summary?skip=0&limit=1'
-    );
+    // Module only: no per-row data read.
+    expect(fetchStub.args.some((args) => String(args[0]).includes('limit=1')))
+      .to.be.false;
     expect(fetchStub.args.some((args) => args[1]?.method === 'PUT')).to.be
       .false;
     let finish!: (value: Response) => void;
@@ -197,7 +197,9 @@ describe('Flows shared list behind the personal switch', () => {
     await waitUntil(() => !!back.shadowRoot!.querySelector('[role=alert]'));
     expect(back.shadowRoot!.textContent).to.include('Showing results saved');
     expect(list(back)?.rows[0].id).to.equal('flow-0');
+    // Sign-out (not a token refresh) drops the list and its access.
     invalidateApiCaches();
+    window.dispatchEvent(new CustomEvent('auth-change'));
     await nextFrame();
     expect(list(back)).to.equal(null);
     expect(back.shadowRoot!.textContent).to.include(
