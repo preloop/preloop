@@ -16,7 +16,9 @@ export class InstallCopy {
 
   reset(): void {
     window.clearTimeout(this.timer);
+    if (!this.copied) return;
     this.copied = false;
+    this.host.requestUpdate();
   }
 
   private async copy(command: string, variant: string): Promise<void> {
@@ -40,13 +42,10 @@ export class InstallCopy {
       }
     }
     trackGoal('Install Copy', { variant });
-    this.reset();
+    window.clearTimeout(this.timer);
     this.copied = true;
     this.host.requestUpdate();
-    this.timer = window.setTimeout(() => {
-      this.copied = false;
-      this.host.requestUpdate();
-    }, 2000);
+    this.timer = window.setTimeout(() => this.reset(), 2000);
   }
 
   render(command: string, variant: string): TemplateResult {
