@@ -53,6 +53,15 @@ function when(at: unknown): unknown {
   >`;
 }
 
+/** A week: older failures read as the agent's last session, not as news. */
+export const STALE_FAILURE_MS = 7 * 24 * 3600 * 1000;
+
+/** True when an ISO time is known and older than a week. */
+export function isOld(at: unknown, now = Date.now()): boolean {
+  const t = typeof at === 'string' ? Date.parse(at) : NaN;
+  return Number.isFinite(t) && now - t > STALE_FAILURE_MS;
+}
+
 function usd(value: unknown): unknown {
   if (typeof value !== 'number') return 'Not measured';
   return html`<span title=${formatUsdExact(value)}>${formatUsd(value)}</span>`;
@@ -158,6 +167,40 @@ export class InboxNotice extends LitElement {
       [role='alert'] {
         font-size: var(--console-text-meta);
         color: var(--sl-color-danger-700);
+      }
+      /* Home: title and links share one line on wide, one meta sentence
+         below; on narrow the links stack under the sentence. */
+      :host([compact]) {
+        container-type: inline-size;
+      }
+      .head {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: 'title links' 'short short';
+        align-items: baseline;
+        column-gap: var(--sl-spacing-medium);
+      }
+      .head ::slotted(*) {
+        grid-area: title;
+        min-width: 0;
+      }
+      .head .actions {
+        grid-area: links;
+        margin-top: 0;
+        gap: 0 var(--sl-spacing-medium);
+        font-size: var(--console-text-meta);
+      }
+      p.short {
+        grid-area: short;
+        margin: 0;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      @container (max-width: 36rem) {
+        .head {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-areas: 'title' 'short' 'links';
+        }
       }
       .inventory {
         display: grid;
@@ -295,7 +338,60 @@ export class InboxNotice extends LitElement {
     </sl-dropdown>`;
   }
 
+  /**
+   * Home's form of an agent notice: the title (slotted by Needs you) and the
+   * links on one line, then one short sentence. The setup command is not
+   * shown or copied here; "Setup command" opens the Inbox item, where the
+   * full command is visible before it is copied.
+   */
+  private renderAgentCompact(): unknown {
+    const e = this.evidence;
+    const id = String(e.agent_id);
+    const incomplete = e.onboarding_state === 'incomplete';
+    const cli = isCliOnboardableAgentKind(String(e.agent_kind));
+    const inbox = '/console/inbox?item=' + encodeURIComponent(this.row.id);
+    const facts: unknown[] = [];
+    if (e.live_validation_status === 'failed')
+      facts.push(html`Live check failed ${when(e.last_validated_at)}.`);
+    if (incomplete)
+      facts.push(
+        cli
+          ? 'Setup is not finished on its machine.'
+          : 'Not started on its machine yet.'
+      );
+    if (e.failed) {
+      const old = isOld(e.started_at);
+      facts.push(
+        html`${e.failed} of ${e.total} requests failed in
+        ${old ? 'its last session, started' : 'the session started'}
+        ${when(e.started_at)}.`
+      );
+    }
+    const session =
+      e.session_id &&
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'view_runtime_sessions');
+    return html`<div class="head">
+      <slot name="title"></slot>
+      ${facts.length ? html`<p class="short">${facts.map((f, i) => html`${i ? ' ' : ''}${f}`)}</p>` : nothing}
+      <nav class="actions" aria-label=${`${this.row.title}: links`}>
+        <a href=${'/console/agents/' + encodeURIComponent(id)}>Open agent</a>
+        ${session ? html`<a href=${sessionHref(String(e.session_id))}>Open session</a>` : nothing}
+        ${
+          incomplete && cli
+            ? html`<a
+                href=${inbox}
+                aria-label=${`Setup command for ${this.row.title}, shown in Inbox`}
+                >Setup command</a
+              >`
+            : html`<a href=${inbox}>Open in Inbox</a>`
+        }
+      </nav>
+    </div>`;
+  }
+
   private renderAgent(): unknown {
+    if (this.compact) return this.renderAgentCompact();
     const e = this.evidence;
     const id = String(e.agent_id);
     const incomplete = e.onboarding_state === 'incomplete';

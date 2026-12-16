@@ -235,7 +235,7 @@ export function readInboxPage(
   return readJson(`${INBOX}?${query(filters, extra)}`, signal);
 }
 
-function inboxCountKey(filters: Partial<InboxFilters>) {
+export function inboxCountKey(filters: Partial<InboxFilters>) {
   const { q = '', range = '30d' } = filters;
   const history =
     filters.state === 'decided'

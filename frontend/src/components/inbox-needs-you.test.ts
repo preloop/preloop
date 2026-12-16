@@ -1,13 +1,20 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import {
+  expect,
+  fixture,
+  fixtureSync,
+  html,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon from 'sinon';
 import {
   INBOX_COUNT_EVENT,
   pendingDecision,
+  readInboxCounts,
   resetInboxCountForTest,
   type InboxRow,
 } from '../console-inbox-item';
 import { ConsoleReadCache } from '../console-read-cache';
-import { setConsoleSession } from '../console-session';
+import { currentConsoleSession, setConsoleSession } from '../console-session';
 import './inbox-needs-you';
 import type { InboxNeedsYou } from './inbox-needs-you';
 
@@ -99,7 +106,7 @@ describe('Needs you and the Inbox badge', () => {
     expect(label(el)).to.equal('3 of 5 waiting');
   });
 
-  it('shows setup and the repair command on Home, without an unbound dismissal', async () => {
+  it('links to the setup command in Inbox instead of copying it unseen from Home', async () => {
     const agent = {
       ...row(1),
       title: 'Monitor',
@@ -133,11 +140,21 @@ describe('Needs you and the Inbox badge', () => {
     );
     await waitUntil(() => el.shadowRoot!.querySelector('inbox-notice'));
     const body = el.shadowRoot!.querySelector('inbox-notice')!.shadowRoot!;
-    expect(body.textContent).to.contain("preloop agents onboard 'Monitor'");
+    expect(body.textContent).not.to.contain('preloop agents onboard');
+    expect(body.querySelector('sl-copy-button')).to.equal(null);
     expect(body.textContent).not.to.contain('Snooze');
-    expect(body.querySelector('a')!.getAttribute('href')).to.equal(
-      '/console/agents/one'
+    const links = [...body.querySelectorAll('a')];
+    expect(links[0].getAttribute('href')).to.equal('/console/agents/one');
+    const setup = links.find((a) => a.textContent === 'Setup command')!;
+    expect(setup.getAttribute('href')).to.equal(
+      '/console/inbox?item=agent%3Aone'
     );
+    expect(setup.getAttribute('aria-label')).to.contain('shown in Inbox');
+    // The title shares the line with the links: it is slotted into the head.
+    const slot = body.querySelector(
+      '.head slot[name="title"]'
+    ) as HTMLSlotElement;
+    expect(slot.assignedElements()[0].textContent).to.contain('Monitor');
     expect(badge).to.equal(1);
   });
 
@@ -204,5 +221,208 @@ describe('Needs you and the Inbox badge', () => {
       el.shadowRoot!.querySelectorAll('inbox-notice[compact]')
     ).to.have.length(1);
     expect(el.shadowRoot!.querySelectorAll('article')).to.have.length(1);
+  });
+
+  it('says "last failed" for a failure in a session older than a week', async () => {
+    const old = new Date(Date.now() - 200 * 24 * 3600 * 1000).toISOString();
+    const agent = {
+      ...row(1),
+      id: 'agent:two',
+      title: 'Builder',
+      requested_at: old,
+      evidence: {
+        source: 'agent',
+        agent_id: 'two',
+        agent_kind: 'codex',
+        failed: 2,
+        total: 9,
+        started_at: old,
+        session_id: 's1',
+      },
+    };
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).includes('/inbox/count')
+          ? { waiting: 1, decided: 0, mine: 0, by_kind: { failures: 1 } }
+          : { items: [agent], next_cursor: null }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('inbox-notice'));
+    const time = el.shadowRoot!.querySelector('.title time')!;
+    expect(time.textContent).to.match(/^last failed /);
+    expect(time.getAttribute('datetime')).to.equal(old);
+    const notice = el.shadowRoot!.querySelector('inbox-notice')!;
+    await notice.updateComplete;
+    expect(
+      notice
+        .shadowRoot!.querySelector('p.short')!
+        .textContent!.replace(/\s+/g, ' ')
+    ).to.contain('2 of 9 requests failed in its last session, started');
+  });
+
+  it('sizes the placeholder from the shapes of the last visit, without content', async () => {
+    const first = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(first) === '3 of 5 waiting');
+    const stored = Object.keys(localStorage).find((k) =>
+      k.startsWith('preloop.console.home.needs-you:')
+    )!;
+    expect(JSON.parse(localStorage.getItem(stored)!)).to.deep.equal([
+      'notice',
+      'notice',
+      'notice',
+    ]);
+    expect(localStorage.getItem(stored)).not.to.contain('Example');
+    first.remove();
+    // A cold arrival: a new read cache for the same person, account, scope.
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    // Reads stay in flight until the test ends and aborts them.
+    (window.fetch as sinon.SinonStub).callsFake(
+      (_input, init) =>
+        new Promise((_, reject) =>
+          (init as RequestInit | undefined)?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError'))
+          )
+        )
+    );
+    const second = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    const rows = second.shadowRoot!.querySelectorAll('[data-skeleton-row]');
+    expect([...rows].map((r) => r.className)).to.deep.equal([
+      'notice',
+      'notice',
+      'notice',
+    ]);
+  });
+});
+
+describe('Needs you arrival', () => {
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+  });
+
+  afterEach(() => {
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  it('shows the rows with the shell count while its own count read is slow', async () => {
+    const counts = {
+      scope: 'one',
+      waiting: 4,
+      decided: 0,
+      mine: 0,
+      by_kind: {},
+    };
+    // The shell's count read has published the badge.
+    sinon.stub(window, 'fetch').callsFake(async () => json(counts));
+    await readInboxCounts({});
+    currentConsoleSession()!.cache.invalidate('console.inbox.count');
+    (window.fetch as sinon.SinonStub).callsFake((input, init) =>
+      String(input).includes('/inbox/count')
+        ? new Promise((_, reject) =>
+            (init as RequestInit | undefined)?.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError'))
+            )
+          )
+        : Promise.resolve(
+            json({
+              scope: 'one',
+              items: [1, 2, 3, 4].map(row),
+              next_cursor: null,
+            })
+          )
+    );
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(
+      () =>
+        el.shadowRoot!.querySelector('.count')?.textContent === '3 of 4 waiting'
+    );
+    expect(el.shadowRoot!.querySelectorAll('article[data-id]')).to.have.length(
+      3
+    );
+  });
+});
+
+describe('Needs you after refused access', () => {
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+  });
+
+  afterEach(() => {
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  it('forgets the saved shapes so no placeholder follows', async () => {
+    localStorage.setItem(
+      'preloop.console.home.needs-you:p:a:one',
+      JSON.stringify(['agent'])
+    );
+    // The account changed under the read: the reader refuses it as a 403.
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () =>
+        json({ scope: 'other', waiting: 1, items: [], next_cursor: null })
+      );
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(
+      () =>
+        localStorage.getItem('preloop.console.home.needs-you:p:a:one') === '[]'
+    );
+    await el.updateComplete;
+    expect(!!el.shadowRoot!.querySelector('[data-skeleton-row]')).to.equal(
+      false
+    );
+    expect(el.hidden).to.equal(true);
   });
 });
