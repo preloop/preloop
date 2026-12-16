@@ -3,7 +3,6 @@
 import logging
 from collections.abc import Sequence
 from typing import Annotated, Any, Literal
-
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException
@@ -13,13 +12,16 @@ from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.api.endpoints.agent_discovery import _runner_report_context
 from preloop.models import models
-from preloop.models.crud import crud_bundle_revision, crud_extension_approval
+from preloop.models.crud import (
+    crud_bundle_revision,
+    crud_claude_org_device,
+    crud_extension_approval,
+)
 from preloop.models.crud import extension_enforcement_policy as policies
-from preloop.models.crud import crud_claude_org_device
 from preloop.models.crud import extension_policy_delivery as deliveries
 from preloop.models.db.session import get_db_session
 from preloop.schemas.extension_policy import (
-    DeliveryReport,
+    DeliverySubmission,
     DeliverySummary,
     DeviceDelivery,
     DeviceOverlay,
@@ -286,20 +288,60 @@ def _device_overlay(
 
 
 def _record(
-    db: Session, account_id: UUID, agent_kind: str, payload: DeliveryReport
+    db: Session,
+    account: models.Account,
+    agent_kind: str,
+    payload: DeliverySubmission,
+    source: UUID,
+    *,
+    runner: bool = False,
 ) -> DeviceDelivery:
     """Store one device report and return it."""
-    row = deliveries.record(
-        db,
-        account_id=account_id,
-        agent_kind=agent_kind,
-        workstation_fingerprint=payload.workstation_fingerprint,
-        platform=payload.platform,
-        state=payload.state,
-        policy_revision_hash=payload.policy_revision_hash,
-        reason=payload.reason,
-        target_path=payload.target_path,
+    from preloop.models.crud import (
+        crud_expected_device,
+        device_evidence,
+        discovery_rule,
     )
+
+    crud_expected_device.lock_account(db, account_id=account.id)
+    current = None
+    revision = None
+    fp = payload.workstation_fingerprint
+    if device_evidence.has_repair(db, account.id, fp):
+        policy = _policy(db, account)
+        revision = policy.revision
+        if (
+            policy.options.deliver_to_devices
+            and fp
+            not in crud_claude_org_device.verified_block_fingerprints(
+                db, account_id=account.id
+            )
+        ):
+            current = _current_hashes(db, account, policy).get(payload.platform)
+    # Legacy reports retain the existing latest-only behavior until opt-in.
+    rule = discovery_rule.get(db, account.id)
+    history = bool(payload.event_id or revision is not None or (rule and rule.enabled))
+    try:
+        row = deliveries.record(
+            db,
+            account_id=account.id,
+            source_ref=source if history else None,
+            runner=runner,
+            event_id=payload.event_id,
+            observed_at=payload.observed_at,
+            current=current,
+            revision=revision,
+            agent_kind=agent_kind,
+            workstation_fingerprint=payload.workstation_fingerprint,
+            platform=payload.platform,
+            state=payload.state,
+            policy_revision_hash=payload.policy_revision_hash,
+            reason=payload.reason,
+            target_path=payload.target_path,
+        )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
     result = DeviceDelivery.model_validate(row)
     db.commit()
     return result
@@ -309,7 +351,7 @@ def _record(
 @require_permission("manage_agents")
 def report_delivery(
     agent_kind: Literal["claude_code"],
-    payload: DeliveryReport,
+    payload: DeliverySubmission,
     account: Annotated[models.Account, Depends(get_account_for_user)],
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -321,7 +363,7 @@ def report_delivery(
     binds the report to the runner's own device.
     """
     ensure_permission_in_oss(db, current_user, "manage_agents")
-    return _record(db, account.id, agent_kind, payload)
+    return _record(db, account, agent_kind, payload, current_user.id)
 
 
 @runner_router.get(
@@ -359,7 +401,7 @@ def runner_device_overlay(
     response_model=DeviceDelivery,
 )
 def report_runner_delivery(
-    payload: DeliveryReport,
+    payload: DeliverySubmission,
     context: Annotated[
         tuple[models.FlowRunner, models.Account, models.User],
         Depends(_runner_report_context),
@@ -372,7 +414,7 @@ def report_runner_delivery(
         raise HTTPException(
             status_code=403, detail="A runner may only report its own device"
         )
-    return _record(db, account.id, "claude_code", payload)
+    return _record(db, account, "claude_code", payload, runner.id, runner=True)
 
 
 def _delivered_current(

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
@@ -64,6 +64,8 @@ router = APIRouter()
 @router.get("/agents/discovery-extensions/directory")
 @require_permission("view_agents")
 def extension_directory_page(
+    request: Request,
+    response: Response,
     filters: Annotated[ExtensionDirectoryQuery, Query()],
     account: Annotated[models.Account, Depends(get_account_for_user)],
     current_user: models.User = Depends(get_current_active_user),
@@ -89,6 +91,20 @@ def extension_directory_page(
                     include={"agent_kind", "extension_kind", "extension_id"}
                 )
             )
+            if filters.review_id:
+                from preloop.api.endpoints.discovery_rules import _frame, operator_id
+                from preloop.models.crud import discovery_review
+
+                _frame(current_user, operator_id(request, response, current_user), db)
+                routed = discovery_review.require_waiting(
+                    db,
+                    account.id,
+                    current_user.id,
+                    filters.review_id,
+                    (key.agent_kind, key.extension_kind, key.extension_id),
+                )
+                if routed.facts.get("content_hash") != filters.content_hash:
+                    raise PinConflictError("Check the content for this review")
             result = extension_review.review(db, account.id, key, current=current)
             return {
                 **result,
@@ -96,6 +112,8 @@ def extension_directory_page(
                 or extension_policy_account_ref(account.id),
             }
         return extension_directory.directory(db, current_user, filters, current)
+    except PinConflictError as exc:
+        raise HTTPException(409, "This discovery changed. Refresh Inbox.") from exc
     except PermissionError as exc:
         raise HTTPException(403, "This agent is unavailable") from exc
     except ValueError as exc:
@@ -576,6 +594,8 @@ def current_hashes(
 @router.post("/agents/extension-approvals/bulk")
 @require_permission("manage_agents")
 def bulk_set_approvals(
+    request: Request,
+    response: Response,
     payload: BulkExtensionApproval | ReviewedBulk,
     account: Annotated[models.Account, Depends(get_account_for_user)],
     current_user: models.User = Depends(get_current_active_user),
@@ -584,6 +604,10 @@ def bulk_set_approvals(
     """Apply account-wide name decisions and evaluate findings once after commit."""
     ensure_permission_in_oss(db, current_user, "manage_agents")
     if isinstance(payload, ReviewedBulk):
+        if any(i.decision.review_id for i in payload.decisions):
+            from preloop.api.endpoints.discovery_rules import _frame, operator_id
+
+            _frame(current_user, operator_id(request, response, current_user), db)
         results = []
         changed = []
         if current_user.account_id != account.id:
@@ -663,6 +687,8 @@ def bulk_set_approvals(
 )
 @require_permission("manage_agents")
 def set_approval(
+    request: Request,
+    response: Response,
     payload: ExtensionApprovalUpdate,
     account: Annotated[models.Account, Depends(get_account_for_user)],
     agent_kind: str = Path(pattern=AGENT_KIND_PATTERN),
@@ -683,6 +709,10 @@ def set_approval(
         "extension_id": extension_id,
     }
     if payload.idempotency_key is not None:
+        if payload.review_id:
+            from preloop.api.endpoints.discovery_rules import _frame, operator_id
+
+            _frame(current_user, operator_id(request, response, current_user), db)
         if current_user.account_id != account.id:
             raise HTTPException(403, "Account changed")
         try:

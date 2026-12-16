@@ -25,16 +25,16 @@ from preloop.models import models
 from preloop.models.crud import budget_notice, owner_consent, spend_groups
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
+from preloop.models.crud.budget import (
+    budget_crossing,
+    get_period_end,
+    get_period_start,
+)
 from preloop.models.crud.console_inbox_notices import (
     InboxCoverage,
     agent_entries,
     bounded,
     notice_entries,
-)
-from preloop.models.crud.budget import (
-    budget_crossing,
-    get_period_start,
-    get_period_end,
 )
 from preloop.models.crud.discovered_extension import crud_discovered_extension
 from preloop.models.models.budget import BudgetPeriod
@@ -632,6 +632,10 @@ def _discovery_entries(
 ) -> list[InboxEntry]:
     """Undecided or changed extensions, one row per decision identity."""
     if not access.manage_agents:
+        return []
+    from . import discovery_rule
+
+    if discovery_rule.get(db, user.account_id) is not None:
         return []
     items, cursor = crud_discovered_extension.list_for_account(
         db,
@@ -1482,6 +1486,21 @@ def read_page(
         candidates.extend(
             _grouped(db, user, access, kind=kind, search=search, now=moment)
         )
+    if not history_filter and kind in (None, "discoveries"):
+        from . import discovery_review
+
+        candidates.extend(
+            discovery_review.inbox(
+                db,
+                user,
+                access,
+                state=state,
+                search=search,
+                since=since,
+                after=after,
+                limit=limit + 1,
+            )
+        )
     candidates.sort(key=lambda entry: entry.key(state))
     if after is not None:
         candidates = [e for e in candidates if tuple(e.key(state)) > tuple(after)]
@@ -1616,6 +1635,15 @@ def read_counts(
                 by_kind["access"] = count
             else:
                 decided += count
+    from . import discovery_review
+
+    by_kind["discoveries"] += discovery_review.inbox(
+        db, user, access, state=WAITING, search=search, since=None, count=True
+    )
+    if kind in (None, "discoveries") and not status and not tool:
+        decided += discovery_review.inbox(
+            db, user, access, state=DECIDED, search=search, since=since, count=True
+        )
     waiting = sum(by_kind.values())
     return {
         "waiting": waiting,

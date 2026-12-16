@@ -22,6 +22,7 @@ Reason = Literal[
     "not_allowed",
     "below_minimum",
     "blocked_version",
+    "outside_pin",
 ]
 
 _NUMBER = re.compile(r"\d+")
@@ -34,6 +35,7 @@ class AgentPolicy:
     approval_state: str
     min_version: str | None = None
     blocked_versions: tuple[str, ...] = ()
+    exact_version: str | None = None
 
 
 def _parts(version: str) -> list[int]:
@@ -98,6 +100,14 @@ def evaluate(policy: AgentPolicy | None, version: str | None) -> tuple[Verdict, 
         return "needs_decision", "undecided"
     if policy.approval_state == "unapproved":
         return "not_allowed", "not_allowed"
+    if policy.exact_version:
+        if not version or not _parts(version):
+            return "needs_decision", "version_unknown"
+        return (
+            ("approved", "approved")
+            if version == policy.exact_version
+            else ("not_allowed", "outside_pin")
+        )
     if not policy.min_version and not policy.blocked_versions:
         return "approved", "approved"
     if not version or not _parts(version):
@@ -128,6 +138,7 @@ def _policy_of(row: Any | None) -> AgentPolicy | None:
     return AgentPolicy(
         approval_state=str(row.approval_state),
         min_version=row.min_version,
+        exact_version=getattr(row, "exact_version", None),
         blocked_versions=tuple(row.blocked_versions or ()),
     )
 

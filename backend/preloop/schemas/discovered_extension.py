@@ -400,6 +400,7 @@ class ExtensionApprovalUpdate(ExtensionApprovalFields):
         default=None, max_length=50
     )
     idempotency_key: UUID | None = None
+    review_id: UUID | None = None
     remove_pin: str | None = Field(default=None, pattern=HASH_PATTERN)
 
     @model_validator(mode="after")
@@ -411,7 +412,11 @@ class ExtensionApprovalUpdate(ExtensionApprovalFields):
             self.hashes,
             self.idempotency_key,
         )
-        if all(v is None for v in parts) and self.remove_pin is None:
+        if (
+            all(v is None for v in parts)
+            and self.remove_pin is None
+            and self.review_id is None
+        ):
             return self
         if any(v is None for v in parts) or self.pin:
             raise ValueError("Provide the complete reviewed decision")
@@ -741,6 +746,7 @@ class ReviewedBulk(BaseModel):
 class ExtensionDirectoryQuery(BaseModel):
     """A stable discovery, installation, event or saved-decision cursor."""
 
+    review_id: UUID | None = None
     view: Literal[
         "definitions",
         "decisions",

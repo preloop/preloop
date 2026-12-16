@@ -2,8 +2,9 @@
 
 import json
 import unicodedata
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal, Self
+from uuid import UUID
 
 from pydantic import (
     AfterValidator,
@@ -240,6 +241,24 @@ class DeliveryReport(StrictModel):
     policy_revision_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     reason: Annotated[str, Field(max_length=500)] | None = None
     target_path: Annotated[str, Field(max_length=500)] | None = None
+
+
+class DeliverySubmission(DeliveryReport):
+    """Updated reporters can identify retries and late writes without a CLI floor."""
+
+    event_id: UUID | None = None
+    observed_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def timed_event(self) -> Self:
+        """A source timestamp must identify one immutable, dated report."""
+        if (self.event_id is None) != (self.observed_at is None):
+            raise ValueError("Report event id and observed time together")
+        if self.observed_at and (
+            not self.observed_at.tzinfo or self.observed_at > datetime.now(UTC)
+        ):
+            raise ValueError("Report a past observation with a time zone")
+        return self
 
 
 class DeviceDelivery(DeliveryReport):

@@ -8,12 +8,9 @@
  */
 import { decideApprovalsBatch } from './api';
 import type { InboxRow } from './console-inbox-item';
-import {
-  setBulkExtensionApproval,
-  type ExtensionKey,
-} from './extension-inventory-api';
+import type { Selection } from './components/extension-evidence';
 
-export type BulkChoice = 'approve' | 'deny';
+export type BulkChoice = 'approve' | 'deny' | 'review';
 
 interface ApprovalLike {
   request_id?: string;
@@ -32,6 +29,11 @@ interface DiscoveryLike {
   extension_id?: string;
   name?: string;
   approval_state?: string;
+  evidence_only?: boolean;
+  review_id?: string;
+  decision_revision?: number;
+  content_hash?: string;
+  effective_state?: string;
 }
 
 /** Whether a row can join a bulk decision at all. */
@@ -46,22 +48,48 @@ export function bulkKind(row: InboxRow): 'approval' | 'extension' | null {
   }
   if (row.kind === 'discoveries') {
     const e = row.evidence as DiscoveryLike;
-    if (!e.extension_id || !e.extension_kind || e.extension_kind === 'agent')
+    if (
+      !extensionSelection(row) ||
+      (e.approval_state !== 'unknown' &&
+        e.effective_state !== 'content_changed')
+    )
       return null;
-    if (!e.agent_kind || e.approval_state !== 'unknown') return null;
     return 'extension';
   }
   return null;
 }
 
-/** The actions every selected row offers: Deny only when all are approvals. */
+/** Freeze the exact natural key, revision and routed evidence. */
+export function extensionSelection(row: InboxRow): Selection | undefined {
+  const e = row.evidence as DiscoveryLike;
+  if (
+    row.kind !== 'discoveries' ||
+    !row.eligible ||
+    row.state !== 'waiting' ||
+    e.evidence_only ||
+    !e.agent_kind ||
+    !e.extension_id ||
+    !e.extension_kind ||
+    !['skill', 'plugin', 'command', 'hook', 'subagent', 'mcp_server'].includes(
+      e.extension_kind
+    )
+  )
+    return;
+  return {
+    agent_kind: e.agent_kind,
+    extension_kind: e.extension_kind as Selection['extension_kind'],
+    extension_id: e.extension_id,
+    revision: e.decision_revision,
+    review_id: e.review_id,
+    content_hash: e.content_hash,
+  };
+}
+
+/** Held calls and extension reviews require separate confirmations. */
 export function bulkChoices(rows: readonly InboxRow[]): BulkChoice[] {
-  if (!rows.length) return [];
   const kinds = new Set(rows.map(bulkKind));
-  if (kinds.has(null)) return [];
-  return kinds.size === 1 && kinds.has('approval')
-    ? ['approve', 'deny']
-    : ['approve'];
+  if (kinds.size !== 1 || kinds.has(null)) return [];
+  return kinds.has('extension') ? ['review'] : ['approve', 'deny'];
 }
 
 /** A readable name for a confirm dialog or a failure line. */
@@ -78,18 +106,15 @@ export interface BulkOutcome {
   failed: Array<{ row: InboxRow; message: string }>;
 }
 
-/**
- * Decide the selection. Approvals go in one batch the server answers per id,
- * so an expired or reassigned request fails alone. Extensions are saved in
- * one account-wide write that pins the content devices currently report.
- */
+/** The batch writer only handles approval requests. */
 export async function runBulk(
   rows: readonly InboxRow[],
-  choice: BulkChoice
+  choice: Exclude<BulkChoice, 'review'>
 ): Promise<BulkOutcome> {
   const outcome: BulkOutcome = { done: [], failed: [] };
   const approvals = rows.filter((row) => bulkKind(row) === 'approval');
-  const extensions = rows.filter((row) => bulkKind(row) === 'extension');
+  if (approvals.length !== rows.length)
+    throw new Error('Review extensions separately.');
   if (approvals.length) {
     const byRequest = new Map(
       approvals.map((row) => [
@@ -126,25 +151,6 @@ export async function runBulk(
       const message =
         error instanceof Error ? error.message : 'the decisions were not saved';
       for (const row of approvals) outcome.failed.push({ row, message });
-    }
-  }
-  if (extensions.length && choice === 'approve') {
-    const keys = extensions.map((row) => {
-      const e = row.evidence as DiscoveryLike;
-      return {
-        agent_kind: String(e.agent_kind),
-        extension_kind: e.extension_kind,
-        extension_id: String(e.extension_id),
-        approval_state: 'unknown',
-      } as ExtensionKey;
-    });
-    try {
-      await setBulkExtensionApproval(keys, 'approved', true);
-      outcome.done.push(...extensions);
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'the decisions were not saved';
-      for (const row of extensions) outcome.failed.push({ row, message });
     }
   }
   return outcome;

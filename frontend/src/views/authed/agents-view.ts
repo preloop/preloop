@@ -8,6 +8,8 @@ import {
 } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import './agent-inventory';
+import '../../components/discovery-type-review';
+import { keyed } from 'lit/directives/keyed.js';
 import '../../components/extension-directory';
 import type { AgentInventory } from './agent-inventory';
 import {
@@ -1398,7 +1400,7 @@ export class AgentsView extends LitElement {
       map: '/console?' + params,
       coverage: '/console/devices',
       types: '/console/settings/compliance?kind=agent',
-      approval: '/console/agents/extensions',
+      approval: '/console/rules?discovery=1',
       connections: '/console/agents/connections?agent=unassigned',
     };
     if (action === 'builtin' && this.featureFlags.preloop_agent === true)
@@ -5568,6 +5570,7 @@ export class AgentsView extends LitElement {
         ${
           this.inventorySession
             ? html`
+                ${new URL(this.directoryAddress, location.origin).searchParams.has('reviewType') ? keyed(this.directoryAddress, html`<discovery-type-review .session=${this.inventorySession} .address=${this.directoryAddress}></discovery-type-review>`) : nothing}
                 <agent-inventory
                   .address=${this.directoryAddress}
                   .session=${this.inventorySession}

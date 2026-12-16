@@ -2278,6 +2278,266 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/agents/discovery-rule:
+    get:
+      tags:
+      - Discovery
+      summary: Read Discovery Rule
+      description: Get the saved rule, workflow choices and open count.
+      operationId: read_discovery_rule_api_v1_agents_discovery_rule_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Read Discovery Rule Api V1 Agents Discovery Rule Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Discovery
+      summary: Save Discovery Rule
+      description: Recheck the preview and atomically route the selected backlog.
+      operationId: save_discovery_rule_api_v1_agents_discovery_rule_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiscoveryRuleChange'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Save Discovery Rule Api V1 Agents Discovery Rule Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/discovery-rule/preview:
+    post:
+      tags:
+      - Discovery
+      summary: Preview Discovery Rule
+      description: Preview only safe counts and settings without running a check.
+      operationId: preview_discovery_rule_api_v1_agents_discovery_rule_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiscoveryRuleDraft'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Preview Discovery Rule Api V1 Agents Discovery Rule
+                  Preview Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/discovery-types/{agent_kind}:
+    get:
+      tags:
+      - Discovery
+      summary: Discovery Type
+      description: Read an independent scope summary or one keyset page of installations.
+      operationId: discovery_type_api_v1_agents_discovery_types__agent_kind__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_kind
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          title: Agent Kind
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: review_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Review Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 10
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Discovery Type Api V1 Agents Discovery Types  Agent
+                  Kind  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/discovery-devices/{fingerprint}/evidence:
+    get:
+      tags:
+      - Discovery
+      summary: Device Proof
+      description: Read evidence and a scoped repair preview.
+      operationId: device_proof_api_v1_agents_discovery_devices__fingerprint__evidence_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: fingerprint
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Fingerprint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Device Proof Api V1 Agents Discovery Devices  Fingerprint  Evidence
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/discovery-devices/{fingerprint}/follow-up:
+    put:
+      tags:
+      - Discovery
+      summary: Assign Device
+      description: Recheck the recipient and unresolved revision, then verify the
+        Inbox row.
+      operationId: assign_device_api_v1_agents_discovery_devices__fingerprint__follow_up_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: fingerprint
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Fingerprint
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assignment'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Assign Device Api V1 Agents Discovery Devices  Fingerprint  Follow
+                  Up Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/managed-config/bundles:
     get:
       tags:
@@ -2570,7 +2830,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/DeliveryReport'
+              $ref: '#/components/schemas/DeliverySubmission'
       responses:
         '200':
           description: Successful Response
@@ -2763,7 +3023,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/DeliveryReport'
+              $ref: '#/components/schemas/DeliverySubmission'
       responses:
         '200':
           description: Successful Response
@@ -3293,6 +3553,15 @@ paths:
       security:
       - bearerAuth: []
       parameters:
+      - name: review_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Review Id
       - name: view
         in: query
         required: false
@@ -53081,6 +53350,14 @@ components:
         agent_kind:
           type: string
           title: Agent Kind
+        revision:
+          type: integer
+          title: Revision
+        exact_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Exact Version
         approval_state:
           type: string
           enum:
@@ -53118,6 +53395,7 @@ components:
       type: object
       required:
       - agent_kind
+      - revision
       - approval_state
       title: AgentApprovalSummary
       description: The stored decision for one agent type.
@@ -53149,6 +53427,31 @@ components:
             maxLength: 512
           - type: 'null'
           title: Note
+        exact_version:
+          anyOf:
+          - type: string
+            maxLength: 64
+            pattern: ^[vV]?\d[A-Za-z0-9.+_\-]*$
+          - type: 'null'
+          title: Exact Version
+        expected_revision:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Expected Revision
+        review_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Review Id
+        evidence_revision:
+          anyOf:
+          - type: string
+            pattern: ^[a-f0-9]{64}$
+          - type: 'null'
+          title: Evidence Revision
       additionalProperties: false
       type: object
       required:
@@ -53748,6 +54051,14 @@ components:
         agent_kind:
           type: string
           title: Agent Kind
+        revision:
+          type: integer
+          title: Revision
+        exact_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Exact Version
         previous_state:
           anyOf:
           - type: string
@@ -53787,6 +54098,8 @@ components:
       - id
       - created_at
       - agent_kind
+      - revision
+      - exact_version
       - previous_state
       - new_state
       - min_version
@@ -54611,6 +54924,7 @@ components:
           - not_allowed
           - below_minimum
           - blocked_version
+          - outside_pin
           title: Reason
         source:
           type: string
@@ -54731,6 +55045,7 @@ components:
           - not_allowed
           - below_minimum
           - blocked_version
+          - outside_pin
           title: Reason
         device_count:
           type: integer
@@ -57589,6 +57904,44 @@ components:
       title: Ask
       description: The authenticated member and original case determine every other
         field.
+    Assignment:
+      properties:
+        assignment_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Assignment Id
+        recipient_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Recipient Id
+        reason:
+          type: string
+          enum:
+          - failed
+          - missing
+          - stale
+          - removed
+          - version
+          title: Reason
+        token:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Token
+        withdraw:
+          type: boolean
+          title: Withdraw
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - reason
+      - token
+      title: Assignment
+      description: One explicit, revision-bound recipient and repair.
     AssignmentChoice:
       properties:
         kind:
@@ -59258,6 +59611,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -59275,6 +59629,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -59310,6 +59665,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -59321,6 +59677,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -59403,6 +59760,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -59434,6 +59792,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -59450,6 +59809,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -59460,6 +59820,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -59470,6 +59831,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -59504,6 +59866,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -67377,53 +67740,6 @@ components:
       - description
       title: DeliveryPreview
       description: Describe how the next line will reach the selected session.
-    DeliveryReport:
-      properties:
-        workstation_fingerprint:
-          type: string
-          maxLength: 128
-          minLength: 8
-          title: Workstation Fingerprint
-        platform:
-          type: string
-          enum:
-          - darwin
-          - linux
-          - windows
-          title: Platform
-        state:
-          type: string
-          enum:
-          - delivered
-          - not_delivered
-          - removed
-          title: State
-        policy_revision_hash:
-          anyOf:
-          - type: string
-            pattern: ^[0-9a-f]{64}$
-          - type: 'null'
-          title: Policy Revision Hash
-        reason:
-          anyOf:
-          - type: string
-            maxLength: 500
-          - type: 'null'
-          title: Reason
-        target_path:
-          anyOf:
-          - type: string
-            maxLength: 500
-          - type: 'null'
-          title: Target Path
-      additionalProperties: false
-      type: object
-      required:
-      - workstation_fingerprint
-      - platform
-      - state
-      title: DeliveryReport
-      description: A device's result after applying a ``DeviceOverlay``.
     DeliveryReportActionRequest:
       properties:
         kind:
@@ -68071,6 +68387,66 @@ components:
       type: object
       title: DeliveryReportWindow
       description: The period a run covered, as the run recorded it.
+    DeliverySubmission:
+      properties:
+        workstation_fingerprint:
+          type: string
+          maxLength: 128
+          minLength: 8
+          title: Workstation Fingerprint
+        platform:
+          type: string
+          enum:
+          - darwin
+          - linux
+          - windows
+          title: Platform
+        state:
+          type: string
+          enum:
+          - delivered
+          - not_delivered
+          - removed
+          title: State
+        policy_revision_hash:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Policy Revision Hash
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Reason
+        target_path:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Target Path
+        event_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Event Id
+        observed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Observed At
+      additionalProperties: false
+      type: object
+      required:
+      - workstation_fingerprint
+      - platform
+      - state
+      title: DeliverySubmission
+      description: Updated reporters can identify retries and late writes without
+        a CLI floor.
     DeliverySummary:
       properties:
         enabled:
@@ -69384,6 +69760,82 @@ components:
       - updated
       title: DiscoveryReportResponse
       description: What the server did with a report.
+    DiscoveryRuleChange:
+      properties:
+        draft:
+          $ref: '#/components/schemas/DiscoveryRuleDraft'
+        token:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Token
+      additionalProperties: false
+      type: object
+      required:
+      - draft
+      - token
+      title: DiscoveryRuleChange
+      description: Bind the proposed document to an actor and the reviewed facts.
+    DiscoveryRuleDraft:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+          default: false
+        mode:
+          type: string
+          enum:
+          - review
+          - refuse
+          title: Mode
+          default: review
+        agent_kinds:
+          items:
+            type: string
+            maxLength: 64
+            pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          type: array
+          maxItems: 64
+          minItems: 1
+          title: Agent Kinds
+          default:
+          - claude_code
+        extension_kinds:
+          items:
+            type: string
+            enum:
+            - skill
+            - command
+            - subagent
+            - mcp_server
+            - plugin
+            - hook
+            - agent
+          type: array
+          maxItems: 7
+          minItems: 1
+          title: Extension Kinds
+          default:
+          - skill
+          - command
+          - subagent
+          - mcp_server
+          - plugin
+          - hook
+          - agent
+        include_backlog:
+          type: boolean
+          title: Include Backlog
+          default: false
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
+      additionalProperties: false
+      type: object
+      title: DiscoveryRuleDraft
+      description: No implicit backlog, installation changes or call holds.
     DiscoverySaltResponse:
       properties:
         salt:
@@ -71507,6 +71959,12 @@ components:
             format: uuid
           - type: 'null'
           title: Idempotency Key
+        review_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Review Id
         remove_pin:
           anyOf:
           - type: string
