@@ -1,0 +1,458 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { invalidateUserProfileCache } from '../api';
+import './review-setup';
+import {
+  receiptLine,
+  reviewEvents,
+  supportsReviewer,
+  type ReviewSetup,
+} from './review-setup';
+import type { AIModel } from '../types';
+
+/**
+ * Hosted review setup. Fixtures replay the shapes of #3209 (preset contract,
+ * permissions, minutes, model eligibility) against the server reservation
+ * endpoints of #3260. Everything is synthetic; no provider is called.
+ */
+describe('Hosted review setup', () => {
+  const preset = {
+    id: 'preset',
+    slug: 'pull-request-reviewer',
+    name: 'Renamed',
+    prompt_template: 'Review',
+    agent_type: 'codex',
+    allowed_mcp_tools: [{ name: 'update_pull_request' }],
+    git_clone_config: { review_publication: { required: true } },
+    webhook_config: { supersede_on_update: true },
+  };
+  const tracker = {
+    id: 'tracker',
+    tracker_type: 'github',
+    is_active: true,
+    is_valid: true,
+    name: 'Example',
+  };
+  const model = {
+    id: 'model',
+    name: 'Model',
+    provider_name: 'openai',
+    executor_eligibility: { hosted: { eligible: true } },
+  };
+  let data: Record<string, unknown>;
+  let status: Record<string, number>;
+  let requests: string[];
+  let enables: Record<string, unknown>[];
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'synthetic');
+    invalidateUserProfileCache();
+    requests = [];
+    enables = [];
+    status = {};
+    data = {
+      'auth/users/me': {
+        id: 'member',
+        account_id: 'account',
+        permissions: null,
+      },
+      'flows/presets/summary': [preset],
+      'flows/presets/preset': preset,
+      trackers: [tracker],
+      organizations: {
+        items: [{ id: 'org', tracker_id: 'tracker', name: 'example' }],
+      },
+      projects: [
+        { id: 'repo', name: 'api', organization_id: 'org' },
+        { id: 'web', name: 'web', organization_id: 'org' },
+      ],
+      'ai-models': [model],
+      'account/details': { hosted_minutes_remaining: 12 },
+      'flows/review-setup/coverage': {
+        events: ['pull_request_opened'],
+        preset_id: 'preset',
+        repositories: [{ project_id: 'repo', state: 'uncovered' }],
+        estimate: { per_review: 0.04, samples: 9, basis: 'Average of 9.' },
+      },
+      'flows/review-setup/receipts': {
+        flow_id: 'review',
+        is_enabled: true,
+        first_attempt: null,
+        latest_attempt: null,
+        first_posted: null,
+      },
+    };
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const path = String(input).split('/api/v1/').pop()!.split('?')[0]!;
+      requests.push(String(input).split('/api/v1/').pop()!);
+      if (path === 'flows/review-setup/enable') {
+        const body = JSON.parse(String(init!.body));
+        enables.push(body);
+      }
+      const body =
+        path === 'flows/review-setup/enable'
+          ? (data[path] ?? { state: 'created', flow_id: 'review' })
+          : (data[path] ?? []);
+      return new Response(JSON.stringify(body), {
+        status: status[path] ?? 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+  });
+
+  afterEach(() => {
+    localStorage.removeItem('accessToken');
+    sinon.restore();
+    invalidateUserProfileCache();
+    sessionStorage.removeItem('review-setup:account:member');
+  });
+
+  async function setup() {
+    const el = await fixture<ReviewSetup>(html`<review-setup></review-setup>`);
+    const root = el.shadowRoot!;
+    await waitUntil(() => !root.querySelector('[aria-busy="true"]'));
+    return root;
+  }
+  function button(root: ShadowRoot, text: string): HTMLElement {
+    return Array.from(root.querySelectorAll<HTMLElement>('sl-button')).find(
+      (b) => b.textContent?.trim() === text
+    )!;
+  }
+  async function click(root: ShadowRoot, text: string) {
+    const target = button(root, text);
+    expect(target, text).to.exist;
+    expect(target.hasAttribute('disabled'), text).to.equal(false);
+    target.click();
+    await (root.host as ReviewSetup).updateComplete;
+  }
+  async function pick(root: ShadowRoot, label: string) {
+    const box = Array.from(root.querySelectorAll('li label'))
+      .find((l) => l.textContent?.includes(label))!
+      .querySelector('input')!;
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    await (root.host as ReviewSetup).updateComplete;
+  }
+  async function toConfirm(root: ShadowRoot) {
+    await pick(root, 'example/api');
+    await click(root, 'Continue');
+    await click(root, 'Check coverage');
+    await waitUntil(() => root.textContent!.includes('What this allows'));
+  }
+  async function confirm(root: ShadowRoot) {
+    const box = root.querySelector('sl-checkbox') as HTMLInputElement;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await (root.host as ReviewSetup).updateComplete;
+  }
+
+  it('shows four steps, starts without an agent and keeps one primary', async () => {
+    const root = await setup();
+    expect(root.textContent).to.include('Step 1 of 4');
+    expect(root.textContent).to.include('No agent install');
+    expect(root.querySelectorAll('sl-button[variant=primary]')).to.have.length(
+      1
+    );
+    expect(requests.some((p) => p.includes('agents'))).to.equal(false);
+  });
+
+  it('enables one reviewer per uncovered repository with a request id and the server reservation', async () => {
+    const root = await setup();
+    await toConfirm(root);
+    expect(root.textContent).to.include('est. $0.04 per review');
+    expect(
+      button(root, 'Enable reviews').hasAttribute('disabled'),
+      'rights unconfirmed'
+    ).to.equal(true);
+    await confirm(root);
+    await click(root, 'Enable reviews');
+    await waitUntil(() =>
+      root.textContent!.includes('Waiting for the next pull request')
+    );
+    expect(enables).to.have.length(1);
+    expect(enables[0]).to.deep.include({
+      tracker_id: 'tracker',
+      project_id: 'repo',
+      ai_model_id: 'model',
+      trigger: 'opened',
+      rights_confirmed: true,
+    });
+    expect(String(enables[0]!.request_id)).to.match(/^[0-9a-f-]{36}$/);
+    expect(root.querySelector('a[href="/console/flows/review"]')).to.exist;
+  });
+
+  it('clears the rights confirmation after any change', async () => {
+    const root = await setup();
+    await toConfirm(root);
+    await confirm(root);
+    await click(root, 'Back');
+    await click(root, 'Check coverage');
+    await waitUntil(() => root.textContent!.includes('What this allows'));
+    expect(
+      (root.querySelector('sl-checkbox') as HTMLInputElement).checked
+    ).to.equal(false);
+  });
+
+  it('links an existing paused reviewer and never creates an overlapping one', async () => {
+    data['flows/review-setup/coverage'] = {
+      events: ['pull_request_opened'],
+      preset_id: 'preset',
+      repositories: [
+        {
+          project_id: 'repo',
+          state: 'paused',
+          reviewers: [
+            { id: 'old', name: 'Old', is_enabled: false, hidden: false },
+          ],
+        },
+      ],
+      estimate: {
+        per_review: null,
+        samples: 0,
+        basis: 'Estimate unavailable: no metered reviews in this account yet.',
+      },
+    };
+    const root = await setup();
+    await toConfirm(root);
+    expect(root.textContent).to.include('Estimate unavailable');
+    expect(root.textContent).not.to.include('$0.00');
+    expect(
+      root.querySelector('a[href="/console/flows/old"]')!.textContent
+    ).to.include('paused');
+    expect(root.querySelector('sl-checkbox')).to.be.null;
+    expect(enables).to.be.empty;
+  });
+
+  it('shows the reviewer that won a race and does not retry it', async () => {
+    status['flows/review-setup/enable'] = 409;
+    data['flows/review-setup/enable'] = {
+      detail: {
+        message: 'These events overlap an existing reviewer.',
+        reviewer: { id: 'winner', name: 'Winner', hidden: false },
+      },
+    };
+    const root = await setup();
+    await toConfirm(root);
+    await confirm(root);
+    await click(root, 'Enable reviews');
+    await waitUntil(() => root.textContent!.includes('Overlaps'));
+    expect(root.querySelector('a[href="/console/flows/winner"]')).to.exist;
+    expect(button(root, 'Retry 1 failed')).to.be.undefined;
+  });
+
+  it('keeps an opaque reviewer the caller cannot see unnamed', async () => {
+    data['flows/review-setup/coverage'] = {
+      events: ['pull_request_opened'],
+      preset_id: 'preset',
+      repositories: [
+        {
+          project_id: 'repo',
+          state: 'covered',
+          reviewers: [],
+          hidden_reviewers: 1,
+        },
+      ],
+      estimate: {
+        per_review: null,
+        samples: 0,
+        basis: 'Estimate unavailable.',
+      },
+    };
+    const root = await setup();
+    await toConfirm(root);
+    expect(root.textContent).to.include('An existing reviewer you cannot see.');
+  });
+
+  it('retries only the failed repositories with the same request ids', async () => {
+    data['flows/review-setup/coverage'] = {
+      events: ['pull_request_opened'],
+      preset_id: 'preset',
+      repositories: [
+        { project_id: 'repo', state: 'uncovered' },
+        { project_id: 'web', state: 'uncovered' },
+      ],
+      estimate: { per_review: 0.04, samples: 3, basis: 'Average of 3.' },
+    };
+    let calls = 0;
+    (window.fetch as sinon.SinonStub).callsFake(async (input, init) => {
+      const path = String(input).split('/api/v1/').pop()!.split('?')[0]!;
+      if (path === 'flows/review-setup/enable') {
+        const body = JSON.parse(String(init!.body));
+        enables.push(body);
+        calls += 1;
+        if (body.project_id === 'web' && calls === 2)
+          return new Response(JSON.stringify({ detail: 'Busy' }), {
+            status: 503,
+          });
+        return new Response(
+          JSON.stringify({ state: 'created', flow_id: 'f-' + body.project_id })
+        );
+      }
+      return new Response(JSON.stringify(data[path] ?? []), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const root = await setup();
+    await pick(root, 'example/web');
+    await toConfirm(root);
+    await confirm(root);
+    await click(root, 'Enable reviews');
+    await waitUntil(() => !!button(root, 'Retry 1 failed'));
+    await click(root, 'Retry 1 failed');
+    await waitUntil(() =>
+      root.textContent!.includes('Waiting for the first review')
+    );
+    const web = enables.filter((e) => e.project_id === 'web');
+    expect(web).to.have.length(2);
+    expect(web[0]!.request_id).to.equal(web[1]!.request_id);
+    expect(enables.filter((e) => e.project_id === 'repo')).to.have.length(1);
+  });
+
+  it('survives reload while waiting for the first review without restoring consent', async () => {
+    const root = await setup();
+    await toConfirm(root);
+    await confirm(root);
+    await click(root, 'Enable reviews');
+    await waitUntil(() =>
+      root.textContent!.includes('Waiting for the next pull request')
+    );
+    const resumed = await setup();
+    await waitUntil(() =>
+      resumed.textContent!.includes('Waiting for the next pull request')
+    );
+    expect(resumed.textContent).to.include('Step 4 of 4');
+  });
+
+  it('rechecks minutes on enable and blocks when they ran out', async () => {
+    const root = await setup();
+    await toConfirm(root);
+    await confirm(root);
+    data['account/details'] = { hosted_minutes_remaining: 0 };
+    await click(root, 'Enable reviews');
+    await waitUntil(() => root.textContent!.includes('exhausted'));
+    expect(enables).to.be.empty;
+  });
+
+  it('hands off to Connect a tracker with a return to this setup', async () => {
+    data.trackers = [];
+    const root = await setup();
+    const link = root.querySelector<HTMLAnchorElement>(
+      'a[href*="dialog=connect"]'
+    )!;
+    expect(decodeURIComponent(link.href)).to.include(
+      'returnTo=/console/flows/new?setup=reviews'
+    );
+    expect(root.textContent).to.include('Azure DevOps');
+  });
+
+  for (const [path, value, message] of [
+    [
+      'auth/users/me',
+      { id: 'member', account_id: 'account', permissions: ['view_flows'] },
+      'create flows',
+    ],
+    [
+      'flows/presets/summary',
+      [{ name: 'Pull Request Reviewer' }],
+      'unavailable',
+    ],
+    [
+      'ai-models',
+      [
+        {
+          ...model,
+          executor_eligibility: {
+            hosted: { eligible: false, message: 'Access denied' },
+          },
+        },
+      ],
+      'Access denied',
+    ],
+  ] as const) {
+    it('blocks setup when missing ' + path, async () => {
+      data[path] = value;
+      const root = await setup();
+      if (path === 'ai-models') {
+        await pick(root, 'example/api');
+        await click(root, 'Continue');
+      }
+      expect(root.textContent).to.include(message);
+      expect(root.querySelector('sl-checkbox')).to.be.null;
+      expect(enables).to.be.empty;
+    });
+  }
+});
+
+describe('Review setup helpers', () => {
+  it('maps all four providers to their open and update events', () => {
+    expect(reviewEvents('github', 'opened')).to.deep.equal([
+      'pull_request_opened',
+    ]);
+    expect(reviewEvents('gitlab', 'updates')).to.deep.equal([
+      'merge_request_opened',
+      'merge_request_updated',
+    ]);
+    expect(reviewEvents('azure_devops', 'updates')[1]).to.equal(
+      'pull_request_updated'
+    );
+    expect(reviewEvents('bitbucket', 'opened')).to.deep.equal([
+      'pull_request_opened',
+    ]);
+  });
+
+  it('never calls a finished run posted', () => {
+    const base = {
+      flow_id: 'f',
+      is_enabled: true,
+      first_attempt: null,
+      first_posted: null,
+    };
+    const attempt = (status: string, publication: string | null = null) => ({
+      ...base,
+      latest_attempt: { id: 'r', status, publication, start_time: null },
+    });
+    expect(receiptLine({ ...base, latest_attempt: null }).label).to.equal(
+      'Waiting for the next pull request'
+    );
+    expect(receiptLine(attempt('SUCCEEDED')).label).to.equal(
+      'Review ran but posting is unconfirmed.'
+    );
+    expect(receiptLine(attempt('SUCCEEDED', 'not_published')).label).to.equal(
+      'Delivery failed'
+    );
+    expect(
+      receiptLine(attempt('SUCCEEDED', 'already_reviewed')).label
+    ).to.equal('Already reviewed');
+    expect(receiptLine(attempt('RUNNING')).label).to.equal(
+      'Review in progress'
+    );
+    expect(
+      receiptLine({
+        ...attempt('SUCCEEDED', 'published'),
+        first_posted: {
+          execution_id: 'r',
+          repository: 'example/api',
+          pull_request: '7',
+          provider_review_id: '1',
+          created_at: null,
+        },
+      }).label
+    ).to.equal('Posted');
+  });
+
+  it('refuses unpriced or shared models', () => {
+    const base = {
+      id: 'm',
+      name: 'm',
+      provider_name: 'openai',
+      executor_eligibility: { hosted: { eligible: true } },
+    } as unknown as AIModel;
+    expect(supportsReviewer(base)).to.equal(true);
+    expect(supportsReviewer({ ...base, unpriced: true } as AIModel)).to.equal(
+      false
+    );
+    expect(supportsReviewer({ ...base, is_shared: true } as AIModel)).to.equal(
+      false
+    );
+  });
+});

@@ -2885,6 +2885,13 @@ export class FlowsView extends LitElement {
             ${isNewConsole() ? 'View runs' : 'View executions'}
           </sl-button>
           ${
+            isNewConsole()
+              ? html`<sl-button href="/console/flows/new?setup=reviews"
+                  >Set up review</sl-button
+                >`
+              : nothing
+          }
+          ${
             this.flows.length > 0
               ? html`
                   <sl-button
