@@ -561,9 +561,10 @@ export class ConsoleWindowedList<
       }
       tr {
         display: grid;
-        grid-template-columns:
-          minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.5fr)
-          var(--extra) 5rem;
+        grid-template-columns: var(
+          --console-columns,
+          minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.5fr) var(--extra) 5rem
+        );
         align-items: center;
       }
       th,

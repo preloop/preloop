@@ -1,3 +1,4 @@
+import '../../components/rule-directory';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import {
@@ -600,6 +601,8 @@ export class ToolsView extends LitElement {
       'mcp_rule',
       'mcp_status',
       'mcp_workflow',
+      'native_rule',
+      'native_agent',
     ].some((key) => params.getAll(key).length > 1);
     const modern =
       !complexFilters &&
@@ -608,6 +611,8 @@ export class ToolsView extends LitElement {
       (!panel ||
         panel === 'mcp' ||
         panel === 'tool-sets' ||
+        panel === 'workflows' ||
+        panel === 'native' ||
         panel === 'clients') &&
       !['access', 'mcp'].includes(params.get('setup') || '') &&
       params.get('editor') !== 'advanced' &&
@@ -3696,6 +3701,16 @@ export class ToolsView extends LitElement {
         ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
         <connected-mcp-clients></connected-mcp-clients>
         ${this.showSetupDialog ? html`<mcp-setup-dialog open @close=${() => (this.showSetupDialog = false)}></mcp-setup-dialog>` : nothing}`;
+    if (this.directorySession) {
+      const url = new URL(this.directoryAddress);
+      const panel = consolePanel(url.pathname, url.searchParams);
+      if (panel === 'native' || panel === 'workflows')
+        return html`<rule-directory
+          .session=${this.directorySession}
+          .address=${this.directoryAddress}
+          .kind=${panel}
+        ></rule-directory>`;
+    }
     if (this.directorySession)
       return html` ${
         sets

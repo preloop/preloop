@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.endpoints import console_rules
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.common import get_account_for_user
 from preloop.models.models.user import User
@@ -3180,3 +3181,6 @@ async def delete_access_rule(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to delete access rule: {str(e)}",
         )
+
+
+router.include_router(console_rules.router)

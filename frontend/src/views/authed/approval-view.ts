@@ -2620,7 +2620,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       !this.reconciliationRequired &&
       !(data && !data.can_decide);
     const voted = request.my_decision ?? data?.my_decision ?? null;
-    const ruleHref = data?.rule_draft?.href ?? approvalRuleHref(request);
+    const ruleHref = data ? data.rule_draft?.href : approvalRuleHref(request);
     const copyLink = () => {
       void navigator.clipboard
         ?.writeText(
@@ -2737,7 +2737,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         ${
           ruleHref && !isQuestion
             ? html`<sl-button size="small" href=${ruleHref}
-                >Create a rule from this call</sl-button
+                >${data?.rule_draft?.propose_only ? 'Propose a rule from this call' : 'Create a rule from this call'}</sl-button
               >`
             : nothing
         }

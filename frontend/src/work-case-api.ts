@@ -87,6 +87,7 @@ export interface ApprovalCase {
   own_refusal: boolean;
   access_request_state?: string | null;
   rule_draft: {
+    propose_only?: boolean;
     tool_name: string;
     server_name: string | null;
     fields: string[];

@@ -306,6 +306,12 @@ describe('inbox-decision', () => {
         ...(base.evidence as object),
         arguments: { x: '[REDACTED:key]' },
       } as never)
+    ).to.equal('/console/rule-editor?from_approval=req-1');
+    expect(
+      ruleFromCallHref({
+        ...(base.evidence as object),
+        tool: 'owner_consent',
+      } as never)
     ).to.equal(null);
   });
 

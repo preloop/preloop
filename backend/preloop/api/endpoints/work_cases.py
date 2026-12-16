@@ -143,6 +143,7 @@ class RuleDraft(BaseModel):
     tool_name: str
     server_name: Optional[str] = None
     fields: list[str] = Field(default_factory=list)
+    propose_only: bool = False
     href: str
 
 
@@ -617,12 +618,23 @@ def read_approval_case(
         )
 
     draft = None
-    if row.item_kind != "question" and _may(db, current_user, "manage_policies"):
+    from preloop.models.crud import owner_consent
+
+    manage_rules = _may(db, current_user, "manage_tools")
+    if (
+        not row.item_kind
+        and row.tool_name not in ("ask_user", "owner_consent")
+        and (manage_rules or _may(db, current_user, "decide_approvals"))
+        and not owner_consent.has_binding(db, approval_id=row.id)
+    ):
         args = row.tool_args if isinstance(row.tool_args, dict) else {}
         draft = RuleDraft(
             tool_name=row.tool_name,
             server_name=row.server_name,
-            fields=sorted(key for key in args if not str(key).startswith("_"))[:20],
+            propose_only=not manage_rules,
+            fields=sorted(key for key in args if not str(key).startswith("_"))[:20]
+            if manage_rules
+            else [],
             href=f"/console/rule-editor?from_approval={row.id}",
         )
 

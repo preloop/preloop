@@ -1,0 +1,731 @@
+"""Reviewed rule changes exercise the real evaluator without dispatch."""
+
+from typing import Any
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud import console_preference
+from tests.api.test_console_inbox import request, workflow
+from tests.api.test_effective_access import _agent, _counts, _server
+from tests.api.test_tool_inventory import seed
+
+ROOT = "/api/v1/console/rules"
+
+
+@pytest.fixture
+def editor(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> TestClient:
+    """Enable the new frame for this membership only."""
+    console_preference.update(
+        db_session,
+        test_user,
+        revision=console_preference.get(db_session, test_user).revision,
+        changes={"new_console": True},
+    )
+    return client
+
+
+def test_switch(client: TestClient) -> None:
+    """No new reads or writes on a classic session."""
+    assert client.get(ROOT + "/index").status_code == 404
+    assert client.post(ROOT + "/native", json={"mode": "off"}).status_code == 404
+
+
+def test_review_and_order(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Review GBP minor units, errors, route, order and atomic confirmation."""
+    server = _server(db_session, test_user.account_id)
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    data = dict(
+        ids=[f"{server.id}/refund"],
+        agent_id=str(agent.id),
+        action="require_approval",
+        workflow_id=str(flow.id),
+        description="Review refunds",
+        condition_expression='args.currency == "gbp" && args.amount > 10000',
+        samples=[{"amount": v, "currency": "gbp"} for v in (9999, 10000, 10001)]
+        + [{"amount": 10001, "currency": "eur"}, {"amount": 10001}],
+    )
+    before = _counts(db_session)
+    with patch("preloop.services.mcp_client_pool.MCPClient.call_tool") as upstream:
+        read = editor.post(ROOT + "/review", json=data)
+        assert read.status_code == 200, read.text
+        check = read.json()
+        assert _counts(db_session) == before
+        assert [row["proposed"]["outcome"] for row in check["comparison"]] == [
+            "allowed",
+            "allowed",
+            "approval_required",
+            "allowed",
+            "indeterminate",
+        ]
+        route = check["comparison"][2]["proposed"]["workflow"]
+        assert route["id"] == str(flow.id) and route["unanswered"] == "Refuse"
+        assert editor.post(ROOT + "/apply", json=data).status_code == 422
+        result = editor.post(
+            ROOT + "/apply", json={**data, "revision": check["revision"]}
+        )
+        assert result.status_code == 200, result.text
+        actual = editor.post(
+            ROOT + "/verify", json=dict(data, sample_id=check["sample_id"])
+        ).json()
+        assert [r["outcome"] for r in actual["results"]] == [
+            pair["proposed"]["outcome"] for pair in check["comparison"]
+        ]
+        read = editor.post(
+            ROOT + "/review", json={**data, "action": "deny", "workflow_id": None}
+        )
+        assert (
+            read.json()["comparison"][2]["proposed"]["outcome"] == "approval_required"
+        )
+        first = editor.post(
+            ROOT + "/review",
+            json={**data, "position": 0, "action": "deny", "workflow_id": None},
+        )
+        assert first.json()["comparison"][2]["proposed"]["outcome"] == "blocked"
+        upstream.assert_not_called()
+
+
+def test_class_and_cursor(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A later discovery invalidates the entire review. Ties page by id."""
+    for i in range(2):
+        seed(db_session, test_user, i, 26)
+    data: dict[str, Any] = {
+        "action": "deny",
+        "pattern": "s*_lookup_*",
+        "description": "Review inventory",
+    }
+
+    def revision() -> str:
+        result = editor.post(ROOT + "/review?count=true", json=data)
+        assert result.status_code == 200, result.text
+        return str(result.json()["revision"])
+
+    old = revision()
+    seed(db_session, test_user, 2, 2)
+    assert (
+        editor.post(ROOT + "/apply", json=dict(data, revision=old)).status_code == 409
+    )
+    assert editor.get(ROOT + "/index?count=true").json()["total"] == 0
+    applied = editor.post(ROOT + "/apply", json=dict(data, revision=revision()))
+    assert applied.status_code == 200, applied.text
+    rows = editor.get(ROOT + "/index").json()
+    assert len(rows["items"]) == 50
+    rest = editor.get(ROOT + "/index", params={"cursor": rows["nextCursor"]}).json()
+    assert len(rest["items"]) == 4
+    assert len({r["id"] for r in rows["items"] + rest["items"]}) == 54
+    assert editor.get(ROOT + "/index?count=true&q=s2_").json() == {
+        "matched": 2,
+        "total": 54,
+    }
+
+
+def test_preview_as_member(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Choose a visible member and recheck membership before applying the rule."""
+    from tests.api.test_access_requests import member
+
+    caller = member(db_session, test_user)
+    server = _server(db_session, test_user.account_id)
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+    path = ROOT + "/directory?kind=members"
+    assert editor.get(path).json()["items"] == [
+        {"id": str(caller.id), "name": caller.username}
+    ]
+    with patch(
+        "preloop.api.endpoints.console_rules.can_view_others_work", return_value=False
+    ):
+        assert editor.get(path).status_code == 403
+    data = dict(
+        ids=[f"{server.id}/lookup"],
+        member_id=str(caller.id),
+        action="require_approval",
+        workflow_id=str(flow.id),
+        samples=[{}],
+    )
+    preview = editor.post(ROOT + "/review", json=data).json()
+    assert preview["comparison"][0]["proposed"]["outcome"] == "approval_required"
+    assert (
+        editor.post(
+            ROOT + "/review", json=dict(data, agent_id=str(uuid4()))
+        ).status_code
+        == 422
+    )
+    caller.is_active = False
+    db_session.commit()
+    assert (
+        editor.post(
+            ROOT + "/apply", json=dict(data, revision=preview["revision"])
+        ).status_code
+        == 404
+    )
+
+
+def test_preset_and_no_route(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An unavailable workflow cannot silently enable approval defaults."""
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+    assert (
+        editor.post(
+            ROOT + "/native", json={"mode": "enforce", "workflow_id": str(uuid4())}
+        ).status_code
+        == 409
+    )
+    data: dict[str, Any] = {"mode": "preset", "workflow_id": str(flow.id)}
+    preview = editor.post(ROOT + "/native", json=data).json()
+    assert {r["state"] for r in preview["items"]} == {"Add"}
+    saved = editor.post(
+        ROOT + "/native", json=dict(data, revision=preview["revision"])
+    ).json()
+    assert all(r["id"] and r["state"] == "Unchanged" for r in saved["items"])
+    assert editor.post(ROOT + "/native", json=data).json()["items"] == saved["items"]
+
+
+def test_proposal(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Resolve redacted fields by case, never replay the original request."""
+    server = _server(db_session, test_user.account_id)
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    case = request(
+        db_session,
+        test_user,
+        flow,
+        status="declined",
+        tool_name="pay_refund",
+        server_name=server.name,
+    )
+    expired = request(
+        db_session,
+        test_user,
+        flow,
+        status="expired",
+        tool_name="pay_refund",
+        server_name=server.name,
+    )
+    db_session.commit()
+    path = ROOT + "/case/" + str(case.id)
+
+    def approver(db: Session, user: Any, permission: str) -> bool:
+        return permission in ("decide_approvals", "view_approvals")
+
+    with (
+        patch("preloop.api.endpoints.console_rules.may", approver),
+        patch("preloop.services.mcp_client_pool.MCPClient.call_tool") as call,
+    ):
+        source = editor.get(path)
+        assert source.status_code == 200, source.text
+        assert "cus_example" not in source.text and not source.json()["can_save"]
+        assert editor.get(ROOT + "/case/" + str(expired.id)).status_code == 404
+        assert editor.post(ROOT + "/review", json={"action": "deny"}).status_code == 403
+        proposal = editor.post(path + "/proposal").json()
+        assert proposal["state"] == "proposed"
+        assert editor.post(path + "/proposal").json() == proposal
+        assert (
+            editor.post(
+                ROOT + "/proposal/" + proposal["id"] + "/close?withdraw=true"
+            ).json()["state"]
+            == "proposal_withdrawn"
+        )
+        assert case.status == "declined"
+        call.assert_not_called()
+
+
+def test_routing_confirmation(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A read does not deliver a test or write. Recheck before real changes."""
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+    data: dict[str, Any] = {
+        "workflow_id": str(flow.id),
+        "settings": {
+            "name": "Team review",
+            "approval_type": "standard",
+            "timeout_seconds": 300,
+            "timeout_decision": "decline",
+        },
+    }
+    with patch("preloop.services.mcp_client_pool.MCPClient.call_tool") as call:
+        preview = editor.post(ROOT + "/routing", json=data)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["unanswered"] == "Refuse"
+        assert flow.name != "Team review"
+        confirm = editor.post(
+            ROOT + "/routing", json=dict(data, revision=preview.json()["revision"])
+        )
+        assert confirm.status_code == 200, confirm.text
+        assert confirm.json()["name"] == "Team review"
+        assert (
+            editor.post(
+                ROOT + "/routing", json=dict(data, revision=preview.json()["revision"])
+            ).status_code
+            == 409
+        )
+        call.assert_not_called()
+    data["settings"]["timeout_seconds"] = 0
+    assert editor.post(ROOT + "/routing", json=data).status_code == 422
+
+
+def test_unavailable_reviewers(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Missing reviewers and a disconnected channel cannot authorize a hold."""
+    empty = workflow(db_session, test_user, users=[])
+    broken = workflow(db_session, test_user, users=[test_user.id])
+    broken.channel_configs = {"slack_bot": {"connection_id": str(uuid4()), "dms": True}}
+    db_session.commit()
+    rows = editor.get(ROOT + "/directory?kind=workflows&state=Needs+setup").json()
+    assert {r["id"] for r in rows["items"]} == {str(empty.id), str(broken.id)}
+    for row in rows["items"]:
+        assert (
+            editor.post(
+                ROOT + "/native", json={"mode": "enforce", "workflow_id": row["id"]}
+            ).status_code
+            == 409
+        )
+
+
+def test_agent_scope(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An override belongs only to its selected agent, even after reordering."""
+    server = _server(db_session, test_user.account_id)
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    data = dict(
+        ids=[f"{server.id}/lookup"],
+        agent_id=str(agent.id),
+        action="deny",
+        agent_only=True,
+        samples=[{}],
+    )
+    preview = editor.post(ROOT + "/review", json=data).json()
+    assert preview["comparison"][0]["proposed"]["outcome"] == "blocked"
+    assert preview["comparison"][0]["proposed"]["scope"] == "proposed"
+    assert preview["comparison"][0]["saved"]["scope"] == "saved"
+    assert (
+        editor.post(
+            ROOT + "/apply", json=dict(data, revision=preview["revision"])
+        ).status_code
+        == 200
+    )
+    after = editor.post(
+        ROOT + "/review", json=dict(data, agent_only=False, action="allow")
+    ).json()
+    assert after["comparison"][0]["proposed"]["outcome"] == "blocked"
+    member = editor.post(
+        ROOT + "/review",
+        json=dict(data, agent_only=False, agent_id=None, action="allow"),
+    ).json()
+    assert member["comparison"][0]["saved"]["outcome"] == "allowed"
+
+
+def test_case_anchor_and_stale_editor(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Hold only future calls. A changed rule order invalidates old editor data."""
+    server = _server(db_session, test_user.account_id)
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+    data: dict[str, Any] = {
+        "action": "require_approval",
+        "workflow_id": str(flow.id),
+        "ids": [f"{server.id}/refund"],
+        "description": "Original",
+    }
+    revision = editor.post(ROOT + "/review", json=data).json()["revision"]
+    rule = editor.post(ROOT + "/apply", json=dict(data, revision=revision)).json()[
+        "ids"
+    ][0]
+    case = request(
+        db_session,
+        test_user,
+        flow,
+        status="approved",
+        tool_name="pay_refund",
+        server_name=server.name,
+        rule_context={"source": "tool_access_rule", "rule_id": rule},
+    )
+    db_session.commit()
+    detail = editor.get(ROOT + "/detail", params={"rule_id": rule}).json()
+    assert detail["case"]["id"] == str(case.id)
+    source = editor.get(ROOT + "/case/" + str(case.id)).json()
+    draft = dict(
+        data,
+        action="deny",
+        workflow_id=None,
+        description="New decision",
+        before=source["rule_id"],
+        case_id=str(case.id),
+        original_revision=source["tool"]["revision"],
+        samples=[{}],
+    )
+    preview = editor.post(ROOT + "/review", json=draft).json()
+    assert preview["order"] == ["New decision", "Original"]
+    assert preview["comparison"][0]["proposed"]["outcome"] == "blocked"
+    assert (
+        editor.post(
+            ROOT + "/apply", json=dict(draft, revision=preview["revision"])
+        ).status_code
+        == 200
+    )
+    assert (
+        editor.post(
+            ROOT + "/review",
+            json=dict(data, rule_id=rule, original_revision=detail["tool"]["revision"]),
+        ).status_code
+        == 409
+    )
+    assert case.status == "approved"
+
+
+def test_failed_second_write_rolls_back_first(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A failed write leaves neither a partial rule set nor a false count."""
+    from preloop.models.crud import console_rules
+
+    seed(db_session, test_user, 1, 3)
+    data: dict[str, Any] = {
+        "action": "deny",
+        "pattern": "s1_lookup_*",
+        "exclude": ["unknown"],
+    }
+    first = editor.post(ROOT + "/review?limit=1", json=data).json()
+    assert first["items"][0]["match"] == "Matched"
+    counts = editor.post(ROOT + "/review?count=true&status=Matched", json=data).json()
+    assert counts["matched"] == counts["totals"]["Matched"] == 3
+    assert (
+        editor.post(
+            ROOT + "/review",
+            params={"status": "Excluded", "cursor": first["nextCursor"]},
+            json=data,
+        ).status_code
+        == 409
+    )
+    stage = console_rules.stage_rule
+    calls: list[bool] = []
+
+    def reject_second(*args: Any, **kwargs: Any) -> Any:
+        if calls:
+            raise ValueError("Scope changed.")
+        calls.append(True)
+        return stage(*args, **kwargs)
+
+    with patch.object(console_rules, "stage_rule", reject_second):
+        assert (
+            editor.post(
+                ROOT + "/apply", json=dict(data, revision=first["revision"])
+            ).status_code
+            == 409
+        )
+    assert editor.get(ROOT + "/index?count=true").json()["total"] == 0
+
+
+def test_overrides_and_unsupported_devices(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Account defaults preserve an explicit exception without promising a hook."""
+    from preloop.models.crud import crud_account
+    from preloop.services.subject_governance import (
+        set_subject_governance,
+        SUBJECT_TYPE_MANAGED_AGENTS,
+    )
+
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    _agent(db_session, test_user.account_id, test_user.id)
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
+    account.meta_data = set_subject_governance(
+        account.meta_data,
+        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
+        subject_id=str(agent.id),
+        config={"native_tool_approvals": "off"},
+    )
+    db_session.commit()
+    data: dict[str, Any] = {"mode": "enforce", "workflow_id": str(flow.id)}
+    preview = editor.post(ROOT + "/native", json=data).json()
+    assert preview["inherited"] == preview["overrides"] == 1
+    saved = editor.post(
+        ROOT + "/native", json=dict(data, revision=preview["revision"])
+    ).json()
+    assert saved["defaults"]["override_agent_ids"] == [str(agent.id)]
+    off = editor.post(ROOT + "/native", json={"mode": "off"}).json()
+    disabled = editor.post(
+        ROOT + "/native", json={"mode": "off", "revision": off["revision"]}
+    ).json()["defaults"]
+    assert disabled["defaults"]["native_tool_approvals"] == "off"
+    assert disabled["defaults"]["approval_workflow_id"] == str(flow.id)
+    assert disabled["override_agent_ids"] == [str(agent.id)]
+    exceptions = editor.get(ROOT + "/directory?kind=overrides").json()
+    assert exceptions["items"] == [{"id": str(agent.id), "name": agent.display_name}]
+    result = editor.post(
+        ROOT + "/review",
+        json={"action": "deny", "ids": ["agent/Bash"], "samples": [{}]},
+    ).json()
+    assert "No device evidence" in result["comparison"][0]["proposed"]["reason"]
+
+
+def test_hidden_reviewer_and_timeout(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Account privacy hides names. An unsafe timeout cannot be confirmed."""
+    from tests.api.test_access_requests import member
+
+    other = member(db_session, test_user)
+    flow = workflow(db_session, test_user, users=[other.id])
+    db_session.commit()
+    with patch(
+        "preloop.services.console_rules.can_view_others_work", return_value=False
+    ):
+        result = editor.get(ROOT + "/directory?kind=workflows")
+        assert result.status_code == 200
+        assert other.username not in result.text
+        assert "other eligible reviewer" in result.text
+    data: dict[str, Any] = {
+        "workflow_id": str(flow.id),
+        "settings": {
+            "name": "Short deadline",
+            "timeout_decision": "approve",
+            "timeout_seconds": 1,
+        },
+    }
+    assert editor.post(ROOT + "/routing", json=data).status_code == 422
+    data["settings"].update(timeout_decision="decline", timeout_seconds=300)
+    revision = editor.post(ROOT + "/routing", json=data).json()["revision"]
+    other.is_active = False
+    db_session.commit()
+    assert (
+        editor.post(ROOT + "/routing", json=dict(data, revision=revision)).status_code
+        == 409
+    )
+
+
+def test_remove_requires_replacement(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A dependent hold moves only in the confirmed replacement transaction."""
+    server = _server(db_session, test_user.account_id)
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    other = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+    data: dict[str, Any] = {
+        "ids": [f"{server.id}/lookup"],
+        "action": "require_approval",
+        "workflow_id": str(flow.id),
+    }
+    revision = editor.post(ROOT + "/review", json=data).json()["revision"]
+    assert (
+        editor.post(ROOT + "/apply", json=dict(data, revision=revision)).status_code
+        == 200
+    )
+    row = editor.get(ROOT + "/directory?kind=workflows&scope=" + str(flow.id)).json()[
+        "items"
+    ][0]
+    assert row["used"] == 1
+    path = ROOT + "/workflows/" + str(flow.id) + "/remove"
+    assert editor.post(path, json={"revision": row["revision"]}).status_code == 409
+    assert (
+        editor.post(
+            path, json={"revision": row["revision"], "replacement": str(other.id)}
+        ).status_code
+        == 200
+    )
+    assert editor.get(ROOT + "/index").json()["items"][0]["workflow_id"] == str(
+        other.id
+    )
+
+
+def test_redacted_fields_and_classifier(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Do not evaluate classifiers or project private field examples."""
+    from preloop.services.console_rules import fields
+    from tests.api.test_effective_access import _sensitive
+
+    assert fields(
+        {
+            "properties": {
+                "amount": {"type": "integer", "default": 900},
+                "access_token": {"type": "string"},
+                "private": {"type": "string", "writeOnly": True},
+            }
+        }
+    ) == {"amount": "integer"}
+    _sensitive(
+        db_session,
+        test_user.account_id,
+        {
+            "detectors": {
+                "classifiers": [
+                    {
+                        "name": "program_secrets",
+                        "model": "local-classifier",
+                        "policy": "Flag internal programs.",
+                        "categories": [
+                            {"name": "program_name", "description": "A program"}
+                        ],
+                    }
+                ]
+            },
+            "rules": [
+                {
+                    "id": "hold-program-secrets",
+                    "on": ["tool.args"],
+                    "classifiers": ["program_secrets"],
+                    "action": "require_approval",
+                }
+            ],
+        },
+    )
+    data: dict[str, Any] = {
+        "ids": ["builtin/get_issue"],
+        "action": "allow",
+        "samples": [{"issue": "EX-1"}],
+    }
+    results = editor.post(ROOT + "/review", json=data).json()["comparison"][0]
+    assert (
+        results["proposed"]["outcome"] == results["saved"]["outcome"] == "indeterminate"
+    )
+
+
+def test_agent_miss_preserves_refusal(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A new scoped restriction cannot turn an inherited refusal into an allow."""
+    server = _server(db_session, test_user.account_id)
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    data: dict[str, Any] = dict(
+        ids=[f"{server.id}/lookup"],
+        agent_id=str(agent.id),
+        action="deny",
+        description="Account refusal",
+        samples=[{"quantity": 1}],
+    )
+    first = editor.post(ROOT + "/review", json=data).json()
+    assert (
+        editor.post(
+            ROOT + "/apply", json=dict(data, revision=first["revision"])
+        ).status_code
+        == 200
+    )
+    override = dict(
+        data,
+        agent_only=True,
+        condition_expression="args.quantity > 2",
+        description="Agent refusal",
+    )
+    draft = editor.post(ROOT + "/review", json=override).json()
+    assert draft["comparison"][0]["proposed"]["outcome"] == "blocked"
+    assert (
+        editor.post(
+            ROOT + "/apply", json=dict(override, revision=draft["revision"])
+        ).status_code
+        == 200
+    )
+    saved = editor.post(
+        ROOT + "/verify", json=dict(override, sample_id=data["ids"][0])
+    ).json()
+    assert saved["results"][0]["outcome"] == "blocked"
+
+
+def test_reviewer_draft_and_private_case(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Only a live suggestion makes a safe draft available outside the route."""
+    from tests.api.test_access_requests import member
+    from preloop.models.crud import console_rules, crud_account
+
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
+    crud_account.update(
+        db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
+    )
+    author = member(db_session, test_user)
+    flow = workflow(db_session, test_user, users=[author.id])
+    server = _server(db_session, test_user.account_id)
+    case = request(
+        db_session,
+        test_user,
+        flow,
+        status="approved",
+        tool_name="pay_lookup",
+        server_name=server.name,
+    )
+    suggestion = console_rules.proposal(
+        db_session, author, case.id, submit=case.tool_name
+    )
+    assert suggestion is not None
+    db_session.commit()
+    path = ROOT + "/case/" + str(case.id)
+    assert editor.get(path).status_code == 404
+    params = {"proposal_id": str(suggestion.id)}
+    projected = editor.get(path, params=params)
+    assert projected.status_code == 200
+    assert "cus_example" not in projected.text
+    assert "tool_args" not in projected.text
+    assert (
+        editor.post(ROOT + "/proposal/" + str(suggestion.id) + "/close").status_code
+        == 200
+    )
+    assert editor.get(path, params=params).status_code == 404
+
+
+def test_disable_and_delete_preview(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A disabled check or deletion reveals the next decision with no dispatch."""
+    server = _server(db_session, test_user.account_id)
+    data = dict(ids=[f"{server.id}/lookup"], action="deny", samples=[{}])
+    preview = editor.post(ROOT + "/review", json=data).json()
+    result = editor.post(
+        ROOT + "/apply", json=dict(data, revision=preview["revision"])
+    ).json()
+    for change in ({"is_enabled": False}, {"is_enabled": True}, {"remove": True}):
+        draft = dict(data, rule_id=result["ids"][0], **change)
+        preview = editor.post(ROOT + "/review", json=draft).json()
+        expected = "blocked" if change.get("is_enabled") else "allowed"
+        assert preview["comparison"][0]["proposed"]["outcome"] == expected
+        assert (
+            editor.post(
+                ROOT + "/apply", json=dict(draft, revision=preview["revision"])
+            ).status_code
+            == 200
+        )
+    assert editor.get(ROOT + "/index?count=true").json()["total"] == 0
+
+
+def test_private_consent_is_never_a_rule_source(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A proposal reviewer cannot derive a rule from renamed owner consent."""
+    from preloop.models import crud
+    from preloop.models.crud import console_rules
+    from tests.api.test_private_approval_reads import _consent
+    from tests.endpoints.test_work_cases import _member
+
+    owner = _member(db_session, test_user.account_id)
+    row = _consent(db_session, owner, test_user)
+    crud.crud_approval_request.update(
+        db_session, db_obj=row, obj_in={"tool_name": "other_label"}
+    )
+    for user in (owner, test_user):
+        assert (
+            console_rules.routed_case(db_session, user, row.id, reviewer=True) is None
+        )

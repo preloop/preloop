@@ -154,6 +154,7 @@ def latest(
             row.account_id == user.account_id,
             row.requester_id == user.id,
             row.case_id == case_id,
+            row.state.not_in(("proposed", "proposal_reviewed", "proposal_withdrawn")),
         )
         .order_by(row.created_at.desc(), row.updated_at.desc(), row.id.desc())
         .limit(1)

@@ -127,17 +127,13 @@ export function argumentLine(args: Record<string, unknown>): string {
     .join(' · ');
 }
 
-function redacted(args: Record<string, unknown>): boolean {
-  if (!args || '_preloop_sealed_args' in args) return true;
-  if ('_preloop_policy_held_args' in args) return true;
-  if (args._preloop_reference === true) return true;
-  const stored = JSON.stringify(args);
-  return stored.includes('[REDACTED:') || stored.includes('***REDACTED***');
-}
-
-/** The rule editor drafts a match list from a decided call. */
+/** The server resolves the permitted tool from the id, without original arguments. */
 export function ruleFromCallHref(evidence: ApprovalEvidence): string | null {
-  if (evidence.item_kind || evidence.question || redacted(evidence.arguments))
+  if (
+    evidence.item_kind ||
+    evidence.question ||
+    evidence.tool === 'owner_consent'
+  )
     return null;
   return `/console/rule-editor?from_approval=${encodeURIComponent(evidence.request_id)}`;
 }
@@ -517,7 +513,7 @@ export class InboxDecision extends LitElement {
         href=${`/console/approvals/${id}`}
         >Open case</a
       >
-      ${rule ? html`<a href=${rule}>Create a rule from this call</a>` : nothing}
+      ${rule ? html`<a href=${rule}>Rule from this call</a>` : nothing}
       <a href=${`/console/audit?approval_id=${id}`}>Audit log</a>
       ${
         evidence.runtime_session_id
