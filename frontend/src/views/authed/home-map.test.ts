@@ -1,6 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { pageTitle } from '../../utils/page-title';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { invalidateApiCaches } from '../../api';
@@ -161,16 +162,22 @@ describe('Home > Map', () => {
   const mount = async (search = ''): Promise<HomeMap> => {
     history.replaceState(null, '', `/console/map${search}`);
     const view = await fixture<HomeMap>(html`<home-map></home-map>`);
-    await waitUntil(() =>
-      view.shadowRoot!.querySelector('[data-node], .empty, .error')
+    await waitUntil(
+      () =>
+        view.shadowRoot!.querySelector('[data-node], .empty, .error') ||
+        tableRoot(view)?.querySelector('[data-node]')
     );
     await view.updateComplete;
     return view;
   };
+  const tableRoot = (view: HomeMap): ShadowRoot | undefined =>
+    view.shadowRoot!.querySelector('home-map-table')?.shadowRoot ?? undefined;
   const ids = (view: HomeMap): string[] =>
-    [...view.shadowRoot!.querySelectorAll<HTMLElement>('[data-node]')].map(
-      (el) => el.dataset.node!
-    );
+    [
+      ...(tableRoot(view) ?? view.shadowRoot!).querySelectorAll<HTMLElement>(
+        '[data-node]'
+      ),
+    ].map((el) => el.dataset.node!);
 
   beforeEach(async () => {
     await loadShoelaceTokens();
@@ -212,6 +219,158 @@ describe('Home > Map', () => {
     localStorage.clear();
     invalidateApiCaches();
     history.replaceState(null, '', '/');
+  });
+
+  it('sets the branded tab title and explicitly targets Briefing', async () => {
+    const root = (await mount()).shadowRoot!;
+    expect(document.title).to.equal(pageTitle('Map'));
+    expect(root.querySelector('nav a')?.getAttribute('href')).to.equal(
+      '/console?tab=briefing'
+    );
+  });
+
+  it('navigates within and across lanes, skips empty lanes and keeps keyboard focus', async () => {
+    const root = (await mount()).shadowRoot!;
+    const link = root.querySelector<HTMLElement>('[data-node]')!;
+    link.focus();
+    const key = (key: string): string | null | undefined => {
+      root.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      );
+      return root.activeElement?.getAttribute('data-node');
+    };
+    expect(key('ArrowDown')).to.equal(node('expected', 2).id);
+    expect(key('ArrowRight')).to.equal(node('agent', 4).id);
+    expect(key('ArrowUp')).to.equal(node('agent', 3).id);
+    expect(key('ArrowLeft')).to.equal(node('person', 1).id);
+    expect(key('End')).to.equal(node('expected', 2).id);
+    expect(key('Home')).to.equal(node('person', 1).id);
+  });
+
+  it('unwinds a drawer and its neighbours without pushing a close entry', async () => {
+    const view = await mount('?kind=agent&view=map&from=pin#saved');
+    const root = view.shadowRoot!;
+    const start = location.href;
+    const origin = root.querySelector<HTMLElement>('[data-node]')!;
+    origin.click();
+    await view.updateComplete;
+    const drawer = root.querySelector('map-node')!;
+    drawer.dispatchEvent(
+      new CustomEvent('node-select', { detail: node('server', 5).id })
+    );
+    await view.updateComplete;
+    expect(location.search).to.include(
+      encodeURIComponent(node('server', 5).id)
+    );
+    const push = sinon.spy(history, 'pushState');
+    drawer.close();
+    expect(push.called).to.be.false;
+    await waitUntil(() => !root.querySelector('map-node'));
+    expect(location.href).to.equal(start);
+    expect(root.activeElement === origin).to.be.true;
+  });
+
+  it('clears a deep link in place without navigating back or adding an entry', async () => {
+    const view = await mount('?kind=agent&node=missing#saved');
+    const push = sinon.spy(history, 'pushState');
+    const go = sinon.spy(history, 'go');
+    view.shadowRoot!.querySelector('map-node')!.close();
+    await view.updateComplete;
+    expect(push.called || go.called).to.be.false;
+    expect(location.search + location.hash).to.equal('?kind=agent#saved');
+    expect(view.shadowRoot!.activeElement?.localName).to.equal('h1');
+  });
+
+  it('describes the device sources and keeps unavailable counts out of other scopes', async () => {
+    const kinds = map.lanes[0].kinds;
+    kinds[1] = { ...kinds[1], nodes: [], total: 0 };
+    map.gaps.uncovered = 0;
+    const view = await mount('?kind=device');
+    expect(view.shadowRoot!.querySelector('.empty')!.textContent).to.include(
+      'Inventory'
+    );
+    expect(view.shadowRoot!.querySelector('.empty')!.textContent).to.include(
+      'device reports'
+    );
+    map.lanes[0].kinds = kinds.slice(0, 1);
+    expect(gapsSentence(map)).not.to.include('device');
+  });
+
+  it('clears a previous filter immediately and ignores a late response for the old window', async () => {
+    const view = await mount();
+    let reply!: (r: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      reply = resolve;
+    });
+    const root = view.shadowRoot!;
+    const select = root.querySelector<HTMLSelectElement>(
+      '[aria-label="Activity window"]'
+    )!;
+    const change = (value: string): void => {
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    };
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      String(input).includes('window=7d')
+        ? pending
+        : json({ ...sample(), window: '24h' })
+    );
+    change('7d');
+    await view.updateComplete;
+    expect(root.querySelector('[data-node]')).to.equal(null);
+    expect(root.querySelector('[aria-busy=true]')).to.exist;
+    change('24h');
+    await waitUntil(() => root.querySelector('[data-node]'));
+    reply(json({ ...sample(), window: '7d', lanes: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(root.querySelector('[data-node]')).to.exist;
+    expect(root.querySelector('.empty')).to.equal(null);
+  });
+
+  it('keeps the previous projection on a temporary failure and retries in place', async () => {
+    const view = await mount('?view=table');
+    const root = view.shadowRoot!;
+    const before = ids(view);
+    const fetch = window.fetch as sinon.SinonStub;
+    fetch.callsFake(async () => json({}, 503));
+    await view.read();
+    await view.updateComplete;
+    expect(ids(view)).to.deep.equal(before);
+    expect(root.textContent).to.contain('Showing data from');
+    fetch.callsFake(async () => json({ ...sample(4), revision: 'r2' }));
+    root.querySelector<HTMLButtonElement>('[role=status] button')!.click();
+    await waitUntil(() => root.textContent!.includes('10 of 10 nodes'));
+    expect(root.textContent).not.to.contain('Showing data from');
+    expect(location.search).to.equal('?view=table');
+  });
+
+  it('drops the table skeleton and ignores an in-flight reply after account disposal', async () => {
+    const cache = new ConsoleReadCache({
+      scope: map.scope,
+      account: 'account',
+      person: 'p',
+      effectivePerson: 'p',
+      accessRevision: 'one',
+    });
+    setConsoleSession({ enabled: true, permissions: [], cache });
+    history.replaceState(null, '', '/console/map?view=table');
+    let reply!: (r: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      reply = resolve;
+    });
+    (window.fetch as sinon.SinonStub).callsFake(async (url) =>
+      String(url).includes('/console/map?')
+        ? pending
+        : json({ organization_name: 'Example Co' })
+    );
+    const view = await fixture<HomeMap>(html`<home-map></home-map>`);
+    await waitUntil(() => tableRoot(view)?.querySelector('[aria-busy=true]'));
+    cache.dispose();
+    reply(json(map));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(tableRoot(view)).to.equal(undefined);
+    expect(view.shadowRoot!.textContent).not.to.include('Example Co');
+    expect(view.shadowRoot!.textContent).to.include('access changed');
   });
 
   it('shows the heading, tabs, gaps line and five fixed lanes without a primary', async () => {
@@ -264,9 +423,9 @@ describe('Home > Map', () => {
 
   it('says own sign-in and shared connection in words in the table', async () => {
     const view = await mount('?view=table&kind=server');
-    const cells = [
-      ...view.shadowRoot!.querySelectorAll('td.extra:last-child'),
-    ].map((td) => td.textContent!.trim());
+    const cells = [...tableRoot(view)!.querySelectorAll('td.connection')].map(
+      (td) => td.textContent!.trim()
+    );
     expect(cells).to.deep.equal([
       'Shared connection · 3 rules',
       'Own sign-in · 1 rule',
@@ -320,7 +479,7 @@ describe('Home > Map', () => {
 
   it('clears the drawer and account when the authorized scope is replaced', async () => {
     const cache = new ConsoleReadCache({
-      scope: 'own',
+      scope: map.scope,
       person: 'p',
       effectivePerson: 'p',
       account: 'account',
@@ -372,10 +531,115 @@ describe('Home > Map', () => {
     expect(requests.some((r) => r.includes('/map/kinds/flow?'))).to.equal(true);
   });
 
+  it('groups the table, windows hundreds of results and preserves table focus on Back', async () => {
+    map = sample(300);
+    const view = await mount('?view=table');
+    const root = tableRoot(view)!;
+    const table = view.shadowRoot!.querySelector('home-map-table')!;
+    expect(root.querySelector('.group')?.textContent).to.contain('People');
+    expect(root.textContent).not.to.include('Example Co');
+    expect(root.querySelectorAll('[data-node]').length).to.be.lessThan(30);
+    await table.focusItem(node('flow', 48).id);
+    const key = (key: string): void => {
+      root.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      );
+    };
+    key('ArrowDown');
+    await waitUntil(
+      () =>
+        root.activeElement?.getAttribute('data-node') === node('flow', 49).id
+    );
+    await waitUntil(() => requests.some((r) => r.includes('/map/kinds/flow')));
+    await waitUntil(() =>
+      table.rows.some((row) => row.id === node('flow', 149).id)
+    );
+    expect(root.querySelectorAll('[data-node]').length).to.be.lessThan(30);
+    (root.activeElement as HTMLElement).click();
+    await view.updateComplete;
+    expect(view.shadowRoot!.querySelector('map-node')).to.exist;
+    history.back();
+    await waitUntil(
+      () =>
+        !view.shadowRoot!.querySelector('map-node') &&
+        root.activeElement?.getAttribute('data-node') === node('flow', 49).id
+    );
+    expect(location.search).to.equal('?view=table');
+  });
+
+  it('serves a scoped hit before revalidation and removes it on a scope mismatch', async () => {
+    const cache = new ConsoleReadCache({
+      scope: map.scope + ':as',
+      account: 'account',
+      person: 'p',
+      effectivePerson: 'other',
+      accessRevision: 'one',
+    });
+    setConsoleSession({ enabled: true, permissions: [], cache });
+    const first = await mount();
+    expect(
+      requests.some((r) => r.includes('scope=' + map.scope + '&window=30d'))
+    ).to.be.true;
+    first.remove();
+    let reply!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      reply = resolve;
+    });
+    (window.fetch as sinon.SinonStub).callsFake(async () => pending);
+    const view = await mount();
+    expect(ids(view)).to.have.length(9);
+    reply(json({ ...map, scope: 'elsewhere' }));
+    await waitUntil(() => cache.disposed);
+    await view.updateComplete;
+    expect(ids(view)).to.be.empty;
+    expect(view.shadowRoot!.textContent).to.include('access changed');
+  });
+
+  it('continues from a focused paging control to the first new row and skips between groups', async () => {
+    map = sample(51);
+    const view = await mount('?view=table');
+    const table = view.shadowRoot!.querySelector('home-map-table')!;
+    const root = tableRoot(view)!;
+    let reply!: (r: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      reply = resolve;
+    });
+    (window.fetch as sinon.SinonStub).callsFake(async (url) =>
+      String(url).includes('/kinds/flow') ? pending : json([])
+    );
+    await table.focusItem('more-flow');
+    expect(root.activeElement?.getAttribute('data-more')).to.equal('flow');
+    reply(
+      json({
+        kind: 'flow',
+        total: 51,
+        exact: true,
+        nodes: [node('flow', 50)],
+        next_cursor: null,
+      })
+    );
+    const focused = (): string | null | undefined =>
+      root.activeElement?.getAttribute('data-node');
+    await waitUntil(() => focused() === node('flow', 50).id);
+    const key = (key: string): void => {
+      root.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true })
+      );
+    };
+    key('ArrowLeft');
+    await waitUntil(() => focused() === node('server', 6).id);
+    key('ArrowRight');
+    await waitUntil(() => focused() === node('flow', 0).id);
+    key('Home');
+    await waitUntil(() => focused() === node('person', 1).id);
+    key('End');
+    await waitUntil(() => focused() === node('flow', 50).id);
+  });
+
   it('starts with the table at 390 px, with Map one tap away', async () => {
     await setViewport({ width: 390, height: 844 });
     const view = await mount();
-    expect(view.shadowRoot!.querySelector('table')).to.exist;
+    expect(tableRoot(view)!.querySelector('table')).to.exist;
     const toggle = [...view.shadowRoot!.querySelectorAll('button')].find(
       (b) => b.textContent!.trim() === 'Show map'
     );
@@ -389,6 +653,23 @@ describe('Home > Map', () => {
     await setViewport({ width: 390, height: 844 });
     const view = await mount('?view=map');
     expect(view.shadowRoot!.querySelector('.lanes')).to.exist;
+  });
+
+  it('wraps long names in both phone views without losing the full link', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const name = 'example'.repeat(50);
+    map.lanes[1].kinds[0].nodes[0].name = name;
+    const view = await mount('?kind=agent');
+    const check = (root: ShadowRoot): void => {
+      expect(root.querySelector('[data-node]')!.textContent).to.contain(name);
+      expect(view.scrollWidth).to.be.at.most(view.clientWidth);
+    };
+    check(tableRoot(view)!);
+    view
+      .shadowRoot!.querySelector<HTMLButtonElement>('.toolbar .button')!
+      .click();
+    await view.updateComplete;
+    check(view.shadowRoot!);
   });
 
   it('shows the empty, error and no-match states', async () => {
@@ -454,6 +735,22 @@ describe('Home > Map', () => {
       ).to.deep.equal(['New flow']);
       (items[0] as HTMLButtonElement).click();
       expect(launched).to.deep.equal(['flow.create']);
+      await view.updateComplete;
+      const root = view.shadowRoot!;
+      const plus = root.querySelector<HTMLButtonElement>(
+        'button[aria-label="Add to Work"]'
+      )!;
+      plus.click();
+      await waitUntil(
+        () => root.activeElement === root.querySelector('.menu button')
+      );
+      root.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+      );
+      await view.updateComplete;
+      expect(root.querySelector('.menu')).to.equal(null);
+      expect(root.activeElement === plus).to.be.true;
+      expect(launched).to.deep.equal(['flow.create']);
       // Opening the menu wrote nothing.
       expect(requests.filter((r) => !r.startsWith('GET'))).to.deep.equal([]);
     } finally {
@@ -484,6 +781,21 @@ describe('Map helpers', () => {
     expect(text).to.contain('1 expected device has no report');
     expect(text).to.contain('1 discovered agent is not governed');
     expect(text).to.contain('coverage cannot be complete');
+  });
+
+  it('translates product identifiers while preserving literal device and connection names', () => {
+    for (const [detail, label] of Object.entries({
+      desktop_agent: 'Desktop Agent',
+      claude_desktop: 'Claude Desktop',
+      gemini_cli: 'Gemini CLI',
+      mcp_config: 'MCP configuration',
+      'build_host-2': 'build_host-2',
+    })) {
+      expect(connectionWords(node('agent', 1, { detail }))).to.equal(label);
+    }
+    expect(
+      connectionWords(node('server', 1, { detail: 'desktop_agent' }))
+    ).to.equal('desktop_agent');
   });
 
   it('words sign-in without repeating the detail', () => {

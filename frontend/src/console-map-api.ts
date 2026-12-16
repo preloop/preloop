@@ -7,6 +7,7 @@
 import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
 import type { ConsoleReadCache } from './console-read-cache';
+import { getAgentKindPresentation } from './utils/agent-kinds';
 
 export type MapKind =
   | 'person'
@@ -154,6 +155,34 @@ export const SIGN_IN_WORDS: Record<MapSignIn, string> = {
   unknown: 'Cannot tell yet',
 };
 
+/** Only translate known kinds. The same field can contain a literal hostname. */
+export function mapAgentKind(value: string): string {
+  if (value === 'mcp_config') return 'MCP configuration';
+  return getAgentKindPresentation(value)?.label ?? value;
+}
+
+export function mapName(node: MapNode): string {
+  return node.kind === 'discovered' && node.name.includes('_')
+    ? mapAgentKind(node.name)
+    : node.name;
+}
+
+/** The connection words of a table row: sign-in in words, then the detail. */
+export function connectionWords(node: MapNode): string {
+  const parts: string[] = [];
+  if (node.sign_in && node.sign_in !== 'unknown')
+    parts.push(SIGN_IN_WORDS[node.sign_in]);
+  const detail =
+    node.kind === 'agent' ? mapAgentKind(node.detail) : node.detail;
+  if (detail && !parts.includes(detail)) parts.push(detail);
+  return parts.join(' · ');
+}
+
+/** Impersonation is part of the local cache key, never the API scope. */
+export function mapScope(cache?: ConsoleReadCache): string {
+  return cache?.scope.scope.replace(/:as$/, '') ?? '';
+}
+
 export class MapReadError extends Error {
   constructor(readonly status: number) {
     super(`Map read failed (${status})`);
@@ -186,12 +215,14 @@ export function mapQuery(
   return params.toString();
 }
 
-export function fetchMap(
+export async function fetchMap(
   filters: MapFilters,
   scope: string,
   signal?: AbortSignal
 ): Promise<ConsoleMap> {
-  return get(`/map?${mapQuery(filters, scope)}`, signal);
+  const map = await get<ConsoleMap>(`/map?${mapQuery(filters, scope)}`, signal);
+  if (scope && map.scope !== scope) throw new MapReadError(403);
+  return map;
 }
 
 /**
@@ -202,8 +233,8 @@ export function readMap(
   cache: ConsoleReadCache | undefined,
   filters: MapFilters,
   signal?: AbortSignal
-): { hit?: ConsoleMap; refresh: Promise<ConsoleMap> } {
-  const scope = cache?.scope.scope ?? '';
+): { hit?: ConsoleMap; savedAt?: number; refresh: Promise<ConsoleMap> } {
+  const scope = mapScope(cache);
   if (!cache || cache.disposed)
     return { refresh: fetchMap(filters, scope, signal) };
   const { hit, refresh } = cache.read<ConsoleMap>(
@@ -211,7 +242,7 @@ export function readMap(
     (inner) => fetchMap(filters, scope, inner),
     signal
   );
-  return { hit: hit?.value, refresh };
+  return { hit: hit?.value, savedAt: hit?.savedAt, refresh };
 }
 
 export function fetchKindPage(
