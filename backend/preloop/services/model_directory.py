@@ -32,6 +32,9 @@ class DirectoryRow(BaseModel):
     health: str = "Pending"
     price: str = "none"
     quote: bool = False
+    # How the connection is reached, never its address: tells apart two
+    # connections of one provider without exposing a masked endpoint.
+    route: str = ""
     configured: int = 0
     credentials: str = "Missing"
     models: int = 1
@@ -136,6 +139,11 @@ def registration(
         failures=failures,
         price=rate.source,
         quote=owned and rate.fetch_supported,
+        route="Through a runner"
+        if model.runner_id
+        else "Custom address"
+        if model.api_endpoint
+        else "Provider address",
         configured=int(configured),
         credentials=credentials,
         rotatable=configured
@@ -203,6 +211,8 @@ def _groups(rows: list[DirectoryRow]) -> list[DirectoryRow]:
                 configured=sum(m.configured for m in members),
                 failures=sum(m.health == "Failing" for m in members),
                 quote=any(m.quote for m in members),
+                price=first.price if len({m.price for m in members}) == 1 else "mixed",
+                route=first.route,
                 unpriced=sum(m.price == "none" or m.unpriced > 0 for m in members),
                 verified=max((m.verified for m in members if m.verified), default=None),
                 last_failure=max(

@@ -196,11 +196,11 @@ describe('Settings in the new console', () => {
     await waitUntil(
       () =>
         !!root
-          .querySelector('console-windowed-list')
+          .querySelector('api-key-inventory-list')
           ?.shadowRoot?.textContent?.includes('Example key')
     );
     const picker = root.querySelector('column-picker')!;
-    const list = root.querySelector('console-windowed-list')!;
+    const list = root.querySelector('api-key-inventory-list')!;
     const rowHeight = () =>
       list.shadowRoot!.querySelector('tr.data')!.getBoundingClientRect().height;
     const comfortable = rowHeight();
@@ -219,6 +219,56 @@ describe('Settings in the new console', () => {
     picker.dispatchEvent(new CustomEvent('columns-reset'));
     await waitUntil(() => !!list.shadowRoot!.textContent?.includes('Expires'));
     view.table.setDensity('comfortable');
+  });
+
+  it('keeps Select all keys, row boxes and Show all on the windowed inventory', async () => {
+    const urls: string[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes('/inventory/count'))
+        return response({ matched: 2, total: 2 });
+      if (url.includes('/inventory?'))
+        return response([
+          { id: 'k1', name: 'First key', created_at: '2026-01-01T00:00:00Z' },
+          { id: 'k2', name: 'Second key', created_at: '2026-01-02T00:00:00Z' },
+        ]);
+      return response([]);
+    });
+    const view = await fixture<ApiKeysView>(
+      html`<api-keys-view></api-keys-view>`
+    );
+    const root = view.shadowRoot!;
+    const list = () => root.querySelector('api-key-inventory-list')!;
+    await waitUntil(() =>
+      list()?.shadowRoot?.textContent?.includes('Second key')
+    );
+    const boxes = () => [
+      ...list().shadowRoot!.querySelectorAll<HTMLInputElement>(
+        '[data-key-pick] input'
+      ),
+    ];
+    expect(boxes().map((b) => b.getAttribute('aria-label'))).to.deep.equal([
+      'Select First key',
+      'Select Second key',
+    ]);
+    boxes()[0].click();
+    await view.updateComplete;
+    expect(view.selection.count).to.equal(1);
+    const all = root.querySelector<HTMLInputElement>('[data-select-all]')!;
+    expect(all.closest('label')!.textContent).to.contain('Select all keys');
+    all.click();
+    await view.updateComplete;
+    expect(view.selection.count).to.equal(2);
+    expect(root.textContent).to.contain('Revoke selected');
+    const reads = urls.length;
+    const show = root.querySelector<HTMLButtonElement>(
+      '[data-show-all] button'
+    )!;
+    expect(show.textContent!.trim()).to.equal('Show all');
+    show.click();
+    await waitUntil(() => urls.length > reads);
+    expect(urls.slice(reads).some((u) => u.includes('state=all'))).to.be.true;
   });
 
   it('drops key material and historical device credentials before caching', () => {
@@ -393,6 +443,32 @@ describe('Settings in the new console', () => {
     expect(el.shadowRoot!.querySelector('what-this-allows')).to.equal(null);
   });
 
+  it('returns focus to Create API key after Escape', async () => {
+    sinon.stub(window, 'fetch').callsFake(async () => response([]));
+    // The opener sits in a shadow root, as on the API keys page.
+    const host = await fixture<HTMLDivElement>(html`<div></div>`);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML =
+      '<button id="opener">Create API key</button><issue-key></issue-key>';
+    const opener = shadow.querySelector<HTMLButtonElement>('#opener')!;
+    const el = shadow.querySelector<IssueKey>('issue-key')!;
+    opener.focus();
+    el.show();
+    await el.updateComplete;
+    const dialog = el.shadowRoot!.querySelector('sl-dialog')!;
+    await waitUntil(() => dialog.hasAttribute('open'));
+    // Focus moves into the dialog, as it does for a person.
+    el.shadowRoot!.querySelector<HTMLElement>('sl-input')!.focus();
+    await waitUntil(() => shadow.activeElement !== opener);
+    dialog.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+    );
+    (dialog as unknown as { hide(): Promise<void> }).hide();
+    await waitUntil(() => shadow.activeElement === opener, '', {
+      timeout: 3000,
+    });
+  });
+
   it('uses the issued key alone for saved examples and drops them on access loss', async () => {
     const calls: unknown[] = [];
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -427,9 +503,56 @@ describe('Settings in the new console', () => {
     await waitUntil(
       () => !!block.shadowRoot?.querySelector('effective-access-preview')
     );
-    expect(block.shadowRoot!.textContent).to.contain('Saved');
+    expect(block.shadowRoot!.textContent).to.contain('Uses the saved settings');
     cache.dispose();
     await waitUntil(() => !el.shadowRoot!.querySelector('what-this-allows'));
+  });
+
+  it('explains missing examples, an unused observer and an unset budget on a key', async () => {
+    const reads: string[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const path = String(input);
+      reads.push(path);
+      if (path.endsWith('/api-keys/plain'))
+        return response({
+          id: 'plain',
+          name: 'Read only',
+          created_at: '2026-01-02T03:04:05Z',
+          scopes: ['mcp:read'],
+        });
+      if (path.endsWith('/plain/governance')) return response({ config: {} });
+      if (path.includes('/budget/page'))
+        return response({ items: [], next_cursor: null });
+      if (path.includes('/budget/count'))
+        return response({ matched: 0, total: 0 });
+      if (path.includes('/gateway-usage/summary'))
+        return response({ usage_by_session: [] });
+      if (path.endsWith('/features')) return response({ features: {} });
+      return response([]);
+    });
+    const el = await fixture(
+      html`<api-key-view
+        .location=${{ params: { keyId: 'plain' } }}
+      ></api-key-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[data-no-examples]'));
+    expect(root.querySelector('[data-no-examples]')!.textContent).to.contain(
+      'this key has no tool access'
+    );
+    expect(reads.some((r) => r.endsWith('/effective-access/samples'))).to.be
+      .false;
+    await waitUntil(() => !!root.querySelector('[data-observer-empty]'));
+    expect(root.querySelector('preloop-session-observer')).to.equal(null);
+    const budgets = () =>
+      root
+        .querySelector('budget-policy-editor')
+        ?.shadowRoot?.querySelector('budgets-view')?.shadowRoot?.textContent ??
+      '';
+    await waitUntil(() => budgets().includes('No budget is set here.'), '', {
+      timeout: 3000,
+    });
+    expect(budgets()).not.to.contain('No budgets match these filters');
   });
 
   it('shows pending stops, starts with no selection and resumes only the reviewed gateway', async () => {

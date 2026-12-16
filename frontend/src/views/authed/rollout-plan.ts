@@ -12,6 +12,7 @@ import {
 } from '../../console-plan-api';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
+import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import { nextStep, stepAction } from '../../utils/plan-catalogue';
@@ -170,6 +171,7 @@ export class RolloutPlan extends LitElement {
   }
 
   protected firstUpdated(): void {
+    document.title = pageTitle('Rollout plan');
     const page = this.renderRoot.querySelector<HTMLElement>('.page');
     if (page) this.cleanup.push(enterConsolePage(page));
     this.renderRoot

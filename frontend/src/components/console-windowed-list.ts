@@ -37,6 +37,11 @@ export interface ConsoleRow {
   /** Intercept plain clicks for in-place disclosure. Keep the link shareable. */
   activate?: () => void;
   annotation?: unknown;
+  /**
+   * Repeat the row's facts in its expanded details (default). Rows whose
+   * facts already show as columns can turn this off where they are visible.
+   */
+  detailFacts?: boolean;
 }
 
 const narrowRows = css`
@@ -391,9 +396,11 @@ export class ConsoleWindowedList<
         </button>
       </td>
       ${
-        row.content !== undefined
-          ? html`<td class="compound" colspan=${this.columns.length + 1}>
-              ${row.content}
+        open
+          ? html`<td id=${detailId} class="details">
+              <strong>${row.name}</strong>
+              ${row.detailFacts === false ? nothing : row.facts.map((value, i) => html`<div>${this.columns[i + 1]?.label} · ${value}</div>`)}
+              ${row.actions}
             </td>`
           : html`<td class="name">
                 <a

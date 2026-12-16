@@ -316,6 +316,36 @@ def test_choose_samples_order_dedup_and_five_slots() -> None:
     ]
 
 
+def test_choose_samples_keeps_room_for_rule_examples() -> None:
+    """Recent allowed calls cannot crowd out a tool a rule holds or refuses."""
+    a = uuid4()
+    inventory = [_tool(a, f"t{i}", True, "A") for i in range(7)]
+    now = datetime.now(timezone.utc)
+    recent = [RecentCall("A", f"t{i}", now) for i in range(5)]
+    rules = [(a, "t5"), (a, "t6")]
+
+    picks = choose_samples(recent, rules, inventory, lambda t: True, limit=5)
+
+    assert [(t.tool_name, why) for t, why in picks] == [
+        ("t0", "recent"),
+        ("t1", "recent"),
+        ("t2", "recent"),
+        ("t5", "rule"),
+        ("t6", "rule"),
+    ]
+
+
+def test_choose_samples_matches_rules_named_by_exposed_tool() -> None:
+    """A rule saved without a server id still finds its tool by name."""
+    a = uuid4()
+    inventory = [_tool(a, "get", True, "A"), _tool(a, "delete", False, "A")]
+
+    picks = choose_samples([], [(None, "delete")], inventory, lambda t: True)
+
+    assert picks[0][0].tool_name == "delete"
+    assert picks[0][1] == "rule"
+
+
 def test_choose_samples_fills_reads_and_writes_without_history() -> None:
     a = uuid4()
     inventory = [_tool(a, "get", True), _tool(a, "put", False)]

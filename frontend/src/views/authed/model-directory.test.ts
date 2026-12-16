@@ -505,6 +505,14 @@ describe('provider rows', () => {
     expect(providerName(a, [a])).to.equal('Example AI');
   });
 
+  it('tells same-named connections apart by how they are reached', () => {
+    const a = row('a', { route: 'Provider address' });
+    const b = row('b', { route: 'Custom address' });
+    const rows = [a, b];
+    expect(providerName(a, rows)).to.equal('Example AI · Provider address');
+    expect(providerName(b, rows)).to.equal('Example AI · Custom address');
+  });
+
   it('says how many credentials are stored in words', () => {
     expect(signInFact(row('a'))).to.equal('1 stored credential');
     expect(signInFact(row('a', { configured: 2 }))).to.equal(

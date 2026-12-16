@@ -1271,9 +1271,14 @@ export class BudgetsView extends LitElement {
     const first = pager.rows[0];
     const account = first?.scope === 'account' ? first : null;
     const empty = pager.ready && !first;
-    const filtered = !!Object.keys(this.filters).filter((k) => k !== 'sort')
-      .length;
-    return html` ${this.embedded && !this.readOnly ? html`<sl-button size="small" variant="primary" @click=${() => this.openEditor()}>Set a budget</sl-button>` : nothing}
+    // A page fixed to one subject (a key, an agent) is not a filter.
+    const fixed = this.subjectType ? ['subject_type', 'subject_id'] : [];
+    const filtered = !!Object.keys(this.filters).filter(
+      (k) => k !== 'sort' && !fixed.includes(k)
+    ).length;
+    return html` ${this.readOnly ? html`<p>You cannot save budgets here. An account admin can review your access.</p>` : nothing}
+    ${this.filters.policy ? html`<a href="/console/spend/budgets">All budgets</a>` : nothing}
+    ${this.embedded && !this.readOnly ? html`<sl-button size="small" variant="primary" @click=${() => this.openEditor()}>Set a budget</sl-button>` : nothing}
     ${this.notice && !this.dialog ? html`<p role="status">${this.notice}</p>` : nothing}
     ${!pager.ready && !failure ? html`<div class="summary" aria-hidden="true"><i></i><i></i><i></i></div>` : account ? this.summary(account) : nothing}
     ${
@@ -1313,7 +1318,7 @@ export class BudgetsView extends LitElement {
     ${
       empty
         ? html`<p>
-            ${filtered ? 'No budgets match these filters.' : 'Budgets warn people and can stop new priced calls.'}
+            ${filtered ? 'No budgets match these filters.' : this.subjectType ? 'No budget is set here. Budgets warn people and can stop new priced calls.' : 'Budgets warn people and can stop new priced calls.'}
             ${filtered ? html`<sl-button size="small" @click=${() => this.filter({ q: '', state: '', period: '', policy: '', ...(!this.subjectType ? { subject_type: '', subject_id: '' } : {}) })}>Clear filters</sl-button>` : nothing}
           </p>`
         : pager.pageFailed && !first
