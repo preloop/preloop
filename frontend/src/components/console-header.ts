@@ -49,6 +49,7 @@ import {
 import { debugLog } from '../utils/debug';
 import { isNewConsole } from '../utils/console-preferences';
 import { refreshInboxCount } from '../console-inbox-item';
+import { currentConsoleSession } from '../console-session';
 import { showToast } from './confirm-dialog';
 
 /** The sentence for a failed bell decision: the server's words when it sent any. */
@@ -746,7 +747,11 @@ export class ConsoleHeader extends LitElement {
    * `_pendingApprovals` mid-cycle, which would dirty the same update pass.
    */
   protected updated(changed: PropertyValues): void {
-    if (!changed.has('_pendingApprovals')) return;
+    if (
+      !changed.has('_pendingApprovals') &&
+      !(changed.has('newFrame') && !this.newFrame)
+    )
+      return;
     this.pruneAndScheduleApprovalExpiry();
   }
 
@@ -789,7 +794,7 @@ export class ConsoleHeader extends LitElement {
     // The new console badges the routed queue, not every pending approval:
     // the same count as Inbox and Home, read from the server.
     if (isNewConsole()) {
-      void refreshInboxCount();
+      if (currentConsoleSession()?.enabled) void refreshInboxCount();
       return;
     }
     window.dispatchEvent(

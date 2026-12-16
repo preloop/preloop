@@ -5,15 +5,18 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import {
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
+  InboxCountEvent,
   readInboxCounts,
   readInboxPage,
   type InboxRow,
 } from '../console-inbox-item';
 import consoleStyles from '../styles/console-styles.css?inline';
+import type { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession } from '../console-session';
 import './inbox-access';
 import './inbox-decision';
 import './inbox-discovery';
+import './inbox-notice';
 
 /** Home shows this many items open; above it, the first ones and the total. */
 export const NEEDS_YOU_LIMIT = 3;
@@ -38,6 +41,7 @@ export class InboxNeedsYou extends LitElement {
   @state() private loaded = false;
   @state() private failed = false;
   private abort?: AbortController;
+  private cache?: ConsoleReadCache;
   private unbind?: () => void;
   private clear = (): void => {
     this.abort?.abort();
@@ -46,12 +50,16 @@ export class InboxNeedsYou extends LitElement {
     this.loaded = false;
   };
   private readonly reload = () => {
-    currentConsoleSession()?.cache.invalidate('console.home.inbox');
+    if (this.cache?.disposed) return;
+    this.cache?.invalidate('console.home.inbox');
     void this.load();
   };
   private readonly onCount = (event: Event) => {
     const count = (event as CustomEvent<number>).detail;
-    if (typeof count === 'number' && this.loaded) this.total = count;
+    if (typeof count === 'number' && this.loaded) {
+      this.total = count;
+      this.partial = event instanceof InboxCountEvent && event.partial;
+    }
   };
 
   static styles = [
@@ -148,7 +156,8 @@ export class InboxNeedsYou extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.unbind = currentConsoleSession()?.cache.onDispose(this.clear);
+    this.cache = currentConsoleSession()?.cache;
+    this.unbind = this.cache?.onDispose(this.clear);
     window.addEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.addEventListener(INBOX_COUNT_EVENT, this.onCount);
     void this.load();
@@ -169,12 +178,12 @@ export class InboxNeedsYou extends LitElement {
     const controller = new AbortController();
     this.abort = controller;
     try {
-      const cache = currentConsoleSession()?.cache;
+      const cache = this.cache;
       if (cache?.disposed) return;
       const read = async (signal: AbortSignal) => {
         const [page, counts] = await Promise.all([
           readInboxPage({ state: 'waiting' }, null, 10, signal),
-          readInboxCounts({}, signal),
+          readInboxCounts({}, signal, cache),
         ]);
         return {
           rows: page.items
@@ -226,6 +235,11 @@ export class InboxNeedsYou extends LitElement {
       case 'discoveries':
         return html`<inbox-discovery .row=${row}></inbox-discovery>`;
       default:
+        if (row.evidence.source === 'mcp')
+          return html`<inbox-notice
+            .row=${row}
+            .permissions=${currentConsoleSession()?.permissions}
+          ></inbox-notice>`;
         return html`<a
           href=${`/console/inbox?item=${encodeURIComponent(row.id)}`}
           >${row.detail || 'Open in Inbox'}</a

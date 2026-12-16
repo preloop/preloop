@@ -733,6 +733,54 @@ describe('console frame in the shell', () => {
     expect(navigation.shadowRoot!.activeElement).to.equal(trigger);
   });
 
+  it('starts the unified badge on an unrelated page without approval access', async () => {
+    choice = true;
+    await setViewport({ width: 820, height: 900 });
+    window.history.replaceState({}, '', '/console/flows');
+    fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_flows'],
+      })
+    );
+    fetchStub
+      .withArgs(sinon.match(/\/approval-requests/))
+      .callsFake(async () => new Response('{}', { status: 403 }));
+    const read = fetchStub
+      .withArgs('/api/v1/console/inbox/count')
+      .callsFake(async () =>
+        json({
+          waiting: 1200,
+          mine: 0,
+          decided: 0,
+          partial: true,
+          by_kind: { failures: 1200 },
+        })
+      );
+    const el = await mount();
+    const badge = () =>
+      nav(el).shadowRoot!.querySelector<HTMLElement>('.badge');
+    await waitUntil(() => badge()?.textContent?.trim() === '1200+');
+    expect(read.called).to.be.true;
+    expect(badge()!.getAttribute('aria-label')).to.equal(
+      'At least 1200 waiting'
+    );
+    expect(badge()!.scrollWidth).to.be.at.most(badge()!.clientWidth);
+    const icon = badge()!.parentElement!.querySelector('sl-icon')!;
+    expect(icon.getBoundingClientRect().bottom).to.be.at.most(
+      badge()!.getBoundingClientRect().top
+    );
+    const bottom = el.shadowRoot!.querySelector('console-bottom-bar')!;
+    expect(bottom.shadowRoot!.querySelector('.navcount')?.textContent).to.equal(
+      '1200+'
+    );
+    currentConsoleSession()!.cache.dispose();
+    await el.updateComplete;
+    await nav(el).updateComplete;
+    expect(badge()).not.to.exist;
+  });
+
   it('shows the routed waiting count on Inbox', async () => {
     choice = true;
     const el = await mount();

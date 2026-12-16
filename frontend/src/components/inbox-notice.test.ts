@@ -237,9 +237,20 @@ describe('inbox-notice', () => {
     const fetchStub = sinon
       .stub(window, 'fetch')
       .resolves(new Response('{}', { status: 200 }));
-    const approver = await mount(row('failures', { source: 'mcp', finding }), [
+    const item = row(
+      'failures',
+      { source: 'mcp', finding },
+      {
+        id: 'mcp:' + finding.id,
+      }
+    );
+    const blind = await mount(item, ['approve_mcp_servers']);
+    expect(text(blind)).not.to.include(finding.server_id);
+    const approver = await mount(item, [
+      'view_mcp_findings',
       'approve_mcp_servers',
     ]);
+    expect(text(approver)).not.to.include('Ignore for 7 days');
     const decided = sinon.spy();
     approver.addEventListener('inbox-decided', decided);
     approver.shadowRoot!.querySelector<HTMLElement>('sl-button')!.click();

@@ -610,6 +610,7 @@ export class ConsoleNavigation extends LitElement {
   @property({ attribute: false }) foot: NavEntry[] = [];
   @property({ attribute: false }) owner: NavEntryId | null = null;
   @property({ type: Number }) waiting = 0;
+  @property({ type: Boolean }) partial = false;
   @property({ type: Boolean, reflect: true }) open = false;
   @property({ type: Boolean }) loading = false;
   /** The account name, shown first in the phone and rail drawer. */
@@ -832,15 +833,18 @@ export class ConsoleNavigation extends LitElement {
           padding: 0 6px;
           position: relative;
         }
+        .static .nav-item[data-entry='inbox'] {
+          flex-direction: column;
+          height: 44px;
+          gap: 2px;
+        }
         .static .nav-item .count {
           display: grid;
-          position: absolute;
-          top: 0;
-          right: 5px;
-          width: 18px;
+          margin: 0;
+          width: max-content;
           min-width: 18px;
           height: 18px;
-          padding: 0;
+          padding: 0 4px;
         }
         .static .compact {
           display: flex;
@@ -998,6 +1002,11 @@ export class ConsoleNavigation extends LitElement {
       class="nav-item"
       href=${entry.href}
       data-entry=${entry.id}
+      aria-label=${
+        entry.id === 'inbox' && this.waiting > 0
+          ? `Inbox, ${this.partial ? 'at least ' : ''}${this.waiting} waiting`
+          : entry.label
+      }
       @pointerdown=${pressConsoleLink}
       title=${entry.label}
       aria-current=${current ? 'page' : nothing}
@@ -1070,8 +1079,8 @@ export class ConsoleNavigation extends LitElement {
           entry.id === 'inbox' && this.waiting > 0
             ? html`<span
                 class="count badge"
-                aria-label="${this.waiting} waiting"
-                >${this.waiting}</span
+                aria-label="${this.partial ? 'At least ' : ''}${this.waiting} waiting"
+                >${this.waiting}${this.partial ? '+' : ''}</span
               >`
             : nothing
         )
@@ -1225,6 +1234,7 @@ export class ConsoleNavigation extends LitElement {
 export class ConsoleBottomBar extends LitElement {
   @property({ attribute: false }) owner: NavEntryId | null = null;
   @property({ type: Number }) waiting = 0;
+  @property({ type: Boolean }) partial = false;
 
   static styles = [
     frameStyles,
@@ -1263,8 +1273,8 @@ export class ConsoleBottomBar extends LitElement {
         background: var(--console-hover-tint);
       }
       .navcount {
-        position: absolute;
         padding-left: 4px;
+        font-variant-numeric: tabular-nums;
       }
     `,
   ];
@@ -1295,7 +1305,11 @@ export class ConsoleBottomBar extends LitElement {
         ><span
           >${label}${
             id === 'inbox' && this.waiting > 0
-              ? html`<span class="navcount">${this.waiting}</span>`
+              ? html`<span
+                  class="navcount"
+                  aria-label="${this.partial ? 'At least ' : ''}${this.waiting} waiting"
+                  >${this.waiting}${this.partial ? '+' : ''}</span
+                >`
               : nothing
           }</span
         ></a

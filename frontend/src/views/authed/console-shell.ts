@@ -23,6 +23,7 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '../../components/logo-component';
 import '../../components/global-notice';
 import { PENDING_APPROVALS_EVENT } from '../../components/console-header';
+import { InboxCountEvent, refreshInboxCount } from '../../console-inbox-item';
 import '../../components/approval-bypass-banner';
 import '../../components/kill-switch-banner';
 import '../../components/usage-nudge-banner';
@@ -285,6 +286,7 @@ export class ConsoleShell extends LitElement {
   /** Unexpired pending approvals, published by the header for the badge. */
   @state()
   private _pendingApprovalsCount = 0;
+  @state() private _partialInbox = false;
 
   /** The person's frame choice (old or new chrome around the same page). */
   @state()
@@ -897,6 +899,17 @@ export class ConsoleShell extends LitElement {
       permissions: this._permissions ?? null,
       cache,
     });
+    // The classic bell may have finished its preview before the person's
+    // frame was known. Even someone with only advisories needs a cold count.
+    if (
+      this._newFrame &&
+      !this._windowMode &&
+      (!session?.enabled || session.cache !== cache)
+    ) {
+      this._pendingApprovalsCount = 0;
+      this._partialInbox = false;
+      void refreshInboxCount();
+    }
     this._bindLaunchers(cache);
   }
 
@@ -1601,6 +1614,7 @@ export class ConsoleShell extends LitElement {
   };
 
   private _handlePendingApprovals = (event: Event) => {
+    this._partialInbox = event instanceof InboxCountEvent && event.partial;
     this._pendingApprovalsCount = (event as CustomEvent<number>).detail ?? 0;
   };
 
@@ -2426,6 +2440,7 @@ export class ConsoleShell extends LitElement {
               ? html`<console-bottom-bar
                   .owner=${navOwner(this._currentPath, this._currentSearch)}
                   .waiting=${this._pendingApprovalsCount}
+                  .partial=${this._partialInbox}
                   @console-nav-open=${this._openDrawer}
                   @console-find-open=${this._openFind}
                 ></console-bottom-bar>`
@@ -2453,6 +2468,7 @@ export class ConsoleShell extends LitElement {
       .owner=${denied ? null : navOwner(path, this._currentSearch)}
       .canStart=${access.can(['manage_account'])}
       .waiting=${this._pendingApprovalsCount}
+      .partial=${this._partialInbox}
       ?open=${this._drawerOpen}
       ?loading=${loading}
       .warm=${this._warmLink}
