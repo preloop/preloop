@@ -459,3 +459,59 @@ def test_case_estimate_is_not_a_metered_flow_total(
     db_session.flush()
     stats = client.get(url).json()["execution_stats"]
     assert stats["estimated_cost"] == 0 and stats["unpriced_requests"] == 1
+
+
+def test_checkout_defaults_and_explicit_changes(
+    client: TestClient, flow: models.Flow, db_session: Session
+) -> None:
+    """A default filled on read is not an edit, while disabling a setting is."""
+    flow.git_clone_config = {"enabled": False, "source_branch": None}
+    db_session.flush()
+    detail = client.get(f"/api/v1/flows/{flow.id}").json()
+    checkout = detail["git_clone_config"]
+    assert checkout["ci_project_selection"] is False
+    response = _preview(client, flow, {"git_clone_config": checkout})
+    assert response.status_code == 200
+    assert response.json()["changes"] == []
+    flow.git_clone_config = {"enabled": False, "ci_project_selection": True}
+    changes = changed_fields(
+        flow, {"git_clone_config": {"enabled": False, "ci_project_selection": False}}
+    )
+    assert [(c.field, c.before, c.after) for c in changes] == [
+        ("git_clone_config.ci_project_selection", True, False)
+    ]
+    assert changed_fields(flow, {"git_clone_config": {"enabled": False}})
+
+
+def test_activity_count_only_and_ledger_presence(
+    client: TestClient, flow: models.Flow, db_session: Session
+) -> None:
+    """The count uses the row filters and CI presence needs no document read."""
+    from preloop.models.crud import crud_flow_execution
+    from tests.endpoints.test_review_setup import _attempt
+
+    url = f"/api/v1/flows/{flow.id}"
+    from preloop.models.crud import flow_state
+    from preloop.services.ci_health.ledger import LEDGER_KEY
+
+    assert client.get(url).json()["execution_stats"]["has_ci_health"] is False
+    flow_state.put_state(
+        db_session,
+        account_id=flow.account_id,
+        flow_id=flow.id,
+        key=LEDGER_KEY,
+        value={},
+        commit=False,
+    )
+    assert client.get(url).json()["execution_stats"]["has_ci_health"] is True
+    _attempt(db_session, str(flow.id), "FAILED")
+    _attempt(db_session, str(flow.id))
+    cases = f"/api/v1/flows/executions?flow_id={flow.id}&status=FAILED"
+    with patch.object(crud_flow_execution, "get_multi", side_effect=AssertionError):
+        count = client.get(cases + "&part=count")
+    assert count.json() == []
+    assert count.headers["X-Total-Count"] == "1"
+    with patch.object(crud_flow_execution, "count", side_effect=AssertionError):
+        page = client.get(cases + "&part=page")
+    assert len(page.json()) == 1 and page.json()[0]["status"] == "FAILED"
+    assert "X-Total-Count" not in page.headers

@@ -38,10 +38,9 @@ import { enterConsolePage } from '../../console-transition';
 import { hasPermission } from '../../permissions';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { formatRelativeTime } from '../../utils/date';
-import { randomUuid } from '../../utils/random-uuid';
 
 import type { ExecutionSubjectSource } from '../../utils/execution-subject';
-import { type FlowListSession } from './flows-route';
+import { flowListVisit, type FlowListSession } from './flows-route';
 
 const flows = REST_API_PREFIX + '/flows';
 const affected = ['flows', 'flows.count', 'flow.summary', 'home'];
@@ -264,18 +263,10 @@ export class PagedFlows {
     // A lazy leaf can connect before the shell marks Back, so the list also
     // recognises its own history entry. Only an opaque id goes into history.
     const listed = /^\/console\/flows\/?$/.test(location.pathname);
-    const visit = listed
-      ? (history.state as { flowsVisit?: string } | null)?.flowsVisit
-      : undefined;
-    this.visit = listed ? visit || randomUuid() : undefined;
-    if (listed && !visit)
-      history.replaceState(
-        { ...history.state, flowsVisit: this.visit },
-        '',
-        location.href
-      );
+    this.visit = listed ? flowListVisit() : undefined;
     this.back =
-      !!session.back || (!!visit && anchors.get(this.cache)?.visit === visit);
+      !!session.back ||
+      (!!this.visit && anchors.get(this.cache)?.visit === this.visit);
   }
 
   private readonly visit?: string;
@@ -313,6 +304,7 @@ export class PagedFlows {
           this.changed(
             !this.pager.ready && !this.pager.pageFailed && this.allowed
           );
+        this.restoreList();
       }
     );
     previous?.disconnect();
@@ -373,8 +365,28 @@ export class PagedFlows {
       await skeleton.updateComplete;
       if (!this.connected) return;
       const anchor = this.back && anchors.get(this.cache)?.anchor;
-      if (anchor && this.list) await this.list.restore(anchor);
-      else skeleton.focusHeading();
+      if (!anchor || !this.list) {
+        skeleton.focusHeading();
+        return;
+      }
+      // A cold return can mount the table before the page is available.
+      this.restoreAnchor = anchor;
+      this.restoreList();
+    });
+  }
+
+  private restoreAnchor?: ListAnchor;
+
+  private restoreList(): void {
+    const anchor = this.restoreAnchor;
+    if (!anchor || !this.connected || !this.pager.ready) return;
+    this.restoreAnchor = undefined;
+    void this.host.updateComplete.then(async () => {
+      if (!this.connected || !this.allowed || !this.list) return;
+      const list = this.list;
+      await list.updateComplete;
+      if (!this.connected || !list.isConnected) return;
+      await list.restore(anchor);
     });
   }
 

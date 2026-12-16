@@ -84,8 +84,9 @@ export async function previewFlowEdit(
   return response.json();
 }
 
-/** Setting names as the editor labels them. Unknown fields keep their key. */
+/** Setting names as the editor labels them. Other settings use words from their keys. */
 const FIELD_LABELS: Record<string, string> = {
+  ci_project_selection: 'CI project selection',
   name: 'Name',
   description: 'Description',
   prompt_template: 'Prompt',
@@ -118,11 +119,58 @@ const FIELD_LABELS: Record<string, string> = {
   chat_alias: 'Chat name',
 };
 
-/** "Agent settings › max_turns" for a dotted field. */
+/** Render each level in the same vocabulary as the form. */
 export function fieldLabel(field: string): string {
-  const [head, ...rest] = field.split('.');
-  const label = FIELD_LABELS[head!] ?? head!;
-  return rest.length ? `${label} › ${rest.join('.')}` : label;
+  return field
+    .split('.')
+    .map((part) => {
+      if (Object.prototype.hasOwnProperty.call(FIELD_LABELS, part))
+        return FIELD_LABELS[part];
+      const words = part.replace(/_/g, ' ');
+      return words.charAt(0).toUpperCase() + words.slice(1);
+    })
+    .join(' › ');
+}
+
+/** Compare JSON objects independently of property order. Array order matters. */
+export function sameSetting(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (
+    !left ||
+    !right ||
+    typeof left !== 'object' ||
+    typeof right !== 'object' ||
+    Array.isArray(left) !== Array.isArray(right)
+  )
+    return false;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) =>
+        Object.prototype.hasOwnProperty.call(right, key) &&
+        sameSetting(
+          (left as Record<string, unknown>)[key],
+          (right as Record<string, unknown>)[key]
+        )
+    )
+  );
+}
+
+/** Keep the exact same sparse body for review, reconfirmation and save. */
+export function flowEditChanges(
+  saved: object,
+  fields: Record<string, unknown>
+): Record<string, unknown> {
+  const values = saved as Record<string, unknown>;
+  return structuredClone(
+    Object.fromEntries(
+      Object.entries(fields).filter(
+        ([key, value]) =>
+          value !== undefined && !sameSetting(values[key], value)
+      )
+    )
+  );
 }
 
 /** A value as one short line: text as is, lists and objects compact. */

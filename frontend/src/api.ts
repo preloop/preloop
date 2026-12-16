@@ -6486,6 +6486,7 @@ export interface FlowExecutionsPage {
 }
 
 export async function getFlowExecutionsPage(options?: {
+  part?: 'page' | 'count';
   limit?: number;
   skip?: number;
   flowId?: string;
@@ -6497,6 +6498,7 @@ export async function getFlowExecutionsPage(options?: {
   signal?: AbortSignal;
 }): Promise<FlowExecutionsPage> {
   const params = new URLSearchParams();
+  if (options?.part) params.set('part', options.part);
   if (options?.limit !== undefined) {
     params.set('limit', options.limit.toString());
   }
@@ -6539,6 +6541,7 @@ export async function getFlowExecutionsPage(options?: {
 }
 
 export async function getFlowExecutions(options?: {
+  part?: 'page';
   limit?: number;
   skip?: number;
   flowId?: string;

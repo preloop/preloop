@@ -2317,6 +2317,57 @@ export class PreloopFlowForm extends LitElement {
     field.focus?.({ preventScroll: true });
   }
 
+  /** Keep defaults and inactive controls out of an existing flow's reviewed edit. */
+  private reviewedFields(
+    payload: Record<string, unknown>,
+    snapshot: string
+  ): Record<string, unknown> {
+    if (!this.formSnapshot || !this.flow.id || !this.reviewChanges)
+      return payload;
+    const before = JSON.parse(this.formSnapshot);
+    const after = JSON.parse(snapshot);
+    const changed = (key: string) =>
+      JSON.stringify(before.flow[key]) !== JSON.stringify(after.flow[key]);
+    const control = (key: string) =>
+      JSON.stringify(before[key]) !== JSON.stringify(after[key]);
+    const runtime =
+      changed('agent_type') ||
+      [
+        'executionPath',
+        'targetAgentId',
+        'routing',
+        'labels',
+        'customImage',
+      ].some(control);
+    const trigger = control('triggerType') || changed('trigger_event_source');
+    return Object.fromEntries(
+      Object.entries(payload).filter(([key]) => {
+        if (changed(key)) return true;
+        switch (key) {
+          case 'agent_config':
+          case 'ai_model_id':
+          case 'runner_pool':
+            return runtime;
+          case 'approval_window_seconds':
+            return control('approvalAmount') || control('approvalUnit');
+          case 'result_schema':
+            return control('resultSchema');
+          case 'callable_flows':
+            return control('callableFlows');
+          case 'schedule_config':
+          case 'trigger_event_types':
+          case 'trigger_config':
+          case 'trigger_event_source':
+            return trigger;
+          default:
+            return false;
+        }
+      })
+    );
+  }
+
+  @property({ type: Boolean }) reviewChanges = false;
+
   private async handleFormSubmit(e: Event) {
     e.preventDefault();
     // A second click while the parent is still saving must not create a
@@ -2572,7 +2623,7 @@ export class PreloopFlowForm extends LitElement {
           bubbles: true,
           composed: true,
           detail: {
-            flow: payload,
+            flow: this.reviewedFields(payload, submittedSnapshot),
             markSaved: () => this.markSaved(submittedSnapshot),
             waitUntil: (work: Promise<unknown>) => {
               pending.push(Promise.resolve(work));
