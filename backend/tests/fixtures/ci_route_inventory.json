@@ -129,6 +129,7 @@
   "GET /api/v1/agents/{agent_id}/control/commands/{command_id}": "deny",
   "GET /api/v1/agents/{agent_id}/control/directories": "deny",
   "GET /api/v1/agents/{agent_id}/control/queue": "deny",
+  "GET /api/v1/agents/{agent_id}/control/receipts/{client_request_id}": "deny",
   "GET /api/v1/agents/{agent_id}/control/start-options": "deny",
   "GET /api/v1/agents/{agent_id}/credentials": "deny",
   "GET /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use": "deny",

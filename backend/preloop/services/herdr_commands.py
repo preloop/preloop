@@ -59,6 +59,7 @@ def dispatch_prompt(
     text: str,
     user_id: Any,
     source: str | None = None,
+    request_binding: dict[str, str] | None = None,
 ) -> Any:
     """Persist the existing command/audit identity without touching plugin transport."""
     from preloop.services.agent_control_dispatch import (
@@ -106,7 +107,10 @@ def dispatch_prompt(
         managed_agent_id=agent.id,
         runtime_session_id=session.id,
         command_id=envelope.message_id,
-        envelope=envelope.model_dump(mode="json"),
+        envelope={
+            **envelope.model_dump(mode="json"),
+            **({"_client_request": request_binding} if request_binding else {}),
+        },
         source=source,
         created_by_user_id=user_id,
         expires_at=expires,
@@ -206,18 +210,34 @@ def expire_commands(db: Session) -> int:
 
 def pending_messages(db: Session, runner: models.FlowRunner) -> list[dict[str, Any]]:
     """Replay the same bounded frame on reconnect; the device durably deduplicates."""
+    from preloop.services.agent_control_dispatch import operator_still_authorized
     from preloop.services.runner_sessions import flows_or_tools_halted
 
-    messages = []
+    messages: list[dict[str, Any]] = []
     if not (getattr(runner, "harness_inventory", None) or {}).get("herdr"):
         return messages
     halted = flows_or_tools_halted(db, runner.account_id)
     for command in herdr_command.outstanding(db, runner=runner):
-        if command.expires_at <= datetime.now(UTC):
+        command = herdr_command.lock_command(db, command)
+        if command.status not in {"pending", "delivered"} or (
+            crud_agent_control_command.command_result_payload(command) is not None
+        ):
+            continue
+        if not command.expires_at or command.expires_at <= datetime.now(UTC):
             _finish(
                 db,
                 command,
                 code="expired",
+                delivery="not_sent" if command.status == "pending" else "unknown",
+            )
+            continue
+        if "_client_request" in command.envelope and not operator_still_authorized(
+            db, command
+        ):
+            _finish(
+                db,
+                command,
+                code="unavailable",
                 delivery="not_sent" if command.status == "pending" else "unknown",
             )
             continue

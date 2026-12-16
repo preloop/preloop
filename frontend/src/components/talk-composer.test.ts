@@ -419,6 +419,16 @@ describe('talk-composer per-session routing', () => {
       if (url.endsWith('/api/v1/operator-notes')) {
         return json({ note_id: 'note-1', state: 'pending' }, 201);
       }
+      if (url.includes('/control/release'))
+        return json({
+          command_id: 'release',
+          receipt: {
+            command_id: 'release',
+            target_session_id: 'sess-1',
+            action: 'release',
+            state: 'confirmed',
+          },
+        });
       if (url.includes('/control/')) {
         return json({ status: 'delivered', published: true });
       }
@@ -781,6 +791,302 @@ describe('talk-composer per-session routing', () => {
     expect(ids[1]).to.equal(ids[0]);
   });
 
+  describe('Live receipts', () => {
+    const receipt = (
+      state: string,
+      action = 'send_message',
+      command_id = 'cmd'
+    ) => ({ command_id, action, state, target_session_id: 'sess-1' });
+    function setup(options: { local?: boolean; herdr?: boolean } = {}) {
+      const posts: Record<string, unknown>[] = [];
+      const claims: Record<string, unknown>[] = [];
+      const reads: string[] = [];
+      const server = {
+        queue: () => Promise.resolve(json({ items: [] })),
+        cancel: () => Promise.resolve(new Response(null, { status: 204 })),
+        lookup: () => Promise.resolve(json(receipt('confirmed'))),
+        post: async (): Promise<Response> => {
+          throw new TypeError('Synthetic disconnect');
+        },
+        claim: () =>
+          Promise.resolve(
+            json({
+              command_id: 'claim',
+              receipt: receipt('confirmed', 'request_takeover', 'claim'),
+            })
+          ),
+      };
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init: RequestInit) => {
+          const url = new URL(String(input), location.origin);
+          if (url.pathname.endsWith('/control'))
+            return json({
+              ...terminalControl(),
+              mode: 'command',
+              herdr: !!options.herdr,
+              reason_code: null,
+            });
+          if (url.pathname.endsWith('/takeover')) {
+            claims.push(JSON.parse(String(init.body)));
+            return server.claim();
+          }
+          if (
+            url.pathname.endsWith('/prompts') ||
+            url.pathname.endsWith('/voice-transcripts')
+          ) {
+            posts.push(JSON.parse(String(init.body)));
+            return server.post();
+          }
+          if (url.pathname.endsWith('/queue')) return server.queue();
+          if (url.pathname.endsWith('/queue/cmd')) return server.cancel();
+          if (url.pathname.includes('/receipts/')) {
+            reads.push(String(input));
+            return server.lookup();
+          }
+          return json({ items: [] });
+        }
+      );
+      return {
+        server,
+        posts,
+        claims,
+        reads,
+        async mount() {
+          const el = await fixture<TalkComposer>(
+            html`<talk-composer
+              docked
+              .herdr=${!!options.herdr}
+              .agent=${agent({ control_session_mode: options.local ? 'local' : 'remote', control_enabled: !options.herdr })}
+              sessionId="sess-1"
+            ></talk-composer>`
+          );
+          await waitUntil(() => !textarea(el).disabled);
+          return el;
+        },
+      };
+    }
+    const label = (el: TalkComposer) =>
+      el.shadowRoot!.querySelector('.receipt')?.textContent?.trim() ?? '';
+    const action = (el: TalkComposer) =>
+      el.shadowRoot!.querySelector<HTMLElement>('.receipt sl-button')!;
+    it('reconciles a lost response by id, preserving uncertainty on a transient read failure', async () => {
+      const { server, mount, posts, reads } = setup({
+        herdr: true,
+        local: true,
+      });
+      const el = await mount();
+      const before = JSON.stringify(sessionStorage);
+      await type(el, 'Synthetic input');
+      await waitUntil(() => label(el).includes('Check delivery'));
+      server.lookup = async () => json({}, 503);
+      await el.checkDelivery();
+      await el.updateComplete;
+      expect(label(el)).to.include('unconfirmed');
+      expect(label(el)).not.to.include('Retry');
+      expect(JSON.stringify(sessionStorage)).to.equal(before);
+      server.lookup = async () => json(receipt('confirmed'));
+      await Promise.all([el.checkDelivery(), el.checkDelivery()]);
+      await el.updateComplete;
+      expect(label(el)).to.include('Delivery confirmed');
+      expect(posts).to.have.length(1);
+      expect(reads).to.have.length(2);
+      expect(reads[0]).to.contain(posts[0].client_request_id);
+      expect(reads[0]).not.to.contain('Synthetic');
+    });
+    it('requires an explicit retry after a missing receipt and reuses the voice and file binding', async () => {
+      const { server, mount, posts, claims } = setup({ local: true });
+      const el = await mount();
+      const input = textarea(el);
+      input.value = 'Example transcript';
+      input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+      Object.assign(el, {
+        lastInputMode: 'voice_transcript',
+        attachments: [{ attachment_id: 'sample' }],
+      });
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+      );
+      await waitUntil(() => label(el).includes('Check delivery'));
+      server.lookup = async () => json(null);
+      await el.checkDelivery();
+      await el.updateComplete;
+      expect(posts).to.have.length(1);
+      expect(label(el)).to.include('Retry');
+      server.post = async () =>
+        json({ command_id: 'cmd', receipt: receipt('queued') });
+      action(el).click();
+      action(el).click();
+      await waitUntil(() => label(el).includes('Queued'));
+      expect(claims).to.have.length(1);
+      expect(posts).to.have.length(2);
+      expect(posts[0]).to.deep.equal(posts[1]);
+      expect(posts[1].takeover_command_id).to.equal('claim');
+      expect(posts[1].attachment_ids).to.deep.equal(['sample']);
+      expect(posts[1].transcript).to.equal('Example transcript');
+      server.lookup = async () => json(receipt('cancelled'));
+      await el.checkDelivery();
+      await el.updateComplete;
+      expect(label(el)).to.include('cancelled');
+      expect(action(el)).to.equal(null);
+    });
+    it('does not send on a denied or dropped takeover, or after a target switch', async () => {
+      const { server, mount, posts, claims } = setup({ local: true });
+      const el = await mount();
+      server.claim = async () => json({ detail: 'Busy' }, 409);
+      await type(el, 'Sample');
+      await waitUntil(() => label(el).includes('Check control'));
+      expect(posts).to.be.empty;
+      server.lookup = async () => json(null);
+      await el.checkDelivery();
+      await el.updateComplete;
+      let accept!: (result: Response) => void;
+      server.claim = () =>
+        new Promise((resolve) => {
+          accept = resolve;
+        });
+      action(el).click();
+      await waitUntil(() => claims.length === 2);
+      el.sessionId = 'sess-2';
+      await el.updateComplete;
+      accept(
+        json({
+          command_id: 'claim',
+          receipt: receipt('confirmed', 'request_takeover', 'claim'),
+        })
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(label(el)).to.equal('');
+      expect(posts).to.be.empty;
+    });
+    it('keeps malformed reads uncertain and only unlocks an explicit missing record', async () => {
+      const { server, mount, posts } = setup();
+      const el = await mount();
+      await type(el, 'Synthetic');
+      await waitUntil(() => label(el).includes('Check delivery'));
+      for (const invalid of [
+        false,
+        {},
+        { ...receipt('confirmed'), target_session_id: 'other' },
+      ]) {
+        server.lookup = async () => json(invalid);
+        await el.checkDelivery();
+        await el.updateComplete;
+        expect(label(el)).to.include('Check delivery');
+      }
+      server.lookup = async () => json(null);
+      await el.checkDelivery();
+      await el.updateComplete;
+      expect(label(el)).to.include('Retry');
+      el.shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid="edit-unsent"]'
+      )!.click();
+      await el.updateComplete;
+      expect(textarea(el).value).to.equal('Synthetic');
+      expect(posts).to.have.length(1);
+    });
+
+    it('waits for the exact pending takeover before submitting the prompt once', async () => {
+      const { server, mount, posts, claims, reads } = setup({ local: true });
+      const el = await mount();
+      server.claim = async () =>
+        json({
+          command_id: 'claim',
+          receipt: receipt('pending', 'request_takeover', 'claim'),
+        });
+      server.lookup = async () =>
+        json(
+          receipt(
+            reads.length === 1 ? 'pending' : 'confirmed',
+            'request_takeover',
+            'claim'
+          )
+        );
+      await type(el, 'Synthetic');
+      await waitUntil(() => posts.length === 1);
+      expect(claims).to.have.length(1);
+      expect(posts[0].takeover_command_id).to.equal('claim');
+      expect(reads).to.have.length(2);
+      expect(
+        reads.every((url) => url.includes(String(claims[0].client_request_id)))
+      ).to.be.true;
+    });
+
+    it('retains a queued prompt through failed reads and reconciles a dropped cancellation', async () => {
+      const { server, mount, posts } = setup();
+      server.post = async () =>
+        json({ command_id: 'cmd', receipt: receipt('queued') });
+      server.queue = async () =>
+        json({
+          items: [{ command_id: 'cmd', position: 1, text: 'Synthetic' }],
+        });
+      const el = await mount();
+      await type(el, 'Synthetic');
+      const queued = () =>
+        el.shadowRoot!.querySelector('[data-testid="queued-prompt"]');
+      await waitUntil(() => queued());
+      server.queue = async () => json({}, 503);
+      server.cancel = async () => {
+        throw new TypeError('Synthetic disconnect');
+      };
+      await el.cancelQueuedPrompt('cmd');
+      await el.updateComplete;
+      expect(queued()).to.exist;
+      expect(el.lastControlError).to.include('unconfirmed');
+      server.lookup = async () => json(receipt('cancelled'));
+      server.queue = async () => json({ items: [] });
+      await el.checkDelivery();
+      await waitUntil(() => !queued());
+      expect(label(el)).to.include('cancelled');
+      expect(el.lastControlError).to.equal(null);
+      expect(posts).to.have.length(1);
+    });
+
+    it('restores a refused draft after a release invalidates the claim', async () => {
+      const { server, mount, posts } = setup({ local: true });
+      const el = await mount();
+      server.post = async () =>
+        json({ detail: { code: 'control_changed' } }, 409);
+      await type(el, 'Synthetic');
+      await waitUntil(() => !!el.lastControlError);
+      expect(textarea(el).value).to.equal('Synthetic');
+      expect(label(el)).to.equal('');
+      expect(posts).to.have.length(1);
+    });
+
+    it('retains the command id from a partial response even if the lookup has no record', async () => {
+      const { server, mount, posts } = setup({ herdr: true });
+      const el = await mount();
+      server.post = async () => json({ command_id: 'cmd' }, 202);
+      server.lookup = async () => json(null);
+      await type(el, 'Synthetic');
+      await waitUntil(() => label(el).includes('Check delivery'));
+      await el.checkDelivery();
+      await el.updateComplete;
+      expect(label(el)).to.include('uncertain');
+      expect(label(el)).not.to.include('Retry');
+      expect(posts).to.have.length(1);
+    });
+
+    it('never retries a known command after an uncertain result or revocation', async () => {
+      const { server, mount, posts } = setup();
+      const el = await mount();
+      const lost = sinon.spy();
+      el.addEventListener('talk-access-lost', lost);
+      await type(el, 'Sample');
+      await waitUntil(() => label(el).includes('Check delivery'));
+      server.lookup = async () => json(receipt('uncertain'));
+      await el.checkDelivery();
+      await el.updateComplete;
+      expect(label(el)).to.include('uncertain');
+      server.lookup = async () => json({ detail: 'Denied' }, 403);
+      await el.checkDelivery();
+      await el.updateComplete;
+      expect(label(el)).to.equal('');
+      expect(lost.calledOnce).to.be.true;
+      expect(textarea(el).disabled).to.be.true;
+      expect(posts).to.have.length(1);
+    });
+  });
   it('docked under a case: no Stop or Release in the row, and acknowledged release is reported', async () => {
     route({ ...terminalControl(), mode: 'command', reason_code: null });
     const el = await fixture<TalkComposer>(
@@ -793,9 +1099,7 @@ describe('talk-composer per-session routing', () => {
         sessionId="sess-1"
       ></talk-composer>`
     );
-    await waitUntil(() =>
-      el.shadowRoot!.querySelector('[data-testid="composer-mode"]')
-    );
+    await waitUntil(() => !textarea(el).disabled);
     expect(
       el.shadowRoot!.querySelector('[data-testid="composer-stop"]')
     ).to.equal(null);
@@ -1701,9 +2005,7 @@ describe('talk-composer remote control parity', () => {
     });
     await submit(el, 'see the screenshot');
     await waitUntil(() => bodiesTo('/control/prompts').length === 1);
-    await waitUntil(
-      () => !el.shadowRoot!.querySelector('[data-state="sending"]')
-    );
+    await waitUntil(() => el.pendingMessages[0]?.state === 'failed');
     await el.updateComplete;
     // The failed turn owns its files; they are not left for the next line.
     expect(el.shadowRoot!.querySelector('[data-testid="composer-attachments"]'))

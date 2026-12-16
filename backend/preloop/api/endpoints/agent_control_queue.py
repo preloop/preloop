@@ -15,7 +15,13 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.models import models
-from preloop.models.crud import crud_agent_control_command
+from preloop.models.crud import (
+    crud_agent_control_command,
+    crud_managed_agent,
+    crud_runtime_session,
+)
+from preloop.plugins.account_hooks import VISIBLE_MANAGED_AGENT, filter_viewable
+from preloop.services.member_scope import ensure_session_visible, own_work_user_id
 from preloop.models.db.session import get_db_session
 from preloop.services.agent_control_dispatch import publish_queue_event
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
@@ -52,6 +58,19 @@ def _agent_uuid(agent_id: str) -> uuid.UUID:
         ) from None
 
 
+def _require_visible(
+    db: Session, user: models.User, agent_id: uuid.UUID, target: uuid.UUID | None
+) -> None:
+    """A queue read or cancellation requires current access to the target."""
+    agent = crud_managed_agent.get_visible_target(
+        db, account_id=user.account_id, agent_id=agent_id
+    )
+    if agent is None or not filter_viewable(db, user, VISIBLE_MANAGED_AGENT, [agent]):
+        raise HTTPException(404, "Managed agent not found")
+    if target:
+        ensure_session_visible(db, user, target)
+
+
 @router.get(
     "/agents/{agent_id}/control/queue",
     response_model=QueuedPromptList,
@@ -75,12 +94,29 @@ def list_queued_prompts(
         The queued prompts, oldest first.
     """
     ensure_permission_in_oss(db, current_user, "control_managed_agent")
+    _require_visible(db, current_user, _agent_uuid(agent_id), runtime_session_id)
     rows = crud_agent_control_command.list_queued_prompts(
         db,
         account_id=current_user.account_id,
         managed_agent_id=_agent_uuid(agent_id),
         runtime_session_id=runtime_session_id,
+        sender_id=current_user.id,
     )
+    # A caller can omit the session filter. Do not let that expose previews
+    # after their visibility narrows to just their own sessions.
+    if rows and runtime_session_id is None:
+        owner = own_work_user_id(db, current_user)
+        if owner is not None:
+            owners = crud_runtime_session.owner_user_ids_for(
+                db,
+                account_id=current_user.account_id,
+                session_ids=[
+                    row.runtime_session_id for row in rows if row.runtime_session_id
+                ],
+            )
+            rows = [
+                row for row in rows if owners.get(str(row.runtime_session_id)) == owner
+            ]
     items = []
     for position, row in enumerate(rows, start=1):
         payload = (row.envelope or {}).get("payload") or {}
@@ -127,8 +163,22 @@ def cancel_queued_prompt(
         account_id=current_user.account_id,
         managed_agent_id=agent_uuid,
         command_id=command_id.strip(),
+        for_update=True,
     )
-    was_pending = existing is not None and existing.status == "pending"
+    if existing is None or (
+        "_client_request" in existing.envelope
+        and (
+            existing.created_by_user_id != current_user.id
+            or (
+                existing.kind == "command"
+                and existing.envelope.get("name") != "send_message"
+            )
+        )
+    ):
+        raise HTTPException(404, "Queued prompt not found")
+    _require_visible(db, current_user, agent_uuid, existing.runtime_session_id)
+    if existing.status != "pending" or existing.envelope.get("_write_started"):
+        raise HTTPException(409, "The prompt already left the queue")
     record = crud_agent_control_command.cancel_queued_prompt(
         db,
         account_id=current_user.account_id,
@@ -139,11 +189,6 @@ def cancel_queued_prompt(
     if record is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Queued prompt not found"
-        )
-    if not was_pending:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="The prompt already left the queue",
         )
     publish_queue_event(
         account_id=current_user.account_id,

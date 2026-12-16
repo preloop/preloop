@@ -79,6 +79,7 @@ class SessionControl(BaseModel):
     turn_state: str | None = None
     controller: Literal["you", "other", "local", "unknown"] = "unknown"
     can_release: bool = False
+    herdr: bool = False
     offline_reason: str | None = None
     queued_prompts: int = 0
     remaining_turns: int | None = None
