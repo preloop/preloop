@@ -17,7 +17,10 @@ from preloop.models.crud.ci_principal import (
     crud_ci_principal,
     stored_binding,
 )
-from preloop.models.crud.ci_subscription import crud_ci_subscription
+from preloop.models.crud.ci_subscription import (
+    crud_ci_subscription,
+    endpoint_read_projection,
+)
 from preloop.models.models.webhook_endpoint import DELIVERY_KIND_GITHUB_DISPATCH
 from preloop.models.schemas.flow_revision import RevisionCondition
 from preloop.schemas.ci_administration import (
@@ -652,6 +655,7 @@ class CRUDCiAdministration:
         )
         return (
             db.query(models.WebhookEndpoint)
+            .options(endpoint_read_projection())
             .filter(
                 models.WebhookEndpoint.account_id == principal.account_id,
                 models.WebhookEndpoint.ci_principal_id == principal.id,

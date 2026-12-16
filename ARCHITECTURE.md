@@ -70,7 +70,7 @@ graph LR
 |---|---|
 | [Overview](docs/architecture/overview.md) | High-level layout, key components, and the REST search path. Start here for how the API, console, sync, and gateway fit together. |
 | [Frontend](docs/architecture/frontend.md) | Console structure (Lit, Vite, TypeScript, Shoelace), the opt-in frame, its `/api/v1/console` preference and navigation endpoints, and [scoped Find and Add](docs/architecture/frontend.md#find-and-add). Tracker detail, tools page, and cost views. |
-| [Model gateway](docs/architecture/gateway.md) | OpenAI-, Anthropic- and Gemini-compatible ingress (`/openai/v1`, `/anthropic/v1`, `/gemini/v1beta`), accounting, budgets, terminal provider refusals, and runtime session identity. |
+| [Model gateway](docs/architecture/gateway.md) | OpenAI-, Anthropic- and Gemini-compatible ingress (`/openai/v1`, `/anthropic/v1`, `/gemini/v1beta`), accounting, [budget checks and Inbox notices](docs/architecture/gateway.md#budget-checks-and-inbox-notices), [OpenRouter routing and usage records](docs/architecture/gateway.md#effective-upstream-requests-and-openrouter-routing), terminal provider refusals, and runtime session identity. |
 | [Governance](docs/architecture/governance.md) | Subject-scoped allowed models, tool access rules, and tool output filters. |
 | [Account access rules](docs/architecture/account-access-rules.md) | Closed policy syntax, audited CRUD/snapshots, committed H4 invalidation, and H3 resource sharing integration. Includes the portable exact-resource selector and resource requirement contract. Core owns atomic storage, reference validation and generation invalidation; Enterprise owns preview authorization and enforcement of independent local gates. |
 | [Approvals](docs/architecture/approvals.md) | Tool configuration, human-in-the-loop approval workflows, [timeout decisions](docs/guide/approvals/timeout-decisions.md), [external consent hand-off](docs/guide/webhooks.md#external-approval-hand-off), `ask_user` and opt-in human items (`/agents/items`), and native-tool permission checks with hooks on by default in full CLI onboarding. New accounts auto-approve and record escalations, and explicit rules still apply. |
@@ -143,20 +143,3 @@ and desktop views separately count persisted rows over a rolling hour. See the
 [rules and audit behavior](docs/operations/rate-limiting.md), and the supported
 [Helm extraEnv configuration](helm/preloop/README.md#request-rate-limiting), which
 keeps backend defaults authoritative across deployment methods.
-
-OpenRouter model configurations can enforce provider routing preferences. Gateway
-usage records include a content-free summary of effective upstream controls and
-the OpenRouter serving host when reported; see the
-[provider guide](docs/guide/providers/openrouter.md).
-
-**Gateway budgets.** The gateway checks projected spend against each applicable
-UTC period before admission. A warning includes equality. Only a projection
-above the hard limit stops a priced request. Existing policies keep their
-extension sender until an administrator confirms a reviewed budget change.
-For reviewed delivery, configured recipients share one
-crossing per policy, period, threshold kind and destination. The Inbox reads
-those durable notices alongside recorded spend. API workers claim email and
-mobile deliveries with a lease and retry failed channels independently.
-Reviewed historical corrections bind a UTC window to its rate revision and
-usage rows. Applying a correction leaves provider charges and the gateway's
-spend counters unchanged.
