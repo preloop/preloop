@@ -7,7 +7,12 @@
  * groups read returns `as_of` and every later read of the same view echoes it,
  * so counts and pages agree while new runs arrive.
  */
-import { ApiError, fetchWithAuth, type RunnerRecord } from './api';
+import { ApiError, fetchWithAuth } from './api';
+import type { GatewayTokenUsage } from './types';
+import type {
+  ExecutionModelUsage,
+  ExecutionRunner,
+} from './utils/execution-presentation';
 import { REST_API_PREFIX } from './api-path';
 
 export interface CursorList<T> {
@@ -86,6 +91,8 @@ export interface RunFilters {
   runner_id?: string;
   tracker_id?: string;
   status?: readonly RunOutcome[];
+  exact_status?: string;
+  cause?: string;
   include_skipped?: boolean;
   started_after?: string;
   started_before?: string;
@@ -136,6 +143,30 @@ export interface RunRow {
   subject_url: string | null;
   estimated_cost_usd: number | null;
   runner_name: string | null;
+  agent_type?: string | null;
+  model_alias?: string | null;
+  models_used?: ExecutionModelUsage[];
+  provider_name?: string | null;
+  runner?: ExecutionRunner;
+  has_session?: boolean;
+  trigger_subject_ci?: string | null;
+  trigger_subject_ci_url?: string | null;
+  parked_at?: string | null;
+  park_expires_at?: string | null;
+  queued_reason?: string | null;
+  routing_reason?: string | null;
+  waiting_for_owner?: boolean;
+  precheck_reason?: string | null;
+  precheck_skip_count?: number | null;
+  precheck_summary?: string | null;
+  resume_of?: string | null;
+  park_resume_of?: string | null;
+  resume_totals?: {
+    total_tokens: number;
+    estimated_cost: number | null;
+  } | null;
+  token_usage?: GatewayTokenUsage | null;
+  tool_calls_count?: number | null;
   can_stop: boolean;
   can_retry: boolean;
 }
@@ -175,11 +206,12 @@ export function groupRuns(
   filters: RunFilters,
   cursor: string | null,
   limit: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  sort?: string
 ): Promise<CursorList<RunRow>> {
   return call(
     `/runs/groups/${seg(by)}/${seg(key)}/runs` +
-      queryString({ ...runParams(filters), cursor, limit }),
+      queryString({ ...runParams(filters), cursor, limit, sort }),
     'Could not load the runs of this group.',
     { signal }
   );

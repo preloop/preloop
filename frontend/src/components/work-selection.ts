@@ -11,6 +11,7 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import { readStatus } from '../console-read-cache';
 import { statusBadge, type StatusTone } from '../utils/status-badge';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
@@ -209,6 +210,8 @@ export interface WorkDialogOptions {
   initial?: ScopeChoice['id'];
   /** The filters moved since the selection was made. */
   stale?: boolean;
+  /** Recheck a mounted page's scope before a review or a write. */
+  isCurrent?: () => boolean;
   excluded?: readonly string[];
   /** Words for the receipts, by outcome. */
   receipts?: Partial<Record<WorkItemOutcome, string>>;
@@ -243,6 +246,8 @@ const REASONS: Record<string, string> = {
   retired: 'Retired.',
   revision_changed: 'Changed since the review.',
   expired: 'The review expired.',
+  stop_failed: 'Could not stop this attempt.',
+  not_found: 'No longer available.',
 };
 
 export function reasonText(reason: string | null | undefined): string {
@@ -285,6 +290,9 @@ interface Section {
   items: WorkItem[];
   next: string | null;
   loading: boolean;
+  failed: boolean;
+  cursor: string | null;
+  previous: Array<string | null>;
 }
 
 /** The three-step bulk change dialog. Opened by a page with `open(options)`. */
@@ -305,6 +313,51 @@ export class WorkSelectionDialog extends LitElement {
   private key = '';
   private request?: WorkSelectionRequest;
   private generation = 0;
+  private lastResult?: WorkProgress;
+  private cursor: string | null = null;
+  private previous: Array<string | null> = [];
+  @state() private applying = false;
+  @state() private uncertain = false;
+
+  disconnectedCallback(): void {
+    this.generation++;
+    this.isOpen = false;
+    this.trigger = null;
+    this.options = undefined;
+    this.reset();
+    super.disconnectedCallback();
+  }
+
+  private reset(): void {
+    this.busy = this.expired = this.applying = this.uncertain = false;
+    this.request = this.preview = this.progress = this.lastResult = undefined;
+    this.previous = [];
+    this.cursor = this.next = null;
+    this.items = [];
+    this.sections = [];
+    this.key = '';
+    this.error = '';
+  }
+
+  private current(): boolean {
+    const options = this.options;
+    if (!options || options.stale || options.isCurrent?.() === false) {
+      this.error = 'Filters changed. Select again.';
+      return false;
+    }
+    return true;
+  }
+
+  private denied(error: unknown): boolean {
+    if (![401, 403, 404].includes(readStatus(error) ?? 0)) return false;
+    this.generation++;
+    this.reset();
+    this.step = 'scope';
+    if (this.options)
+      this.options = { ...this.options, stale: true, scopes: [], excluded: [] };
+    this.error = 'This selection is no longer available. Check your access.';
+    return true;
+  }
 
   /** Open at step one, or at the review when only one scope makes sense. */
   open(options: WorkDialogOptions, trigger?: HTMLElement | null): void {
@@ -313,16 +366,13 @@ export class WorkSelectionDialog extends LitElement {
     this.generation++;
     this.scope = options.initial ?? options.scopes[0]?.id ?? 'ids';
     this.step = 'scope';
-    this.preview = undefined;
-    this.progress = undefined;
-    this.sections = [];
-    this.items = [];
-    this.error = '';
+    this.reset();
     this.isOpen = true;
     if (options.scopes.length === 1 && !options.stale) void this.review();
   }
 
   close(): void {
+    if (this.applying) return;
     this.isOpen = false;
   }
 
@@ -331,12 +381,14 @@ export class WorkSelectionDialog extends LitElement {
   }
 
   private afterHide(event: Event): void {
-    if (event.target !== this.dialog) return;
+    if (event.target !== this.dialog || this.isOpen) return;
     this.isOpen = false;
     this.generation++;
     const trigger = this.trigger;
     this.trigger = null;
-    if (this.progress && this.options?.done) this.options.done(this.progress);
+    if (this.lastResult) this.options?.done?.(this.lastResult);
+    this.reset();
+    this.options = undefined;
     if (trigger?.isConnected) trigger.focus();
     this.dispatchEvent(new CustomEvent('work-selection-closed'));
   }
@@ -346,6 +398,7 @@ export class WorkSelectionDialog extends LitElement {
   }
 
   private async review(request?: WorkSelectionRequest): Promise<void> {
+    if (this.busy || !this.current()) return;
     const choice = this.chosen();
     const body = request ?? choice?.request();
     if (!body) return;
@@ -356,13 +409,17 @@ export class WorkSelectionDialog extends LitElement {
     try {
       const preview = await previewSelection(body);
       if (generation !== this.generation) return;
+      if (!this.current()) return;
+      this.expired = this.uncertain = false;
+      this.cursor = null;
+      this.previous = [];
       this.preview = preview;
       this.items = preview.items_preview;
       this.next = preview.next_cursor;
       this.key = newKey();
       this.step = 'preview';
     } catch (error) {
-      if (generation === this.generation)
+      if (generation === this.generation && !this.denied(error))
         this.error =
           error instanceof Error ? error.message : 'Could not review this.';
     } finally {
@@ -372,17 +429,23 @@ export class WorkSelectionDialog extends LitElement {
     this.renderRoot.querySelector<HTMLElement>('.step-title')?.focus();
   }
 
-  private async moreItems(): Promise<void> {
-    if (!this.preview || !this.next || this.busy) return;
+  private async moreItems(back = false): Promise<void> {
+    if (!this.preview || this.busy) return;
     const generation = this.generation;
     this.busy = true;
+    this.error = '';
+    const cursor = back ? this.previous[this.previous.length - 1] : this.next;
     try {
-      const page = await selectionItems(this.preview.id, this.next);
+      const page = await selectionItems(this.preview.id, cursor);
       if (generation !== this.generation) return;
-      this.items = [...this.items, ...page.items];
+      if (back) this.previous.pop();
+      else this.previous.push(this.cursor);
+      this.cursor = cursor;
+      this.items = page.items;
       this.next = page.next_cursor;
-    } catch {
-      if (generation === this.generation)
+      this.renderRoot.querySelector('.items')?.scrollTo(0, 0);
+    } catch (error) {
+      if (generation === this.generation && !this.denied(error))
         this.error = 'Could not load more of this list.';
     } finally {
       if (generation === this.generation) this.busy = false;
@@ -390,140 +453,159 @@ export class WorkSelectionDialog extends LitElement {
   }
 
   private async apply(): Promise<void> {
-    if (!this.preview || this.busy) return;
+    if (!this.preview || this.busy || this.expired || !this.current()) return;
     const generation = this.generation;
     const id = this.preview.id;
-    this.busy = true;
+    this.busy = this.applying = true;
     this.error = '';
-    let progress: WorkProgress | undefined;
     try {
-      progress = await applySelection(id, this.key);
+      let progress: WorkProgress;
+      try {
+        progress = await applySelection(id, this.key);
+      } catch (error) {
+        if (generation !== this.generation || this.denied(error)) return;
+        if (error instanceof SelectionExpiredError) throw error;
+        // A dropped reply is ambiguous. Read the stored result before
+        // offering to resume with the original idempotency key.
+        progress = await selectionProgress(id);
+      }
+      for (let tries = 0; tries < 3 && progress.state === 'applying'; tries++) {
+        if (generation !== this.generation) return;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (generation !== this.generation) return;
+        progress = await selectionProgress(id);
+      }
+      if (generation !== this.generation) return;
+      if (progress.state === 'expired') throw new SelectionExpiredError();
+      if (progress.state !== 'applied') {
+        this.uncertain = true;
+        this.error =
+          progress.state === 'applying'
+            ? 'Still in progress. Resume to check the remaining changes.'
+            : 'Could not confirm the change. Try again.';
+        return;
+      }
+      this.uncertain = false;
+      this.lastResult = this.progress = progress;
+      await this.loadReceipts(progress);
     } catch (error) {
-      if (generation !== this.generation) return;
-      if (error instanceof SelectionExpiredError) {
-        this.busy = false;
-        this.error = 'This review expired. Review the list again.';
-        this.preview = { ...this.preview, changed_count: 0 };
-        this.expired = true;
-        return;
-      }
-      // The connection may have dropped after the server accepted the
-      // change. Read progress; the same key replays stored receipts.
-      try {
-        progress = await selectionProgress(id);
-      } catch {
-        this.busy = false;
-        this.error = 'Could not confirm the change. Try again.';
-        return;
-      }
-      if (progress.state === 'previewed') {
-        this.busy = false;
-        this.error = 'Could not confirm the change. Try again.';
-        return;
-      }
+      if (generation !== this.generation || this.denied(error)) return;
+      this.expired = error instanceof SelectionExpiredError;
+      this.uncertain = !this.expired;
+      this.error = this.expired
+        ? 'This review expired. Review the list again.'
+        : 'Could not confirm the change. Try again.';
+    } finally {
+      if (generation === this.generation) this.applying = this.busy = false;
     }
-    while (
-      progress &&
-      progress.state === 'applying' &&
-      generation === this.generation
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      if (generation !== this.generation) return;
-      try {
-        progress = await selectionProgress(id);
-      } catch {
-        // Keep polling: completed items are kept by the server.
-      }
-    }
-    if (generation !== this.generation || !progress) return;
-    this.progress = progress;
-    this.busy = false;
-    await this.loadReceipts(progress);
   }
 
   @state() private expired = false;
 
   private async loadReceipts(progress: WorkProgress): Promise<void> {
-    const generation = this.generation;
-    const counts = progress.counts as unknown as Record<string, number>;
-    const sections: Section[] = RECEIPT_ORDER.filter(
-      (outcome) => (counts[outcome] ?? 0) > 0
-    ).map((outcome) => ({ outcome, items: [], next: null, loading: true }));
-    this.sections = sections;
-    this.step = 'receipts';
-    await Promise.all(
-      sections.map(async (section) => {
-        try {
-          const page = await selectionItems(progress.id, null, section.outcome);
-          section.items = page.items;
-          section.next = page.next_cursor;
-        } catch {
-          section.next = null;
-        }
-        section.loading = false;
+    const counts = progress.counts;
+    this.sections = RECEIPT_ORDER.filter((outcome) => counts[outcome] > 0).map(
+      (outcome) => ({
+        outcome,
+        items: [],
+        next: null,
+        cursor: null,
+        previous: [],
+        loading: false,
+        failed: false,
       })
     );
-    if (generation !== this.generation) return;
-    this.sections = [...sections];
+    this.step = 'receipts';
+    const generation = this.generation;
+    this.applying = this.busy = false;
+    const reads = this.sections.map((section) =>
+      this.readSection(section, 'retry')
+    );
     await this.updateComplete;
-    this.renderRoot.querySelector<HTMLElement>('.step-title')?.focus();
+    if (generation === this.generation)
+      this.renderRoot.querySelector<HTMLElement>('.step-title')?.focus();
+    await Promise.all(reads);
   }
 
-  private async moreReceipts(section: Section): Promise<void> {
-    if (!this.progress || !section.next || section.loading) return;
+  private async readSection(
+    section: Section,
+    direction: 'retry' | 'next' | 'previous'
+  ): Promise<void> {
+    if (!this.progress || section.loading) return;
+    const generation = this.generation;
     section.loading = true;
+    const cursor =
+      direction === 'previous'
+        ? section.previous[section.previous.length - 1]
+        : direction === 'next'
+          ? section.next
+          : section.cursor;
     this.requestUpdate();
     try {
       const page = await selectionItems(
         this.progress.id,
-        section.next,
+        cursor,
         section.outcome
       );
-      section.items = [...section.items, ...page.items];
+      if (generation !== this.generation) return;
+      if (direction === 'previous') section.previous.pop();
+      if (direction === 'next') section.previous.push(section.cursor);
+      section.cursor = cursor;
+      section.items = page.items;
       section.next = page.next_cursor;
-    } catch {
-      this.error = 'Could not load more receipts.';
+      section.failed = false;
+      this.renderRoot
+        .querySelector('[data-outcome="' + section.outcome + '"] .items')
+        ?.scrollTo(0, 0);
+    } catch (error) {
+      if (generation === this.generation && !this.denied(error))
+        section.failed = true;
+    } finally {
+      section.loading = false;
+      if (generation === this.generation) this.requestUpdate();
     }
-    section.loading = false;
-    this.sections = [...this.sections];
   }
 
-  /** Every failed, rejected or changed id, following all their pages. */
-  private async failedIds(): Promise<string[]> {
-    const ids: string[] = [];
-    for (const section of this.sections) {
-      if (!FAILURES.has(section.outcome)) continue;
-      while (section.next && this.progress) {
-        const page = await selectionItems(
-          this.progress.id,
-          section.next,
-          section.outcome,
-          100
-        );
-        section.items.push(...page.items);
-        section.next = page.next_cursor;
-      }
-      ids.push(...section.items.map((item) => item.target_id));
-    }
-    return ids;
-  }
-
+  /** Resolve the complete failure set independently of the visible receipt page. */
   private async retryFailed(): Promise<void> {
-    if (!this.options || this.busy) return;
+    const { options, progress, generation } = this;
+    if (!options || !progress || this.busy || !this.current()) return;
     this.busy = true;
-    let ids: string[];
+    this.error = '';
+    const ids = new Set<string>();
     try {
-      ids = await this.failedIds();
-    } catch {
-      this.busy = false;
-      this.error = 'Could not load the failed rows.';
+      for (const section of this.sections) {
+        if (!FAILURES.has(section.outcome)) continue;
+        let cursor: string | null = null;
+        const expected = ids.size + progress.counts[section.outcome];
+        do {
+          const page = await selectionItems(
+            progress.id,
+            cursor,
+            section.outcome
+          );
+          if (generation !== this.generation) return;
+          for (const row of page.items) {
+            if (row.outcome !== section.outcome || ids.has(row.target_id))
+              throw new Error('Invalid receipt');
+            ids.add(row.target_id);
+          }
+          cursor = page.next_cursor;
+          if (ids.size > expected) throw new Error('Unexpected receipt');
+          if (cursor && !page.items.length)
+            throw new Error('Empty receipt page');
+        } while (cursor);
+        if (ids.size !== expected) throw new Error('Incomplete receipts');
+      }
+    } catch (error) {
+      if (generation === this.generation && !this.denied(error))
+        this.error = 'Could not load the failed rows.';
       return;
+    } finally {
+      if (generation === this.generation) this.busy = false;
     }
-    this.busy = false;
-    this.progress = undefined;
-    this.sections = [];
-    this.expired = false;
-    await this.review(this.options.retry(ids));
+    if (generation === this.generation && ids.size)
+      await this.review(options.retry([...ids]));
   }
 
   private word(count: number): string {
@@ -537,16 +619,33 @@ export class WorkSelectionDialog extends LitElement {
 
   private renderScope(): unknown {
     const options = this.options!;
+    if (options.kind === 'run' && options.scopes.length === 1) {
+      return html`<h2 class="step-title" tabindex="-1">
+          Review running attempts
+        </h2>
+        <p class="meta">${this.chosen()?.label}</p>
+        ${this.busy ? html`<p role="status">Checking all matching pages…</p>` : nothing}
+        <div slot="footer" class="footer">
+          <button class="btn" @click=${() => this.close()}>Cancel</button>
+          <button
+            class="btn primary"
+            ?disabled=${this.busy || options.stale}
+            @click=${() => void this.review()}
+          >
+            Review again
+          </button>
+        </div>`;
+    }
     return html`<h2 class="step-title" tabindex="-1">Choose what to change</h2>
       <p class="meta">Step 1 of 3</p>
       ${
-        options.stale
+        options.stale && !this.error
           ? html`<p class="error" role="alert">
               Filters changed. Select again.
             </p>`
           : nothing
       }
-      <fieldset ?disabled=${options.stale}>
+      <fieldset ?disabled=${options.stale || this.busy}>
         <legend class="visually-hidden">Scope</legend>
         ${options.scopes.map(
           (scope) =>
@@ -605,14 +704,18 @@ export class WorkSelectionDialog extends LitElement {
   }
 
   private renderItem(item: WorkItem, outcome = item.outcome): unknown {
+    const subject =
+      item.subject ||
+      (this.options?.kind === 'run' && item.name
+        ? 'Run ' + item.target_id.slice(-8)
+        : '');
     return html`<li class="item">
       <span class="grow"
-        ><span class="item-name">${item.name}</span>${
-          item.subject
-            ? html`<span class="meta">${item.subject}</span>`
-            : nothing
+        ><span class="item-name">${item.name || 'Unavailable'}</span>${
+          subject ? html`<span class="meta">${subject}</span>` : nothing
         }${
-          item.reason
+          item.reason &&
+          reasonText(item.reason) !== this.outcomeWord(outcome) + '.'
             ? html`<span class="meta">${reasonText(item.reason)}</span>`
             : nothing
         }</span
@@ -628,13 +731,14 @@ export class WorkSelectionDialog extends LitElement {
     const changed = preview.changed_count > 0;
     const facts = [
       `${eligible.toLocaleString()} eligible`,
-      `${preview.already_count.toLocaleString()} already done`,
+      `${preview.already_count.toLocaleString()} ${this.outcomeWord('already').toLowerCase()}`,
       `${preview.blocked_count.toLocaleString()} blocked`,
       `${preview.changed_count.toLocaleString()} changed`,
     ];
     return html`<h2 class="step-title" tabindex="-1">Review the exact list</h2>
       <p class="meta">Step 2 of 3 · ${facts.join(' · ')}</p>
       <p>${options.sentence}</p>
+      ${options.kind === 'run' ? html`<p class="meta">${this.request?.scope.type === 'ids' ? 'Only the selected attempts' : this.chosen()?.label + ' · All matching pages'}${!eligible ? ' · No eligible attempts to stop' : ''}</p>` : nothing}
       ${
         changed
           ? html`<p class="error" role="alert">
@@ -643,9 +747,11 @@ export class WorkSelectionDialog extends LitElement {
           : nothing
       }
       ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
+      ${this.applying ? html`<p role="status">Applying changes…</p>` : nothing}
       <ul class="items" aria-label="Frozen list">
         ${this.items.map((item) => this.renderItem(item))}
       </ul>
+      ${this.previous.length ? html`<button class="btn" ?disabled=${this.busy} @click=${() => void this.moreItems(true)}>Previous</button>` : nothing}
       ${
         this.next
           ? html`<button
@@ -659,41 +765,54 @@ export class WorkSelectionDialog extends LitElement {
           : nothing
       }
       <p class="meta">
-        Only the listed ${options.noun.many} change. New matches after this
-        review are not added.
+        Only eligible ${options.noun.many} in this review can change. New
+        matches after this review are not added.
       </p>
       <div slot="footer" class="footer">
-        <button type="button" class="btn" @click=${() => this.close()}>
-          Cancel
+        <button
+          type="button"
+          class="btn"
+          ?disabled=${this.applying}
+          ?hidden=${!eligible && !changed && !this.expired && options.kind === 'run'}
+          @click=${() => this.close()}
+        >
+          ${this.uncertain ? 'Close' : 'Cancel'}
         </button>
         ${
-          changed || this.expired
+          !eligible && !changed && !this.expired && options.kind === 'run'
             ? html`<button
                 type="button"
-                class="btn primary"
-                ?disabled=${this.busy}
-                @click=${() => {
-                  this.expired = false;
-                  void this.review(this.request);
-                }}
-              >
-                Review again
-              </button>`
-            : html`<button
-                type="button"
                 class="btn primary confirm"
-                ?disabled=${this.busy || !eligible}
-                @click=${() => void this.apply()}
+                @click=${() => this.close()}
               >
-                ${options.verb} ${eligible.toLocaleString()}
-                ${this.word(eligible)}
+                Done
               </button>`
+            : changed || this.expired
+              ? html`<button
+                  type="button"
+                  class="btn primary"
+                  ?disabled=${this.busy}
+                  @click=${() => {
+                    void this.review(this.request);
+                  }}
+                >
+                  Review again
+                </button>`
+              : html`<button
+                  type="button"
+                  class="btn primary confirm"
+                  ?disabled=${this.busy || !eligible}
+                  @click=${() => void this.apply()}
+                >
+                  ${this.uncertain ? 'Resume' : options.verb}
+                  ${eligible.toLocaleString()} ${this.word(eligible)}
+                </button>`
         }
       </div>`;
   }
 
   private renderReceipts(): unknown {
-    const counts = this.progress!.counts as unknown as Record<string, number>;
+    const counts = this.progress!.counts;
     const failures = RECEIPT_ORDER.filter(
       (outcome) => FAILURES.has(outcome) && (counts[outcome] ?? 0) > 0
     );
@@ -722,18 +841,21 @@ export class WorkSelectionDialog extends LitElement {
                 >${(counts[section.outcome] ?? 0).toLocaleString()}</span
               >
             </h3>
+            ${section.loading ? html`<p role="status">Loading receipts…</p>` : nothing}
+            ${section.failed ? html`<p role="alert">Could not load receipts. <button class="btn" @click=${() => void this.readSection(section, 'retry')}>Retry</button></p>` : nothing}
             <ul class="items">
               ${section.items.map((item) =>
                 this.renderItem(item, section.outcome)
               )}
             </ul>
+            ${section.previous.length ? html`<button class="btn" ?disabled=${section.loading} @click=${() => void this.readSection(section, 'previous')}>Previous</button>` : nothing}
             ${
               section.next
                 ? html`<button
                     type="button"
                     class="btn"
                     ?disabled=${section.loading}
-                    @click=${() => void this.moreReceipts(section)}
+                    @click=${() => void this.readSection(section, 'next')}
                   >
                     Show more
                   </button>`
@@ -766,7 +888,7 @@ export class WorkSelectionDialog extends LitElement {
       label=${options?.title ?? ''}
       ?open=${this.isOpen}
       @sl-request-close=${(event: CustomEvent<{ source: string }>) => {
-        if (this.busy && this.step === 'preview') event.preventDefault();
+        if (this.applying) event.preventDefault();
       }}
       @sl-after-hide=${this.afterHide}
       @sl-hide=${(event: Event) => {
@@ -800,6 +922,10 @@ export class WorkSelectionDialog extends LitElement {
       sl-dialog::part(panel) {
         background: var(--console-surface-raised, var(--console-surface));
         width: min(36rem, 100vw);
+      }
+      sl-dialog::part(close-button__base) {
+        min-width: var(--hit);
+        min-height: var(--hit);
       }
       sl-dialog::part(title) {
         font-size: var(--console-text-card-title);
@@ -904,6 +1030,9 @@ export class WorkSelectionDialog extends LitElement {
         font-weight: 500;
         cursor: pointer;
       }
+      .btn[hidden] {
+        display: none;
+      }
       .btn[disabled] {
         opacity: 0.55;
         cursor: default;
@@ -928,10 +1057,23 @@ export class WorkSelectionDialog extends LitElement {
       @media (max-width: 767px) {
         sl-dialog::part(panel) {
           width: 100vw;
-          max-height: 92vh;
-          margin-top: auto;
-          border-radius: var(--sl-border-radius-large)
-            var(--sl-border-radius-large) 0 0;
+          max-width: 100vw;
+          height: 100dvh;
+          max-height: 100dvh;
+          border-radius: 0;
+        }
+        sl-dialog::part(body) {
+          flex: 1;
+          overflow: auto;
+        }
+        sl-dialog::part(footer) {
+          padding-bottom: max(
+            var(--sl-spacing-medium),
+            env(safe-area-inset-bottom)
+          );
+        }
+        .items {
+          max-height: none;
         }
         .footer .btn {
           flex: 1;

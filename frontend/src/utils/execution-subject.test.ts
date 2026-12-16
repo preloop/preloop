@@ -155,6 +155,15 @@ describe('execution subjects', () => {
       expect(isSafeSubjectUrl('http://gitlab.local/x')).to.be.true;
       expect(isSafeSubjectUrl('/console/flows/executions/abc')).to.be.true;
       expect(isSafeSubjectUrl(' javascript:alert(1)')).to.be.false;
+      for (const unsafe of [
+        '//example.com',
+        '/\\example.com',
+        'https://',
+        'https://user@example.com',
+        'http://example.com:bad',
+      ]) {
+        expect(isSafeSubjectUrl(unsafe)).to.be.false;
+      }
     });
 
     it('does not let the link click the row underneath it', async () => {

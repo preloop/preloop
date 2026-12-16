@@ -973,6 +973,10 @@ export class FlowExecutionView extends LitElement {
          A finished run is a document: it scrolls with the page, up to two
          viewports (#1692). A heavier run (80+ entries) scrolls inside that
          region, so the page stays within three screens. */
+      /* Reserve the first activity rows while the two reads settle. */
+      work-case .timeline-stream:not(.is-live) {
+        min-height: 7rem;
+      }
       .timeline-stream:not(.is-live) {
         max-height: calc(200dvh - 400px);
         overflow-y: auto;
@@ -4069,8 +4073,8 @@ export class FlowExecutionView extends LitElement {
     const hiddenRows = Math.max(0, end - this.timelineRowsShown);
     const visibleRows = rows.slice(hiddenRows, end);
     const repeatedBilling = this.repeatedBillingKeys(visibleRows);
-    // The first reads only. Status rows from the detail row can already be
-    // showing, so this is a line under them, not a replacement for them.
+    // The case already has status rows while logs and model calls arrive.
+    // Avoid moving a loading line down the page after each response.
     const timelineLoading =
       this.isLoadingLogs ||
       (this.isLoadingGatewayEvents && !this.gatewayEventsLoaded);
@@ -4103,6 +4107,7 @@ export class FlowExecutionView extends LitElement {
         <div
           class="timeline-stream ${running ? 'is-live' : ''}"
           data-testid="timeline-stream"
+          aria-busy=${isNewConsole() ? String(timelineLoading) : nothing}
           @scroll=${this.handleTimelineScroll}
         >
           ${
@@ -4189,9 +4194,10 @@ export class FlowExecutionView extends LitElement {
               : nothing
           }
           ${
-            timelineLoading
+            timelineLoading && (!isNewConsole() || !visibleRows.length)
               ? html`<div class="panel-loading" data-testid="timeline-loading">
-                  <sl-spinner></sl-spinner> Loading activity…
+                  ${isNewConsole() ? html`<span aria-hidden="true" class="case-stroke"></span>` : html`<sl-spinner></sl-spinner>`}
+                  Loading activity…
                 </div>`
               : ''
           }
