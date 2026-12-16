@@ -133,6 +133,7 @@ class InboxAccess:
     decide_approvals: bool = False
     manage_agents: bool = False
     view_flows: bool = False
+    view_projects: bool = False
     view_cost: bool = False
     manage_budgets: bool = False
     view_policies: bool = False
@@ -1001,6 +1002,53 @@ def _matches(entry: InboxEntry, search: str | None) -> bool:
     return needle in f"{entry.title} {entry.detail}".lower()
 
 
+def _report_entries(
+    db: Session, user: models.User, access: InboxAccess, now: datetime
+) -> list[InboxEntry]:
+    """Route this week's actual deliveries to their named recipient only."""
+    if not access.view_flows or not access.view_projects:
+        return []
+    from preloop.services.delivery_schedule import can_receive, project_scope
+
+    receipt, schedule = models.DeliveryReceipt, models.DeliverySchedule
+    rows = db.execute(
+        select(receipt, schedule)
+        .join(schedule)
+        .where(
+            schedule.account_id == user.account_id,
+            receipt.recipient_id == user.id,
+            receipt.status == "delivered",
+            receipt.execution_id.isnot(None),
+            receipt.due_at >= now - timedelta(days=7),
+        )
+    )
+    visible: dict[str, bool] = {}
+
+    def permitted(name: str) -> bool:
+        """A delivered report does not grant lasting access to the project."""
+        if name not in visible:
+            project = project_scope(db, user.account_id, name)
+            visible[name] = bool(project and can_receive(db, user, project))
+        return visible[name]
+
+    return [
+        InboxEntry(
+            id=f"report:{r.id}",
+            kind="assignments",
+            priority=6,
+            deadline=None,
+            requested=r.due_at,
+            revision=str(r.id),
+            eligible=False,
+            title="Weekly delivery report",
+            detail=s.settings["project"],
+            evidence={"report_id": str(r.execution_id)},
+        )
+        for r, s in rows
+        if permitted(s.settings["project"])
+    ]
+
+
 def _grouped(
     db: Session,
     user: models.User,
@@ -1021,6 +1069,8 @@ def _grouped(
     for name, read in sources.items():
         if kind is None or kind == name:
             entries.extend(read(db, user, access, now, coverage))
+    if kind in (None, "assignments"):
+        entries.extend(_report_entries(db, user, access, now))
     if kind in (None, "failures", "limits"):
         entries.extend(
             entry

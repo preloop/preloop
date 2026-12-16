@@ -393,6 +393,11 @@ describe('Scoped model directory and budgets', () => {
     expect(
       view.shadowRoot!.querySelector('a[slot=top]')?.getAttribute('href')
     ).to.equal(providers);
+    const finding = '/console/reports/weekly-review/findings/finding-1';
+    at(
+      '/console/models/model?pricing=edit&back=' + encodeURIComponent(finding)
+    );
+    expect(returnToCase()).to.equal(finding);
     for (const invalid of [
       'https://example.com/console/runs/run',
       '/console/settings',

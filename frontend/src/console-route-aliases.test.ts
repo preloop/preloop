@@ -1,3 +1,4 @@
+import { mockApi, signInForTest } from './test-helpers/capability-api';
 import { expect } from '@open-wc/testing';
 import {
   setNewConsoleForTest,
@@ -240,6 +241,35 @@ describe('console route aliases', () => {
     await router.render('/no-such-page');
     expect(outlet.querySelector('console-shell')).to.equal(null);
     expect(outlet.firstElementChild?.localName).to.equal('not-found-view');
+  });
+
+  it('keeps report email actions and explains missing review on the Rules page', async () => {
+    signInForTest();
+    const api = mockApi();
+    try {
+      for (const base of [
+        '/console/governance',
+        '/console/reports/weekly-review',
+      ]) {
+        await router.render(base + '?kind=policy_notices#week');
+        expect(leaf().localName).to.equal('weekly-report-list');
+        expect(router.location!.hash).to.equal('#week');
+        await router.render(base + '?unsubscribe=weekly-report');
+        expect(leaf().localName).to.equal('governance-view');
+      }
+      await router.render(
+        '/console/reports/weekly-review/findings/f-1#evidence'
+      );
+      expect(router.location!.pathname).to.equal('/console/rules');
+      expect(router.location!.search).to.include('weekly=unavailable');
+      expect(router.location!.hash).to.equal('#evidence');
+      expect(api.callsTo('/api/v1/weekly-report/preferences', 'PUT')).to.be
+        .empty;
+    } finally {
+      api.restore();
+      localStorage.removeItem('accessToken');
+      localStorage.removeItem('refreshToken');
+    }
   });
 
   it('serves ordinary Access before the hierarchy extension is reported', async () => {

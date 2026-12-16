@@ -1780,3 +1780,37 @@
   list_subjects_api_v1_budget_subjects_get
 - P POST /api/v1/budget/review
   review_budget_api_v1_budget_review_post
+- P POST /api/v1/compliance-checks
+  run_check_api_v1_compliance_checks_post
+- P POST /api/v1/delivery-reports/schedules
+  schedule_report_api_v1_delivery_reports_schedules_post
+- P POST /api/v1/weekly-findings/{finding_id}/decisions
+  decide_finding_api_v1_weekly_findings__finding_id__decisions_post
+- R GET /api/v1/compliance-checks
+  current_check_api_v1_compliance_checks_get
+- R GET /api/v1/compliance-checks/{check}/export
+  export_check_api_v1_compliance_checks__check__export_get
+- R GET /api/v1/delivery-reports/schedules
+  schedule_status_api_v1_delivery_reports_schedules_get
+- R GET /api/v1/delivery-reports/{execution_id}/summary
+  week_summary_api_v1_delivery_reports__execution_id__summary_get
+- R GET /api/v1/weekly-findings/owners
+  finding_owners_api_v1_weekly_findings_owners_get
+- R GET /api/v1/weekly-findings/{finding_id}
+  finding_detail_api_v1_weekly_findings__finding_id__get
+- R POST /api/v1/compliance-checks/count
+  control_count_api_v1_compliance_checks_count_post
+- R POST /api/v1/compliance-checks/page
+  control_page_api_v1_compliance_checks_page_post
+- R POST /api/v1/delivery-reports/count
+  week_count_api_v1_delivery_reports_count_post
+- R POST /api/v1/delivery-reports/page
+  week_page_api_v1_delivery_reports_page_post
+- R POST /api/v1/delivery-reports/{execution_id}/work/count
+  work_count_api_v1_delivery_reports__execution_id__work_count_post
+- R POST /api/v1/delivery-reports/{execution_id}/work/page
+  work_page_api_v1_delivery_reports__execution_id__work_page_post
+- R POST /api/v1/weekly-findings/count
+  count_findings_api_v1_weekly_findings_count_post
+- R POST /api/v1/weekly-findings/page
+  findings_api_v1_weekly_findings_page_post

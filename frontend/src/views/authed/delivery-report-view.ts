@@ -1,9 +1,20 @@
+import {
+  mountReports,
+  reportStyles,
+  ReportsPage,
+  day,
+  selectField,
+  facts,
+} from './reports-page';
+import { badge, recordRead } from './record-list';
+import type { ConsoleSession } from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
   actOnDeliveryReport,
+  DeliveryReportActionError,
   getDeliveryReport,
   getReviewerWeek,
   type ClosedIssue,
@@ -73,7 +84,9 @@ export function anchorId(prefix: string, name: string): string {
  */
 @customElement('delivery-report-view')
 export class DeliveryReportView extends LitElement {
+  private reports?: ReportWeek;
   static styles = [
+    reportStyles,
     unsafeCSS(consoleStyles),
     css`
       .back {
@@ -339,16 +352,36 @@ export class DeliveryReportView extends LitElement {
 
   /** Vaadin Router hands the route params over before the view connects. */
   onBeforeEnter(location: { params: Record<string, unknown> }): void {
-    this.reportId = String(location.params.reportId ?? '');
+    const id = String(location.params.reportId ?? '');
+    this.reportId = id;
+  }
+
+  onAfterEnter(): void {
+    if (this.reports && this.reports.address !== location.href) {
+      const session = this.reports.session;
+      this.reports.disconnect();
+      this.reports = new ReportWeek(this, session, this.reportId);
+      this.requestUpdate();
+    }
   }
 
   connectedCallback(): void {
     super.connectedCallback();
-    window.addEventListener('hashchange', this.scrollToAnchor);
-    void this.load();
+    mountReports(
+      this,
+      (session) => {
+        this.reports = new ReportWeek(this, session, this.reportId);
+      },
+      () => {
+        window.addEventListener('hashchange', this.scrollToAnchor);
+        void this.load();
+      }
+    );
   }
 
   disconnectedCallback(): void {
+    this.reports?.disconnect();
+    this.reports = undefined;
     window.removeEventListener('hashchange', this.scrollToAnchor);
     super.disconnectedCallback();
   }
@@ -1169,6 +1202,7 @@ export class DeliveryReportView extends LitElement {
   }
 
   render() {
+    if (this.reports) return this.reports.render();
     if (this.permissionError) {
       return html`<view-header
           headerText="Delivery report"
@@ -1275,5 +1309,475 @@ export class DeliveryReportView extends LitElement {
 declare global {
   interface HTMLElementTagNameMap {
     'delivery-report-view': DeliveryReportView;
+  }
+}
+
+import { getDeliveryReportPolicy } from '../../delivery-report-policy-api';
+import type { ConsoleRow } from '../../components/console-windowed-list';
+
+const WORK_SECTIONS = {
+  shipped: 'Pull requests',
+  closed_issues: 'Closed issues',
+  open_past_window: 'Open past the window',
+  follow_ups: 'Follow-ups',
+  reopen_requests: 'Reopen requests',
+  open_questions: 'Open questions',
+};
+type WorkSection = keyof typeof WORK_SECTIONS;
+type Week = DeliveryReportDetail & { sections: Record<WorkSection, number> };
+interface Work extends ShippedChange {
+  id: string;
+  reason?: string;
+  evidence?: string[];
+  question?: string;
+  closed_by?: string[];
+  age_days?: number;
+  draft?: boolean;
+  applied?: boolean;
+  issue_url?: string;
+  revision?: string;
+  updated_at?: string;
+  unpriced?: number;
+  runs?: {
+    id: string;
+    status: string;
+    cost_usd?: number;
+    retries: number;
+    unpriced: boolean;
+  }[];
+}
+
+export function csvCell(value: unknown): string {
+  const text = String(value ?? '');
+  return (
+    '"' +
+    (/^[\s]*[=+@-]/.test(text) ? "'" : '') +
+    text.replace(/"/g, '""') +
+    '"'
+  );
+}
+
+class ReportWeek extends ReportsPage<Work, Week> {
+  readonly address = location.href;
+  private tab = 'Work';
+  private section: WorkSection = 'shipped';
+  private path: string;
+  private runId = '';
+  constructor(
+    host: LitElement,
+    session: ConsoleSession,
+    private id: string
+  ) {
+    super(host, session, 'Delivery report');
+    this.path = '/delivery-reports/' + encodeURIComponent(id);
+    const anchor = location.hash.slice(1).replace(/-/g, '_');
+    if (anchor === 'spend' && this.can('view_cost')) this.tab = 'Cost';
+    if (
+      anchor === 'needs_you' ||
+      ['open_questions', 'follow_ups', 'reopen_requests'].includes(anchor)
+    )
+      this.tab = 'Questions';
+    if (Object.prototype.hasOwnProperty.call(WORK_SECTIONS, anchor))
+      this.section = anchor as WorkSection;
+    if (anchor === 'needs_you') this.section = 'follow_ups';
+    const fragment = location.hash.slice(1);
+    this.bind(this.path + '/work', {
+      section: this.section,
+      ...(/^(area|project)-/.test(fragment) ? { anchor: fragment } : {}),
+    });
+    void this.read(this.path + '/summary', (d) => {
+      if (
+        anchor === 'needs_you' &&
+        !d.sections.follow_ups &&
+        d.sections.reopen_requests
+      ) {
+        this.change('reopen_requests');
+      } else if (!d.sections[this.section] && !this.filters.q && !anchor) {
+        const section = (Object.keys(WORK_SECTIONS) as WorkSection[]).find(
+          (key) => d.sections[key]
+        );
+        if (section) {
+          if (
+            ['follow_ups', 'reopen_requests', 'open_questions'].includes(
+              section
+            )
+          )
+            this.tab = 'Questions';
+          this.change(section);
+        }
+      }
+    });
+  }
+  private change = (section: WorkSection): void => {
+    this.section = section;
+    delete this.filters.anchor;
+    this.filter('section', section);
+  };
+  private exportWeek = (d: Week): void => {
+    const header = [
+      'Section',
+      'Reference',
+      'Title or question',
+      'Review state',
+      'Source',
+      ...(this.can('view_cost') ? ['USD est.', 'Unpriced runs'] : []),
+    ];
+    this.open({
+      title: 'Download report',
+      action: 'Download CSV',
+      body: () =>
+        html`<p>
+            Save the visible week (${periodLabel(d.window)}) to this device.
+          </p>
+          <p>${header.join(' · ')}</p>`,
+      submit: async () => {
+        const rows: unknown[][] = [header];
+        for (const [section, total] of Object.entries(d.sections)) {
+          for (let cursor = 0; cursor < total; cursor += 50) {
+            const result = await recordRead<{ items: Work[] }>(
+              this.path + '/work/page?cursor=' + cursor,
+              undefined,
+              { section }
+            );
+            if (!this.active) return;
+            if (result.items.length !== Math.min(total - cursor, 50))
+              throw Error('Review the change again.');
+            for (const row of result.items)
+              rows.push([
+                WORK_SECTIONS[section as WorkSection],
+                row.ref,
+                row.title ?? row.question,
+                row.purpose?.verdict,
+                row.url,
+                ...(header.length > 5 ? [row.cost_usd, row.unpriced] : []),
+              ]);
+          }
+        }
+        downloadBlob(
+          new Blob(
+            [rows.map((row) => row.map(csvCell).join(',')).join('\r\n')],
+            { type: 'text/csv;charset=utf-8' }
+          ),
+          'delivery-' + this.id + '.csv'
+        );
+        return 'Downloaded ' + (rows.length - 1) + ' items.';
+      },
+    });
+  };
+  private rerun = async (d: Week): Promise<void> => {
+    let project = d.rerun_projects?.[0] ?? '';
+    const policy = this.can('view_cost')
+      ? await getDeliveryReportPolicy().catch(() => null)
+      : null;
+    this.open({
+      title: 'Run again',
+      action: 'Run again',
+      body: () =>
+        html`<label
+            >Project
+            ${selectField('Project', project, Object.fromEntries((d.rerun_projects ?? []).map((p) => [p, p])), (v) => (project = v))}</label
+          >
+          <p>
+            Start another report for ${periodLabel(d.window)}. Model calls can
+            cost money.
+          </p>
+          ${this.can('view_cost') ? html`<p>Last estimate · ${spendLabel(d.cost_usd)} ${policy ? ' · Limit ' + spendLabel(policy.effective.per_run_usd) : ''}</p>` : nothing}`,
+      submit: async () => {
+        if (!project) throw Error('Choose a connected project.');
+        const execution = await triggerFlowExecution(d.flow_id, {
+          delivery_report_project: project,
+          payload: { window: d.window },
+        });
+        this.runId = execution.id;
+        this.invalidate();
+        return 'Report run started. Open the new run to check progress.';
+      },
+    });
+  };
+  private issue = (
+    row: Work,
+    key: string,
+    kind: 'open_issue' | 'reopen' | 'dismiss'
+  ): void => {
+    let text = kind === 'open_issue' ? (row.title ?? '') : '';
+    const action =
+      kind === 'open_issue'
+        ? 'Open issue'
+        : kind === 'reopen'
+          ? 'Reopen issue'
+          : 'Dismiss';
+    this.open({
+      title: action,
+      action: 'Review change',
+      body: () =>
+        html` <p>${row.ref ?? this.data?.projects.join(', ')} · ${row.title}</p>
+          <label
+            >${kind === 'open_issue' ? 'Title' : 'Reason'}<textarea
+              rows="3"
+              maxlength=${kind === 'open_issue' ? 255 : 2000}
+              .value=${text}
+              @input=${(e: Event) => (text = (e.target as HTMLTextAreaElement).value)}
+            ></textarea>
+          </label>`,
+      submit: () => {
+        if (!text.trim())
+          throw Error(
+            kind === 'open_issue'
+              ? 'Enter an issue title.'
+              : 'Explain what you checked.'
+          );
+        this.open({
+          title: 'Review change',
+          action,
+          body: () =>
+            html`<p>${row.ref ?? this.data?.projects.join(', ')}</p>
+              <p>
+                ${kind === 'dismiss' ? 'Keep this reason on the report. The tracker stays unchanged.' : 'The title or comment and supporting evidence will be visible to everyone who can read the linked tracker.'}
+              </p>
+              <p>${text}</p>
+              <p>${row.reason}</p>
+              ${row.evidence?.map((v) => html`<p>${v}</p>`)}`,
+          submit: async () => {
+            const payload: DeliveryReportAction =
+              kind === 'open_issue'
+                ? { kind, index: Number(row.id), title: text }
+                : kind === 'reopen'
+                  ? { kind, ref: row.ref, reason: text }
+                  : { kind, key, reason: text };
+            try {
+              const response = await actOnDeliveryReport(this.id, payload);
+              if (response.key !== key)
+                throw Error('Could not verify yet. Check again.');
+              return decisionLabel(response.decision);
+            } catch (error) {
+              if (
+                error instanceof DeliveryReportActionError &&
+                error.code === 'stale'
+              )
+                throw Error('This issue changed. Review it again.');
+              throw error;
+            } finally {
+              this.invalidate();
+              await this.read(this.path + '/summary');
+            }
+          },
+        });
+      },
+    });
+  };
+  private details = (row: Work, key: string, proposal: boolean): unknown => {
+    const d = this.data,
+      decision = d?.report.proposal_actions?.[key],
+      stale = d?.stale_reopen_requests?.[row.ref];
+    const url = decision?.issue_url ?? row.issue_url ?? row.url;
+    return html` ${url && isSafeSubjectUrl(url) ? html`<a href=${url} target="_blank" rel="noopener noreferrer">Open tracker item</a>` : nothing}
+      <p>
+        ${[row.project, row.area, row.author, row.merged_at ? day(row.merged_at) : '', row.draft ? 'Draft' : '', row.age_days != null ? row.age_days + ' days open' : '', row.updated_at ? 'Updated ' + day(row.updated_at) : '', row.metadata_only, row.revision].filter(Boolean).join(' · ')}
+      </p>
+      ${[row.summary, row.reason, ...(row.evidence ?? []), ...(row.evidence_gaps ?? [])].filter(Boolean).map((line) => html`<p>${line}</p>`)}
+      ${row.purpose?.source ? html`<p>${sourceLabel(row.purpose.source)}</p>` : nothing}
+      ${row.purpose?.criteria?.map((c) => html`<p>${c.text} · ${c.met === null ? 'Unverified' : c.met ? 'Met' : 'Unmet'} · ${c.evidence?.join(', ')}</p>`)}
+      ${row.risk_flags?.map((r) => html`<p>${flagLabel(r.flag)} · ${r.evidence?.join(', ')} · ${r.source}</p>`)}
+      <p>${(row.issues ?? row.closed_by)?.join(', ')}</p>
+      ${this.can('view_cost') ? row.runs?.map((run) => html`<p><a href=${'/console/runs/' + run.id}>Run ${run.id.slice(0, 8)}</a> · ${run.status} · ${run.unpriced ? 'Missing prices' : spendLabel(run.cost_usd)} · ${run.retries} retries</p>`) : nothing}
+      ${stale ? html`<p>${stale} · ${day(d?.started_at)}</p>` : nothing}
+      ${
+        proposal && d && !row.applied && !row.issue_url
+          ? html`<div class="actions">
+              ${decision ? decisionLabel(decision) : this.section === 'follow_ups' && d.actions.open_issue && this.can('create_issues') ? html`<button @click=${() => this.issue(row, key, 'open_issue')}>Open issue</button>` : this.section === 'reopen_requests' && d.actions.reopen && !stale && this.can('edit_issues') ? html`<button @click=${() => this.issue(row, key, 'reopen')}>Reopen issue</button>` : nothing}
+              ${(!decision || decision.status === 'unconfirmed') && this.can('edit_issues') && d.actions.dismiss ? html`<button @click=${() => this.issue(row, key, 'dismiss')}>Dismiss</button>` : nothing}
+            </div>`
+          : nothing
+      }`;
+  };
+  private present = (row: Work): ConsoleRow => {
+    const proposal = ['follow_ups', 'reopen_requests'].includes(this.section);
+    const key =
+      this.section === 'follow_ups'
+        ? 'follow_up:' + row.id
+        : 'reopen:' + row.ref;
+    const decision = this.data?.report.proposal_actions?.[key];
+    const verdict = verdictChip(row.purpose?.verdict);
+    const state = proposal
+      ? badge(
+          decision
+            ? decisionLabel(decision)
+            : row.applied || row.issue_url
+              ? 'Applied'
+              : 'Open'
+        )
+      : row.purpose
+        ? badge(verdict.label, verdict.variant)
+        : badge(this.section === 'shipped' ? 'Reported' : 'Open');
+    return {
+      id: this.section + row.id,
+      name:
+        [row.ref, row.title ?? row.question].filter(Boolean).join(' · ') ||
+        'Report item',
+      href: row.url && isSafeSubjectUrl(row.url) ? row.url : '#' + this.section,
+      facts: [
+        state,
+        this.can('view_cost') && this.section === 'shipped'
+          ? row.unpriced
+            ? 'Missing prices'
+            : spendLabel(row.cost_usd)
+          : (row.project ?? row.ref ?? '—'),
+      ],
+      actions: this.details(row, key, proposal),
+    };
+  };
+  render(): unknown {
+    const d = this.data;
+    const questions = this.tab === 'Questions',
+      cost = this.can('view_cost');
+    const sections: WorkSection[] = questions
+      ? ['open_questions', 'follow_ups', 'reopen_requests']
+      : this.tab === 'Cost'
+        ? ['shipped']
+        : ['shipped', 'closed_issues', 'open_past_window'];
+    const spend = d?.report.spend;
+    const filters = html`${this.filters.anchor ? html`<button @click=${() => this.filter('anchor', '')}>All work</button>` : nothing}
+    ${selectField(
+      'Report section',
+      this.section,
+      Object.fromEntries(
+        sections.map((s) => [
+          s,
+          WORK_SECTIONS[s] + ' · ' + (d?.sections[s] ?? ''),
+        ])
+      ),
+      (v) => this.change(v as WorkSection)
+    )}`;
+    const total = d ? Object.values(d.sections).reduce((a, b) => a + b, 0) : 0;
+    const content = html`${d?.report.reason ? html`<p role="alert">${d.report.reason}</p>` : nothing}
+    ${
+      this.tab === 'Cost'
+        ? html`<div class="record-panel">
+            <h2>Report run</h2>
+            <p>
+              ${spendLabel(spend?.cost_usd)} ·
+              ${spend?.total_tokens ?? 'Unknown'} tokens · Limit
+              ${spendLabel(spend?.limit_usd)}
+            </p>
+            ${spend?.skipped_for_budget?.join(', ')}
+          </div>`
+        : nothing
+    }
+    ${
+      d && !total
+        ? html`<p class="record-panel">
+            Nothing was reported for this week.
+            <a href="/console/reports/delivery">Open Delivery</a>
+          </p>`
+        : this.table(
+            this.section === 'shipped'
+              ? 'Work this week'
+              : WORK_SECTIONS[this.section],
+            [
+              this.section === 'shipped' ? 'Pull request' : 'Item',
+              'Review state',
+              this.section === 'shipped' && cost ? 'USD est.' : 'Tracker',
+            ],
+            this.present,
+            'Nothing was reported for this section.',
+            filters
+          )
+    }
+    ${
+      d?.report.delta && this.tab === 'Work'
+        ? html`<section class="record-panel">
+            <h2>Changes since last week</h2>
+            ${Object.entries(d.report.delta.previous_report ?? {}).map(([k, v]) => html`<p>${k.replace(/_/g, ' ')} · ${String(v)}</p>`)}
+            ${d.report.delta.open_questions?.map((q) => html`<p>${q.question} · ${q.status}</p>`)}
+          </section>`
+        : nothing
+    }`;
+    return this.shell(
+      d
+        ? 'Week of ' +
+            day(d.window.from ?? d.started_at) +
+            ' · ' +
+            d.projects.join(', ')
+        : 'Work and evidence for this week.',
+      this.primary(
+        'Download report',
+        () => d && this.exportWeek(d),
+        !d || !total
+      ),
+      content,
+      html`<h2>Related</h2>
+        <a href="/console/reports/delivery">Delivery</a>
+        ${cost && d ? html`<a href=${'/console/spend?' + new URLSearchParams({ start_date: d.window.from?.slice(0, 10) ?? '', end_date: d.window.to?.slice(0, 10) ?? '' })}>Spend this week</a>` : nothing}
+        ${d ? html`<a href=${'/console/flows/' + d.flow_id}>Open flow</a>` : nothing}
+        <a href=${'/console/runs/' + this.id}>Report run</a>
+        ${this.runId ? html`<a href=${'/console/runs/' + this.runId}>Open new run</a>` : nothing}
+        ${
+          d
+            ? html`<h2>Coverage</h2>
+                ${denominators(d.report.summary).map((r) => html`<div title=${r.title}>${r.label} · ${r.part} of ${r.total}</div>`)}
+                ${d.closed ? html`<div>Closed issue verdicts · ${verdictCounts(d.report.summary).map((v, i) => html`${i ? ' · ' : ''}${verdictChip(v.verdict).label} ${v.count}`)}</div>` : nothing}
+                ${d.report.summary?.assessments_skipped_for_budget ? html`<p>Some checks were skipped for budget.</p>` : nothing}
+                <details>
+                  <summary>More</summary>
+                  ${this.can('execute_flows') && d.rerun_projects?.length ? html`<button @click=${() => this.rerun(d)}>Run again</button>` : nothing}
+                  ${
+                    cost && d.report.reviewer_week
+                      ? html`<button
+                          @click=${() =>
+                            this.open({
+                              title: 'Reviewer assessment',
+                              action: 'Download JSON',
+                              body: () =>
+                                html`Save this reviewer week to your device.`,
+                              submit: async () => {
+                                const result = await getReviewerWeek(
+                                  d.report.reviewer_week!
+                                );
+                                downloadBlob(
+                                  new Blob([JSON.stringify(result)], {
+                                    type: 'application/json',
+                                  }),
+                                  'reviewer-week.json'
+                                );
+                                return 'Reviewer assessment downloaded.';
+                              },
+                            })}
+                        >
+                          Download reviewer assessment
+                        </button>`
+                      : nothing
+                  }
+                </details>`
+            : nothing
+        }`,
+      ['Work', ...(cost ? ['Cost'] : []), 'Questions'],
+      this.tab,
+      (tab) => {
+        this.tab = tab;
+        this.change(
+          tab === 'Questions'
+            ? ((
+                [
+                  'open_questions',
+                  'follow_ups',
+                  'reopen_requests',
+                ] as WorkSection[]
+              ).find((k) => d?.sections[k]) ?? 'open_questions')
+            : 'shipped'
+        );
+      },
+      d && !total
+        ? nothing
+        : facts({
+            'Pull requests': d?.shipped,
+            'Closed issues': d?.closed,
+            'Questions and proposals': d
+              ? d.sections.open_questions +
+                d.sections.follow_ups +
+                d.sections.reopen_requests
+              : '',
+            ...(cost ? { 'Report run': d ? spendLabel(d.cost_usd) : ' ' } : {}),
+          })
+    );
   }
 }

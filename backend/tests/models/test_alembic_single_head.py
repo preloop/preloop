@@ -927,6 +927,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "work_13",
         "work_31",
         "budget_notice",
+        "compliance_check",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

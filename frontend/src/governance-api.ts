@@ -68,6 +68,7 @@ export interface FindingEvidence {
   source: string;
   audit_event_id?: string;
   api_usage_id?: string;
+  ai_model_id?: string;
   id?: string;
   spend?: SpendEvidence;
   tool?: ToolEvidence;

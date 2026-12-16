@@ -3767,7 +3767,7 @@ defaults:
               </div>`
         }
       </view-header>
-
+      ${isNewConsole() && new URLSearchParams(window.location.search).get('weekly') === 'unavailable' ? html`<p role="status">Weekly review is unavailable on this account. You can still check your rules here.</p>` : nothing}
       ${isNewConsole() && this._features?.preloop_agent === true ? html`<sl-button variant="text" href="/console/rules/edit?builtin=preloop_agent">Preloop agent · Built-in rule</sl-button>` : nothing}
       <input
         aria-label="Import policy file"

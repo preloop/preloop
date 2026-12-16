@@ -27,6 +27,8 @@ export interface DeliveryReportRow {
   closed_unverified: number;
   proposals: number;
   cost_usd: number | null;
+  cost_per_pr?: number | null;
+  delivered?: boolean;
 }
 
 /** A report flow whose latest scheduled runs failed in a row. */
@@ -261,8 +263,8 @@ export function getDeliveryReport(id: string): Promise<DeliveryReportDetail> {
 }
 
 export type DeliveryReportAction =
-  | { kind: 'open_issue'; index: number }
-  | { kind: 'reopen'; ref: string }
+  | { kind: 'open_issue'; index: number; title?: string }
+  | { kind: 'reopen'; ref: string; reason?: string }
   | { kind: 'dismiss'; key: string; reason: string };
 
 /** Why the server refused an action, from its `{code, message}` detail. */

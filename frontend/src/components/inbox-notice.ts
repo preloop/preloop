@@ -615,6 +615,15 @@ export class InboxNotice extends LitElement {
     if (!this.row) return nothing;
     switch (noticeSource(this.row)) {
       case 'assignments': {
+        const report = this.row.evidence.report_id;
+        if (typeof report === 'string' && report)
+          return html`<p>${this.row.detail}</p>
+            <div class="actions">
+              <a
+                href=${'/console/reports/delivery/' + encodeURIComponent(report)}
+                >Open delivery report</a
+              >
+            </div>`;
         const { step } = this.row.evidence as { step: string };
         return html`<p>${this.row.detail}</p>
           <div class="actions">

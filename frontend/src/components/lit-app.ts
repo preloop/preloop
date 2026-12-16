@@ -296,6 +296,16 @@ export function consoleChildRoutes(): Route[] {
     { path: 'approval/:requestId', component: 'approval-view' },
     { path: 'authorize', component: 'oauth-consent-view' },
     {
+      path: 'governance/findings/:findingId',
+      action: (context, commands) => {
+        if (!isNewConsole() && !context.pathname.includes('/reports/'))
+          return commands.component('not-found-view');
+        const params = new URLSearchParams(context.search);
+        params.set('weekly', 'unavailable');
+        return commands.redirect('/console/rules?' + params + context.hash);
+      },
+    },
+    {
       path: 'governance',
       action: async (context, commands) => {
         // Policy-match lists also work without the optional review plugin.
@@ -311,6 +321,11 @@ export function consoleChildRoutes(): Route[] {
         ) {
           await import('../views/authed/governance-view');
           return commands.component('governance-view');
+        }
+        if (isNewConsole() || context.pathname.includes('/reports/')) {
+          const params = new URLSearchParams(context.search);
+          params.set('weekly', 'unavailable');
+          return commands.redirect('/console/rules?' + params + context.hash);
         }
         return commands.redirect(
           consoleHref('/console/policies') + context.search + context.hash

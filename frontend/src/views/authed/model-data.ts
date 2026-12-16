@@ -90,7 +90,7 @@ export function returnToCase(): string | null {
   if (url.origin !== location.origin) return null;
   const path = legacyConsolePath(url.pathname);
   if (
-    !/^\/console\/(?:flows\/executions\/[^/]+|runtime-sessions(?:\/[^/]+)?|cost\/gateway|inbox)$/.test(
+    !/^\/console\/(?:flows\/executions\/[^/]+|runtime-sessions(?:\/[^/]+)?|cost\/gateway|governance\/findings\/[^/]+|inbox)$/.test(
       path
     )
   )

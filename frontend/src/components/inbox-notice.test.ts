@@ -60,6 +60,13 @@ describe('inbox-notice', () => {
     ).to.equal('/console/plan#controls');
   });
 
+  it('opens a delivered week without treating it as a rollout step', async () => {
+    const element = await mount(row('assignments', { report_id: 'week-2' }));
+    expect(
+      element.shadowRoot!.querySelector('a')?.getAttribute('href')
+    ).to.equal('/console/reports/delivery/week-2');
+  });
+
   it('opens the exact budget policy for both viewers and editors', async () => {
     for (const can_edit of [false, true]) {
       const element = await mount(
