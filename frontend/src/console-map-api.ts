@@ -34,6 +34,7 @@ export interface MapNode {
   detail: string;
   sign_in?: MapSignIn | null;
   href?: string | null;
+  name_is_default?: boolean | null;
 }
 
 export interface MapEdge {
@@ -162,9 +163,19 @@ export function mapAgentKind(value: string): string {
 }
 
 export function mapName(node: MapNode): string {
-  return node.kind === 'discovered' && node.name.includes('_')
-    ? mapAgentKind(node.name)
-    : node.name;
+  const { kind, name } = node;
+  if (
+    node.name_is_default !== true ||
+    (kind !== 'agent' && kind !== 'discovered')
+  )
+    return name;
+  // A default ending in "on <hostname>" must keep the literal host.
+  if (name.endsWith(' on mcp_config')) return name;
+  if (name === 'mcp_config' || name.endsWith(' mcp_config'))
+    return name.replace(/mcp_config$/, mapAgentKind('mcp_config'));
+  return kind === 'discovered' && name.includes('_')
+    ? mapAgentKind(name)
+    : name;
 }
 
 /** The connection words of a table row: sign-in in words, then the detail. */

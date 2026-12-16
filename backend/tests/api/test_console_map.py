@@ -155,6 +155,28 @@ def test_lanes_counts_and_shared_ids(
     assert client.get(MAP).json() == body
 
 
+def test_agent_name_provenance(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Keep generated, renamed and legacy labels distinct in every map read."""
+    name = "Example IDE mcp_config"
+    expected = {
+        f"agent:{agent(db_session, test_user, name, name_is_default=flag).id}": flag
+        for flag in (True, False, None)
+    }
+    nodes = kinds(client.get(MAP).json())["agent"]["nodes"]
+    page = client.get(f"{MAP}/kinds/agent").json()["nodes"]
+    owner = client.get(f"{MAP}/nodes/person:{test_user.id}").json()
+    for rows in (nodes, page, owner["neighbours"]):
+        assert {
+            n["id"]: n["name_is_default"] for n in rows if n["name"] == name
+        } == expected
+    for key, flag in expected.items():
+        node = client.get(f"{MAP}/nodes/{key}").json()["node"]
+        assert node["name"] == name
+        assert node["name_is_default"] is flag
+
+
 def test_evidence_and_sign_in_words(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
@@ -203,6 +225,7 @@ def test_gaps_never_claim_full_coverage(
     assert body["gaps"]["expected"] == 1
     assert body["gaps"]["uncovered"] == 1
     assert body["gaps"]["discovered"] == 1
+    assert kinds(body)["discovered"]["nodes"][0]["name_is_default"] is True
     expected = kinds(body)["expected"]["nodes"][0]
     assert expected["name"] == "Example laptop" and expected["state"] == "Uncovered"
 

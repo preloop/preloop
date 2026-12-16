@@ -44,6 +44,7 @@ class MapNodeOut(BaseModel):
     detail: str
     sign_in: console_map.SignIn | None = None
     href: str | None = None
+    name_is_default: bool | None = None
 
 
 class MapEdgeOut(BaseModel):

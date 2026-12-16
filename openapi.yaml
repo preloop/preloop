@@ -83917,6 +83917,11 @@ components:
           - type: string
           - type: 'null'
           title: Href
+        name_is_default:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Name Is Default
       type: object
       required:
       - id
