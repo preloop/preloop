@@ -347,3 +347,115 @@ def test_tool_names_read_strings_and_both_dict_spellings() -> None:
         "b",
         "c",
     ]
+
+
+def test_review_intersects_execution_owner_limits(
+    client: TestClient, db_session: Session, flow: models.Flow, test_user: models.User
+) -> None:
+    """Explicit run tools cannot widen the owner's effective tool set."""
+    from preloop.models.crud import tool_sets
+
+    limited = tool_sets.save(
+        db_session,
+        test_user.account_id,
+        test_user.id,
+        None,
+        name="Restricted",
+        slug="restricted",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        members=set(),
+    )
+    tool_sets.bind_principal(
+        db_session, test_user.account_id, "users", test_user.id, limited.id
+    )
+    response = _preview(
+        client,
+        flow,
+        {"allowed_mcp_tools": [{"name": "get_pull_request"}]},
+        revision=cast(int, flow.config_revision),
+    )
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    examples = {s["tool_name"]: s["preview"] for s in response.json()["samples"]}
+    result = examples["get_pull_request"]
+    assert result["scope"] == "proposed" and result["outcome"] == "blocked"
+    stages = {s["key"]: s["outcome"] for s in result["stages"]}
+    assert stages["flow_tools"] == "pass" and stages["tool_set"] == "block"
+
+
+def test_preview_does_not_authorize_later_save(
+    client: TestClient, flow: models.Flow, db_session: Session
+) -> None:
+    """Recheck visibility under the write lock even after a successful review."""
+    from preloop.api.endpoints import flows
+
+    change = {"prompt_template": "Proposed"}
+    revision = cast(int, flow.config_revision)
+    assert _preview(client, flow, change, revision=revision).is_success
+    with patch.object(flows, "filter_viewable", return_value=[]):
+        response = client.put(
+            f"/api/v1/flows/{flow.id}",
+            json=change,
+            headers={"If-Match": f'"{revision}"'},
+        )
+    assert response.status_code == 404
+    db_session.refresh(flow)
+    assert flow.prompt_template != "Proposed" and flow.config_revision == revision
+
+
+def test_flow_case_summary_and_visibility(
+    client: TestClient, flow: models.Flow, db_session: Session, test_user: models.User
+) -> None:
+    """Count runs independently of the page, excluding skips and hiding cost."""
+    from datetime import UTC, datetime, timedelta
+
+    from preloop.services import work_selection
+    from tests.endpoints.test_flow_execution_totals import _gateway_row
+    from tests.endpoints.test_review_setup import _attempt
+
+    start = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)
+    for i, status in enumerate(["SKIPPED", "FAILED", "SUCCEEDED"]):
+        run = _attempt(db_session, str(flow.id), status)
+        run.start_time = start + timedelta(minutes=i)
+        if status == "FAILED":
+            first = run.id
+    _gateway_row(db_session, test_user, run.id, 0.04, flow_id=flow.id)
+    _gateway_row(db_session, test_user, run.id, None, flow_id=flow.id)
+    db_session.flush()
+    url = f"/api/v1/flows/{flow.id}"
+    stats = client.get(url).json()["execution_stats"]
+    assert stats["first_execution_id"] == str(first)
+    assert stats["runs"] == 2 and stats["failed"] == 1
+    assert stats["unpriced_requests"] == 1
+    cases = f"/api/v1/flows/executions?flow_id={flow.id}&limit=1"
+    result = client.get(cases)
+    assert result.headers["X-Total-Count"] == "3"
+    assert result.json()[0]["id"] == str(run.id)
+    assert result.json()[0]["cost_is_partial"]
+    with patch.object(work_selection, "holds_permission", return_value=False):
+        assert client.get(url).json()["execution_stats"]["estimated_cost"] is None
+        assert client.get(cases).json()[0]["estimated_cost"] is None
+        assert client.get(url + "/review-cost").status_code == 403
+
+
+def test_case_estimate_is_not_a_metered_flow_total(
+    client: TestClient, flow: models.Flow, db_session: Session, test_user: models.User
+) -> None:
+    """A missing gateway total is distinct from a genuinely free call."""
+    from tests.endpoints.test_flow_execution_totals import _gateway_row
+    from tests.endpoints.test_review_setup import _attempt
+
+    run = _attempt(db_session, str(flow.id), "SUCCEEDED")
+    run.estimated_cost = 0.25
+    db_session.flush()
+    url = f"/api/v1/flows/{flow.id}"
+    assert client.get(url).json()["execution_stats"]["estimated_cost"] is None
+    _gateway_row(db_session, test_user, run.id, None, flow_id=flow.id)
+    db_session.flush()
+    assert client.get(url).json()["execution_stats"]["estimated_cost"] is None
+    _gateway_row(db_session, test_user, run.id, 0.0, flow_id=flow.id)
+    db_session.flush()
+    stats = client.get(url).json()["execution_stats"]
+    assert stats["estimated_cost"] == 0 and stats["unpriced_requests"] == 1

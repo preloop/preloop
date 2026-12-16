@@ -223,6 +223,30 @@ describe('FlowView in the new console', () => {
     expect(q(el, '.case-link')!.getAttribute('href')).to.contain('run-2');
   });
 
+  it('distinguishes runs with matching prefixes and keeps source links separate', async () => {
+    const rows = [
+      { ...RUNS[0], id: '00000000-0000-4000-8000-000000000001' },
+      { ...RUNS[1], id: '00000000-0000-4000-8000-000000000002' },
+      {
+        ...RUNS[0],
+        trigger_subject: 'Review #123',
+        trigger_subject_url: 'https://example.com/reviews/123',
+        trigger_subject_ci: 'CI',
+        trigger_subject_ci_url: 'https://example.com/ci/1',
+      },
+    ];
+    fetch = stubApi({ runs: () => ({ rows, total: rows.length }) });
+    const el = await mount();
+    await waitUntil(() => (el as any).cases?.length === 3);
+    const links = [...el.shadowRoot!.querySelectorAll('.case-link')];
+    expect(text(links[0])).not.to.equal(text(links[1]));
+    expect(text(links[2])).to.equal('Review #123');
+    expect(q(el, '.case-list a a')).to.equal(null);
+    expect(q(el, '.case-list a[href="https://example.com/reviews/123"]')).to
+      .exist;
+    expect(q(el, '.case-list a[href="https://example.com/ci/1"]')).to.exist;
+  });
+
   it('filters recent cases by result on the server', async () => {
     const reads: URL[] = [];
     fetch = stubApi({

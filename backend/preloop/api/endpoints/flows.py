@@ -6364,21 +6364,31 @@ def _attach_flow_detail_history(db: Session, flow: Any, current_user: User) -> N
         db, [flow.id], include_lifetime_usage=cost_visible
     )
     stat = stats[0] if stats else None
-    cost = getattr(stat, "estimated_cost", None) if cost_visible else None
-    flow.execution_stats = {
-        "total_execs": int(getattr(stat, "total_execs", 0) or 0),
-        "running_execs": int(getattr(stat, "running_execs", 0) or 0),
-        "last_seen_at": (
-            stat.last_seen_at.isoformat()
-            if stat and getattr(stat, "last_seen_at", None)
-            else None
-        ),
-        "estimated_cost": float(cost) if cost is not None else None,
-        "unpriced_requests": getattr(stat, "unpriced_requests", None)
-        if cost_visible
-        else None,
-        "token_usage": getattr(stat, "token_usage", None) if cost_visible else None,
-    }
+    flow.execution_stats = (
+        {
+            "total_execs": int(getattr(stat, "total_execs", 0) or 0),
+            "running_execs": int(getattr(stat, "running_execs", 0) or 0),
+            "last_seen_at": (
+                stat.last_seen_at.isoformat()
+                if stat and getattr(stat, "last_seen_at", None)
+                else None
+            ),
+            "runs": int(getattr(stat, "lifetime_runs", 0) or 0),
+            "failed": int(getattr(stat, "lifetime_failed", 0) or 0),
+            "first_execution_id": crud_flow_execution.first_run_id(db, flow_id=flow.id)
+            if stat and getattr(stat, "lifetime_runs", 0)
+            else None,
+            "estimated_cost": float(stat.estimated_cost)
+            if cost_visible and stat and getattr(stat, "has_priced_usage", False)
+            else None,
+            "unpriced_requests": getattr(stat, "lifetime_unpriced", 0)
+            if cost_visible
+            else None,
+            "token_usage": getattr(stat, "token_usage", None) if cost_visible else None,
+        }
+        if visible_runs
+        else None
+    )
     flow.recent_commit_trigger_skips = [
         {**event.event_data, "timestamp": event.timestamp}
         for event in crud.crud_event.recent_flow_commit_skips(

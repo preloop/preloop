@@ -734,14 +734,20 @@ export class FlowView extends LitElement {
             justify-content: flex-start;
           }
           .flow-facts {
-            grid-template-columns: minmax(0, 1fr);
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            align-items: start;
+          }
+          .case-time {
+            display: flex;
+            flex-direction: row-reverse;
+            justify-content: flex-end;
+            gap: var(--sl-spacing-small);
+            grid-column: 1 / -1;
+            text-align: left;
           }
           .case-row {
             grid-template-columns: minmax(0, 1fr) auto;
-          }
-          .case-time {
-            grid-column: 1 / -1;
-            text-align: left;
+            row-gap: var(--sl-spacing-2x-small);
           }
           .edit-foot {
             flex-direction: column-reverse;
@@ -2246,6 +2252,44 @@ export class FlowView extends LitElement {
                 >`
         }
       </div>
+      <div>
+        <span class="fact-label">Failure rate</span>
+        <strong
+          title=${hasRate ? `${failed} failed out of ${runs} runs` : nothing}
+        >
+          ${loading ? stroke : hasRate ? (failed / runs).toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 }) : '—'}
+        </strong>
+      </div>
+      ${
+        loading || this.canViewCost
+          ? html`<div>
+              <span class="fact-label"
+                >${this.isReviewer ? 'Cost per review' : 'Metered cost'}</span
+              >
+              ${
+                loading
+                  ? html`<strong>${stroke}</strong>`
+                  : this.isReviewer
+                    ? html`<a
+                        class="fact-link"
+                        href=${flowTabHref(window.location.pathname, this._routeSearch, 'cost')}
+                        @click=${(event: MouseEvent) => {
+                          event.preventDefault();
+                          this.selectTab('cost');
+                        }}
+                        >See Cost</a
+                      >`
+                    : cost == null
+                      ? html`<strong>Unavailable</strong>`
+                      : html`<strong
+                          title=${`${formatUsdExact(cost)} over ${formatCountExact(total)} cases`}
+                          >${formatUsd(cost)}
+                          ${stats?.unpriced_requests ? 'subtotal' : 'est.'}</strong
+                        >`
+              }
+            </div>`
+          : nothing
+      }
     </section>`;
   }
 
@@ -2318,11 +2362,12 @@ export class FlowView extends LitElement {
                     (exec: any) =>
                       html`<li class="case-row">
                         <div class="case-subject">
-                          <a
-                            class="case-link"
-                            href=${consoleHref(`/console/flows/executions/${exec.id}`)}
-                            >${renderExecutionSubject(exec)}</a
-                          >
+                          ${renderExecutionSubject(
+                            exec,
+                            consoleHref(
+                              `/console/flows/executions/${encodeURIComponent(exec.id)}`
+                            )
+                          )}
                           ${renderPrecheckSkipLine(exec)}
                         </div>
                         <sl-badge
@@ -2469,8 +2514,8 @@ export class FlowView extends LitElement {
           run${total === 1 ? '' : 's'}.
         </p>
         <p class="meta">
-          Estimated from metered model calls. Calls without a price are not
-          counted.
+          Only priced model calls count toward the total. A case may show its
+          saved estimate when metering is unavailable.
           <a
             href=${consoleHref(
               `/console/spend?flow_id=${encodeURIComponent(this.flowId || '')}`

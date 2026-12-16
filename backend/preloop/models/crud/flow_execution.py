@@ -4436,7 +4436,26 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         cost_stats = []
         if include_lifetime_usage:
             cost_stats = (
-                db.query(receipt.flow_id, *usage_columns)
+                db.query(
+                    ApiUsage.flow_id,
+                    func.count(ApiUsage.estimated_cost).label("priced"),
+                    func.count(ApiUsage.id)
+                    .filter(unpriced_execution_condition())
+                    .label("unpriced"),
+                    func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
+                        "estimated_cost"
+                    ),
+                    func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label(
+                        "prompt_tokens"
+                    ),
+                    func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
+                        "completion_tokens"
+                    ),
+                    func.coalesce(func.sum(ApiUsage.total_tokens), 0).label(
+                        "total_tokens"
+                    ),
+                    *cache_split_columns(),
+                )
                 .filter(
                     receipt.flow_id.in_(flow_ids),
                     receipt.action_type == "model_gateway",
@@ -4450,8 +4469,22 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 .all()
             )
 
-        lifetime = {str(row.flow_id): row for row in cost_stats}
-        window_usage: Dict[str, Any] = {}
+        priced = {str(row.flow_id) for row in cost_stats if row.priced}
+        unpriced = {str(row.flow_id): row.unpriced for row in cost_stats}
+        cost_map = {str(row.flow_id): row.estimated_cost for row in cost_stats}
+        # Lifetime tokens, split the same way the windowed figures are, so a
+        # caller that asks for no window still gets volume before price.
+        token_map = {
+            str(row.flow_id): GatewayTokenUsage.from_row(
+                {
+                    "prompt_tokens": int(row.prompt_tokens or 0),
+                    "completion_tokens": int(row.completion_tokens or 0),
+                    "total_tokens": int(row.total_tokens or 0),
+                    **cache_split_from_row(row),
+                }
+            ).model_dump()
+            for row in cost_stats
+        }
 
         window_map: Dict[str, Dict[str, Any]] = {}
         if start_date is not None:
@@ -4576,6 +4609,10 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         class FlowStatResponse:
             def __init__(self, row: Any) -> None:
                 self.flow_id = row.flow_id
+                self.lifetime_runs = row.lifetime_runs
+                self.lifetime_failed = row.lifetime_failed
+                self.has_priced_usage = str(row.flow_id) in priced
+                self.lifetime_unpriced = unpriced.get(str(row.flow_id), 0)
                 self.total_execs = row.total_execs
                 self.running_execs = row.running_execs
                 self.last_seen_at = row.last_seen_at

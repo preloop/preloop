@@ -287,6 +287,16 @@ session links keep their meaning in either frame.
   first, then reports one receipt per flow. Group counts, member pages and
   selection previews share the search, type, status and statistics window.
   The grouped view leaves the flat list idle.
+- Flow detail reads the first run, lifetime totals and one page of recent
+  cases independently. An individual case can retain a saved estimate even
+  when there is no metered flow total. The review cost view only reports a
+  per-review average for complete pricing and a nonzero posted count.
+- A flow edit previews the proposed configuration against the execution
+  owner and tool limits. Review refreshes before the conditional save. The
+  server checks the current editor and revision again under the write lock.
+- Home keeps outcome targets and personal views within the current membership.
+  The six Briefing reads under `/api/v1/console/briefing` return only permitted
+  data with explicit units. Inventory pages use the same scope as their counts.
 
 ### Tools Page (`src/views/authed/tools-view.ts`)
 
