@@ -1107,7 +1107,11 @@ export class TalkComposer extends LitElement {
 
   updated(changed: PropertyValues<this>): void {
     this.observeTextareaWidth();
-    if (changed.has('message') || changed.has('docked'))
+    // `message` is private, so it is not a typed key of PropertyValues<this>.
+    if (
+      (changed as Map<PropertyKey, unknown>).has('message') ||
+      changed.has('docked')
+    )
       this.scheduleTextareaSize();
     if (
       (changed.has('agent') || changed.has('sessionId')) &&
