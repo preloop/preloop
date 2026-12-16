@@ -18,7 +18,7 @@ def parse_webhook_payload(body: bytes) -> Any:
     try:
         return json.loads(body)
     except (ValueError, RecursionError):
-        # RecursionError is a RuntimeError, not a ValueError. Deeply nested
-        # JSON (for example b"[" * 2000 + b"]" * 2000) raises it from
-        # json.loads and would otherwise become a 500.
+        # RecursionError is a RuntimeError, not a ValueError. Nesting past
+        # the interpreter recursion limit raises it from json.loads and would
+        # otherwise become a 500.
         raise HTTPException(status_code=400, detail="Webhook body is not valid JSON")
