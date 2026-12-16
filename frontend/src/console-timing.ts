@@ -361,8 +361,10 @@ function confirmsDisplay(
   pipeline: Tick[],
   main: Tick,
   carrier: Tick,
+  activated: number,
   submitted: number,
-  shown: Tick
+  shown: Tick,
+  replaced?: number
 ): boolean {
   const { surface, display } = carrier;
   if (!main.surface || !surface || !display || display !== main.display)
@@ -409,13 +411,19 @@ function confirmsDisplay(
     !!send &&
     send.pid === carrier.pid &&
     send.tid === carrier.tid &&
-    contains(send, submitted) &&
     viz(receive) &&
     viz(draw) &&
     viz(aggregate) &&
     viz(swap) &&
     viz(finish) &&
     aggregate.surfaces?.filter((s) => s === surface).length === 1 &&
+    // The reporter and the GPU submit spans can start in either order.
+    // Require overlap between activation and receipt for this exact ID.
+    send.dur !== undefined &&
+    send.ts >= activated &&
+    (replaced === undefined || send.ts < replaced) &&
+    send.ts <= receive.ts &&
+    send.ts + send.dur >= submitted &&
     submitted <= receive.ts &&
     receive.ts <= draw.ts &&
     contains(draw, aggregate.ts) &&
@@ -567,18 +575,20 @@ export function frameTimeline(
       return { unverified: 'submission' };
 
     // The activated tree must still be the one being submitted.
-    const active = only(
-      sorted.filter(
-        (t) =>
-          t.name === 'ActivateLayerTree' &&
-          t.pid === mark.pid &&
-          t.tid === report.begin.tid &&
-          t.tree === layer.tree &&
-          t.ts >= activation.begin.ts &&
-          t.ts <= submission.begin.ts
-      )
+    const [active, replacement] = sorted.filter(
+      (t) =>
+        t.name === 'ActivateLayerTree' &&
+        t.pid === mark.pid &&
+        t.tid === report.begin.tid &&
+        t.tree === layer.tree &&
+        t.ts >= activation.begin.ts
     );
-    if (!active || active.ts > activation.end || active.frame !== layer.frame)
+    if (
+      !active ||
+      active.ts > activation.end ||
+      active.frame !== layer.frame ||
+      (replacement && replacement.ts <= submission.begin.ts)
+    )
       return { unverified: 'activation' };
 
     const callbacks = sorted.filter(
@@ -611,8 +621,10 @@ export function frameTimeline(
           pipeline,
           report.begin,
           carrier,
+          activation.end,
           submission.begin.ts,
-          shown
+          shown,
+          replacement?.ts
         )
       )
         return { unverified: 'Viz submission' };

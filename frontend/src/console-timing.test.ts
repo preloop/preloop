@@ -420,6 +420,23 @@ describe('Chromium presentation identity', () => {
     }
   });
 
+  it('joins overlapping submission intervals by ID regardless of which starts first', () => {
+    const ticks = linked();
+    const send = ticks.find((t) => t.step === 'STEP_SUBMIT_COMPOSITOR_FRAME')!;
+    send.ts = 68745;
+    expect(match(ticks)).to.deep.equal({ time: 68.789 });
+    const replaced = tick('ActivateLayerTree', 68745, {
+      ...layer,
+      tid: 3,
+      frame: 7,
+    });
+    expect(match([...ticks, replaced])).to.have.property('unverified');
+    send.ts = 68800; // Viz already received this surface.
+    expect(match(ticks)).to.have.property('unverified');
+    send.ts = 68723; // The operation ended before the reporter submitted.
+    expect(match(ticks)).to.have.property('unverified');
+  });
+
   it('cannot promote a partial carrier via a matching Viz display', () => {
     const ticks = linked();
     const main = ticks.find((t) => t.name === 'PipelineReporter')!;
