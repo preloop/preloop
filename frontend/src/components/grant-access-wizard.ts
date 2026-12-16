@@ -6,6 +6,7 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 import {
   applyGrant,
   emptyDraft,
+  isApprovalPoller,
   endpointFor,
   planSteps,
   revokeGrant,
@@ -440,7 +441,7 @@ export class GrantAccessWizard extends LitElement {
         <div>
           <strong>Built-in</strong>
           ${this.tools
-            .filter((t) => t.source === 'builtin')
+            .filter((t) => t.source === 'builtin' && !isApprovalPoller(t))
             .map((t) =>
               box({ mcp_server_id: null, tool_name: t.name }, t.name)
             )}
@@ -479,17 +480,18 @@ export class GrantAccessWizard extends LitElement {
         ? 'Reads allowed; some changes require approval.'
         : 'Not read-only.';
     if (!rows.length)
-      return html`<p class="meta">No tools in the catalogue yet.</p>`;
+      return html`<p class="meta">
+        No selectable tools in the catalogue yet.
+      </p>`;
     return html`<p>
         ${included.length} included · ${excluded.length} excluded · ${mode}
       </p>
       ${
         !included.length
-          ? html`<p role="alert">
-              This tool set grants no tools. The caller will see an empty list.
-            </p>`
+          ? html`<p role="alert">This tool set grants no selected tools.</p>`
           : nothing
       }
+      ${scope.enabled && this.tools.some((t) => isApprovalPoller(t) && t.is_enabled !== false) ? html`<small>Callers can also check their own approval status.</small>` : nothing}
       <div class="tools">
         <table aria-label="Tool decisions">
           <thead>

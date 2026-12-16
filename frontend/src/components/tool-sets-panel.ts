@@ -1,3 +1,8 @@
+import {
+  isApprovalPoller,
+  scopeDecisions,
+  type GrantTool,
+} from '../services/grant-access';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -25,7 +30,7 @@ interface Choice extends SetMember {
   group: string;
   tool?: CatalogueTool;
 }
-interface CatalogueTool {
+interface CatalogueTool extends GrantTool {
   name: string;
   source: string;
   source_id?: string | null;
@@ -169,6 +174,9 @@ export class ToolSetsPanel extends LitElement {
       .choice label {
         min-width: 12rem;
         overflow-wrap: anywhere;
+      }
+      .choice select {
+        max-width: 100%;
       }
       .choice .inherited {
         flex-basis: 100%;
@@ -421,42 +429,19 @@ export class ToolSetsPanel extends LitElement {
   }
 
   private toolCount(set: ToolSet): number {
-    if (!set.enabled) return 0;
-    return this.tools.filter((tool) => {
-      if (tool.missing_tool || !tool.is_enabled) return false;
-      if (set.read_only && !tool.read_only_hint) return false;
-      if (
-        set.rules?.some(
-          (r) =>
-            r.decision === 'deny' &&
-            r.mcp_server_id === (tool.source_id ?? null) &&
-            r.tool_name === (tool.upstream_name ?? tool.name)
-        )
-      )
-        return false;
-      if (tool.source === 'builtin') {
-        return (
-          set.include_builtins ||
-          set.members.some(
-            (m) => m.mcp_server_id === null && m.tool_name === tool.name
-          )
-        );
-      }
-      return (
-        tool.source === 'mcp' &&
-        set.members.some(
-          (m) =>
-            m.mcp_server_id === tool.source_id &&
-            (m.tool_name === null || m.tool_name === tool.upstream_name)
-        )
-      );
-    }).length;
+    return this.preview(set).filter((row) => row.included).length;
+  }
+  private preview(set: SetInput) {
+    return scopeDecisions(set, this.tools).filter(
+      (row) => row.source !== 'Not selected'
+    );
   }
   private choices(): Choice[] {
     const groups = new Map<string, Choice[]>();
     const builtins: Choice[] = [];
     for (const tool of this.tools) {
       if (tool.source === 'builtin') {
+        if (isApprovalPoller(tool)) continue;
         builtins.push({
           tool,
           label: tool.name,
@@ -519,7 +504,9 @@ export class ToolSetsPanel extends LitElement {
     const blocked =
       !!row.tool &&
       (row.tool.is_enabled === false ||
-        (draft.read_only && row.tool.read_only_hint !== true));
+        (draft.read_only &&
+          row.tool.read_only_hint !== true &&
+          !row.tool.code_inspection));
     const whole =
       row.tool_name !== null &&
       (row.mcp_server_id === null
@@ -566,7 +553,7 @@ export class ToolSetsPanel extends LitElement {
             this.change({ members, rules: nextRules });
           }}
         />${row.label}<small
-          >${row.group}${blocked ? (row.tool?.is_enabled === false ? ' · Disabled in All tools' : ' · Read-only tool set excludes this tool') : ''}</small
+          >${row.group}${blocked ? (row.tool?.is_enabled === false ? ' · Disabled in All tools' : ' · No read-only hint') : ''}</small
         ></label
       >
       ${
@@ -575,11 +562,21 @@ export class ToolSetsPanel extends LitElement {
               aria-label=${'Decision for ' + row.label}
               @change=${(e: Event) => {
                 const value = (e.target as HTMLSelectElement).value as
-                  SetRule['decision'] | '';
+                  SetRule['decision'] | NonNullable<SetRule['preset']> | '';
+                const rule: SetRule | null =
+                  value === 'code_writes' || value === 'code_no_delete'
+                    ? {
+                        ...identity,
+                        decision: 'require_approval',
+                        preset: value,
+                      }
+                    : value
+                      ? { ...identity, decision: value }
+                      : null;
                 this.change({
                   rules: [
                     ...rules.filter((r) => !sameMember(r, row)),
-                    ...(value ? [{ ...identity, decision: value }] : []),
+                    ...(rule ? [rule] : []),
                   ],
                 });
               }}
@@ -588,12 +585,23 @@ export class ToolSetsPanel extends LitElement {
                 ['', 'Inherit from All tools'],
                 ['allow', 'Allow within tool set'],
                 ['deny', 'Deny'],
-                ['require_approval', 'Require approval'],
+                [
+                  'require_approval',
+                  row.tool?.free_form_code
+                    ? 'Every call needs approval'
+                    : 'Require approval',
+                ],
+                ...(row.tool?.free_form_code || row.tool?.code_inspection
+                  ? [
+                      ['code_writes', 'Reads run, writes need approval'],
+                      ['code_no_delete', 'Deny deletes, approve other writes'],
+                    ]
+                  : []),
               ].map(
                 ([value, label]) =>
                   html`<option
                     value=${value}
-                    .selected=${value === (current?.decision ?? '')}
+                    .selected=${value === (current?.preset ?? current?.decision ?? '')}
                   >
                     ${label}
                   </option>`
@@ -601,6 +609,7 @@ export class ToolSetsPanel extends LitElement {
             </select>`
           : nothing
       }
+      ${row.tool?.code_inspection ? html`<small>Code inspection active</small>` : row.tool?.free_form_code ? html`<small>Configure code inspection on this tool to distinguish reads and deletes. Until then, code presets require approval for every call.</small>` : nothing}
       ${row.tool ? html`<small class="inherited">Inherited from All tools · ${inherited.length ? inherited.join(' / ') : 'Account defaults'}</small>` : nothing}
     </div>`;
   }
@@ -608,6 +617,9 @@ export class ToolSetsPanel extends LitElement {
   private editor() {
     const draft = this.draft;
     if (!draft) return nothing;
+    const preview = this.preview(draft);
+    const excluded = preview.filter((row) => !row.included);
+    const count = preview.length - excluded.length;
     const choices = this.choices(),
       offset = this.page * 40;
     const text = (event: Event) => (event.target as HTMLInputElement).value;
@@ -680,50 +692,60 @@ export class ToolSetsPanel extends LitElement {
       </details>
       <sl-checkbox
         .checked=${draft.read_only ?? false}
-        @sl-change=${(e: Event) => this.change({ read_only: checked(e) })}
+        @sl-change=${(e: Event) => this.change({ read_only: checked(e), approve_changes: false })}
       >
         Read-only · require a server read-only hint
       </sl-checkbox>
+      <sl-checkbox
+        .checked=${draft.approve_changes ?? false}
+        @sl-change=${(e: Event) => this.change({ approve_changes: checked(e), read_only: false })}
+        >Reads run, changes need approval</sl-checkbox
+      >
+      <p role="status">
+        ${count} ${count === 1 ? 'tool remains' : 'tools remain'} ·
+        ${excluded.length} excluded. Callers can also check their own approvals.
+      </p>
+      ${draft.read_only || draft.approve_changes ? html`<p>Configured code inspection allows verified reads. Other code ${draft.read_only ? 'is blocked' : 'needs approval'}. Account rules still apply.</p>` : nothing}
       ${
-        this.creating
-          ? html`<div class="choices">
-              ${this.servers.map((server) => this.choice({ label: server.name, group: 'Whole server', mcp_server_id: server.id, tool_name: null }, draft))}
-              ${!this.servers.length ? html`<p>No MCP servers connected yet.</p>` : nothing}
-            </div>`
-          : html`
-              <sl-input
-                label="Search servers and tools"
-                clearable
-                .value=${this.query}
-                @sl-input=${(e: Event) => {
-                  this.query = text(e);
-                  this.page = 0;
-                }}
-              ></sl-input>
-              <div class="choices">
-                ${choices.slice(offset, offset + 40).map((row) => this.choice(row, draft))}
-              </div>
-              <div class="pager">
-                <span aria-live="polite"
-                  >${choices.length ? offset + 1 : 0}–${Math.min(offset + 40, choices.length)}
-                  of ${choices.length}</span
-                >
-                <div>
-                  <sl-button
-                    size="small"
-                    ?disabled=${!this.page}
-                    @click=${() => this.page--}
-                    >Previous</sl-button
-                  ><sl-button
-                    size="small"
-                    ?disabled=${offset + 40 >= choices.length}
-                    @click=${() => this.page++}
-                    >Next</sl-button
-                  >
-                </div>
-              </div>
-            `
+        excluded.length
+          ? html`<details>
+              <summary>Excluded tools (${excluded.length})</summary>
+              ${excluded.map((row) => html`<div>${row.server} · ${row.tool} — ${row.source === 'Strict read-only excludes writes' ? 'No read-only hint or configured code inspection' : row.source}</div>`)}
+            </details>`
+          : nothing
       }
+      <sl-input
+        label="Search servers and tools"
+        clearable
+        .value=${this.query}
+        @sl-input=${(e: Event) => {
+          this.query = text(e);
+          this.page = 0;
+        }}
+      ></sl-input>
+      <div class="choices">
+        ${choices.slice(offset, offset + 40).map((row) => this.choice(row, draft))}
+      </div>
+      <div class="pager">
+        <span aria-live="polite"
+          >${choices.length ? offset + 1 : 0}–${Math.min(offset + 40, choices.length)}
+          of ${choices.length}</span
+        >
+        <div>
+          <sl-button
+            size="small"
+            ?disabled=${!this.page}
+            @click=${() => this.page--}
+            >Previous</sl-button
+          ><sl-button
+            size="small"
+            ?disabled=${offset + 40 >= choices.length}
+            @click=${() => this.page++}
+            >Next</sl-button
+          >
+        </div>
+      </div>
+
       ${this.error ? html`<div role="alert">${this.error}</div>` : nothing}
       <footer>
         <sl-button
@@ -828,7 +850,7 @@ export class ToolSetsPanel extends LitElement {
         selected && !this.creating
           ? html`<h2>${selected.name}</h2>
               <p>
-                ${this.toolCount(selected)} enabled tools ·
+                Saved · ${this.toolCount(selected)} enabled tools ·
                 ${selected.enabled ? 'Enabled' : 'Disabled'}
               </p>`
           : nothing

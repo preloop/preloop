@@ -43,6 +43,7 @@ export class ToolRuleLadder extends LitElement {
   @property({ attribute: false }) workflows: ApprovalWorkflow[] = [];
   @property({ attribute: false }) mcpDefault: McpDefault | null = null;
   @property({ attribute: false }) nativeDefault: boolean | null = null;
+  @property({ type: Boolean }) sharedServer = false;
   @property({ type: Boolean }) readOnly = false;
   @property() previewId = '';
   @state() private pending: string[] | null = null;
@@ -67,7 +68,7 @@ export class ToolRuleLadder extends LitElement {
     const t = this.tool;
     if (t.missing_tool || t.shadowed || t.is_supported === false)
       return ['Unavailable', 'Tool availability'];
-    if (this.readOnly && !this.previewId && t.source === 'mcp')
+    if (this.sharedServer && !this.previewId && t.source === 'mcp')
       return ['Set by owner', 'Shared server policy'];
     if (!t.is_enabled) return ['Deny', 'Tool disabled'];
     if (t.approval_workflow_id && !this.rules.some((r) => r.is_enabled))

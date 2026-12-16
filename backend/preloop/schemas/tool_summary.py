@@ -12,6 +12,8 @@ class ToolSummaryResponse(BaseModel):
     agents. Access rules remain available for list filtering and policy editing.
     """
 
+    code_inspection: bool = False
+    in_tool_sets: bool | None = None
     missing_tool: bool = False
     free_form_code: bool = False
     read_only_hint: bool | None = None

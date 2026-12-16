@@ -230,8 +230,87 @@ describe('ToolsView (approvals + conditions)', () => {
     invalidateApiCaches();
   });
 
+  it('shows assigned tools and hides unavailable actions for a viewer', async () => {
+    const reply = (path: RegExp, data: unknown) =>
+      fetchStub
+        .withArgs(sinon.match(path))
+        .callsFake(async () => Response.json(data));
+    reply(/users\/me$/, {
+      id: 'viewer',
+      permissions: ['view_tools', 'view_mcp_servers', 'view_approvals'],
+    });
+    reply(/tool-sets\/mine$/, {
+      can_manage: false,
+      assignments: [
+        {
+          name: 'Investigation',
+          slug: 'investigate',
+          source: 'team',
+          label: 'Support',
+          enabled: true,
+        },
+      ],
+    });
+    reply(/mcp-servers$/, [
+      {
+        name: 'Desk',
+        id: 'desk',
+        auth_type: 'oauth',
+        connection_state: 'connected',
+      },
+    ]);
+    reply(
+      /tools\/summary$/,
+      ['lookup', 'write'].map((name) => ({
+        name,
+        upstream_name: name,
+        source: 'mcp',
+        source_id: 'desk',
+        source_name: 'Desk',
+        is_supported: true,
+        is_enabled: true,
+        in_tool_sets: name === 'lookup',
+      }))
+    );
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const root = el.shadowRoot!;
+    await waitUntil(
+      () =>
+        root.querySelector('tools-editor-component') &&
+        !(el as any).toolsContextLoading
+    );
+    const editor = root.querySelector('tools-editor-component') as any;
+    expect(editor.tools.map((t: ToolWithRules) => t.name)).to.deep.equal([
+      'lookup',
+    ]);
+    expect(editor.shadowRoot.querySelector('sl-menu-item')).to.be.null;
+    expect(root.textContent).to.include('Investigation');
+    expect(root.textContent).to.include('Support');
+    expect(root.querySelector('mcp-setup-dialog')).to.have.property(
+      'setSlug',
+      'investigate'
+    );
+    expect(root.querySelector('tool-sets-panel')).to.be.null;
+    (root.querySelector('[data-catalogue]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(editor.tools.length).to.equal(2);
+    (el as any).activeTab = 'workflows';
+    await el.updateComplete;
+    expect(
+      root.querySelector(
+        '[data-workflow-new],[data-workflow-delete],[data-workflow-edit]'
+      )
+    ).to.be.null;
+    expect(root.textContent).to.include('Security');
+  });
+
   it('loads client activity and tool set bindings when the clients tab opens', async () => {
     const origin = location.href;
+    fetchStub
+      .withArgs(sinon.match(/tool-sets\/mine$/))
+      .callsFake(async () =>
+        Response.json({ can_manage: true, assignments: [] })
+      );
     try {
       fetchStub.withArgs(sinon.match(/connected-mcp-clients$/)).callsFake(
         async () =>
@@ -244,6 +323,9 @@ describe('ToolsView (approvals + conditions)', () => {
                 user_id: 'member',
                 tool_calls: 3,
                 tool_set_id: 'set-1',
+                inherited_tool_sets: [
+                  { source: 'team', label: 'Support', name: 'Investigation' },
+                ],
               },
             ])
           )
@@ -279,6 +361,8 @@ describe('ToolsView (approvals + conditions)', () => {
         'path',
         '/clients/member/sample%20client'
       );
+      expect(panel.textContent).to.include('Investigation');
+      expect(panel.textContent).to.include('Support');
       expect(panel.querySelector('.count')!.textContent).to.equal('3');
     } finally {
       history.replaceState(null, '', origin);
@@ -3458,6 +3542,7 @@ describe('ToolsView upstream OAuth lifecycle', () => {
       loading: false,
       toolsContextLoading: false,
       toolsSchemasLoading: false,
+      currentUser: { id: 'admin', permissions: ['edit_mcp_servers'] },
       mcpServers: [{ ...server, connection_state: state }],
       activeTab: 'mcp',
     });

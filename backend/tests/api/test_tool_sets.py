@@ -376,8 +376,11 @@ def test_key_and_client_wire_boundaries(
     ):
         original = names("/mcp/v1", token)
         assert "desk_read" in original and "export_policy" not in original
-        assert names("/mcp/sets/support", token) == {"desk_read"}
-        assert names("/mcp/v1/sets/support", token) == {"desk_read"}
+        assert names("/mcp/sets/support", token) == {"desk_read", "get_approval_status"}
+        assert names("/mcp/v1/sets/support", token) == {
+            "desk_read",
+            "get_approval_status",
+        }
         assert rpc("/mcp/sets/absent", "tools/list", token)["error"]["code"] == -32004
         assert (
             admin_client.put(
@@ -385,7 +388,7 @@ def test_key_and_client_wire_boundaries(
             ).status_code
             == 204
         )
-        assert names("/mcp", token) == {"desk_read"}
+        assert names("/mcp", token) == {"desk_read", "get_approval_status"}
         success = admin_client.post(
             "/api/v1/tools/desk_read/exec",
             headers={"Host": "localhost", "Authorization": "Bearer " + token},
@@ -437,7 +440,7 @@ def test_key_and_client_wire_boundaries(
             ).status_code
             == 204
         )
-        assert names("/mcp/v1", oauth_token) == {"desk_read"}
+        assert names("/mcp/v1", oauth_token) == {"desk_read", "get_approval_status"}
         disabled = crud_tool_configuration.create(
             db_session,
             config_in=schemas.ToolConfigurationCreate(
@@ -449,7 +452,7 @@ def test_key_and_client_wire_boundaries(
                 is_enabled=False,
             ),
         )
-        assert names("/mcp/v1", oauth_token) == set()
+        assert names("/mcp/v1", oauth_token) == {"get_approval_status"}
         assert rpc("/mcp", "tools/call", token, "desk_read")["result"]["isError"]
         crud_tool_configuration.remove(
             db_session, id=str(disabled.id), account_id=str(test_user.account_id)
@@ -501,6 +504,7 @@ def test_key_and_client_wire_boundaries(
         assert key_response.status_code == 201
         issued = key_response.json()
         key_id = issued["credential"]["api_key_id"]
+        assert names("/mcp/v1", issued["token"]) == {"get_approval_status"}
         refusal = rpc("/mcp/v1", "tools/call", issued["token"], "desk_read")["result"]
         assert refusal["isError"] and "tool_set_denied" in refusal["content"][0]["text"]
         upstream.call_tool.assert_awaited_once()
@@ -740,6 +744,29 @@ def test_set_rules_intersect_members_and_teams(
         ).status_code
         == 404
     )
+    mine = admin_client.get(f"{ROOT}/mine")
+    assert mine.status_code == 200
+    assert [(a["source"], a["slug"]) for a in mine.json()["assignments"]] == [
+        ("member", "support"),
+        ("team", "investigation"),
+    ]
+    assert mine.json()["assignments"][1]["label"] == "Analysts"
+    assert "bound_callers" not in mine.text
+    rows = admin_client.get("/api/v1/tools/summary").json()
+    assert next(t for t in rows if t["name"] == "desk_read")["in_tool_sets"]
+    crud_oauth_mcp_access_token.create(
+        db_session,
+        token=uuid4().hex,
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        client_id="editor",
+        scopes=[],
+    )
+    client = admin_client.get("/api/v1/connected-mcp-clients").json()[0]
+    assert [a["name"] for a in client["inherited_tool_sets"]] == [
+        "Support",
+        "Investigation",
+    ]
     for binding, slug in ((None, None), (UUID(member_set), "support")):
         surface = tool_sets.resolve(
             db_session, test_user.account_id, binding, slug, user_id=test_user.id
@@ -914,7 +941,7 @@ async def test_set_decisions_before_builtin_dispatch(
     from preloop.models.db import session
     from preloop.services import approval_helper, dynamic_fastmcp, policy_evaluator
 
-    name = "get_approval_status"
+    name = "get_issue"
     caller = UserContext(str(test_user.id), str(test_user.account_id), "member")
     caller.tool_surface = tool_sets.ToolSurface(
         True, True, frozenset(), "Support", rules={(None, name): set_action}
@@ -959,17 +986,17 @@ async def test_set_decisions_before_builtin_dispatch(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("name", "action", "decision"),
+    ("wrapper", "action", "decision"),
     [
-        ("get_issue", "require_approval", "approved"),
-        ("get_issue", "require_approval", "declined"),
-        ("get_issue", "deny", None),
-        ("get_approval_status", "require_approval", "approved"),
-        ("get_approval_status", "require_approval", "declined"),
+        (True, "require_approval", "approved"),
+        (True, "require_approval", "declined"),
+        (True, "deny", None),
+        (False, "require_approval", "approved"),
+        (False, "require_approval", "declined"),
     ],
 )
 async def test_builtin_set_approval(
-    name: str,
+    wrapper: bool,
     action: str,
     decision: str | None,
     approval_db_engine: Engine,
@@ -978,6 +1005,8 @@ async def test_builtin_set_approval(
 ) -> None:
     """The client sees one decision for a builtin, with or without a wrapper gate."""
     from fastmcp import Client
+
+    name = "get_issue"
 
     from preloop.api.endpoints import mcp
     from preloop.models.crud import crud_approval_request, crud_approval_workflow
@@ -1021,7 +1050,7 @@ async def test_builtin_set_approval(
                 account_id=str(account_id),
                 tool_source="builtin",
                 tool_name=name,
-                approval_workflow_id=workflow.id if name == "get_issue" else None,
+                approval_workflow_id=workflow.id if wrapper else None,
                 is_enabled=True,
             ),
         )
@@ -1068,7 +1097,7 @@ async def test_builtin_set_approval(
     read.return_value.model_dump_json = MagicMock(return_value='{"title":"Example"}')
     monkeypatch.setattr(mcp, "get_issue", read)
     progress = AsyncMock()
-    args = {"issue": "42"} if name == "get_issue" else {"request_id": "invalid"}
+    args = {"issue": "42"}
     async with Client(server, progress_handler=progress) as client:
         result = await client.call_tool_mcp(name, args)
     with Session(approval_db_engine) as db:
@@ -1094,12 +1123,107 @@ async def test_builtin_set_approval(
         assert request_id in result.content[-1].text
         if decision == "declined":
             assert "declined" in text
-        elif name == "get_approval_status":
-            assert "Invalid approval request id" in text
         else:
             assert "Example" in text
             assert result.structured_content["result"] == text
-    if name == "get_issue" and decision == "approved":
+    if decision == "approved":
         read.assert_awaited_once_with("42", include=None)
     else:
         read.assert_not_awaited()
+
+
+@pytest.mark.parametrize("read_only", [None, frozenset()])
+def test_status_is_caller_infrastructure(
+    read_only: frozenset[tool_sets.Member] | None,
+) -> None:
+    """Only the builtin poller crosses active set selections."""
+    status = "get_approval_status"
+    surface = tool_sets.ToolSurface(
+        True,
+        False,
+        frozenset(),
+        read_only_tools=read_only,
+        inherited=(
+            tool_sets.ToolSurface(
+                True, True, frozenset(), rules={(None, status): "deny"}
+            ),
+        ),
+    )
+    assert surface.decision(None, status)[0] == "allow"
+    assert not surface.allows(uuid4(), status)
+    assert not surface.allows(None, "ask_user")
+    assert not surface.allows(None, "request_approval")
+
+
+def test_execute_ceiling_and_presets(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An inspected read can pass but no held write can cross a strict set."""
+    local = server(db_session, test_user)
+    route = {"mcp_server_id": str(local.id), "tool_name": "execute"}
+    crud_mcp_tool.replace_inventory(
+        db_session,
+        server_id=local.id,
+        tools=[
+            dict(
+                name="execute",
+                description="Execute",
+                input_schema={
+                    "type": "object",
+                    "properties": {"code": {"type": "string"}},
+                    "required": ["code"],
+                },
+                discovered_at="2026-12-10",
+            )
+        ],
+    )
+    db_session.commit()
+    data = dict(name="Reports", slug="reports", members=[route], read_only=True)
+    created = admin_client.post(ROOT, json=data).json()
+
+    def surface() -> tool_sets.ToolSurface:
+        """Resolve the current saved policy."""
+        result = tool_sets.resolve(
+            db_session, test_user.account_id, UUID(created["id"]), None
+        )
+        assert result
+        return result
+
+    assert not surface().allows(local.id, "execute")
+    crud_tool_configuration.create(
+        db_session,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=str(test_user.account_id),
+            tool_name="desk_execute",
+            tool_source="mcp",
+            mcp_server_id=str(local.id),
+            upstream_name="execute",
+            custom_config={"code_inspection": "fetch"},
+            is_enabled=True,
+        ),
+    )
+    strict = surface()
+    assert strict.allows(local.id, "execute")
+    read = {"code": 'async () => fetch("/items")'}
+    write = {"code": 'async () => fetch("/items", {method:"POST"})'}
+    delete = {"code": 'async () => fetch("/items", {method:"DELETE"})'}
+    assert strict.decision(local.id, "execute", read)[0] == "allow"
+    for args in (write, delete, {}, {"code": "unknown()"}, {**read, "other": True}):
+        assert strict.decision(local.id, "execute", args)[0] == "deny"
+    path = ROOT + "/" + created["id"]
+    for preset in (None, "code_writes", "code_no_delete"):
+        rules = (
+            [dict(route, decision="require_approval", preset=preset)] if preset else []
+        )
+        saved = admin_client.put(
+            path,
+            json=dict(data, read_only=False, approve_changes=not preset, rules=rules),
+        )
+        assert saved.status_code == 200
+        current = surface()
+        assert current.decision(local.id, "execute", read)[0] == "allow"
+        assert current.decision(local.id, "execute", write)[0] == "require_approval"
+        assert current.decision(local.id, "execute", {})[0] == "require_approval"
+        assert current.decision(local.id, "execute", delete)[0] == (
+            "deny" if preset == "code_no_delete" else "require_approval"
+        )

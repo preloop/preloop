@@ -476,7 +476,10 @@ export class InvitationManagementView extends LitElement {
                     </sl-menu-item>
                   </sl-menu>
                 </sl-dropdown>`
-              : nothing
+              : invitation.status === 'accepted'
+                ? html`Joined
+                  ${this.editPermissions.allows('view_users') ? html` · <a href="/console/settings/users">View members</a>` : nothing}`
+                : nothing
           }
         </td>
       </tr>

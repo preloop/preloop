@@ -180,6 +180,7 @@ export class PoliciesView extends LitElement {
   @state() private _permissionDenied = false;
   /** Read-only governance editor for members without `manage_policies`. */
   @state() private _canManagePolicies = false;
+  @state() private _canManageWorkflows = false;
   @state() private _canManageTools = false;
   @state() private _canManageAccount = false;
   @state() private _features: { [key: string]: boolean | string[] } = {};
@@ -941,6 +942,10 @@ export class PoliciesView extends LitElement {
         this._loading = false;
         return;
       }
+      this._canManageWorkflows = hasPermission(
+        profile?.permissions,
+        'manage_approval_workflows'
+      );
       this._canManageTools = hasPermission(
         profile?.permissions,
         'manage_tools'
@@ -1015,7 +1020,12 @@ export class PoliciesView extends LitElement {
     name?: string
   ): void {
     if (model ? !this._canManagePolicies : !this._canManageTools) {
-      showToast('You need permission to manage this type of rule.', 'warning');
+      showToast(
+        model
+          ? 'You need permission to manage policies.'
+          : 'You need permission to manage tools.',
+        'warning'
+      );
       return;
     }
     const tool = rule
@@ -2482,7 +2492,7 @@ export class PoliciesView extends LitElement {
                     <div
                       class="access-rule-card ${rule.enabled ? '' : 'is-disabled'}"
                       data-rule-id=${rule.id}
-                      @click=${(event: Event) => this.openEditor(event.currentTarget as HTMLElement, rule.modelRule, rule.toolRule)}
+                      @click=${(rule.modelRule ? this._canManagePolicies : this._canManageTools) ? (event: Event) => this.openEditor(event.currentTarget as HTMLElement, rule.modelRule, rule.toolRule) : nothing}
                     >
                       <div class="access-rule-header">
                         <div class="access-rule-info">
@@ -2606,6 +2616,7 @@ export class PoliciesView extends LitElement {
     );
     if (!workflow) return nothing;
     if (action !== 'require_approval') {
+      if (!this._canManageWorkflows) return html`${workflow.name}`;
       return html`<a
         href=${this._workflowEditorHref(workflow)}
         @click=${(event: Event) => event.stopPropagation()}
@@ -2641,7 +2652,7 @@ export class PoliciesView extends LitElement {
             ></approval-readiness>`
           : nothing
       }
-      <a href=${this._workflowEditorHref(workflow)}> Edit workflow </a>
+      ${this._canManageWorkflows ? html`<a href=${this._workflowEditorHref(workflow)}> Edit workflow </a>` : nothing}
     </details>`;
   }
 

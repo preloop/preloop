@@ -116,6 +116,10 @@ describe('InvitationManagementView', () => {
     await waitUntil(() =>
       root.querySelector('sl-tab-panel[name="accepted"][active] tbody')
     );
+    expect(
+      root.querySelector('sl-tab-panel[name="accepted"] .actions-cell')
+        ?.textContent
+    ).to.include('Joined');
     const requests = fetchStub
       .getCalls()
       .map((call) => String(call.args[0]))

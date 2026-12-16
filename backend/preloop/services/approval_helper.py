@@ -491,6 +491,7 @@ async def require_approval(
                         tool_source,
                         mcp_server_id,
                         upstream_name,
+                        arguments,
                     )
                     if not allowed:
                         return (
@@ -853,10 +854,22 @@ async def require_approval(
             tool_set_caller = get_current_user_context()
             surface = getattr(tool_set_caller, "tool_surface", None)
             if isinstance(surface, ToolSurface):
-                # The polling tool can execute a previously approved operation.
-                # If this tool set would block or gate it, finish the held call inline.
-                poll_action, _, _ = surface.decision(None, "get_approval_status")
-                original_call_only = original_call_only or poll_action != "allow"
+                from preloop.services.tool_set_access import builtin_enabled_for_replay
+
+                # Set membership cannot override an account or subject disable.
+                # Keep the original operation alive if polling cannot replay it.
+                poller = "get_approval_status"
+                poll_action, _, _ = surface.decision(None, poller)
+                original_call_only = (
+                    original_call_only
+                    or poll_action != "allow"
+                    or poller in (tool_set_caller.mcp_proxy_server_names or {})
+                    or not await db.run_sync(
+                        lambda sync_db: builtin_enabled_for_replay(
+                            sync_db, account_id, poller, tool_set_caller, scoped=True
+                        )
+                    )
+                )
                 rule_context = {
                     **(rule_context or {}),
                     "tool_set_caller": tool_set_caller.set_approval_caller(),
