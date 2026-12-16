@@ -86,6 +86,19 @@ export class ConfirmDialog extends LitElement {
         color: var(--sl-color-neutral-800);
         white-space: pre-line;
       }
+      [data-inbox-review] {
+        overflow-wrap: anywhere;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        [data-inbox-review] ~ sl-button {
+          --sl-input-height-medium: 44px;
+        }
+        sl-dialog:has(> [data-inbox-review])::part(close-button__base) {
+          min-height: 44px;
+          min-width: 44px;
+          justify-content: center;
+        }
+      }
       .detail {
         margin-top: var(--sl-spacing-small);
         color: var(--sl-color-neutral-600);

@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 from uuid import UUID
-from sqlalchemy import ColumnElement, Text, and_, any_, cast, false, func, or_
+from sqlalchemy import ColumnElement, Text, and_, cast, false, func, or_
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Query, Session, selectinload

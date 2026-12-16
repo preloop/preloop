@@ -16,6 +16,8 @@ import {
 import type { Membership } from '../hierarchy-api';
 import type { PinDescriptor } from '../console-pins';
 import { LOCATION_CHANGED, router } from '../router';
+import { isReportLink } from '../weekly-report-routes';
+import { hasPermission } from '../permissions';
 
 export const revealableEntries = [
   'agents',
@@ -502,6 +504,35 @@ export function setShowEverything(on: boolean): Promise<void> {
   return updateConsolePreferences({ show_everything: on });
 }
 
+/** Pick a readable history host without changing report or classic links. */
+export function classicInboxTarget(
+  search: string,
+  approvalsPath = false
+): string | undefined {
+  const filters = new URLSearchParams(search);
+  if (isReportLink(filters) || filters.get('classic') === '1') return;
+  if (
+    prepared &&
+    (!prepared.profile ||
+      !hasPermission(prepared.profile.permissions, 'view_approvals'))
+  )
+    return approvalsPath ? '/console/inbox' : undefined;
+  if (approvalsPath)
+    return filters.has('kind') ? undefined : '/console/approvals';
+  const kind = filters.get('kind') ?? filters.get('filter');
+  const tab = filters.get('state') ?? filters.get('tab');
+  if (
+    kind !== 'approvals' &&
+    !(tab === 'decided' && (!kind || kind === 'questions'))
+  )
+    return;
+  // A bare kind on the old paths means a weekly report. Keep the alias
+  // whose classic leaf understands the difference.
+  return filters.has('kind')
+    ? '/console/inbox/approvals'
+    : '/console/approvals';
+}
+
 /** Only fixed destinations can become a return pointer. Never retain URL credentials. */
 function legacyTarget(): string | undefined {
   switch (location.pathname) {
@@ -510,37 +541,38 @@ function legacyTarget(): string | undefined {
     case '/console/start': // The dashboard owns setup eligibility.
       return '/console';
     case '/console/inbox/approvals':
-      return '/console/approvals';
     case '/console/inbox': {
       const filters = new URLSearchParams(location.search);
-      return filters.get('filter') === 'approvals' ||
-        filters.get('kind') === 'approvals'
-        ? '/console/approvals'
-        : '/console/attention';
+      if (isReportLink(filters) || filters.get('classic') === '1') return;
+      if (location.pathname === '/console/inbox/approvals')
+        return classicInboxTarget(location.search, true);
+      return (
+        classicInboxTarget(location.search) ??
+        (filters.has('kind') ? undefined : '/console/attention')
+      );
     }
   }
+}
+
+/** Preserve the current filters and anchor without forwarding credentials. */
+export function consoleRouteSuffix(search: string, hash: string): string {
+  for (const suffix of [search, hash.slice(1)]) {
+    for (const key of new URLSearchParams(suffix).keys()) {
+      if (/token|secret|password|credential|api[_-]?key|^code$/i.test(key))
+        return '';
+    }
+  }
+  return search + hash;
 }
 
 /** Replace mode assumes the address already names the requested route. */
 async function replaceRoute(to: string, signal: AbortSignal): Promise<boolean> {
   const current = location.href;
   const previous = router.location;
-  const target = new URL(to, current);
-  // Both approval lists read these filters. Carry them from the live URL
-  // on each switch, never from a saved return pointer.
-  const approvals = ['/console/approvals', '/console/inbox/approvals'];
-  if (approvals.includes(location.pathname) && approvals.includes(to)) {
-    const params = new URLSearchParams(location.search);
-    for (const key of ['status', 'tool', 'q']) {
-      const value = params.get(key);
-      if (value !== null) target.searchParams.set(key, value);
-    }
-  }
-  history.replaceState(history.state, '', target);
+  const href = to + consoleRouteSuffix(location.search, location.hash);
+  history.replaceState(history.state, '', href);
   try {
-    await router.render(target.pathname + target.search, {
-      history: 'replace',
-    });
+    await router.render(href, { history: 'replace' });
   } finally {
     // Restore the original address if a guard cancelled the navigation.
     if (
@@ -566,13 +598,14 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
   pending = true;
   notify();
   try {
-    if (to && !(await replaceRoute(to, signal))) return false;
+    if (!on && to && !(await replaceRoute(to, signal))) return false;
     const target = router.location;
     try {
       await updateConsolePreferences({ new_console: on });
     } catch (error) {
       // Do not move a user who has since left the fallback or changed accounts.
       if (
+        !on &&
         to &&
         !signal.aborted &&
         router.location === target &&
@@ -582,13 +615,21 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
       throw error;
     }
     if (signal.aborted) return false;
+    // A new-only destination would bounce straight back through the
+    // classic route guard before the choice is saved.
+    if (on && to && router.location === target && location.pathname === from)
+      await replaceRoute(to, signal);
+    if (signal.aborted) return false;
+    // Roles resolves through the permission-aware parent guard. Offer
+    // the return only when it actually reached the classic directory.
+    const fallback =
+      to ??
+      (from === '/console/people/roles'
+        ? '/console/settings/users'
+        : undefined);
     returnTo =
-      !on && to && router.location === target
-        ? {
-            from:
-              to === '/console/approvals' ? '/console/inbox/approvals' : from,
-            to,
-          }
+      !on && fallback && router.location === target
+        ? { from, to: fallback }
         : undefined;
     return true;
   } finally {
@@ -611,7 +652,8 @@ window.addEventListener('storage', (event) => {
 });
 window.addEventListener(LOCATION_CHANGED, () => {
   if (pending) return;
-  returnTo = undefined;
+  // The shell remounts a frame-specific leaf at the same address.
+  if (returnTo?.to !== location.pathname) returnTo = undefined;
   if (framesReady && stale && !legacyTarget()) void loadConsolePreferences();
 });
 

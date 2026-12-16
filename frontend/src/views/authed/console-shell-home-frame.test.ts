@@ -50,16 +50,22 @@ describe('console-shell frame flip on Home', () => {
   for (const [path, tag] of [
     ['start', 'start-view'],
     ['plan', 'rollout-plan'],
+    ['people/roles', 'roles-view'],
+    ['approvals', 'inbox-view'],
   ]) {
-    it('returns to classic Home when leaving ' + path, () => {
-      const element = shell('/console/' + path, tag);
-      element._newFrame = true;
-      setNewConsoleForTest(false);
-      element._handlePreferencesChanged();
-      expect(
-        render.calledOnceWith('/console', { history: 'replace' })
-      ).to.equal(true);
-    });
+    it(
+      'hands ' + path + ' to the classic route guard with the original filters',
+      () => {
+        const href = '/console/' + path + '?via=guide#step';
+        const element = shell(href, tag);
+        element._newFrame = true;
+        setNewConsoleForTest(false);
+        element._handlePreferencesChanged();
+        expect(render.calledOnceWith(href, { history: 'replace' })).to.equal(
+          true
+        );
+      }
+    );
   }
 
   it('keeps an ordinary page mounted', () => {

@@ -131,9 +131,15 @@ export class InboxDiscovery extends LitElement {
         font-size: var(--console-text-meta);
         color: var(--sl-color-warning-800);
       }
-      @media (max-width: 767px) {
+      @media (max-width: 767px), (pointer: coarse) {
         sl-button {
           --sl-input-height-small: 44px;
+        }
+        :host(:not([compact])) a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+          min-width: 44px;
         }
       }
       /* Home (compact): who and where on one meta line, the state or the

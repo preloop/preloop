@@ -6,7 +6,11 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import { approveRequest, declineRequest } from '../api';
-import { pendingDecision, type InboxRow } from '../console-inbox-item';
+import {
+  hasDecisionFacts,
+  pendingDecision,
+  type InboxRow,
+} from '../console-inbox-item';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
@@ -167,6 +171,9 @@ function refusal(error: unknown): string {
 @customElement('inbox-decision')
 export class InboxDecision extends LitElement {
   @property({ attribute: false }) row?: InboxRow;
+  /** Bulk confirmation shows the evidence without independent actions. */
+  @property({ type: Boolean }) reviewOnly = false;
+
   /** Home shows the same facts with a little less air. */
   @property({ type: Boolean, reflect: true }) compact = false;
 
@@ -305,9 +312,16 @@ export class InboxDecision extends LitElement {
         color: var(--console-link-color);
         font-size: var(--console-text-body);
       }
-      @media (max-width: 767px) {
+      @media (max-width: 767px), (pointer: coarse) {
         sl-button {
           --sl-input-height-small: 44px;
+        }
+        :host(:not([compact])) a,
+        :host(:not([compact])) .link-button {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+          min-width: 44px;
         }
         .actions {
           gap: var(--sl-spacing-small);
@@ -409,7 +423,17 @@ export class InboxDecision extends LitElement {
     answer?: QuestionAnswerDetail
   ): Promise<void> {
     const evidence = this.evidence;
-    if (!this.isConnected || !evidence || this.busy || !this.row?.eligible)
+    if (
+      !this.isConnected ||
+      !evidence ||
+      this.busy ||
+      !this.row?.eligible ||
+      this.reviewOnly ||
+      this.row.state !== 'waiting' ||
+      evidence.own ||
+      this.done !== null ||
+      !hasDecisionFacts(this.row)
+    )
       return;
     const id = this.row.id;
     if (approved && evidence.can_approve === false) return;
@@ -707,6 +731,14 @@ export class InboxDecision extends LitElement {
     if (!row || !evidence) return nothing;
     const decided = row.state === 'decided' || this.done !== null;
     const question = row.kind === 'questions';
+    if (this.reviewOnly)
+      return html`${this.renderFacts(evidence)}
+        <p class="consequence">${this.consequence(evidence)}</p>`;
+    if (!decided && row.eligible && !evidence.own && !hasDecisionFacts(row))
+      return html`<p class="consequence">
+          The request details are incomplete. Review the case before deciding.
+        </p>
+        ${evidence.request_id ? html`<div class="actions"><a data-case href=${'/console/approvals/' + encodeURIComponent(evidence.request_id)}>Open case</a></div>` : nothing}`;
     return html`
       ${question ? nothing : this.renderFacts(evidence)}
       ${

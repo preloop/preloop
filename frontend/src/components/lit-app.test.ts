@@ -623,6 +623,7 @@ describe('LitApp routing', () => {
     await waitUntil(() => main.querySelector('agent-sessions-view'));
     const shell = main.querySelector('console-shell')!;
     await waitUntil(() => shell.shadowRoot?.querySelector('#console-nav'));
+    await waitUntil(() => document.title.startsWith('Resume conversations'));
     expect(location.search).to.equal('');
     await router.render('/console/sessions?view=all');
     expect(main.querySelector('runtime-sessions-view')).to.exist;
@@ -630,6 +631,108 @@ describe('LitApp routing', () => {
     expect(main.querySelector('runtime-sessions-view')).to.exist;
     expect(main.querySelector('console-shell')).to.equal(shell);
   });
+
+  it('resolves new-only addresses once to a permitted classic host with the whole suffix', async () => {
+    invalidateApiCaches();
+    window.history.replaceState({}, '', '/console/start?via=setup#step');
+    const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+    const main = el.shadowRoot!.querySelector('main')!;
+    await waitUntil(() => main.querySelector('dashboard-view'));
+    const shell = main.querySelector('console-shell');
+    expect(location.pathname + location.search + location.hash).to.equal(
+      '/console?via=setup#step'
+    );
+    for (const path of ['plan', 'people/roles', 'settings/roles']) {
+      await router.render('/console/' + path + '?via=review#step', {
+        history: 'push',
+      });
+      expect(main.querySelector('console-shell')).to.equal(shell);
+      expect(location.pathname + location.search + location.hash).to.equal(
+        '/console?via=review#step'
+      );
+      expect(main.querySelector('dashboard-view')).to.exist;
+    }
+  });
+
+  for (const [permissions, target] of [
+    [['view_users'], '/console/settings/users'],
+    [[], '/console'],
+  ] as const) {
+    it(
+      'checks directory access before handing Roles to ' + target,
+      async () => {
+        resetConsolePreferencesForTest();
+        invalidateApiCaches();
+        fetchStub.callsFake(async (url: string) => {
+          if (url.endsWith('/features'))
+            return Response.json({ features: { user_management: true } });
+          if (url.endsWith('/auth/users/me'))
+            return Response.json({
+              id: 'member',
+              account_id: 'one',
+              permissions,
+            });
+          return Response.json([]);
+        });
+        window.history.replaceState(
+          {},
+          '',
+          '/console/people/roles?sort=name#group'
+        );
+        await fixture<LitApp>(html`<lit-app></lit-app>`);
+        await waitUntil(() => location.pathname === target);
+        expect(location.search + location.hash).to.equal('?sort=name#group');
+        expect(
+          fetchStub
+            .getCalls()
+            .some((c) => String(c.args[0]).endsWith('/users/roles'))
+        ).to.be.false;
+      }
+    );
+  }
+
+  for (const [permissions, leaf] of [
+    [['view_approvals'], 'approvals-view'],
+    [[], 'attention-view'],
+  ] as const) {
+    it(
+      'opens a Decided bookmark on the permitted classic host ' + leaf,
+      async () => {
+        resetConsolePreferencesForTest();
+        invalidateApiCaches();
+        fetchStub.callsFake(async (url: string) => {
+          if (url.endsWith('/features')) return Response.json({ features: {} });
+          if (url.endsWith('/auth/users/me'))
+            return Response.json({
+              id: 'member',
+              account_id: 'one',
+              permissions,
+            });
+          return Response.json([]);
+        });
+        window.history.replaceState(
+          {},
+          '',
+          '/console/inbox?state=decided#history'
+        );
+        const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+        await waitUntil(() =>
+          el.shadowRoot!.querySelector('console-shell > ' + leaf)
+        );
+        expect(location.search + location.hash).to.equal(
+          '?state=decided#history'
+        );
+        await router.render('/console/inbox/approvals?status=decided#history', {
+          history: 'push',
+        });
+        expect(el.shadowRoot!.querySelector('console-shell > ' + leaf)).to
+          .exist;
+        expect(location.search + location.hash).to.equal(
+          '?status=decided#history'
+        );
+      }
+    );
+  }
 
   function holdChoice() {
     resetConsolePreferencesForTest();

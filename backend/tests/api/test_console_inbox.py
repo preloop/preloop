@@ -270,6 +270,54 @@ def test_complete_arguments_and_consequence_facts(
     assert evidence["agent"] == "Example agent"
 
 
+@pytest.mark.parametrize("hidden", [None, "reference_only", "tool_args_redacted"])
+@pytest.mark.parametrize("key", ["sql_inspection", "code_inspection"])
+def test_inspection_follows_argument_visibility(
+    db_session: Session, test_user: models.User, hidden: str | None, key: str
+) -> None:
+    """The Inbox may outline only the arguments visible to the reviewer."""
+    reading = {
+        "complete": True,
+        "statements" if key == "sql_inspection" else "requests": [],
+    }
+    context: dict[str, Any] = {key: reading}
+    if hidden:
+        context[hidden] = True
+    request(
+        db_session, test_user, workflow(db_session, test_user), rule_context=context
+    )
+    evidence = page(db_session, test_user)[0]["evidence"]
+    assert evidence["arguments_complete"] is (hidden is None)
+    if hidden:
+        assert "inspection" not in evidence
+    else:
+        assert evidence["inspection"] == reading
+
+
+def test_only_complete_inputs_can_be_decided_inline(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Distinguish a no-argument call from unavailable or protected input."""
+    from preloop.services.sensitive_data.reference import (
+        REFERENCE_MARKER,
+        SEALED_ARGS_KEY,
+    )
+
+    flow = workflow(db_session, test_user)
+    for name, args in [
+        ("empty", {}),
+        ("missing", None),
+        ("reference", {REFERENCE_MARKER: True}),
+        ("sealed", {SEALED_ARGS_KEY: "withheld"}),
+    ]:
+        request(db_session, test_user, flow, tool_name=name, tool_args=args)
+    rows = {r["evidence"]["tool"]: r["evidence"] for r in page(db_session, test_user)}
+    assert rows["empty"]["arguments_complete"] is True
+    assert rows["sealed"]["arguments"] == {}
+    for name in ("missing", "reference", "sealed"):
+        assert rows[name]["arguments_complete"] is False
+
+
 def test_search_and_bad_cursor(db_session: Session, test_user: models.User) -> None:
     """Search narrows rows and counts alike; a foreign cursor is refused."""
     flow = workflow(db_session, test_user)

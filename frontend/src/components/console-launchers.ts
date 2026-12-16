@@ -2,13 +2,9 @@ import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
-import { formatRelativeTime } from '../utils/date';
-import {
-  getAccountAgents,
-  getAccountRuntimeSessions,
-  getFlowSummaries,
-} from '../api';
-import { consolePage } from './console-page';
+import { fetchWithAuth } from '../api';
+import { getBrandConfig, hasBrandConfig } from '../brand-config';
+import { REST_API_PREFIX } from '../api-path';
 import { warmDestination } from './navigation-more';
 import { Router } from '../router';
 import { agentKindLabel } from '../utils/agent-kinds';
@@ -280,6 +276,16 @@ export const NEW_SESSION_ACTION: FindResult = {
   icon: 'plus-circle',
   href: '/console/sessions?dialog=new-session',
   phrases: ['start a session', 'start session'],
+};
+
+const HELP_ACTION: FindResult = {
+  kind: 'action',
+  id: 'help.open',
+  label: 'Help',
+  icon: 'question-circle',
+  href: '',
+  aliases: ['documentation', 'docs'],
+  detail: 'Open documentation in a new tab',
 };
 
 const SUPPORT_ACTION: FindResult = {
@@ -847,8 +853,17 @@ export class ConsoleFindDialog extends LitElement {
     );
   }
 
+  private get _helpUrl(): string | undefined {
+    if (!this.scope || !hasBrandConfig()) return;
+    const configured = getBrandConfig().docs_url;
+    if (!configured || !URL.canParse(configured, location.origin)) return;
+    const url = new URL(configured, location.origin);
+    if (['https:', 'http:'].includes(url.protocol)) return url.href;
+  }
+
   private get _availableActions(): FindResult[] {
     const rows = [...this.actions];
+    if (this._helpUrl) rows.push(HELP_ACTION);
     if (this._canOpenSupport) rows.push(SUPPORT_ACTION);
     if (this.sessionSearch && this.canStartSession)
       rows.push(NEW_SESSION_ACTION);
@@ -1110,11 +1125,12 @@ export class ConsoleFindDialog extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    document.addEventListener('keydown', this._onShortcut);
+    // A focused console select consumes keydown before it bubbles.
+    document.addEventListener('keydown', this._onShortcut, true);
   }
 
   override disconnectedCallback(): void {
-    document.removeEventListener('keydown', this._onShortcut);
+    document.removeEventListener('keydown', this._onShortcut, true);
     this._cancelSearch();
     this._objects = [];
     this._chosen = undefined;
@@ -1130,7 +1146,8 @@ export class ConsoleFindDialog extends LitElement {
       event.key.toLowerCase() === 'k'
     ) {
       event.preventDefault();
-      void this.open();
+      const source = event.composedPath()[0];
+      void this.open(source instanceof HTMLElement ? source : null);
     }
   };
 
@@ -1314,7 +1331,10 @@ export class ConsoleFindDialog extends LitElement {
     }
     this._returnFocus = null;
     this.close();
-    if (result.id === SUPPORT_ACTION.id) {
+    if (result.id === HELP_ACTION.id) {
+      const url = this._helpUrl;
+      if (url) window.open(url, '_blank', 'noopener');
+    } else if (result.id === SUPPORT_ACTION.id) {
       if (this._canOpenSupport)
         window.dispatchEvent(new Event('preloop-open-support'));
     } else if (result.kind === 'action') void this.launch?.(result.id, draft);
@@ -1603,7 +1623,7 @@ export class ConsoleFindDialog extends LitElement {
                     ?disabled=${!active}
                     @click=${() => this._choose(active)}
                   >
-                    ${active?.kind === 'action' && active.id !== 'role.assign' ? 'Open dialog' : 'Open'}
+                    ${active?.kind === 'action' && active.id !== HELP_ACTION.id ? 'Open dialog' : 'Open'}
                   </button>
                 </footer>`
             : nothing

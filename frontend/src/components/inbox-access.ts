@@ -79,9 +79,15 @@ export class InboxAccess extends LitElement {
       a {
         color: var(--console-link-color);
       }
-      @media (max-width: 767px) {
+      @media (max-width: 767px), (pointer: coarse) {
         sl-button {
           --sl-input-height-small: 44px;
+        }
+        a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+          min-width: 44px;
         }
       }
     `,

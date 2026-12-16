@@ -68,7 +68,7 @@ describe('inbox-summary', () => {
       element.shadowRoot!.querySelector('[data-stat-strip]')
     );
     const words = text(element);
-    expect(words).to.contain('requests');
+    expect(words).to.contain('requests across the account');
     expect(words).to.contain('800 approved');
     expect(words).to.contain('200 denied');
     expect(words).to.contain('97 timed out');

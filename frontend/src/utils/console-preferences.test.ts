@@ -268,7 +268,13 @@ describe('console preferences', () => {
     ['start', '/console'],
     ['inbox', '/console/attention'],
     ['inbox?filter=approvals', '/console/approvals'],
-    ['inbox?kind=approvals', '/console/approvals'],
+    ['inbox?kind=approvals', '/console/inbox/approvals'],
+    ['inbox?kind=failures', '/console/inbox'],
+    ['inbox?state=decided', '/console/approvals'],
+    ['inbox?state=decided&kind=questions', '/console/inbox/approvals'],
+    ['inbox?state=decided&kind=access', '/console/inbox'],
+    ['inbox?kind=approvals&account_id=one', '/console/inbox'],
+    ['inbox?state=decided&classic=1', '/console/inbox'],
     ['inbox/approvals', '/console/approvals'],
   ]) {
     it('returns from ' + path + ' to ' + target, async () => {
@@ -284,38 +290,62 @@ describe('console preferences', () => {
     });
   }
 
-  it('keeps approval filters in both frames without retaining unrelated URL data', async () => {
-    const filters = '?status=decided&tool=review&q=a%26b';
-    history.replaceState(
-      null,
-      '',
-      '/console/inbox/approvals' + filters + '&extra=discard#fragment'
+  for (const [from, to, suffix] of [
+    ['/console/start', '/console', '?via=guide#step'],
+    ['/console/plan', '/console', '?via=guide#step'],
+    [
+      '/console/inbox/approvals',
+      '/console/approvals',
+      '?state=decided&q=two%20words#history',
+    ],
+    ['/console/inbox', '/console/attention', '?range=7d#item-failure'],
+    ['/console/inbox', '/console/attention', '?access_token=example#part'],
+    [
+      '/console/inbox',
+      '/console/attention',
+      '?range=30d#refresh_token=example',
+    ],
+  ]) {
+    it(
+      'returns to ' +
+        from +
+        ' after the choice resolves and keeps only safe filters ' +
+        suffix,
+      async () => {
+        history.replaceState(null, '', from + suffix);
+        server.new_console = true;
+        await setConsoleFramesAvailable(true);
+        router.setOutlet(document.createElement('div'));
+        try {
+          await router.setRoutes([
+            {
+              path: from,
+              component: 'section',
+              action: (_, commands) =>
+                isNewConsole() ? undefined : commands.redirect(to),
+            },
+            { path: to, component: 'div' },
+          ]);
+          const expected = suffix.includes('token') ? '' : suffix;
+          const length = history.length;
+          expect(await setNewConsole(false)).to.be.true;
+          expect(location.pathname + location.search + location.hash).to.equal(
+            to + expected
+          );
+          // The shell announces the new leaf once the frame is mounted.
+          await router.render(to + expected, { history: 'replace' });
+          expect(await setNewConsole(true)).to.be.true;
+          expect(location.pathname + location.search + location.hash).to.equal(
+            from + expected
+          );
+          expect(history.length).to.equal(length);
+        } finally {
+          router.unsubscribe();
+          router.setOutlet(null);
+        }
+      }
     );
-    server.new_console = true;
-    await setConsoleFramesAvailable(true);
-    router.setOutlet(document.createElement('div'));
-    try {
-      await router.setRoutes(
-        [
-          { path: '/console/inbox/approvals', component: 'div' },
-          { path: '/console/approvals', component: 'div' },
-        ],
-        true
-      );
-      expect(await setNewConsole(false)).to.be.true;
-      expect(location.pathname + location.search + location.hash).to.equal(
-        '/console/approvals' + filters
-      );
-      history.replaceState(null, '', '?status=denied');
-      expect(await setNewConsole(true)).to.be.true;
-      expect(location.pathname + location.search).to.equal(
-        '/console/inbox/approvals?status=denied'
-      );
-    } finally {
-      router.unsubscribe();
-      router.setOutlet(null);
-    }
-  });
+  }
 
   it('restores a new-only page if the frame write fails after the guard', async () => {
     history.replaceState(null, '', '/console/map');
