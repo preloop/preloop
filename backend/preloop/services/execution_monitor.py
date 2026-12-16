@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -42,6 +43,7 @@ class ExecutionMonitor:
         """
         self.check_interval = check_interval_seconds
         self.stale_threshold = timedelta(minutes=stale_threshold_minutes)
+        self.contribution_check: Callable[[], Awaitable[None]] | None = None
         self._running = False
         self._task: asyncio.Task | None = None
 
@@ -141,6 +143,14 @@ class ExecutionMonitor:
                         await sweep_docker_agents(db)
                 except Exception as exc:
                     logger.warning("Agent sweep failed: %s", type(exc).__name__)
+
+            if self.contribution_check is not None:
+                try:
+                    await self.contribution_check()
+                except Exception as exc:
+                    logger.warning(
+                        "Contribution check unavailable: %s", type(exc).__name__
+                    )
 
             # Wait before next check
             try:

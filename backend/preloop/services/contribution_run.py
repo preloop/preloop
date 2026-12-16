@@ -18,8 +18,10 @@ from preloop.models.crud import (
     flow_conversation,
     governance_review,
 )
-from preloop.services import builtin_conversation as agent
-from preloop.services import contribution_publisher as public
+from preloop.services import (
+    builtin_conversation as agent,
+    contribution_publisher as public,
+)
 from preloop.services.agent_holds import digest
 
 REVIEW = "Review the change again."
@@ -121,9 +123,11 @@ def funding(
             )
             if not resources.local_runner:
                 reason = "runner"
-            elif not resources.budget_allowed:
+            elif resources.budget_allowed is not True:
                 reason = "budget"
-        if not reason and (not resources.runner or not resources.fork_checks_verified):
+        if not reason and (
+            not resources.runner or resources.fork_checks_verified is not True
+        ):
             reason = "runner"
     if not reason and not resources.publisher:
         reason = "publisher"
@@ -285,7 +289,7 @@ def _authorize(
         data["kind"] == "pull"
         and (
             not resources.runner
-            or not resources.fork_checks_verified
+            or resources.fork_checks_verified is not True
             or quote["blocked"] not in (None, "cap")
         )
     ):
@@ -293,47 +297,48 @@ def _authorize(
     return resources, private_words(user, state)
 
 
-def advance(db: Session, request_id: UUID, policy: Funding) -> None:
+def public_request(row: models.Contribution) -> public.PublicRequest:
+    """Copy the allowlisted public fields from the authenticated review."""
+    data = row.review
+    return public.PublicRequest(data["key"], data["kind"], data["title"], data["body"])
+
+
+def advance(db: Session, request_id: UUID, policy: Funding) -> bool:
     """Dispatch once. Reconcile ambiguous outcomes by key, never by resending.
 
     An operation checkpoint survives a lost response. No database lock is held
     during transport. A second worker may look up the same operation but must
     acquire its lock again before progressing to publication.
+
+    Returns:
+        True when the caller can check the independent upstream journal.
     """
     row = contribution.by_operation(db, request_id)
-    if not row or row.status not in {
-        "confirmed",
-        "reserved",
-        "running",
-        "publication_pending",
-    }:
-        return
-    data = row.review
-    request = public.PublicRequest(
-        data["key"], data["kind"], data["title"], data["body"]
-    )
+    if not row or row.status not in {"confirmed", "reserved", "running"}:
+        return bool(row and row.status in contribution.OBSERVABLE)
+    request = public_request(row)
     try:
         resources, _ = _authorize(db, row, policy)
     except HTTPException:
         if not row.result.get("dispatched"):
             quota.settle(db, row, started=False)
             _finish(db, row, "failed")
-        return
+        return False
     files: tuple[tuple[str, str], ...] = ()
     try:
-        if request.kind == "pull" and row.status != "publication_pending":
+        if request.kind == "pull":
             runner = resources.runner
             assert runner is not None
             first = not row.result.get("dispatched")
             _finish(db, row, row.status, dispatched=True)
             run = runner.start(request) if first else runner.lookup(request.key)
-            if not run or run.key != request.key:
-                return
+            if not isinstance(run, public.RunReceipt) or run.key != request.key:
+                return False
             row = contribution.by_operation(db, request_id)
             if not row or row.status not in {"confirmed", "reserved", "running"}:
-                return
+                return False
             if run.state == "refused" and row.status == "running":
-                return
+                return False
             started = run.state != "refused"
             if run.state in {"refused", "failed", "private_code", "running"}:
                 quota.settle(db, row, started=started)
@@ -341,42 +346,40 @@ def advance(db: Session, request_id: UUID, policy: Funding) -> None:
                     run.state if run.state in {"private_code", "running"} else "failed"
                 )
                 _finish(db, row, status, started=started)
-                return
+                return False
             try:
                 resources, private = _authorize(db, row, policy)
             except HTTPException:
                 quota.settle(db, row, started=True)
                 _finish(db, row, "failed", started=True)
-                return
+                return False
             quota.settle(db, row, started=True)
             if not public.checked(run, private):
                 _finish(db, row, "failed", started=True)
-                return
+                return False
             files = run.files
         publisher = resources.publisher
         assert publisher is not None
-        pending = row.status == "publication_pending"
         _finish(
             db,
             row,
             "publication_pending",
             dispatched=True,
             started=request.kind == "pull",
+            files_digest=public.files_digest(files),
         )
-        receipt = (
-            publisher.lookup(request.key) if pending else publisher.open(request, files)
-        )
-    except (TimeoutError, ConnectionError):
-        return
-    if not receipt or not public.verified(request, receipt):
-        return
-    row = contribution.by_operation(db, request_id)
-    if row and row.status == "publication_pending":
-        _finish(
-            db,
-            row,
-            "opened",
-            number=receipt.number,
-            fork=receipt.fork,
-            branch=receipt.branch,
-        )
+    except OSError:
+        # Only a positive refusal can release a reservation. The owner can
+        # look up an ambiguous start without submitting the job again.
+        return False
+    try:
+        publisher.open(request, files)
+    except PermissionError:
+        # A refusal is definitive only at the separately checkpointed boundary.
+        row = contribution.by_operation(db, request_id)
+        if row and row.status == "publication_pending":
+            _finish(db, row, "failed")
+        return False
+    except OSError:
+        return False
+    return True
