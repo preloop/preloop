@@ -2159,6 +2159,7 @@ export class ConsoleShell extends LitElement {
       ?open=${this._drawerOpen}
       ?loading=${loading}
       .warm=${this._warmLink}
+      account=${this._accountName}
       @console-nav-open=${this._openDrawer}
       @console-nav-close=${this._closeDrawer}
     ></console-navigation>`;

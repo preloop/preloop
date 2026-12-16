@@ -584,6 +584,8 @@ export class ConsoleNavigation extends LitElement {
   @property({ type: Number }) waiting = 0;
   @property({ type: Boolean, reflect: true }) open = false;
   @property({ type: Boolean }) loading = false;
+  /** The account name, shown first in the phone and rail drawer. */
+  @property({ type: String }) account = '';
   /** Called on a link's focus or pointer intent (passive warming only). */
   @property({ attribute: false }) warm?: (href: string) => void;
 
@@ -640,6 +642,14 @@ export class ConsoleNavigation extends LitElement {
       }
       .compact {
         display: none;
+      }
+      .nav-item.account {
+        cursor: default;
+      }
+      .nav-item.account .label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       nav {
         display: flex;
@@ -1113,7 +1123,18 @@ export class ConsoleNavigation extends LitElement {
                   <div class="skeleton"></div>
                   <div class="skeleton"></div>
                 </div>`
-            : html`${this._tree()} ${this._more()}
+            : html`${
+                popup && this.account
+                  ? html`<div
+                      class="nav-item account"
+                      data-testid="drawer-account"
+                    >
+                      <sl-icon name="building" aria-hidden="true"></sl-icon
+                      ><span class="label">${this.account}</span>
+                    </div>`
+                  : nothing
+              }
+              ${this._tree()} ${this._more()}
               ${this._loadFailed || this._saveFailed ? this._retry() : nothing}`
         }
       </nav>
