@@ -5030,7 +5030,7 @@ export async function getUserProfile(): Promise<UserProfile> {
     try {
       const response = await fetchWithAuth(REST_API_PREFIX + '/auth/users/me');
       if (!response.ok) {
-        throw new Error('Failed to fetch user profile');
+        throw new ApiError('Failed to fetch user profile', response.status);
       }
       const data = (await response.json()) as UserProfile;
       if (epoch === userProfileEpoch) {
