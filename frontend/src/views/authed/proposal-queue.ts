@@ -15,6 +15,7 @@ import {
   sampleSentence,
 } from '../../components/what-this-allows';
 import { hasPermission } from '../../permissions';
+import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { statusBadge } from '../../utils/status-badge';
 import { formatRelativeTime, formatLocalDateTime } from '../../utils/date';
@@ -98,6 +99,7 @@ export class ProposalQueue extends LitElement {
   }
   connectedCallback(): void {
     super.connectedCallback();
+    document.title = pageTitle('Proposals');
     const cache = this.session.cache;
     this.unsubscribe = cache.onDispose(() => this.revoke());
     if (
@@ -550,6 +552,18 @@ ${d.after == null ? 'Not set' : format(d.after)}</pre>
       </button>
       ${open ? this.renderDetail(row) : nothing}`;
   }
+  /** Only the default Waiting filter narrows a list that has history. */
+  private waitingOnly(): boolean {
+    const f = this.filters;
+    return (
+      f.status === 'pending' &&
+      !f.q &&
+      !f.flow_id &&
+      !f.since &&
+      !f.group &&
+      !this.range
+    );
+  }
   private controls(): unknown {
     const f = this.filters;
     return html`<div slot="filters" class="controls actions">
@@ -640,7 +654,7 @@ ${d.after == null ? 'Not set' : format(d.after)}</pre>
       .shape=${{ ...shape, columns: undefined, noun: this.filters.group ? 'flows' : 'proposals' }}
       .count=${pager?.count}
       .busy=${!this.denied && !pager?.count && !pager?.countFailed}
-      .empty=${this.denied || none}
+      .empty=${this.denied}
     >
       ${
         this.denied
@@ -667,15 +681,22 @@ ${d.after == null ? 'Not set' : format(d.after)}</pre>
                           ? html`Suggested flow changes appear here for a person
                               to decide.
                               <a href="/console/flows">Open Flows</a>`
-                          : html`No matching proposals.
-                              <button
-                                @click=${() => {
-                                  this.range = this.target = '';
-                                  this.apply({ ...defaults, status: '' });
-                                }}
-                              >
-                                Clear filters
-                              </button>`
+                          : this.waitingOnly()
+                            ? html`Nothing is waiting for a decision.
+                                <button
+                                  @click=${() => this.apply({ status: '' })}
+                                >
+                                  Show decided proposals
+                                </button>`
+                            : html`No matching proposals.
+                                <button
+                                  @click=${() => {
+                                    this.range = this.target = '';
+                                    this.apply({ ...defaults, status: '' });
+                                  }}
+                                >
+                                  Clear filters
+                                </button>`
                       }
                     </p>`
                   : !pager?.ready && pager?.pageFailed

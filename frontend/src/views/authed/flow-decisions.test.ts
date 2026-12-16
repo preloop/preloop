@@ -466,4 +466,113 @@ describe('flow settings and proposals in the new frame', () => {
       }
     );
   }
+
+  it('titles the browser tab after each page', async () => {
+    serve();
+    await mount(true);
+    expect(document.title.startsWith('Proposals')).to.equal(true);
+    setConsoleSession(null);
+    await mount(false);
+    expect(document.title.startsWith('Flow settings')).to.equal(true);
+  });
+
+  const statuses = (root: ShadowRoot) =>
+    [
+      ...root.querySelectorAll<HTMLOptionElement>(
+        'select[aria-label=Status] option'
+      ),
+    ].map((option) => option.value);
+  const counts = (total: number, matched: number, pending = 0) =>
+    json({
+      total,
+      matched,
+      held: 0,
+      pending,
+      targets: total ? 2 : 0,
+      matched_targets: matched ? 1 : 0,
+    });
+  const decided = { ...summary, status: 'applied' };
+
+  it('keeps every status and the history reachable when nothing waits', async () => {
+    const fetch = serve((path) => {
+      const query = new URL(String(fetch.lastCall.args[0]), location.origin)
+        .searchParams;
+      const waitingOnly = query.get('status') === 'pending';
+      if (path.endsWith('/count'))
+        return waitingOnly ? counts(3, 0) : counts(3, 3);
+      if (path.endsWith('/summaries'))
+        return json({ items: waitingOnly ? [] : [decided], next_after: null });
+      return undefined;
+    });
+    const root = await mount(true);
+    await waiting(root, '.empty');
+    // The filters stay on the page; the old status filter's five choices.
+    expect(statuses(root)).to.deep.equal([
+      'pending',
+      'applied',
+      'rejected',
+      'stale',
+      '',
+    ]);
+    expect(element(root, '.empty').textContent).to.contain(
+      'Nothing is waiting for a decision.'
+    );
+    [...root.querySelectorAll<HTMLButtonElement>('.empty button')]
+      .find((b) => b.textContent!.includes('Show decided proposals'))!
+      .click();
+    await waitUntil(() =>
+      root
+        .querySelector('flow-decision-list')
+        ?.shadowRoot?.textContent?.includes('Reduce time')
+    );
+    const url = fetch
+      .getCalls()
+      .map((c) => String(c.args[0]))
+      .filter((s) => s.includes('/summaries?'))
+      .pop()!;
+    expect(new URL(url, location.origin).searchParams.has('status')).to.equal(
+      false
+    );
+  });
+
+  it('keeps the filters when a status or an empty account returns nothing', async () => {
+    let total = 3;
+    const fetch = serve((path) => {
+      if (path.endsWith('/count')) return counts(total, 0);
+      if (path.endsWith('/summaries'))
+        return json({ items: [], next_after: null });
+      return undefined;
+    });
+    const root = await mount(true);
+    await waiting(root, '.empty');
+    const status = element<HTMLSelectElement>(
+      root,
+      'select[aria-label=Status]'
+    );
+    status.value = 'rejected';
+    status.dispatchEvent(new Event('change'));
+    await waitUntil(() =>
+      root.querySelector('.empty')?.textContent?.includes('No matching')
+    );
+    expect(statuses(root)).to.have.length(5);
+    element(root, '.empty button').click();
+    await waitUntil(() =>
+      fetch
+        .getCalls()
+        .some(
+          (c) =>
+            String(c.args[0]).includes('/summaries?') &&
+            !String(c.args[0]).includes('status=')
+        )
+    );
+    // No proposal at all: the explanation, and still every filter.
+    total = 0;
+    setConsoleSession(null);
+    const empty = await mount(true);
+    await waitUntil(() =>
+      empty.querySelector('.empty')?.textContent?.includes('Suggested flow')
+    );
+    expect(statuses(empty)).to.have.length(5);
+    expect(empty.querySelector('input[type=search]')).to.exist;
+  });
 });

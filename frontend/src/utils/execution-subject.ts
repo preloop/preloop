@@ -292,6 +292,17 @@ export function isSafeSubjectUrl(url: string): boolean {
 }
 
 /**
+ * The handle a title needs from a subject: the request or issue number when
+ * the subject names one ("#482"), otherwise its first part. Repository,
+ * event and commit stay in the full subject under "Triggered by".
+ */
+export function shortSubject(subject: string): string {
+  const first = subject.split(' · ')[0].trim();
+  const reference = first.match(/(?:^|\s)([#!]\d+)$/);
+  return reference ? reference[1] : first;
+}
+
+/**
  * The run case title: one sentence naming the flow, what happened and the
  * subject. "Posted" is said only with a provider receipt; a finished run
  * without one says it finished.
@@ -301,7 +312,7 @@ export function executionCaseSentence(
   flowName: string,
   { verified = false }: { verified?: boolean } = {}
 ): string {
-  const subject = subjectOf(exec);
+  const subject = shortSubject(subjectOf(exec));
   const on = subject ? ` on ${subject}` : '';
   const name = flowName.trim() || 'This run';
   switch ((exec.status || '').toUpperCase()) {
