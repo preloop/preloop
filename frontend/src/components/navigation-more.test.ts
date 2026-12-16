@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import { Router, router } from '../router';
 import { navigationTree } from './console-navigation';
 import { purposes, type Sidebar } from './navigation-growth';
+import { warmDestination } from './navigation-more';
 import './console-navigation';
 import './navigation-more';
 import type { NavigationMore } from './navigation-more';
@@ -77,6 +78,13 @@ describe('More', () => {
     expect(go.calledOnceWithExactly('/console/agents')).to.be.true;
     expect(pin.called).to.be.false;
     expect(root.querySelector('dialog')?.open).to.be.false;
+  });
+
+  it('matches a warmed destination with its query', () => {
+    const match = sinon.stub(router, 'match').returns(null);
+    warmDestination('/console/flows?tab=trackers');
+    expect(match.calledOnceWithExactly('/console/flows', '?tab=trackers')).to.be
+      .true;
   });
 
   it('pins with the keyboard, keeps the menu open and focuses the next destination', async () => {

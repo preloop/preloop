@@ -357,6 +357,10 @@ class ManagementBridge:
     ) -> dict[str, Any]:
         """Pre-read, project, guard and recheck before each atomic dispatch."""
         operation_id = args["operation_id"]
+        if grant.human_release and (
+            not decisions or args.get("request_id") != str(grant.human_release)
+        ):
+            raise ToolError("A decision only authorizes its own frozen request.")
         op = self.checked_operation(operation_id, allowed)
         arguments: dict[str, Any] = {
             key: args[key] for key in ("path", "query", "body") if key in args
@@ -394,6 +398,12 @@ class ManagementBridge:
             "request_id": str(request_id),
             "arguments": arguments,
         }
+
+        if getattr(caller, "builtin_agent", False) is True:
+            # A public key identifier, never the secret. The human dispatcher
+            # re-resolves its validity, binding and current surface before use.
+            scope["runtime_key_id"] = caller.api_key_id
+            scope["tool_set"] = caller.tool_set_slug
 
         def lookup(db: Session) -> models.AgentHold | None:
             """Read the scoped journal without trusting a client-supplied hold id."""

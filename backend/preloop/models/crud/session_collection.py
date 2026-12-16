@@ -47,6 +47,8 @@ class ReaderScope:
     control: bool
     execute: bool
     costs: bool
+    builtin_flow_id: UUID | None = None
+    builtin_available: bool = False
 
 
 def agent_candidates(db: Session, account: UUID) -> list[models.ManagedAgent]:
@@ -297,6 +299,7 @@ def _hosted(
     ended = or_(Thread.end_requested, Thread.state.in_(("ended", "failed")))
     admitted = and_(
         literal(scope.execute),
+        or_(flow.builtin_agent.is_(False), literal(scope.builtin_available)),
         Thread.owner_user_id == scope.user,
         ~ended,
         Thread.turns < Thread.max_turns,
@@ -324,11 +327,23 @@ def _hosted(
                 (Thread.state.in_(("starting", "working")), "live"),
                 else_="idle",
             ),
-            literal("hosted"),
+            case((flow.builtin_agent, "preloop_agent"), else_="hosted"),
             literal(None, type_=Agent.id.type),
             flow.agent_type,
             flow.name,
-            flow.name,
+            case(
+                (
+                    flow.builtin_agent,
+                    select(func.left(models.FlowConversationMessage.text, 128))
+                    .where(
+                        models.FlowConversationMessage.conversation_id == Thread.id,
+                        models.FlowConversationMessage.turn == 1,
+                    )
+                    .correlate(Thread)
+                    .scalar_subquery(),
+                ),
+                else_=flow.name,
+            ),
             literal(None, String),
             literal(None, String),
             admitted,
@@ -339,7 +354,16 @@ def _hosted(
         .select_from(Thread)
         .join(flow, and_(Thread.flow_id == flow.id, flow.account_id == scope.account))
         .outerjoin(first, first.c.conversation_id == Thread.id)
-        .where(Thread.account_id == scope.account, Thread.created_at <= snapshot)
+        .where(
+            Thread.account_id == scope.account,
+            Thread.created_at <= snapshot,
+            or_(
+                flow.builtin_agent.is_(False),
+                and_(
+                    Thread.owner_user_id == scope.user, flow.id == scope.builtin_flow_id
+                ),
+            ),
+        )
     )
     if subject:
         if subject.startswith("thread-"):
@@ -460,6 +484,13 @@ def collection(
     ):
         if value is not None:
             query = query.where(column == value)
+    if filters.model:
+        metered = _metered(scope).c
+        query = query.where(
+            target.in_(
+                select(metered.target).where(metered.model_alias == filters.model)
+            )
+        )
     if filters.can_continue:
         query = query.where(s.admitted)
     start = filters.start_date
@@ -485,6 +516,21 @@ def collection(
             holders = holders.where(artifact.kind == filters.has_artifacts)
         query = query.where(target.in_(holders))
     text = request.query.strip()
+    if text:
+        if filters.source == "preloop_agent":
+            message = models.FlowConversationMessage
+            query = query.where(
+                select(message.id)
+                .where(
+                    message.conversation_id == s.conversation_id,
+                    or_(
+                        message.text.icontains(text, autoescape=True),
+                        message.answer.icontains(text, autoescape=True),
+                    ),
+                )
+                .exists()
+            )
+            text = ""
     if text:
         hits = _matches(scope, text, request.include_snippet_text)
         query = (

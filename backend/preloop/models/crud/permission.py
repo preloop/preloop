@@ -582,6 +582,15 @@ class CRUDUserRole(CRUDBase[models.UserRole]):
             .first()
         )
         if user_role:
+            if user:
+                from .agent_settings import cancel
+
+                cancel(
+                    db,
+                    user.account_id,
+                    "Access changed. Start a new conversation.",
+                    owner_id=user.id,
+                )
             db.delete(user_role)
             db.commit()
             return True

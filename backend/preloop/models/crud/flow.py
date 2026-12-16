@@ -453,6 +453,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         refresh: bool = False,
         for_update: bool = False,
         for_execution: bool = False,
+        include_builtin: bool = False,
     ) -> Optional[models.Flow]:
         """
         Retrieve a flow by its ID.
@@ -468,13 +469,12 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             The flow object if found, otherwise None.
         """
-        try:
-            flow_id = UUID(str(id))
-        except ValueError:
-            return None
-        if str(flow_id) != str(id):
-            return None
-        query = self._ordinary(db).filter(self.model.id == flow_id)
+        # Convert to string if UUID
+        id_str = str(id) if isinstance(id, UUID) else id
+
+        query = db.query(self.model).filter(cast(self.model.id, String) == id_str)
+        if account_id and not (include_builtin or for_execution):
+            query = query.filter(self.model.builtin_agent.is_(False))
         if refresh or for_execution:
             query = query.populate_existing().options(joinedload(self.model.ai_model))
         if for_update:
@@ -624,11 +624,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
             else:
                 query = query.filter(self.model.account_id == account_id)
 
-        if name_query:
-            name = NameSearch(self.model.name, name_query)
-            query = query.filter(name.matches)
-            if not catalogue:
-                query = query.order_by(name.exact_first)
+        query = query.filter(self.model.builtin_agent.is_(False))
         for key, value in filters.items():
             if hasattr(self.model, key):
                 query = query.filter(getattr(self.model, key) == value)
@@ -660,7 +656,9 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             The number of matching flows before authorizer filtering.
         """
-        query: Query = db.query(func.count(self.model.id)).filter(ordinary_flow())
+        query = db.query(func.count(self.model.id)).filter(
+            self.model.builtin_agent.is_(False)
+        )
         shared_ids: list[Any] = []
         if include_shared:
             from preloop.plugins.account_hooks import (
@@ -841,7 +839,9 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             Flow if found, None otherwise
         """
-        query = self._ordinary(db).filter(self.model.name == name)
+        query = db.query(self.model).filter(
+            self.model.name == name, self.model.builtin_agent.is_(False)
+        )
         if account_id is None:
             query = query.filter(self.model.account_id.is_(None))
         else:

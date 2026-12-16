@@ -1,3 +1,6 @@
+import '../../components/builtin-agent-settings';
+import { consoleSessionReady } from '../../console-session';
+import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { claimedBadge } from '../../utils/claimed-identity';
@@ -924,6 +927,8 @@ export class AgentDetailView extends LitElement {
 
   @state() private selectedSessionId: string | null = null;
 
+  @state() private builtinTab = 'activity';
+
   onBeforeEnter(location: { params: { agentId?: string }; search?: string }) {
     const nextAgentId = location.params.agentId ?? '';
     const changed = this.agentId !== nextAgentId;
@@ -936,6 +941,7 @@ export class AgentDetailView extends LitElement {
     );
     this.selectedSessionId = params.get('session');
     const requestedTab = params.get('tab');
+    this.builtinTab = requestedTab || 'activity';
     if (this.selectedSessionId) this.activeTab = 'sessions';
     const validTabs = [
       'sessions',
@@ -1243,6 +1249,12 @@ export class AgentDetailView extends LitElement {
 
   private async performLoadData(isSoftRefresh: boolean): Promise<void> {
     const generation = ++this.detailLoadGeneration;
+    if (this.agentId === 'preloop_agent') {
+      await consoleSessionReady();
+      if (generation !== this.detailLoadGeneration) return;
+      this.requestUpdate();
+      return;
+    }
     if (!this.agentId) {
       if (!isSoftRefresh) this.error = 'Missing agent id.';
       this.loading = false;
@@ -4365,6 +4377,12 @@ export class AgentDetailView extends LitElement {
   }
 
   render() {
+    if (this.agentId === 'preloop_agent')
+      return !isNewConsole()
+        ? html`<a href="/console/agents">Agents</a>`
+        : html`<builtin-agent-settings
+            .tab=${this.builtinTab}
+          ></builtin-agent-settings>`;
     if (this.loading) {
       return html`
         <div class="loading-state">

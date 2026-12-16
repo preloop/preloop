@@ -168,6 +168,7 @@ class CRUDChat:
                 models.Flow.account_id == account_id,
                 ordinary_flow(),
                 models.Flow.chat_alias.is_not(None),
+                models.Flow.builtin_agent.is_(False),
                 models.Flow.is_enabled.is_(True),
             )
             .order_by(models.Flow.chat_alias)
@@ -187,6 +188,7 @@ class CRUDChat:
             models.Flow.account_id == account_id,
             ordinary_flow(),
             models.Flow.chat_alias.is_not(None),
+            models.Flow.builtin_agent.is_(False),
             models.Flow.is_enabled.is_(True),
         )
         return query.filter(

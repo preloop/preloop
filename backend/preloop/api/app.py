@@ -1545,7 +1545,9 @@ def _register_control_plane_routes(
     from preloop.api.endpoints import flow_artifacts, publication_credentials
 
     app.include_router(flow_artifacts.router, prefix="/api/v1", tags=["Flow artifacts"])
-    from preloop.api.endpoints import flow_conversations
+    from preloop.api.endpoints import agent_settings, flow_conversations
+
+    app.include_router(agent_settings.router, prefix="/api/v1")
 
     app.include_router(
         flow_conversations.router, prefix="/api/v1", tags=["Flow conversations"]
@@ -2377,4 +2379,11 @@ def create_app() -> FastAPI:
 
     app.state.original_jsonable_encoder = fastapi.encoders.jsonable_encoder
     fastapi.encoders.jsonable_encoder = custom_jsonable_encoder
+    from preloop.services.builtin_conversation import instance_enabled
+
+    if instance_enabled() and hasattr(app.state, "dynamic_mcp"):
+        from preloop.services.builtin_management import admit
+        from preloop.services.management_tools import ManagementBridge
+
+        app.state.dynamic_mcp.management_bridge = ManagementBridge(app, admit)
     return app

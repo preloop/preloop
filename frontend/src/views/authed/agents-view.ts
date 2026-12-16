@@ -5485,6 +5485,7 @@ export class AgentsView extends LitElement {
               </sl-button>
             </div>
           </view-header>
+          ${isNewConsole() && this.featureFlags.preloop_agent === true ? html`<sl-button variant="text" href="/console/agents/preloop_agent">Preloop agent · Built in</sl-button>` : nothing}
 
           <sl-dialog
             label="Extensions"

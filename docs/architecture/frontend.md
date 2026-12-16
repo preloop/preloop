@@ -225,34 +225,12 @@ Every console background comes from one surface ladder declared per theme at doc
 
 Each person can switch to the new console frame from the person menu
 (`console-frame-switch`). The choice is stored per person, never per browser,
-and the old frame stays the default. The router and shell share one in-memory
-read of the choice, profile and features. Only a verified member who opted
-in starts the new navigation and account label reads. The opening page can
-reuse a matching account response once. Classic pages still request their
-own account data when needed.
+and the old frame stays the default. Phase 1 moves today's page bodies into
+the new frame: a grouped sidebar (`console-navigation`), a top bar where the
+Inbox link carries the waiting count and help sits in the person menu, and
+the new page titles from `consolePage()`. The new page designs arrive in
+phase 2.
 
-The neutral loading header stays up while the frame resolves. If the optional
-choice takes longer than 500 ms, startup continues in Classic with the usual
-identity and permission checks. A late reply cannot switch the open page.
-The next full load checks again.
-
-A bare `/console/sessions` opens conversations in Classic and runtime sessions
-in the new frame. On that path `view=continue` selects conversations and
-`view=all` selects runtime sessions in either frame. An explicit `sessionId`
-takes precedence over the view so a shared link keeps its selection.
-`/console/runtime-sessions` remains the runtime reader in both frames.
-
-- **Review Inbox** in the person menu (Alt+I) opens pending requests, notices
-  and active runs over the current page. Help is in the same menu.
-  `GET /api/v1/console/inbox/count` counts unexpired pending decisions routed
-  to the current member who has yet to vote. The approval preview uses the
-  same filter with `inbox=true`. Home and Inbox add the distinct advisory
-  groups they display to the navigation total for the current scope.
-  The Approvals count always refers to decisions alone.
-- **Find** (Cmd/Ctrl+K) searches permitted pages, tabs, previous names and Add
-  actions locally. It also looks up agent and flow names and session titles
-  when permitted. Selecting a session focuses its title.
-  Selecting an action opens its destination for review.
 - `GET /api/v1/console/me` reads the frame choice, the revealed sidebar
   entries and Show everything. `PATCH /api/v1/console/me` saves sparse
   changes. Writes made while impersonating are refused, and those changes

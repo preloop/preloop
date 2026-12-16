@@ -3858,6 +3858,7 @@ defaults:
         }
       </view-header>
 
+      ${isNewConsole() && this._features?.preloop_agent === true ? html`<sl-button variant="text" href="/console/rules/edit?builtin=preloop_agent">Preloop agent · Built-in rule</sl-button>` : nothing}
       <input
         aria-label="Import policy file"
         type="file"

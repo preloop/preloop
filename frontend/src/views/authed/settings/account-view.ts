@@ -864,6 +864,7 @@ export class AccountView extends LitElement {
 
     return html`
       <view-header headerText="Account" width="narrow"></view-header>
+      ${isNewConsole() && this.features?.features.preloop_agent === true ? html`<sl-button variant="text" href="/console/agents/preloop_agent?tab=access">Preloop agent settings</sl-button>` : ''}
       <sl-tab-group
         ?page-tabs=${isNewConsole()}
         @sl-tab-show=${(event: CustomEvent<{ name: string }>) => {

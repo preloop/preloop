@@ -25416,6 +25416,232 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agent/eligibility:
+    get:
+      tags:
+      - Preloop agent
+      summary: Agent Eligibility
+      description: Report the current person's access without granting any flow permission.
+      operationId: agent_eligibility_api_v1_agent_eligibility_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Agent Eligibility Api V1 Agent Eligibility Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent/settings:
+    put:
+      tags:
+      - Preloop agent
+      summary: Save Agent Settings
+      description: Apply the access and daily cap to each eligible person.
+      operationId: save_agent_settings_api_v1_agent_settings_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentSettingsUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Save Agent Settings Api V1 Agent Settings Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent/rule:
+    put:
+      tags:
+      - Preloop agent
+      summary: Save Agent Rule
+      description: Manage requester consent independently of permanent restrictions.
+      operationId: save_agent_rule_api_v1_agent_rule_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentRuleUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Save Agent Rule Api V1 Agent Rule Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent/holds/{request_id}:
+    get:
+      tags:
+      - Preloop agent
+      summary: Read Agent Hold
+      description: Render a trusted card independently of assistant text or tool output.
+      operationId: read_agent_hold_api_v1_agent_holds__request_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Agent Hold Api V1 Agent Holds  Request Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Preloop agent
+      summary: Decide Agent Hold
+      description: Apply one reviewed request or close it without another model turn.
+      operationId: decide_agent_hold_api_v1_agent_holds__request_id__post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentDecision'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Decide Agent Hold Api V1 Agent Holds  Request Id  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/{flow_id}/conversations:
     post:
       tags:
@@ -25434,6 +25660,13 @@ paths:
           type: string
           format: uuid
           title: Flow Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
       requestBody:
         required: true
         content:
@@ -25575,6 +25808,13 @@ paths:
           type: string
           format: uuid
           title: Conversation Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
       requestBody:
         required: true
         content:
@@ -41719,6 +41959,22 @@ components:
       - transcript
       title: AgentControlVoiceTranscriptRequest
       description: Mobile-friendly request for routing a spoken prompt transcript.
+    AgentDecision:
+      properties:
+        digest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Digest
+        approve:
+          type: boolean
+          title: Approve
+      additionalProperties: false
+      type: object
+      required:
+      - digest
+      - approve
+      title: AgentDecision
+      description: The person can accept or decline exactly what the server showed.
     AgentDecisionEventOut:
       properties:
         id:
@@ -42203,6 +42459,31 @@ components:
         bounded: the object travels into approval ``tool_args`` and onto the
 
         session timeline, and this is untrusted network input.'
+    AgentRuleUpdate:
+      properties:
+        revision:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Revision
+        held:
+          items:
+            type: string
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          title: Held
+        confirm_narrowing:
+          type: boolean
+          title: Confirm Narrowing
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      - held
+      title: AgentRuleUpdate
+      description: Only a signed-in person may narrow the additional consent set.
     AgentSessionEventRequest:
       properties:
         session_id:
@@ -42509,6 +42790,41 @@ components:
       - created
       title: AgentSessionStartResponse
       description: The runtime session the hook's harness session maps to.
+    AgentSettingsUpdate:
+      properties:
+        revision:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Revision
+        enabled:
+          type: boolean
+          title: Enabled
+        daily_usd:
+          anyOf:
+          - type: number
+            exclusiveMinimum: 0.0
+          - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,19}0*$)\d{0,10}\.\d{0,8}0*$)
+          - type: 'null'
+          title: Daily Usd
+        tools:
+          items:
+            type: string
+            enum:
+            - preloop_find_operations
+            - preloop_call
+          type: array
+          uniqueItems: true
+          title: Tools
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      - enabled
+      - tools
+      title: AgentSettingsUpdate
+      description: Only these management tools may be granted, subject to caller rights.
     AgentSighting:
       properties:
         device:
@@ -52243,6 +52559,13 @@ components:
         turn:
           type: integer
           title: Turn
+        input_source:
+          type: string
+          enum:
+          - typed
+          - voice
+          title: Input Source
+          default: typed
         text:
           type: string
           title: Text
@@ -52354,6 +52677,13 @@ components:
           maxLength: 65536
           minLength: 1
           title: Message
+        input_source:
+          type: string
+          enum:
+          - typed
+          - voice
+          title: Input Source
+          default: typed
         request_id:
           type: string
           format: uuid
@@ -52371,6 +52701,13 @@ components:
           maxLength: 65536
           title: Message
           default: ''
+        input_source:
+          type: string
+          enum:
+          - typed
+          - voice
+          title: Input Source
+          default: typed
         request_id:
           type: string
           format: uuid
@@ -74724,6 +75061,13 @@ components:
           type: boolean
           title: Can Continue
           default: false
+        model:
+          anyOf:
+          - type: string
+            maxLength: 256
+            minLength: 1
+          - type: 'null'
+          title: Model
         agent_id:
           anyOf:
           - type: string
@@ -82801,6 +83145,13 @@ components:
           type: boolean
           title: Can Continue
           default: false
+        model:
+          anyOf:
+          - type: string
+            maxLength: 256
+            minLength: 1
+          - type: 'null'
+          title: Model
         agent_id:
           anyOf:
           - type: string
