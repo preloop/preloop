@@ -37,6 +37,7 @@ import type { Membership } from '../../hierarchy-api';
 import { hasCapability } from '../../capabilities';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
+  ApiError,
   getPlanChoice,
   getUserProfile,
   isTokenRefresh,
@@ -310,6 +311,7 @@ export class ConsoleShell extends LitElement {
   private _memberships?: Membership[] | null;
   private _identityVersion = 0;
   private _permissionCheck = 0;
+  private _permissionRetry?: number;
   private _accessRevision = '';
   private _membership = '';
   private _cancelOutletMotion?: () => void;
@@ -842,6 +844,7 @@ export class ConsoleShell extends LitElement {
     // the tab. This runs in every window, even while the next profile waits.
     document.title = pageTitle('Console');
     this._identityVersion++;
+    this._cancelPermissionCheck();
     this._accessRevision = '';
     this._findTarget = undefined;
     this._planChoice = 'settled';
@@ -865,28 +868,54 @@ export class ConsoleShell extends LitElement {
     }
   };
 
-  private async _recheckPermissions(): Promise<void> {
-    const version = this._identityVersion;
-    const check = ++this._permissionCheck;
-    const profile = await getUserProfile().catch(() => null);
+  private _cancelPermissionCheck(): void {
+    window.clearTimeout(this._permissionRetry);
+    this._permissionCheck++;
+  }
+
+  private async _recheckPermissions(canRetry = true): Promise<void> {
+    this._cancelPermissionCheck();
+    const check = this._permissionCheck;
+    const current = (): boolean =>
+      check === this._permissionCheck && this.isConnected;
+    const previous = this._profile;
+    let profile: UserProfile | null = null;
+    try {
+      profile = await getUserProfile();
+    } catch (error) {
+      if (!current()) return;
+      // Only a verified session can survive a temporary read failure. A
+      // permission revision or scope reset has already withdrawn that trust.
+      const transient =
+        error instanceof TypeError ||
+        (error instanceof ApiError && error.status >= 500);
+      if (
+        transient &&
+        previous?.id &&
+        previous.account_id &&
+        !this._profileUnavailable &&
+        localStorage.getItem('accessToken')
+      ) {
+        if (canRetry) {
+          this._permissionRetry = window.setTimeout(() => {
+            if (current()) void this._recheckPermissions(false);
+          }, 1000);
+        }
+        return;
+      }
+    }
+    if (!current()) return;
     if (
-      version !== this._identityVersion ||
-      check !== this._permissionCheck ||
-      !this.isConnected
-    )
-      return;
-    if (
-      !profile ||
-      (this._profile &&
-        (profile.id !== this._profile.id ||
-          profile.account_id !== this._profile.account_id))
+      !profile?.id ||
+      !profile.account_id ||
+      profile.enroll_only ||
+      profile.id !== previous?.id ||
+      profile.account_id !== previous.account_id ||
+      (profile.person_id ?? profile.id) !== (previous.person_id ?? previous.id)
     ) {
-      this._profileUnavailable = true;
-      this._permissions = [];
-      this._profile = null;
-      this._scope = this._accountName = '';
+      this._applyProfile(null);
+      this._accountName = '';
       this._memberships = null;
-      this._isSuperuser = this._fleetAllowed = false;
     } else {
       this._applyProfile(profile);
     }
@@ -1437,6 +1466,8 @@ export class ConsoleShell extends LitElement {
     // Reset belongs to an identity change or a revocation. Neither is
     // a request to switch frames or pin a Sessions URL.
     if (!preferences.scope) {
+      this._cancelPermissionCheck();
+      this._profile = null;
       setConsoleSession(null);
       this._permissions = [];
       this._profileUnavailable = true;
@@ -2043,6 +2074,7 @@ export class ConsoleShell extends LitElement {
     window.removeEventListener('popstate', this._handleLocationChanged);
     window.removeEventListener('resize', this._onResize);
     this._identityVersion++;
+    this._cancelPermissionCheck();
     window.removeEventListener('auth-change', this._identityChanged);
     this._unsubscribePreferences?.();
     this._cancelOutletMotion?.();
