@@ -1,5 +1,7 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
+import { resetInputModalityForTests } from '../utils/input-modality';
 import { Router } from '../router';
 import {
   consoleLoadingRenderer,
@@ -7,6 +9,35 @@ import {
 } from './console-route-skeleton';
 
 describe('ConsoleRouteSkeleton', () => {
+  it('focuses a cold or pointer title quietly and shows keyboard focus', async () => {
+    await loadShoelaceTokens();
+    resetInputModalityForTests();
+    try {
+      const el = await fixture<ConsoleRouteSkeleton>(
+        html`<console-route-skeleton
+          .shape=${{ heading: 'Runs' }}
+        ></console-route-skeleton>`
+      );
+      const title = el.shadowRoot!.querySelector('h1')!;
+      for (const input of ['cold', 'keyboard', 'pointer']) {
+        if (input === 'keyboard')
+          document.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter' })
+          );
+        if (input === 'pointer')
+          document.dispatchEvent(new PointerEvent('pointerdown'));
+        el.focusHeading();
+        expect(el.shadowRoot!.activeElement).to.equal(title);
+        expect(getComputedStyle(title).outlineStyle, input).to.equal(
+          input === 'keyboard' ? 'solid' : 'none'
+        );
+        title.blur();
+      }
+    } finally {
+      resetInputModalityForTests();
+    }
+  });
+
   it('publishes the busy geometry immediately, survives two interrupted imports and retries the rejected chunk', async () => {
     const outlet = await fixture<HTMLElement>(html`<div></div>`);
     const router = new Router(outlet);

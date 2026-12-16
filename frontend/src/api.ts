@@ -1438,6 +1438,7 @@ export interface RuntimeSessionListParams extends GatewayUsageSummaryParams {
   workspaceId?: string;
   sort?: 'last_activity' | 'started' | 'cost' | 'requests';
   query?: string;
+  nameOnly?: boolean;
   sessionSourceType?: string;
   /**
    * Agent kind: sessions of managed agents of that kind or recorded from
@@ -1465,6 +1466,7 @@ export interface RuntimeSessionInteractionsParams {
 
 export interface ManagedAgentListParams {
   query?: string;
+  nameOnly?: boolean;
   tags?: string;
   ownerUsername?: string;
   agentKind?: string;
@@ -1541,6 +1543,7 @@ function buildRuntimeSessionListQuery(
   params: RuntimeSessionListParams = {}
 ): string {
   const queryParams = new URLSearchParams();
+  if (params.nameOnly) queryParams.set('name_only', 'true');
 
   if (params.sort) queryParams.set('sort', params.sort);
   if (params.startDate) {
@@ -1590,6 +1593,7 @@ function buildManagedAgentListQuery(
   params: ManagedAgentListParams = {}
 ): string {
   const queryParams = new URLSearchParams();
+  if (params.nameOnly) queryParams.set('name_only', 'true');
 
   if (params.query) {
     queryParams.set('query', params.query);

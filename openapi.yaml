@@ -6768,7 +6768,8 @@ paths:
       tags:
       - Account
       summary: List Account Managed Agents
-      description: List enrolled external agents for the current account.
+      description: List enrolled agents. With name_only, rank exact display names
+        first.
       operationId: list_account_managed_agents_api_v1_agents_get
       security:
       - bearerAuth: []
@@ -6782,6 +6783,13 @@ paths:
             minLength: 1
           - type: 'null'
           title: Query
+      - name: name_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Name Only
       - name: agent_kind
         in: query
         required: false
@@ -8414,12 +8422,22 @@ paths:
       tags:
       - Account
       summary: Search Account Runtime Session Identity
-      description: Search session identity without placing the query in access-log
+      description: 'Search session identity without placing the query in access-log
         URLs.
+
+
+        With name_only, match titles alone and return exact titles first.'
       operationId: search_account_runtime_session_identity_api_v1_runtime_sessions_post
       security:
       - bearerAuth: []
       parameters:
+      - name: name_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Name Only
       - name: session_source_type
         in: query
         required: false

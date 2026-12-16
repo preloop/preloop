@@ -1,4 +1,7 @@
-import { navigateConsoleOutlet } from '../console-transition';
+import {
+  focusConsoleHeading,
+  navigateConsoleOutlet,
+} from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { LoadingRenderer } from '../router';
@@ -37,9 +40,8 @@ export class ConsoleRouteSkeleton extends LitElement {
   @property({ type: Boolean }) empty = false;
 
   focusHeading(): void {
-    this.renderRoot
-      .querySelector<HTMLElement>('h1')
-      ?.focus({ preventScroll: true });
+    const heading = this.renderRoot.querySelector('h1');
+    if (heading) focusConsoleHeading(heading);
   }
 
   render(): unknown {
