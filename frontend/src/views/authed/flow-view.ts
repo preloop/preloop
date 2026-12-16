@@ -656,6 +656,9 @@ export class FlowView extends LitElement {
         .case-cost {
           display: block;
         }
+        .case-cost .stroke {
+          width: 5em;
+        }
         .case-time {
           color: var(--console-meta-color);
           font-size: var(--console-text-meta);
@@ -1998,7 +2001,7 @@ export class FlowView extends LitElement {
               >`
         }
         ${
-          loading
+          loading || !this.permissionsKnown
             ? html`<sl-button disabled aria-hidden="true">
                 <sl-icon name="three-dots-vertical"></sl-icon>
               </sl-button>`
@@ -2143,13 +2146,13 @@ export class FlowView extends LitElement {
         </strong>
       </div>
       ${
-        loading || this.canViewCost
+        !this.permissionsKnown || this.canViewCost
           ? html`<div>
               <span class="fact-label"
                 >${this.isReviewer ? 'Cost per review' : 'Metered cost'}</span
               >
               ${
-                loading
+                loading || !this.permissionsKnown
                   ? html`<strong>${stroke}</strong>`
                   : this.isReviewer
                     ? html`<a
@@ -2283,15 +2286,19 @@ export class FlowView extends LitElement {
                           class="case-time"
                           title=${formatLocalDateTime(exec.start_time)}
                           >${formatRelativeTime(exec.start_time)}${
-                            this.canViewCost && exec.status !== 'SKIPPED'
-                              ? html`<span class="case-cost"
-                                  >${
-                                    exec.estimated_cost == null
-                                      ? 'Not priced'
-                                      : `${formatUsd(Number(exec.estimated_cost))} ${exec.cost_is_partial ? 'subtotal' : 'est.'}`
-                                  }</span
-                                >`
-                              : nothing
+                            !this.permissionsKnown && exec.status !== 'SKIPPED'
+                              ? html`<span class="case-cost" aria-hidden="true"
+                                  ><span class="stroke"></span
+                                ></span>`
+                              : this.canViewCost && exec.status !== 'SKIPPED'
+                                ? html`<span class="case-cost"
+                                    >${
+                                      exec.estimated_cost == null
+                                        ? 'Not priced'
+                                        : `${formatUsd(Number(exec.estimated_cost))} ${exec.cost_is_partial ? 'subtotal' : 'est.'}`
+                                    }</span
+                                  >`
+                                : nothing
                           }</span
                         >
                       </li>`
