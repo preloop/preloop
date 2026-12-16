@@ -53,7 +53,11 @@ import '../../components/permission-denied';
 import '../../components/route-loading';
 import { ConsoleReadCache, sameScope } from '../../console-read-cache';
 import {
-  acceptsConsoleProfile,
+  ActionCatalogueStore,
+  type ActionCatalogue,
+} from '../../services/action-catalogue';
+import { SessionReads } from '../../session-reader-data';
+import {
   beginConsoleSession,
   currentConsoleSession,
   endConsoleSession,
@@ -80,18 +84,19 @@ import {
   type NavAccess,
 } from '../../components/console-navigation';
 import '../../components/console-navigation';
+import { permittedEntries } from '../../components/navigation-growth';
 import {
   actionResults,
   addActionsFor,
-  canStartSession,
-  SESSION_LIST,
+  catalogueActions,
+  clearFindCache,
   pageResults,
-  nameSearch,
-  portableSwitchUrl,
+  searchAgents,
+  searchSessions,
+  type ObjectSearch,
 } from '../../components/console-launchers';
 import {
   getConsolePreferences,
-  getFrameAccount,
   getNavigation,
   isNewConsole,
   loadNavigation,
@@ -235,8 +240,12 @@ export class ConsoleShell extends LitElement {
 
   @state()
   private _isSuperuser = false;
-  /** Person and account of the profile; Find drops matches when it moves. */
+  /** Opaque membership and permission revision for the open launchers. */
   @state() private _scope = '';
+  @state() private _catalogue?: ActionCatalogue;
+  private readonly _actions = new ActionCatalogueStore();
+  private _findSessions?: SessionReads;
+  private _unsubscribeLaunchers?: () => void;
 
   /**
    * The first-login plan choice, as a small state machine.
@@ -963,17 +972,45 @@ export class ConsoleShell extends LitElement {
       .catch(() => {
         if (current()) this._ciSetupAvailable = false;
       });
-    const data = await prepareConsoleFrame();
-    if (!data || !current()) return;
-    const { features } = data;
-    let { profile } = data;
-    if (profile && profile !== currentUserProfile()) {
-      // A renewal during the optional choice read must still respect a
-      // list already received for this reader. Never publish the old grants.
-      setConsoleReader(profile);
-      profile = await getUserProfile().catch(() => null);
-      if (!current()) return;
-      if (!profile || !matchesConsoleReader(profile)) profile = null;
+
+    // Fetch enabled features and current-user permissions in parallel
+    try {
+      const [featuresResponse, profile] = await Promise.all([
+        getFeatures(),
+        getUserProfile().catch((error) => {
+          console.error('Failed to fetch user profile for permissions:', error);
+          return null;
+        }),
+        // Both frames are mounted by this shell, so it opts in here. A
+        // missing or unreachable server leaves the person on the old frame.
+        setConsoleFramesAvailable(true).catch(() => undefined),
+      ]);
+      this._profile = profile;
+      this._profileUnavailable = profile === null;
+      if (profile?.enroll_only) {
+        Router.go('/enroll-sign-in');
+        return;
+      }
+      this.features = featuresResponse.features;
+      this._fleetAllowed =
+        !!profile && hasFleetPermission(profile, 'view_device_fleet');
+      this._permissions = profile?.permissions ?? null;
+      this._isSuperuser = profile?.is_superuser === true;
+      this._startPlanChoiceCheck(profile);
+    } catch (error) {
+      console.error('Failed to fetch features:', error);
+      // Default to empty features if fetch fails
+      this.features = {};
+      this._permissions = null;
+      this._profileUnavailable = true;
+      this._isSuperuser = false;
+    } finally {
+      this._featuresLoaded = true;
+      this._permissionsLoaded = true;
+      this._newFrame = isNewConsole();
+      this._refreshSession();
+      settleConsoleSession();
+      if (this._newFrame) this._loadNavigation();
     }
     if (profile && !acceptsConsoleProfile(profile)) profile = null;
     if (profile?.enroll_only) {
@@ -1034,12 +1071,8 @@ export class ConsoleShell extends LitElement {
   private _refreshSession(): void {
     const profile = this._profile;
     const preferences = getConsolePreferences();
-    if (
-      !this.isConnected ||
-      !profile ||
-      this._profileUnavailable ||
-      !preferences.scope
-    ) {
+    if (!this.isConnected || !profile || !preferences.scope) {
+      this._clearLaunchers();
       setConsoleSession(null);
       return;
     }
@@ -1070,6 +1103,88 @@ export class ConsoleShell extends LitElement {
           : undefined,
       cache,
     });
+    this._bindLaunchers(cache);
+  }
+
+  private _clearLaunchers = (): void => {
+    this._unsubscribeLaunchers?.();
+    this._unsubscribeLaunchers = undefined;
+    this._actions.clear();
+    this._catalogue = undefined;
+    this._findSessions?.clear();
+    this._findSessions = undefined;
+    this._scope = '';
+    clearFindCache();
+  };
+
+  /** The list cache may survive a frame switch. Find and Add must not. */
+  private _bindLaunchers(cache: ConsoleReadCache): void {
+    const nav = getNavigation();
+    const scope = cache.scope;
+    if (
+      !this._newFrame ||
+      this._windowMode ||
+      !scope.account ||
+      !scope.effectivePerson ||
+      !nav?.permission_revision ||
+      nav.scope !== getConsolePreferences().scope
+    ) {
+      this._clearLaunchers();
+      return;
+    }
+    const key = JSON.stringify([scope.scope, nav.permission_revision]);
+    if (key === this._scope) return;
+    this._clearLaunchers();
+    this._scope = key;
+    this._unsubscribeLaunchers = cache.onDispose(this._clearLaunchers);
+    if (
+      nav.children.sessions?.includes('sessions') &&
+      this._navAccess().can(['view_runtime_sessions'])
+    ) {
+      this._findSessions = new SessionReads({
+        signedIn: scope.person,
+        effectiveUser: scope.effectivePerson,
+        account: scope.account,
+        scope: scope.scope,
+        accessRevision: nav.permission_revision,
+      });
+    }
+    void this._refreshActions();
+  }
+
+  private async _refreshActions(): Promise<void> {
+    const session = currentConsoleSession();
+    const nav = getNavigation();
+    if (!session?.enabled || !nav || !this._scope) return;
+    const scope = session.cache.scope;
+    const read = this._actions.read({
+      newConsole: session.enabled,
+      signedInPerson: scope.person,
+      effectivePerson: scope.effectivePerson,
+      account: scope.account,
+      scope: scope.scope,
+      accessRevision: nav.permission_revision,
+    });
+    this._catalogue = read.cached?.catalogue;
+    // The store keeps the scoped hit on transient errors and drops it on denial.
+    await read.refreshed.catch(() => undefined);
+    this._catalogue = this._actions.current;
+  }
+
+  private _findObjects(access: NavAccess): ObjectSearch | null {
+    const agents =
+      this._scope &&
+      getNavigation()?.children.agents?.includes('agents') &&
+      access.can(['view_agents']);
+    const sessions = this._findSessions;
+    if (!agents && !sessions) return null;
+    return async (query, signal) => {
+      const results = await Promise.all([
+        agents ? searchAgents(query, signal) : [],
+        sessions ? searchSessions(sessions, query, signal) : [],
+      ]);
+      return results.flat();
+    };
   }
 
   /** Entering the new frame or a new scope reads the permitted tree once. */
@@ -2535,38 +2650,13 @@ export class ConsoleShell extends LitElement {
    */
   private _renderNewTopBarSlots(): TemplateResult {
     const access = this._navAccess();
-    const tree = navigationTree(access);
-    const foot = navigationFoot(access);
-    const actions = addActionsFor(access, tree, foot);
-    const choices = actionResults(actions);
-    if (canStartSession(access)) {
-      choices.push({
-        kind: 'action',
-        id: 'session.create',
-        label: 'New session',
-        detail: 'Opens the session dialog',
-        icon: 'terminal',
-        href: SESSION_LIST,
-      });
-    }
-    for (const [label, value] of personHelpLinks(
-      this.serverVersion,
-      access.feature('cloud_support')
-    )) {
-      const support = value === 'cloud-support';
-      choices.push({
-        kind: 'action',
-        id: 'help.' + label,
-        label,
-        aliases: ['Help'],
-        detail: support ? 'Help · Opens support' : 'Help · Opens in a new tab',
-        available: support
-          ? () => !!document.querySelector('support-assistant')
-          : undefined,
-        icon: 'question-circle',
-        open: () => openPersonHelp(value),
-      });
-    }
+    const mask = this._scope ? getNavigation() : null;
+    const tree = permittedEntries(navigationTree(access), mask);
+    const foot = permittedEntries(navigationFoot(access), mask);
+    const actions = catalogueActions(
+      addActionsFor(access, tree, foot),
+      this._catalogue
+    );
     return html`<button
         class="frame-menu"
         slot="nav-toggle"
@@ -2579,15 +2669,16 @@ export class ConsoleShell extends LitElement {
       </button>
       <console-find-dialog
         slot="find"
-        @find-open=${(event: CustomEvent<string>) => {
-          this._findTarget = { href: event.detail, scope: this._scope };
-        }}
-        .pages=${pageResults(tree, foot, access)}
-        .actions=${choices}
-        .search=${nameSearch(access)}
-        .warm=${this._warmLink}
-        .scope=${this._scope}
+        .pages=${pageResults(tree, foot)}
+        .actions=${actionResults(actions)}
+        .search=${this._findObjects(access)}
+        @refresh-actions=${this._refreshActions}
+        scope=${this._scope}
       ></console-find-dialog>
-      <console-add-menu slot="add" .actions=${actions}></console-add-menu>`;
+      <console-add-menu
+        slot="add"
+        .actions=${actions}
+        @refresh-actions=${this._refreshActions}
+      ></console-add-menu>`;
   }
 }

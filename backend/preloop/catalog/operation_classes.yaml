@@ -110,6 +110,8 @@
   merge_seat_logins_api_v1_account_subscriptions_seats__seat_id__merge_logins_post
 - R GET /api/v1/account/telemetry/dashboard
   get_dashboard_telemetry_api_v1_account_telemetry_dashboard_get
+- R GET /api/v1/actions
+  get_actions_api_v1_actions_get
 - P POST /api/v1/agent-deployments
   deploy_agent_api_v1_agent_deployments_post
 - R GET /api/v1/agent-deployments/capabilities
@@ -688,6 +690,12 @@
   list_clients_api_v1_connected_mcp_clients_get
 - P DELETE /api/v1/connected-mcp-clients/{user_id}/{client_id}
   revoke_client_api_v1_connected_mcp_clients__user_id___client_id__delete
+- R GET /api/v1/console/me
+  read_preferences_api_v1_console_me_get
+- H PATCH /api/v1/console/me
+  update_preferences_api_v1_console_me_patch
+- R GET /api/v1/console/navigation
+  read_navigation_api_v1_console_navigation_get
 - R GET /api/v1/cost/by-issue
   list_issue_costs_api_v1_cost_by_issue_get
 - R GET /api/v1/cost/by-issue/{rollup_id}/executions
@@ -764,6 +772,10 @@
   request_desktop_control_api_v1_desktop_views__view_id__control_post
 - W POST /api/v1/desktop/views/{view_id}/control/release
   release_desktop_control_api_v1_desktop_views__view_id__control_release_post
+- R GET /api/v1/effective-access/choices
+  choices_api_v1_effective_access_choices_get
+- R POST /api/v1/effective-access/preview
+  preview_api_v1_effective_access_preview_post
 - R GET /api/v1/embeddings
   get_raw_embeddings_api_v1_embeddings_get
 - P POST /api/v1/employee-events/{flow_id}
@@ -820,6 +832,8 @@
   runtime_poll_api_v1_flow_conversations__conversation_id__runtime_get
 - W POST /api/v1/flow-conversations/{conversation_id}/runtime
   runtime_update_api_v1_flow_conversations__conversation_id__runtime_post
+- R GET /api/v1/flow-conversations/{conversation_id}/turns
+  conversation_turns_api_v1_flow_conversations__conversation_id__turns_get
 - R GET /api/v1/flow-executions/{execution_id}/lifecycle
   get_execution_lifecycle_api_v1_flow_executions__execution_id__lifecycle_get
 - R GET /api/v1/flow-governor
@@ -1288,6 +1302,8 @@
   stop_spawn_api_v1_runtime_sessions__session_id__stop_post
 - R GET /api/v1/runtime-sessions/{session_id}/tree
   read_tree_api_v1_runtime_sessions__session_id__tree_get
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/turns
+  runtime_turns_api_v1_runtime_sessions__runtime_session_id__turns_get
 - R POST /api/v1/runtime-sessions/find
   find_runtime_sessions_api_v1_runtime_sessions_find_post
 - P GET /api/v1/runtime-sessions/resolve
@@ -1346,6 +1362,10 @@
   ingest_scan_api_v1_security_maintenance_scans_post
 - P POST /api/v1/security-screen/score
   score_screened_content_api_v1_security_screen_score_post
+- R POST /api/v1/sessions/query
+  query_sessions_api_v1_sessions_query_post
+- R GET /api/v1/sessions/resolve
+  resolve_session_api_v1_sessions_resolve_get
 - R GET /api/v1/signing/keys
   list_signing_keys_api_v1_signing_keys_get
 - P POST /api/v1/signing/keys/rotate

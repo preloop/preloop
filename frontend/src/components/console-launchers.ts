@@ -13,6 +13,12 @@ import { warmDestination } from './navigation-more';
 import { Router } from '../router';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { legacyConsolePath } from '../console-route-aliases';
+import {
+  resolveAction,
+  type ActionCatalogue,
+} from '../services/action-catalogue';
+import type { SessionReads } from '../session-reader-data';
+import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
 import type { Membership } from '../hierarchy-api';
 import type { NavAccess, NavEntry } from './console-navigation';
 
@@ -22,8 +28,8 @@ import type { NavAccess, NavEntry } from './console-navigation';
  * (today's creation forms). Neither runs a write: a selection only
  * navigates to the page that holds the existing form.
  *
- * Phase 1 has no model and no agent here. Ask, the microphone and the
- * catalogue binding arrive in a later phase.
+ * The server catalogue supplies the permitted actions. The console owns the
+ * destinations, so a response can never provide an arbitrary navigation URL.
  */
 
 // ---------------------------------------------------------------------------
@@ -372,14 +378,25 @@ export function addActionsFor(
   }));
 }
 
-/** The list, its runner picker and the eventual start each have a separate gate. */
-export function canStartSession(access: NavAccess): boolean {
-  return ['view_runtime_sessions', 'view_flows', 'execute_flows'].every(
-    (permission) => access.can([permission])
-  );
+/** Keep only installed, authorized forms, including the alias permission. */
+export function catalogueActions(
+  forms: AddAction[],
+  catalogue?: ActionCatalogue
+): AddAction[] {
+  if (!catalogue) return [];
+  return forms.flatMap((form) => {
+    const action = resolveAction(catalogue, form.id);
+    if (!action?.addable) return [];
+    return [
+      {
+        ...form,
+        id: action.id,
+        label: action.title,
+        phrases: [...new Set([...form.phrases, ...action.phrases])],
+      },
+    ];
+  });
 }
-
-export const SESSION_LIST = '/console/sessions?view=all';
 
 /** Add actions as Find rows. */
 export function actionResults(actions: readonly AddAction[]): FindResult[] {
@@ -424,75 +441,40 @@ export const searchAgents: ObjectSearch = async (query, signal) => {
   }));
 };
 
-export const searchFlows: ObjectSearch = async (query, signal) => {
-  const rows = await getFlowSummaries({ query, limit: 8, signal });
-  return rows.map((flow) => ({
-    kind: 'object',
-    group: 'Flows',
-    id: 'flow:' + flow.id,
-    label: flow.name,
-    detail: flow.is_enabled ? 'Flow · Enabled' : 'Flow · Paused',
-    icon: 'diagram-2',
-    href: '/console/flows/' + encodeURIComponent(flow.id),
-  }));
-};
-
-/** Read session identity only. Search text stays out of the URL and only
- * the label, distinguishing details and destination enter the result cache. */
-const searchSessionNames: ObjectSearch = async (query, signal) => {
-  const { items } = await getAccountRuntimeSessions(
-    { query, nameOnly: true, limit: 8 },
-    signal
-  );
-  return items
-    .filter((row) => row.title)
-    .map((row) => {
-      const time = row.last_activity_at || row.started_at;
-      return {
-        kind: 'object',
-        group: 'Sessions',
-        id: 'session:' + row.id,
-        label: row.title!,
-        detail: [
-          'Session',
-          row.agent_name || row.flow_name,
-          time && formatRelativeTime(time),
-          row.activity_status?.replace(/_/g, ' '),
-          row.id.slice(-6),
-        ]
-          .filter(Boolean)
-          .join(' · '),
-        icon: 'chat-left-text',
-        href: '/console/sessions?sessionId=' + encodeURIComponent(row.id),
-      };
+/** Keep transcripts out of Find and open only the exact returned target. */
+export async function searchSessions(
+  reads: SessionReads,
+  query: string,
+  signal: AbortSignal
+): Promise<FindResult[]> {
+  const cancel = () => reads.clear();
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const page = await reads.list({
+      query,
+      limit: 8,
+      include_snippet_text: false,
+    }).fresh;
+    return page.items.flatMap((row) => {
+      const href = row.conversation_id
+        ? `/console/flow-conversations/${encodeURIComponent(row.conversation_id)}/talk`
+        : row.runtime_session_id &&
+          runtimeSessionPathRedirect(row.runtime_session_id);
+      if (!href) return [];
+      return [
+        {
+          kind: 'object' as const,
+          id: 'session:' + row.id,
+          label: row.display_title,
+          detail: 'Session',
+          icon: 'chat-left-text',
+          href,
+        },
+      ];
     });
-};
-
-/** The available name searches are independent. Keep successful matches
- * and a retry when a sibling read fails. */
-class PartialSearch extends Error {
-  constructor(readonly matches: FindResult[]) {
-    super('Some matches are unavailable.');
+  } finally {
+    signal.removeEventListener('abort', cancel);
   }
-}
-
-export function nameSearch(access: NavAccess): ObjectSearch | null {
-  const sources: ObjectSearch[] = [];
-  if (access.can(['view_agents'])) sources.push(searchAgents);
-  if (access.can(['view_flows'])) sources.push(searchFlows);
-  if (access.can(['view_runtime_sessions'])) sources.push(searchSessionNames);
-  if (!sources.length) return null;
-  return async (query, signal) => {
-    const results = await Promise.allSettled(
-      sources.map((search) => search(query, signal))
-    );
-    const matches = results.flatMap((result) =>
-      result.status === 'fulfilled' ? result.value : []
-    );
-    if (results.some((result) => result.status === 'rejected'))
-      throw new PartialSearch(matches);
-    return matches;
-  };
 }
 
 const CACHE_LIMIT = 50;
@@ -880,6 +862,7 @@ export class ConsoleFindDialog extends LitElement {
       this._input?.focus();
       return;
     }
+    this.dispatchEvent(new Event('refresh-actions'));
     this._returnFocus =
       trigger ??
       (document.activeElement instanceof HTMLElement
@@ -996,8 +979,8 @@ export class ConsoleFindDialog extends LitElement {
       this._searchFailed = false;
     } catch (error) {
       if (generation !== this._generation) return;
-      objectCache.delete(key);
-      this._objects = error instanceof PartialSearch ? error.matches : [];
+      this._objects = [];
+      clearFindCache();
       this._searchFailed = true;
     } finally {
       if (generation === this._generation) {
@@ -1356,6 +1339,7 @@ export class ConsoleAddMenu extends LitElement {
   }
 
   private async _show(): Promise<void> {
+    this.dispatchEvent(new Event('refresh-actions'));
     this._open = true;
     await this.updateComplete;
     this._items()[0]?.focus();

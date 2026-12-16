@@ -11,10 +11,16 @@ import './effective-access-preview';
 import type { EffectiveAccessPreview } from './effective-access-preview';
 import { toolSetRequest, type ToolSet } from '../services/tool-sets';
 import { confirmDialog } from './confirm-dialog';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../utils/console-preferences';
 
 @customElement('connected-mcp-clients')
 export class ConnectedMcpClients extends LitElement {
   @state() private sets: ToolSet[] | null = null;
+  @state() private newConsole = false;
+  private unsubscribe?: () => void;
   static styles = css`
     :host {
       display: block;
@@ -43,6 +49,59 @@ export class ConnectedMcpClients extends LitElement {
       margin-top: 0.25rem;
       color: var(--console-meta-color);
       font-size: var(--console-text-meta, 0.8125rem);
+    }
+    table[data-new] {
+      overflow-wrap: anywhere;
+    }
+    @media (max-width: 1199px) {
+      table[data-new],
+      table[data-new] tbody {
+        display: block;
+      }
+      table[data-new] thead {
+        position: absolute;
+        clip-path: inset(50%);
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+      }
+      table[data-new] tbody tr {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.5rem 1rem;
+        padding-block: 0.75rem;
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      table[data-new] :is(th, td) {
+        padding: 0;
+        border: none;
+        min-width: 0;
+      }
+      table[data-new] [data-label]::before {
+        content: attr(data-label) ' ';
+        color: var(--console-meta-color);
+      }
+      table[data-new] .count::before {
+        content: 'Tool calls ';
+        color: var(--console-meta-color);
+      }
+      table[data-new] td:last-child {
+        display: flex;
+        gap: 0.5rem;
+        margin-inline-start: auto;
+      }
+    }
+    @media (max-width: 767px) {
+      table[data-new] .binding {
+        flex-basis: 100%;
+      }
+    }
+    @media (max-width: 767px), (pointer: coarse) {
+      table[data-new] sl-button::part(base),
+      table[data-new] tool-set-binding::part(select) {
+        min-height: 44px;
+      }
     }
     section.preview {
       margin-top: 1.5rem;
@@ -97,7 +156,16 @@ export class ConnectedMcpClients extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.newConsole = isNewConsole();
+    this.unsubscribe = subscribeConsolePreferences(() => {
+      this.newConsole = isNewConsole();
+    });
     void this.loadConnections();
+  }
+
+  disconnectedCallback(): void {
+    this.unsubscribe?.();
+    super.disconnectedCallback();
   }
   @state() private connections: ConnectedMcpClient[] | null = null;
   @state() private connectionError = '';
@@ -149,7 +217,10 @@ export class ConnectedMcpClients extends LitElement {
             ? nothing
             : html`<p role="status">Loading clients…</p>`
           : this.connections.length
-            ? html` <table aria-label="Connected clients">
+            ? html` <table
+                aria-label="Connected clients"
+                ?data-new=${this.newConsole}
+              >
                 <thead>
                   <tr>
                     <th>Client</th>
@@ -168,10 +239,8 @@ export class ConnectedMcpClients extends LitElement {
                         <th scope="row">
                           ${client.client_name || 'MCP client'}
                         </th>
-                        <td>${client.user_name}</td>
-                        <td>
-                          ${client.tool_set_id ? html`<div>Client · ${this.sets?.find((s) => s.id === client.tool_set_id)?.name ?? client.tool_set_name ?? 'Assigned set'}</div>` : nothing}
-                          ${client.inherited_tool_sets?.map((set) => html`<div>${set.source === 'team' ? 'Team ' + set.label : 'Member'} · ${set.name}</div>`)}
+                        <td data-label="Signed in as">${client.user_name}</td>
+                        <td class="binding">
                           <tool-set-binding
                             .emptyLabel=${client.inherited_tool_sets?.length ? 'Use inherited sets' : 'No direct assignment'}
                             .sets=${this.sets}
@@ -182,18 +251,18 @@ export class ConnectedMcpClients extends LitElement {
                               this.requestUpdate();
                             }}
                           ></tool-set-binding>
-                          ${this.renderInherited(client)}
+                          ${this.newConsole ? this.renderInherited(client) : nothing}
                         </td>
-                        <td>
+                        <td data-label="First use">
                           ${client.first_use ? new Date(client.first_use).toLocaleString() : 'Unobserved'}
                         </td>
-                        <td>
+                        <td data-label="Last use">
                           ${client.last_use ? new Date(client.last_use).toLocaleString() : 'Unobserved'}
                         </td>
                         <td class="count">${client.tool_calls}</td>
                         <td>
                           ${
-                            this.sets === null
+                            !this.newConsole || this.sets === null
                               ? nothing
                               : html`<sl-button
                                   size="small"
@@ -216,7 +285,7 @@ export class ConnectedMcpClients extends LitElement {
               </table>`
             : html`<p>No signed-in clients.</p>`
       }
-      ${this.connections === null ? nothing : this.renderPreview()}
+      ${this.newConsole && this.connections !== null ? this.renderPreview() : nothing}
     `;
   }
 }

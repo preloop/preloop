@@ -124,12 +124,13 @@ export class EffectiveAccessPreview extends LitElement {
     css`
       :host {
         display: block;
+        overflow-wrap: anywhere;
         font-size: var(--console-text-body, 0.875rem);
       }
       form {
         display: grid;
         gap: 0.75rem;
-        grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
         align-items: end;
         margin-block-end: 1rem;
       }
@@ -141,6 +142,7 @@ export class EffectiveAccessPreview extends LitElement {
       }
       select,
       textarea {
+        min-width: 0;
         font: inherit;
         color: inherit;
         background: transparent;
@@ -187,6 +189,18 @@ export class EffectiveAccessPreview extends LitElement {
       }
       dd {
         margin: 0;
+      }
+      @media (max-width: 767px) {
+        dl {
+          grid-template-columns: 1fr;
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        select,
+        textarea,
+        sl-button::part(base) {
+          min-height: 44px;
+        }
       }
       ul {
         margin: 0.5rem 0 0;

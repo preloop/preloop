@@ -63,6 +63,7 @@ export interface SessionRow {
 
 export interface SessionQuery {
   query?: string;
+  limit?: number;
   filters?: SessionViewFilters;
   cursor?: string | null;
   count_only?: boolean;
@@ -158,7 +159,7 @@ export function querySessions(
   query: SessionQuery = {},
   signal?: AbortSignal
 ): Promise<SessionPage> {
-  return request('/sessions/query', signal, 'POST', { ...query, limit: 50 });
+  return request('/sessions/query', signal, 'POST', { limit: 50, ...query });
 }
 
 export function resolveSession(
