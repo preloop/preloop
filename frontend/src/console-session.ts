@@ -36,3 +36,27 @@ export function markHistoryTraversal(on: boolean): void {
 export function isHistoryTraversal(): boolean {
   return traversing;
 }
+
+let resolving: Promise<void> | null = null;
+let settle: (() => void) | null = null;
+
+/** The shell starts resolving identity and the frame choice. */
+export function beginConsoleSession(): void {
+  if (resolving) return;
+  resolving = new Promise((resolve) => (settle = resolve));
+}
+
+/** The shell's first resolution finished (with or without a session). */
+export function settleConsoleSession(): void {
+  settle?.();
+  resolving = settle = null;
+}
+
+/**
+ * Resolves once the shell knows the person's choice. A leaf attached on a
+ * cold page load awaits this before choosing its list; outside a shell it
+ * resolves at once.
+ */
+export function consoleSessionReady(): Promise<ConsoleSession | null> {
+  return (resolving ?? Promise.resolve()).then(currentConsoleSession);
+}

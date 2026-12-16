@@ -350,7 +350,7 @@ export class ConsoleWindowedList<
       return Array.from(
         { length: 16 },
         () =>
-          html`<tr class="data" aria-hidden="true">
+          html`<tr class="data" aria-hidden="true" data-skeleton-row>
             ${this.columns.map((_, i) => html`<td class=${i === 0 ? 'name' : 'fact'}><span class="stroke"></span></td>`)}
             <td class="action"><span class="stroke"></span></td>
           </tr>`

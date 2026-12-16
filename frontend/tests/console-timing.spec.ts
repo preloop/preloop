@@ -90,14 +90,19 @@ const journeys = (frame: Frame): Journey[] => {
       name: 'Flows',
       link: 'a[href="/console/flows"]',
       leaf: 'flows-view',
-      useful: '.flow-identity .row-link,.flow-title a',
-      list: '.flow-identity,.flow-card',
+      // Legacy list, then the paged list of the new frame.
+      useful:
+        '.flow-identity .row-link,.flow-title a,' +
+        'tr.data[data-id] td.name a',
+      list: '.flow-identity,.flow-card,tr.data[data-id]',
       api: /^flows(\/summary)?$/,
     },
     {
       name: 'Flow detail',
       source: '/flows',
-      link: '.flow-identity .row-link,.flow-title a',
+      link:
+        '.flow-identity .row-link,.flow-title a,' +
+        'tr.data[data-id] td.name a',
       leaf: 'flow-view',
       useful: '.flow-summary-strip,.detail-grid,.execution-row',
     },

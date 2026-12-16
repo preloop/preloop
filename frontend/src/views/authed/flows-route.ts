@@ -1,8 +1,10 @@
 import type { ConsoleRouteShape } from '../../components/console-route-skeleton';
 import type { ConsoleReadCache } from '../../console-read-cache';
 import {
+  consoleSessionReady,
   currentConsoleSession,
   isHistoryTraversal,
+  type ConsoleSession,
 } from '../../console-session';
 import { hasPermission } from '../../permissions';
 
@@ -48,8 +50,9 @@ export function flowsRoute({
 }
 
 /** The frame's current session for the Flows list, or undefined when signed out. */
-export function flowListSession(): FlowListSession | undefined {
-  const session = currentConsoleSession();
+export function flowListSession(
+  session: ConsoleSession | null = currentConsoleSession()
+): FlowListSession | undefined {
   if (!session) return undefined;
   return {
     enabled: session.enabled,
@@ -57,4 +60,11 @@ export function flowListSession(): FlowListSession | undefined {
     permissions: session.permissions,
     back: isHistoryTraversal(),
   };
+}
+
+/** As flowListSession, after the frame has resolved the person's choice. */
+export async function resolvedFlowListSession(): Promise<
+  FlowListSession | undefined
+> {
+  return flowListSession(await consoleSessionReady());
 }

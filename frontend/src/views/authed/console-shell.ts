@@ -45,9 +45,11 @@ import '../../components/permission-denied';
 import '../../components/route-loading';
 import { ConsoleReadCache, sameScope } from '../../console-read-cache';
 import {
+  beginConsoleSession,
   currentConsoleSession,
   markHistoryTraversal,
   setConsoleSession,
+  settleConsoleSession,
 } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import '../../components/console-route-skeleton';
@@ -711,6 +713,7 @@ export class ConsoleShell extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    beginConsoleSession();
     beginOverviewShell();
     window.addEventListener('show-upgrade-modal', this._handleShowUpgradeModal);
     window.addEventListener('show-toast', this._handleShowToast);
@@ -796,6 +799,7 @@ export class ConsoleShell extends LitElement {
       this._permissionsLoaded = true;
       this._newFrame = isNewConsole();
       this._refreshSession();
+      settleConsoleSession();
       if (this._newFrame) this._loadNavigation();
     }
   }
@@ -1408,6 +1412,7 @@ export class ConsoleShell extends LitElement {
     this._cancelOutletMotion?.();
     setConsoleSession(null);
     void setConsoleFramesAvailable(false);
+    settleConsoleSession();
     window.removeEventListener(
       PENDING_APPROVALS_EVENT,
       this._handlePendingApprovals

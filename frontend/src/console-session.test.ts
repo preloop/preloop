@@ -2,6 +2,9 @@ import { expect } from '@open-wc/testing';
 import { ConsoleReadCache, type ConsoleScope } from './console-read-cache';
 import { consoleRouteLoadingRenderer } from './console-loading';
 import {
+  beginConsoleSession,
+  consoleSessionReady,
+  settleConsoleSession,
   currentConsoleSession,
   isHistoryTraversal,
   markHistoryTraversal,
@@ -36,6 +39,17 @@ describe('console session', () => {
     setConsoleSession(null);
     expect(second.disposed).to.equal(true);
     expect(currentConsoleSession()).to.equal(null);
+  });
+
+  it('lets a leaf attached on a cold load wait for the choice', async () => {
+    beginConsoleSession();
+    const ready = consoleSessionReady();
+    const cache = new ConsoleReadCache(scope);
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    settleConsoleSession();
+    expect((await ready)?.cache).to.equal(cache);
+    // Outside a resolving shell it answers at once.
+    expect((await consoleSessionReady())?.enabled).to.equal(true);
   });
 
   it('hides a session whose cache was disposed elsewhere (sign-out)', () => {
