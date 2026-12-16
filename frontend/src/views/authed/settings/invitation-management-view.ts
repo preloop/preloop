@@ -1,3 +1,5 @@
+import { isNewConsole } from '../../../utils/console-preferences';
+import '../members-view';
 import { consoleHref } from '../../../console-route-aliases';
 import { relativeTime } from '../../../utils/relative-time';
 import {
@@ -311,8 +313,9 @@ export class InvitationManagementView extends LitElement {
   }
 
   render() {
-    if (this.directory) {
-      if (this.isLoading || !this.featureEnabled) return nothing;
+    // The new console folds members and invitations into one People list.
+    if (isNewConsole()) return html`<members-view></members-view>`;
+    if (this.isLoading) {
       return html`
         ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
         ${

@@ -140,7 +140,7 @@ export class InvitePerson extends LitElement {
       sl-dialog::part(title) {
         padding-block-end: var(--sl-spacing-small);
       }
-      .eyebrow {
+      .step {
         display: block;
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
@@ -710,7 +710,7 @@ export class InvitePerson extends LitElement {
       }}
     >
       <span slot="label"
-        ><span class="eyebrow"
+        ><span class="step"
           >Step ${this.step + 1} of 4 · ${STEPS[this.step]}</span
         ><span class="title">Invite a person</span></span
       >

@@ -228,8 +228,8 @@ export class MembersView extends LitElement {
       .filters {
         display: flex;
         gap: var(--sl-spacing-small);
-        flex-wrap: wrap;
         align-items: center;
+        flex: 1 1 auto;
       }
       input[type='search'],
       select {
@@ -243,7 +243,8 @@ export class MembersView extends LitElement {
         box-sizing: border-box;
       }
       input[type='search'] {
-        width: min(19rem, 100%);
+        width: 19rem;
+        max-width: 100%;
       }
       .person {
         display: inline-flex;
@@ -254,11 +255,15 @@ export class MembersView extends LitElement {
         color: var(--console-help-color);
       }
       @media (max-width: 767px) {
+        .filters {
+          flex-wrap: wrap;
+        }
         input[type='search'],
         select {
           min-height: 44px;
-          flex: 1 1 100%;
-          width: 100%;
+          flex: 1 1 10rem;
+          width: auto;
+          min-width: 0;
         }
       }
     `,

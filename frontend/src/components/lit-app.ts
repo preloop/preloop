@@ -231,13 +231,6 @@ export function consoleChildRoutes(): Route[] {
       path: 'settings/subscriptions',
       component: 'subscriptions-view',
     },
-    // The new console folds members and invitations into one People list;
-    // the old frame keeps today's views at the same addresses.
-    {
-      path: 'settings/users',
-      component: 'members-view',
-      matchesSearch: () => isNewConsole(),
-    },
     { path: 'settings/users', component: 'user-management-view' },
     // New in the rebuilt People section; the old frame never links here.
     { path: 'settings/roles', component: 'roles-view' },
@@ -246,11 +239,6 @@ export function consoleChildRoutes(): Route[] {
       component: 'user-detail-view',
     },
     { path: 'settings/teams', component: 'team-management-view' },
-    {
-      path: 'settings/invitations',
-      component: 'members-view',
-      matchesSearch: () => isNewConsole(),
-    },
     {
       path: 'settings/invitations',
       component: 'invitation-management-view',

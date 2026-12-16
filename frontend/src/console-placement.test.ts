@@ -586,18 +586,10 @@ describe('console placement', () => {
               'filter=x%2Fy#row'
           );
           const loc = router.location!;
-          // The new frame folds members and invitations into one People list.
-          const mounted =
-            enabled &&
-            ['user-management-view', 'invitation-management-view'].includes(
-              component
-            )
-              ? 'members-view'
-              : component;
           expect(
             outlet.querySelector('console-shell')?.firstElementChild?.localName,
             target
-          ).to.equal(mounted);
+          ).to.equal(component);
           expect(navOwner(loc.pathname, loc.search), target).to.equal(owner);
           const page = consolePage(loc.pathname, loc.search, {
             can: () => true,

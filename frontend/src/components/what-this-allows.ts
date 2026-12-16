@@ -139,7 +139,21 @@ export function sampleSentence(
   name: string,
   outcome: PreviewOutcome = sample.preview.outcome
 ): { action: string; rest: string } {
-  const preview = { ...sample.preview, outcome };
+  // A conditional outcome is decided by the first check that still holds
+  // once the pending sign-in is treated as done.
+  const conditional = outcome !== sample.preview.outcome;
+  const wanted = { approval_required: 'approval', blocked: 'block' }[
+    outcome as 'approval_required' | 'blocked'
+  ];
+  const preview = {
+    ...sample.preview,
+    outcome,
+    controlling: conditional
+      ? (sample.preview.stages.find(
+          (s) => s.key !== 'credential' && s.outcome === wanted
+        ) ?? null)
+      : sample.preview.controlling,
+  };
   const action = actionPhrase(sample.tool_name, sample.server_name) + '.';
   const parts: string[] = [];
   if (outcome === 'blocked') {

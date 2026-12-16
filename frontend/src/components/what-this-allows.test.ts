@@ -119,6 +119,30 @@ describe('what-this-allows', () => {
     );
   });
 
+  it('names the check that decides once the person has signed in', () => {
+    const heldLater = {
+      ...pending,
+      preview: {
+        ...pending.preview,
+        stages: [
+          pending.preview.controlling!,
+          {
+            key: 'policy',
+            label: 'Policy',
+            outcome: 'approval' as const,
+            detail: 'Refunds need review',
+          },
+        ],
+        if_signed_in: 'approval_required' as const,
+        approval_route: { workflow_id: 'wf', workflow_name: 'Support review' },
+      },
+    };
+    const { rest } = sampleSentence(heldLater, 'Jane', 'approval_required');
+    expect(rest).to.contain('Refunds need review.');
+    expect(rest).to.contain('Asks Support review.');
+    expect(rest).to.not.contain('after joining');
+  });
+
   it('groups only pending sign-in results under the conditional heading', () => {
     expect(dependsOnSignIn(pending)).to.equal(true);
     expect(dependsOnSignIn(refused)).to.equal(false);
