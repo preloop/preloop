@@ -437,9 +437,22 @@ function legacyTarget(): string | undefined {
 async function replaceRoute(to: string, signal: AbortSignal): Promise<boolean> {
   const current = location.href;
   const previous = router.location;
-  history.replaceState(history.state, '', to);
+  const target = new URL(to, current);
+  // Both approval lists read these filters. Carry them from the live URL
+  // on each switch, never from a saved return pointer.
+  const approvals = ['/console/approvals', '/console/inbox/approvals'];
+  if (approvals.includes(location.pathname) && approvals.includes(to)) {
+    const params = new URLSearchParams(location.search);
+    for (const key of ['status', 'tool', 'q']) {
+      const value = params.get(key);
+      if (value !== null) target.searchParams.set(key, value);
+    }
+  }
+  history.replaceState(history.state, '', target);
   try {
-    await router.render(to, { history: 'replace' });
+    await router.render(target.pathname + target.search, {
+      history: 'replace',
+    });
   } finally {
     // Restore the original address if a guard cancelled the navigation.
     if (

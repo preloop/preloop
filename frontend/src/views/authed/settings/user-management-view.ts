@@ -1,14 +1,17 @@
 import { consoleHref } from '../../../console-route-aliases';
+import { normalizePath } from '../../../router';
 import '../../../components/preloop-invite-dialog';
 import { renderRoles, roleStyles } from '../../../components/role-picker';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { EditPermissions } from '../../../controllers/edit-permissions';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
   getUsers,
+  getUserProfile,
+  hasPermission,
   createUser,
   updateUser,
   deactivateUser,
@@ -47,6 +50,14 @@ import { formatLocalDateTime, formatRelativeTime } from '../../../utils/date';
 
 @customElement('user-management-view')
 export class UserManagementView extends LitElement {
+  @property({ attribute: false }) location?: { pathname: string };
+
+  private get rolesLink(): boolean {
+    return (
+      normalizePath(this.location?.pathname ?? '') === '/console/people/roles'
+    );
+  }
+
   private readonly accessibilityStatus = new ConsoleStatus(this);
   private readonly editPermissions = new EditPermissions(this);
   @state()
@@ -259,6 +270,16 @@ export class UserManagementView extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    if (this.rolesLink) {
+      // The shell can hide a denied outlet while its child is connected.
+      const profile = await getUserProfile().catch(() => null);
+      if (!this.isConnected) return;
+      if (!profile || !hasPermission(profile.permissions, 'view_users')) {
+        this.featureEnabled = false;
+        this.isLoading = false;
+        return;
+      }
+    }
     try {
       const featuresResponse = await getFeatures();
       if (!featuresResponse.features?.['user_management']) {
@@ -282,6 +303,15 @@ export class UserManagementView extends LitElement {
       this.fetchUsers(),
       this.advancedRolesEnabled ? this.fetchRoles() : Promise.resolve(),
     ]);
+    // The existing disclosure follows the entire members table.
+    if (this.rolesLink && this.advancedRolesEnabled) {
+      await this.updateComplete;
+      this.renderRoot
+        .querySelector('details.people-options[open]')
+        ?.scrollIntoView({
+          block: 'nearest',
+        });
+    }
   }
 
   async fetchUsers() {
@@ -783,7 +813,7 @@ export class UserManagementView extends LitElement {
       </sl-card>
       ${
         this.advancedRolesEnabled
-          ? html`<details class="people-options">
+          ? html`<details class="people-options" ?open=${this.rolesLink}>
               <summary>Roles and permissions</summary>
               ${renderRoles(this.roles)}
             </details>`

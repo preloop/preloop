@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { formatRelativeTime } from '../utils/date';
 import {
@@ -68,7 +69,7 @@ export function rankFindLabel(
 }
 
 /** One result row of Find. */
-export interface FindResult {
+export type FindResult = {
   kind: 'page' | 'object' | 'action';
   /** Stable id for de-duplication and ties. */
   id: string;
@@ -76,14 +77,17 @@ export interface FindResult {
   /** Type and scope, then one distinguishing detail. */
   detail: string;
   icon: string;
-  href: string;
   /** Heading for a scoped name match. */
   group?: string;
   /** Previous names stay searchable without appearing in the result. */
   aliases?: readonly string[];
   /** Leading phrases that select an action (`invite`). */
   phrases?: readonly string[];
-}
+  /** Optional destinations can mount or disappear while Find is open. */
+  available?: () => boolean;
+} & ({ href: string; open?: never } | { href?: never; open: () => void });
+
+type FindPage = FindResult & { href: string };
 
 export interface FindGroup {
   label: string;
@@ -93,6 +97,7 @@ export interface FindGroup {
 function ranked(query: string, rows: readonly FindResult[]): FindResult[] {
   const seen = new Set<string>();
   return rows
+    .filter((row) => !row.available || row.available())
     .map((row) => ({
       row,
       rank: Math.min(
@@ -185,8 +190,8 @@ export function pageResults(
   tree: readonly NavEntry[],
   foot: readonly NavEntry[],
   access: NavAccess
-): FindResult[] {
-  const rows = new Map<string, FindResult>();
+): FindPage[] {
+  const rows = new Map<string, FindPage>();
   for (const entry of [...tree, ...foot]) {
     const add = (label: string, href: string, detail: string) => {
       const existing = rows.get(href);
@@ -366,6 +371,15 @@ export function addActionsFor(
     phrases,
   }));
 }
+
+/** The list, its runner picker and the eventual start each have a separate gate. */
+export function canStartSession(access: NavAccess): boolean {
+  return ['view_runtime_sessions', 'view_flows', 'execute_flows'].every(
+    (permission) => access.can([permission])
+  );
+}
+
+export const SESSION_LIST = '/console/sessions?view=all';
 
 /** Add actions as Find rows. */
 export function actionResults(actions: readonly AddAction[]): FindResult[] {
@@ -999,12 +1013,19 @@ export class ConsoleFindDialog extends LitElement {
   }
 
   private _warm(result: FindResult): void {
+    if (!result.href) return;
     warmDestination(result.href);
     this.warm?.(result.href);
   }
 
   private _choose(result: FindResult | undefined): void {
-    if (!result) return;
+    if (!result || (result.available && !result.available())) return;
+    if (result.kind === 'action' && !this.actions.includes(result)) return;
+    if (result.open) {
+      this.close();
+      result.open();
+      return;
+    }
     this._returnFocus = null;
     this.close();
     this.dispatchEvent(new CustomEvent('find-open', { detail: result.href }));
@@ -1150,40 +1171,44 @@ export class ConsoleFindDialog extends LitElement {
                           <div class="eyebrow" aria-hidden="true">
                             ${group.label} · ${group.results.length}
                           </div>
-                          ${group.results.map((result) => {
-                            const i = index++;
-                            const isActive = result === active;
-                            return html`<div
-                              id=${optionId(i)}
-                              role="option"
-                              class="item ${isActive ? 'active' : ''}"
-                              aria-selected=${isActive ? 'true' : 'false'}
-                              data-kind=${result.kind}
-                              data-href=${result.href}
-                              @pointerenter=${() => this._warm(result)}
-                              @mousemove=${() => (this._chosen = result)}
-                              @click=${() => this._choose(result)}
-                            >
-                              <sl-icon
-                                name=${result.icon}
-                                aria-hidden="true"
-                              ></sl-icon>
-                              <span class="grow"
-                                ><span class="label">${result.label}</span
-                                ><span class="meta"
-                                  >${result.detail}</span
-                                ></span
+                          ${repeat(
+                            group.results,
+                            (result) => result.kind + ':' + result.id,
+                            (result) => {
+                              const i = index++;
+                              const isActive = result === active;
+                              return html`<div
+                                id=${optionId(i)}
+                                role="option"
+                                class="item ${isActive ? 'active' : ''}"
+                                aria-selected=${isActive ? 'true' : 'false'}
+                                data-kind=${result.kind}
+                                data-href=${result.href ?? nothing}
+                                @pointerenter=${() => this._warm(result)}
+                                @mousemove=${() => (this._chosen = result)}
+                                @click=${() => this._choose(result)}
                               >
-                              ${
-                                isActive
-                                  ? html`<sl-icon
-                                      name="chevron-right"
-                                      aria-hidden="true"
-                                    ></sl-icon>`
-                                  : nothing
-                              }
-                            </div>`;
-                          })}
+                                <sl-icon
+                                  name=${result.icon}
+                                  aria-hidden="true"
+                                ></sl-icon>
+                                <span class="grow"
+                                  ><span class="label">${result.label}</span
+                                  ><span class="meta"
+                                    >${result.detail}</span
+                                  ></span
+                                >
+                                ${
+                                  isActive
+                                    ? html`<sl-icon
+                                        name="chevron-right"
+                                        aria-hidden="true"
+                                      ></sl-icon>`
+                                    : nothing
+                                }
+                              </div>`;
+                            }
+                          )}
                         </div>`
                     )}
                   </div>
