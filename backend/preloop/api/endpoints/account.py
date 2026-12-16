@@ -2252,6 +2252,207 @@ def _require_managed_agent_view(
     return summary
 
 
+class AgentRangeTotals(BaseModel):
+    """Range facts of one agent beside its windowed usage aggregate."""
+
+    tool_calls: int
+    held: int
+    denied: int
+    last_seen: Optional[datetime] = None
+
+
+class AgentRecentCase(BaseModel):
+    """One approval case raised by the agent, as the agent page lists it."""
+
+    id: str
+    kind: Literal["approval"] = "approval"
+    tool_name: str
+    server_name: Optional[str] = None
+    summary: Optional[str] = None
+    status: str
+    approver: Optional[str] = None
+    approver_hidden: bool = False
+    decided_by_rule: bool = False
+    requested_at: datetime
+    resolved_at: Optional[datetime] = None
+    href: str
+
+
+class AgentActivityResponse(BaseModel):
+    """Range facts and one page of recent cases for the agent page.
+
+    ``cases_visible`` is False when the caller may read the agent but not its
+    approval cases; the facts stay, the list says why it is empty.
+    """
+
+    totals: AgentRangeTotals
+    cases: list[AgentRecentCase] = Field(default_factory=list)
+    cases_visible: bool = True
+    next_cursor: Optional[str] = None
+
+
+def _case_cursor(value: Optional[str]) -> Optional[tuple[datetime, UUID]]:
+    """Decode ``<iso time>|<uuid>``; a malformed cursor is a 422."""
+    if not value:
+        return None
+    try:
+        at, row_id = value.rsplit("|", 1)
+        return datetime.fromisoformat(at), UUID(row_id)
+    except ValueError:
+        raise HTTPException(422, "Invalid cursor") from None
+
+
+@router.get("/agents/{agent_id}/activity", response_model=AgentActivityResponse)
+@require_permission("view_agents")
+def read_agent_activity(
+    agent_id: str,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    limit: int = Query(10, ge=1, le=50),
+    cursor: Optional[str] = Query(None),
+    case_status: Optional[
+        Literal["pending", "approved", "declined", "expired", "cancelled"]
+    ] = Query(None),
+) -> AgentActivityResponse:
+    """Return one agent's range facts and recent cases, newest first.
+
+    Args:
+        agent_id: The managed agent.
+        account: The caller's account.
+        current_user: The caller.
+        db: Database session.
+        start_date: Range start; 30 days before ``end_date`` when omitted.
+        end_date: Range end; now when omitted.
+        limit: Cases per page.
+        cursor: ``next_cursor`` of the previous page.
+        case_status: Keep only cases in this state.
+
+    Returns:
+        The facts and a page of cases. Cases name an approver only when the
+        caller may read other people's work.
+
+    Raises:
+        HTTPException: 404 for an agent the caller cannot see.
+    """
+    from preloop.models.crud import agent_activity
+    from preloop.models.crud import crud_work_case
+    from preloop.utils.permissions import user_holds_permission
+
+    account_id = str(account.id)
+    summary = crud_managed_agent.get_summary_for_account(
+        db, account_id=account_id, agent_id=agent_id, include_usage=False
+    )
+    if summary is None or not filter_viewable(
+        db, current_user, VISIBLE_MANAGED_AGENT, [summary]
+    ):
+        raise HTTPException(404, "Managed agent not found")
+    try:
+        agent_uuid = UUID(str(summary["id"]))
+    except ValueError:
+        raise HTTPException(404, "Managed agent not found") from None
+    until = end_date or datetime.now(UTC)
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=UTC)
+    since = start_date or until - timedelta(days=30)
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=UTC)
+    facts = agent_activity.range_facts(
+        db,
+        account_id=account.id,
+        agent_id=agent_uuid,
+        principal_type=summary["session_source_type"],
+        principal_id=summary["session_source_id"],
+        since=since,
+        until=until,
+    )
+    totals = AgentRangeTotals(
+        tool_calls=facts.tool_calls,
+        held=facts.held,
+        denied=facts.denied,
+        last_seen=facts.last_seen,
+    )
+    own = own_work_user_id(db, current_user)
+    owner = summary.get("owner_user_id")
+    cases_visible = user_holds_permission(db, current_user, "view_approvals") and (
+        own is None or (owner is not None and str(owner) == str(current_user.id))
+    )
+    if not cases_visible:
+        return AgentActivityResponse(totals=totals, cases_visible=False)
+    rows = agent_activity.recent_cases(
+        db,
+        account_id=account.id,
+        agent_id=agent_uuid,
+        since=since,
+        until=until,
+        limit=limit,
+        before=_case_cursor(cursor),
+        status=case_status,
+    )
+    more = len(rows) > limit
+    rows = rows[:limit]
+    voters: list[Any] = []
+    for row in rows:
+        for vote in row.responses or []:
+            if isinstance(vote, dict) and vote.get("decision") in {
+                "approved",
+                "declined",
+            }:
+                voters.append(vote.get("user_id"))
+    visible_voters = [
+        voter for voter in voters if own is None or str(voter) == str(current_user.id)
+    ]
+    people = crud_work_case.users(db, account_id=account.id, user_ids=visible_voters)
+    cases: list[AgentRecentCase] = []
+    for row in rows:
+        decisive = next(
+            (
+                vote
+                for vote in reversed(row.responses or [])
+                if isinstance(vote, dict)
+                and vote.get("decision") in {"approved", "declined"}
+            ),
+            None,
+        )
+        person = people.get(str(decisive.get("user_id"))) if decisive else None
+        name = (
+            (person.full_name or person.username or person.email)
+            if person is not None
+            else None
+        )
+        requested = row.requested_at
+        cases.append(
+            AgentRecentCase(
+                id=str(row.id),
+                tool_name=row.tool_name,
+                server_name=row.server_name,
+                summary=row.summary,
+                status=str(row.status),
+                approver=name,
+                approver_hidden=decisive is not None and person is None,
+                decided_by_rule=bool(row.decided_by_ai or row.auto_approved_reason),
+                requested_at=(
+                    requested if requested.tzinfo else requested.replace(tzinfo=UTC)
+                ),
+                resolved_at=(
+                    row.resolved_at.replace(tzinfo=UTC)
+                    if row.resolved_at and row.resolved_at.tzinfo is None
+                    else row.resolved_at
+                ),
+                href=f"/console/approval/{row.id}",
+            )
+        )
+    next_cursor = None
+    if more and rows:
+        last = rows[-1]
+        next_cursor = f"{last.requested_at.isoformat()}|{last.id}"
+    return AgentActivityResponse(
+        totals=totals, cases=cases, cases_visible=True, next_cursor=next_cursor
+    )
+
+
 @router.get("/agents/{agent_id}/shared-sessions")
 @require_permission("view_agents")
 def list_owned_agent_shared_sessions(

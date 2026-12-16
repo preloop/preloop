@@ -94,6 +94,8 @@ export function readCriteria(search: string): Criteria {
     if (value && value !== 'all') filters[key] = value;
   }
   if (params.has('agent')) filters.agent_id = params.get('agent');
+  // The agent page's All sessions link names the agent as `agentId`.
+  if (params.get('agentId')) filters.agent_id = params.get('agentId');
   const range = params.get('range');
   const minutes = Number(params.get('relative_minutes'));
   if (range && /^last-(7|30|90)$/.test(range))
