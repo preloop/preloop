@@ -103,6 +103,18 @@ def update(
         raise StalePreferenceError
     if "new_console" in changes:
         choice = state.frame or models.ConsolePreference(person_id=user.person_id)
+        if choice.new_console and not changes["new_console"]:
+            from .agent_settings import cancel
+
+            for membership in db.scalars(
+                select(models.User).filter_by(person_id=user.person_id)
+            ):
+                cancel(
+                    db,
+                    membership.account_id,
+                    "The new console was turned off.",
+                    owner_id=membership.id,
+                )
         choice.new_console = changes["new_console"]
         choice.revision = (choice.revision or 0) + 1
         db.add(choice)

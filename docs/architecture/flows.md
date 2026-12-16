@@ -986,6 +986,24 @@ slot. After shutdown, a new execution restores the explicit native session and
 workspace artifacts. Gateway usage and active runtime are charged across all
 executions bound to the conversation. See the [API and lifecycle guide](../guide/flows/interactive-conversations.md).
 
+### Private console agent
+
+The built-in agent uses a server-marked OpenCode flow. It starts disabled.
+The operator enables `PRELOOP_AGENT` and sets `PRELOOP_AGENT_ROLLOUT` to
+`internal` (the default, superusers), `opt-in` (administrators in the comma-separated
+`PRELOOP_AGENT_ACCOUNTS` list), or `admins`. Account enablement and the person's
+new-console choice are separate checks. The account needs one visible, priced
+default language model on the gateway, hosted checkpoint storage, and a positive
+daily USD cap. `PRELOOP_AGENT_DAILY_USD` can supply the initial cap.
+
+Each turn binds the authenticated owner, thread, worker attempt and permitted
+effects before retrieval. The broker keeps the owner's encrypted session outside
+the harness until the turn finishes. A held request requires a fresh human
+session and revalidation of the original request. The gateway reserves a maximum
+per request against the owner's UTC day and releases unused credit only on
+measured usage. Emergency stop, disabling the agent and loss of access invalidate
+pending work. Recovery requires a new request.
+
 ## Explicit Azure review requests
 
 Azure PR review dispatch reads the current provider state and head; terminal

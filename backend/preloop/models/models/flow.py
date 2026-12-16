@@ -31,6 +31,9 @@ class Flow(Base):
         UniqueConstraint("account_id", "chat_alias", name="uq_flow_chat_alias"),
     )
 
+    builtin_agent = Column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     chat_alias = Column(String(40), nullable=True)
 
     name = Column(String, nullable=False)

@@ -28,11 +28,19 @@ def list_conversations(
     account_id: UUID,
     *,
     flow_id: UUID | None = None,
+    owner_id: UUID | None = None,
     offset: int = 0,
     limit: int = 50,
 ) -> list[models.FlowConversation]:
     """Return a bounded page of account conversations."""
     query = db.query(models.FlowConversation).filter_by(account_id=account_id)
+    ordinary = db.query(models.Flow.id).filter_by(
+        account_id=account_id, builtin_agent=False
+    )
+    query = query.filter(
+        models.FlowConversation.flow_id.in_(ordinary)
+        | (models.FlowConversation.owner_user_id == owner_id)
+    )
     if flow_id:
         query = query.filter_by(flow_id=flow_id)
     return (
@@ -111,8 +119,12 @@ def admit(
     text: str,
     request_id: UUID,
     starting: bool,
+    input_source: str = "typed",
+    broker_session: str | None = None,
+    intent: dict[str, object] | None = None,
 ) -> models.FlowConversationMessage:
     """Reserve exactly one turn; callers hold the conversation row lock."""
+    row.broker_session = broker_session
     row.turns += 1
     row.state = "starting" if starting else "working"
     row.notice = (
@@ -126,6 +138,8 @@ def admit(
         request_id=request_id,
         turn=row.turns,
         text=text,
+        input_source=input_source,
+        agent_intent=intent,
         answer="",
         status="pending",
         execution_id=None if starting else row.execution_id,
@@ -151,6 +165,10 @@ def bind_execution(
 
 def save(db: Session, row: models.FlowConversation, **changes: object) -> None:
     """Persist a transition under the caller's admission lock."""
+    if changes.get("state") in {"failed", "ended", "stopped"} or changes.get(
+        "end_requested"
+    ):
+        row.broker_session = None
     for key, value in changes.items():
         setattr(row, key, value)
     db.add(row)
@@ -202,6 +220,14 @@ def runtime_turn(
     row.notice = (
         "The agent is working. Wait for its answer before sending another message."
     )
+    if finished or error:
+        if row.broker_session and (
+            error or row.turns >= row.max_turns or row.end_requested
+        ):
+            from .agent_settings import close_holds
+
+            close_holds(db, row)
+        row.broker_session = None
     if error:
         row.state = "failed"
         row.notice = "The agent could not finish this turn. Start a new conversation."

@@ -1,3 +1,6 @@
+import '../../components/builtin-agent-settings';
+import { consoleSessionReady } from '../../console-session';
+import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
 import { LitElement, html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -321,9 +324,15 @@ export class ToolRulePage extends LitElement {
   private storageKey = '';
   private storageWarning = '';
   private params = new URLSearchParams();
+  @state() private builtin = false;
 
-  onAfterEnter(location: RouterLocation): void {
+  async onAfterEnter(location: RouterLocation): Promise<void> {
     this.params = location.searchParams;
+    if (this.params.get('builtin') === 'preloop_agent')
+      await consoleSessionReady();
+    this.builtin =
+      isNewConsole() && this.params.get('builtin') === 'preloop_agent';
+    if (this.builtin) return;
     const session = journeyId(this.params);
     const step = stepFrom(this.params);
     if (this.ready && this.session === session) {
@@ -2046,6 +2055,10 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
   }
 
   render() {
+    if (this.builtin)
+      return html`<builtin-agent-settings
+        page="rule"
+      ></builtin-agent-settings>`;
     const d = this.draft;
     const active = this.step;
     const showPreview =

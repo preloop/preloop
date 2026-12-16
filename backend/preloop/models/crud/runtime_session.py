@@ -225,6 +225,13 @@ _RANKING_WINDOW_MAX_UNRESOLVED = 500
 _RANKING_SMALL_SESSION_LIMIT = 500
 
 
+def _private_aliases(db: Session, account_id: Any) -> list[Any]:
+    """Apply the authenticated owner restriction before legacy list paging."""
+    from .agent_settings import private_aliases
+
+    return [~RuntimeSession.id.in_(query) for query in private_aliases(db, account_id)]
+
+
 class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
     """CRUD helpers for shared runtime session identities."""
 
@@ -1294,7 +1301,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         breaking ties. Cost and requests use the same period and attribution
         as the returned usage figures.
         """
-        session_query = db.query(self.model).filter(self.model.account_id == account_id)
+        session_query = db.query(self.model).filter(
+            self.model.account_id == account_id, *_private_aliases(db, account_id)
+        )
         if session_ids is not None:
             session_query = session_query.filter(self.model.id.in_(session_ids))
 
@@ -2480,7 +2489,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         return (
             db.query(self.model)
             .filter(
-                self.model.account_id == account_id, self.model.id == runtime_session_id
+                self.model.account_id == account_id,
+                self.model.id == runtime_session_id,
+                *_private_aliases(db, account_id),
             )
             .first()
         )
@@ -2830,7 +2841,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         source = (
             db.query(self.model.session_source_type, self.model.session_source_id)
             .filter(
-                self.model.account_id == account_id, self.model.id == runtime_session_id
+                self.model.account_id == account_id,
+                self.model.id == runtime_session_id,
+                *_private_aliases(db, account_id),
             )
             .first()
         )

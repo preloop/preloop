@@ -19,6 +19,7 @@ class SessionViewFilters(BaseModel):
     version: Literal[2]
     state: State | None = None
     can_continue: bool = False
+    model: str | None = Field(None, min_length=1, max_length=256)
     agent_id: UUID | None = None
     agent_kind: str | None = Field(None, min_length=1, max_length=64)
     source: str | None = Field(None, min_length=1, max_length=64)
