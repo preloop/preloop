@@ -2,6 +2,7 @@ import { auditActor, validInstant } from '../../utils/audit-link';
 import { REST_API_PREFIX } from '../../api-path';
 import { fleetFindingTitle } from '../../device-fleet-api';
 import { humaniseAction } from '../../utils/outcome-label';
+import { requestOutline } from '../../components/approval-request-content';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import {
@@ -1374,24 +1375,23 @@ export class AuditView extends AuthedElement {
           Array.isArray(details.code_inspection?.requests)
             ? html`<div class="detail-block">
                 <span class="detail-label">Requests</span>
-                ${details.code_inspection.requests.map(
-                  (r: { method: string; path: string }) =>
-                    html`<div><code>${r.method} ${r.path}</code></div>`
-                )}
-                ${details.code_inspection.complete ? nothing : html`<p>The code could not be fully read.</p>`}
+                ${requestOutline(details.code_inspection)}
               </div>`
             : nothing
         }
-        ${this._renderJsonDetail(
-          'Arguments',
+        ${
           details.tool_args &&
-            typeof details.tool_args === 'object' &&
-            !Array.isArray(details.tool_args)
-            ? withoutApprovalMetadata(
-                details.tool_args as Record<string, unknown>
-              )
-            : details.tool_args
-        )}
+          typeof details.tool_args === 'object' &&
+          !Array.isArray(details.tool_args)
+            ? html`<div class="detail-block">
+                <span class="detail-label">Arguments</span>
+                <approval-request-content
+                  .args=${withoutApprovalMetadata(details.tool_args)}
+                  .inspection=${details.sql_inspection ?? details.code_inspection}
+                ></approval-request-content>
+              </div>`
+            : this._renderJsonDetail('Arguments', details.tool_args)
+        }
         ${this._renderJsonDetail('Result preview', details.result_preview)}
         ${this._renderJsonDetail('Budget', details.budget)}
         ${this._renderJsonDetail('New Value', details.new_value)}

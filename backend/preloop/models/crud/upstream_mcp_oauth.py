@@ -24,7 +24,11 @@ from preloop.services.upstream_identity import (
     IDENTITY_FLAG_KEYS,
     without_identity_flags,
 )
+from preloop.services.upstream_mcp_oauth import client_metadata_url
 from preloop.utils.encryption import decrypt_value, encrypt_value
+
+
+INCOMPLETE_SIGN_IN = "Sign-in not completed."
 
 
 ACCOUNT_CALL_OPTIONS = (
@@ -33,6 +37,14 @@ ACCOUNT_CALL_OPTIONS = (
     "on_insufficient_scope",
     "introspection",
 )
+
+
+def clear_sign_in_error(server: models.MCPServer) -> None:
+    """Clear only the replaced attempt, preserving unrelated scan failures."""
+    if (server.last_error or "").startswith(INCOMPLETE_SIGN_IN):
+        if server.status == "error":
+            server.status = "active"
+        server.last_error = None
 
 
 class OAuthContextError(ValueError):
@@ -359,6 +371,20 @@ class CRUDUpstreamMCPOAuth:
             .delete(synchronize_session=False)
         )
 
+    def setup_failed(self, db: Session, snapshot: OAuthSnapshot, reason: str) -> None:
+        """Record a fixed setup diagnostic only for an unconnected server."""
+        if snapshot.connection_id is not None:
+            return
+        server = self._server(db, snapshot.server_id, snapshot.account_id)
+        row = self._connection(db, server)
+        if row.version == snapshot.version and row.state in {
+            "disconnected",
+            "reconnect_required",
+        }:
+            server.status = "error"
+            server.last_error = f"{INCOMPLETE_SIGN_IN} {reason}"
+        db.commit()
+
     def begin(
         self,
         db: Session,
@@ -391,6 +417,17 @@ class CRUDUpstreamMCPOAuth:
         row.version += 1
         if isinstance(row, models.UpstreamConnection):
             row.authorization_id = uuid4()
+        else:
+            # The provider may never redirect back. Save the outcome before
+            # leaving the console, in the same commit as the pending grant.
+            if config.get("client_id") == client_metadata_url(config["redirect_uri"]):
+                method = "Client metadata document (CIMD)."
+            elif snapshot.config.get("client_id"):
+                method = "Saved client ID."
+            else:
+                method = "Dynamic registration (DCR)."
+            server.status = "error"
+            server.last_error = f"{INCOMPLETE_SIGN_IN} {method}"
         row.state = "connecting"
         row.lease_id = row.lease_until = row.retry_at = None
         # Exclude any old grant from this new authorization transaction.
@@ -678,6 +715,7 @@ class CRUDUpstreamMCPOAuth:
         for key in ("access_token", "refresh_token", "expires_at", "token_type"):
             config.pop(key, None)
         self.invalidate(db, server_id)
+        clear_sign_in_error(server)
         self._store(db, server, row, config)
         db.commit()
 

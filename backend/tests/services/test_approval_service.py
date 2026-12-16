@@ -194,6 +194,8 @@ class TestCreateApprovalRequest:
         self._setup_mock_db_for_create(mock_db, sample_approval_workflow)
         source = {"code": 'fetch("/zones/" + "demo", {method:"PUT"})'}
         reading = {
+            "language": "javascript",
+            "argument": "code",
             "complete": True,
             "requests": [{"method": "PUT", "path": "/zones/demo", "resolved": True}],
         }
@@ -237,6 +239,8 @@ class TestCreateApprovalRequest:
         self._setup_mock_db_for_create(mock_db, sample_approval_workflow)
         source = {"query": "DELETE FROM sales.orders"}
         reading = {
+            "language": "sql",
+            "argument": "query",
             "complete": True,
             "statements": [{"kind": "DELETE", "relations": ["sales.orders"]}],
         }
@@ -1194,6 +1198,7 @@ class TestPostWebhookNotification:
         card = captured["payload"]["attachments"][0]["content"]
         assert card["body"][0]["text"] == "Review agent wants to run test_tool"
         assert card["body"][1]["facts"] == [
+            {"title": "Agent reason", "value": "This is why I need approval"},
             {"title": "Agent", "value": "Review agent"},
             {"title": "Tool", "value": "test_tool"},
             {"title": "Server", "value": "Records"},
@@ -1399,14 +1404,14 @@ class TestPostWebhookNotification:
             assert parts.path == f"/approval/{sample_approval_request.id}/{route}"
             assert parts.query == f"token={sample_approval_request.approval_token}"
 
-    async def test_post_webhook_omits_agent_reasoning(
+    async def test_post_webhook_includes_agent_reasoning(
         self,
         monkeypatch,
         approval_service,
         sample_approval_request,
         sample_approval_workflow,
     ):
-        """Keep free-form agent reasoning out of chat approval previews."""
+        """Show the agent's stated reason as a separate plain-text section."""
         sample_approval_request.agent_reasoning = "Need to update critical issue"
         captured = self._queue(monkeypatch)
 
@@ -1416,7 +1421,7 @@ class TestPostWebhookNotification:
 
         assert result is True
         message = captured["payload"]
-        assert "Need to update critical issue" not in str(message)
+        assert "Agent reason: Need to update critical issue" in str(message)
 
     async def test_send_notifications_request_too_old_skipped(
         self, approval_service, sample_approval_request, sample_approval_workflow

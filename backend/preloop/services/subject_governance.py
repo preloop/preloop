@@ -122,6 +122,9 @@ def sanitize_account_governance_defaults(defaults: dict[str, Any]) -> dict[str, 
         "native_tool_approvals": None,
         "approval_workflow_id": None,
     }
+    mode = defaults.get("justification_mode")
+    if mode in ("off", "optional", "required"):
+        sanitized["justification_mode"] = mode
     native_tool_approvals = defaults.get("native_tool_approvals")
     if isinstance(native_tool_approvals, str):
         normalized_value = native_tool_approvals.strip().lower()

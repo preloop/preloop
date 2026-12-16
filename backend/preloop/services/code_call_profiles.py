@@ -113,7 +113,7 @@ def empty_inspection(root: str) -> dict[str, Any]:
 
 
 def visible_inspection(
-    binding: Any, original: Any, stored: Any
+    binding: Any, original: Any, stored: Any, profile: InspectionProfile | None = None
 ) -> dict[str, Any] | None:
     """Withhold derived data whenever storage or credential handling hides input."""
     from preloop.services.sensitive_data.reference import is_reference_record
@@ -123,9 +123,13 @@ def visible_inspection(
     if redact_agent_config(redact_dict(original)) != original:
         return None
     key = "statements" if "statements" in binding else "requests"
-    result: dict[str, Any] = redact_agent_config(
-        {"complete": binding["complete"], key: binding[key]}
-    )
+    evidence = {"complete": binding["complete"], key: binding[key]}
+    if profile:
+        evidence["language"] = (
+            "sql" if isinstance(profile, SqlProfile) else profile.language
+        )
+        evidence["argument"] = profile.argument
+    result: dict[str, Any] = redact_agent_config(evidence)
     return result
 
 

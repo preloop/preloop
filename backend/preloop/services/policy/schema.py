@@ -522,9 +522,9 @@ class ToolDefinition(BaseModel):
         None, description="Conditions for conditional behavior"
     )
     description: Optional[str] = Field(None, description="Custom description override")
-    justification: Optional[Literal["optional", "required"]] = Field(
+    justification: Optional[Literal["off", "optional", "required"]] = Field(
         None,
-        description="Justification mode: 'optional' (agent may provide), 'required' (agent must provide)",
+        description="Justification mode: null (inherit), 'off', 'optional' (agent may provide), 'required' (agent must provide)",
     )
     custom_config: Optional[Dict[str, Any]] = Field(
         None, description="Additional tool-specific configuration"

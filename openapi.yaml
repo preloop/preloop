@@ -11654,6 +11654,14 @@ paths:
             maxLength: 256
           - type: 'null'
           title: Error
+      - name: error_description
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Description
       - name: iss
         in: query
         required: false
@@ -11667,7 +11675,7 @@ paths:
         '302':
           description: Successful Response
         '400':
-          description: Authorization expired or browser did not match
+          description: Provider error, expired authorization or browser mismatch
           content:
             text/html: {}
         '422':
@@ -38820,6 +38828,14 @@ components:
       description: Account-scoped gateway usage summary.
     AccountGovernanceDefaults:
       properties:
+        justification_mode:
+          type: string
+          enum:
+          - 'off'
+          - optional
+          - required
+          title: Justification Mode
+          default: 'off'
         native_tool_approvals:
           anyOf:
           - type: string
@@ -82577,11 +82593,12 @@ components:
           anyOf:
           - type: string
             enum:
+            - 'off'
             - optional
             - required
           - type: 'null'
           title: Justification Mode
-          description: 'Justification parameter mode: null (disabled), ''optional'',
+          description: 'Justification parameter mode: null (inherit), ''off'', ''optional'',
             or ''required'''
         account_id:
           type: string
@@ -82756,11 +82773,12 @@ components:
           anyOf:
           - type: string
             enum:
+            - 'off'
             - optional
             - required
           - type: 'null'
           title: Justification Mode
-          description: 'Justification parameter mode: null (disabled), ''optional'',
+          description: 'Justification parameter mode: null (inherit), ''off'', ''optional'',
             or ''required'''
       type: object
       title: ToolConfigurationUpdate
