@@ -887,9 +887,13 @@ class CRUDChat:
     def eligible_approver(
         self, db: Session, user: models.User, request_id: uuid.UUID
     ) -> bool:
+        """Check the pending request against the same live route as a vote."""
+        from .approval_request import crud_approval_request
+
         request = (
             db.query(models.ApprovalRequest)
             .filter_by(id=request_id, account_id=user.account_id, status="pending")
+            .populate_existing()
             .first()
         )
         if request is None:
@@ -908,32 +912,7 @@ class CRUDChat:
                 and user.id != view.user_id
                 and user_holds_permission(db, user, "decide_approvals")
             )
-        workflow = (
-            db.query(models.ApprovalWorkflow)
-            .filter_by(id=request.approval_workflow_id, account_id=user.account_id)
-            .first()
-        )
-        if workflow is None:
-            return False
-        users, teams = (
-            workflow.approver_user_ids or [],
-            workflow.approver_team_ids or [],
-        )
-        if str(user.id) in {str(value) for value in users}:
-            return True
-        if teams:
-            return (
-                db.query(models.TeamMembership)
-                .join(models.Team, models.Team.id == models.TeamMembership.team_id)
-                .filter(
-                    models.TeamMembership.user_id == user.id,
-                    models.Team.id.in_(teams),
-                    models.Team.account_id == user.account_id,
-                )
-                .first()
-                is not None
-            )
-        return not users
+        return crud_approval_request.workflow_routes_to(db, request, user)
 
     def approval_identities(
         self,

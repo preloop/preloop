@@ -609,15 +609,24 @@ async def _send_android_push_transport(
 class ApprovalService:
     """Service for handling approval requests."""
 
-    def __init__(self, db: AsyncSession, base_url: str):
+    def __init__(
+        self,
+        db: AsyncSession,
+        base_url: str,
+        *,
+        token_bearer_id: uuid.UUID | None = None,
+    ) -> None:
         """Initialize approval service.
 
         Args:
             db: Database session
             base_url: Base URL for generating approval links
+            token_bearer_id: User authenticated alongside a request-specific
+                link. Check that user without changing the link's quorum identity.
         """
         self.db = db
         self.base_url = base_url
+        self._token_bearer_id = token_bearer_id
 
     # Broadcast event names that are v1 webhook events. "vote_received" and
     # "escalated" are progress, not decisions, and have no v1 event; adding
@@ -1679,8 +1688,8 @@ class ApprovalService:
 
     async def _require_consent_owner(
         self, approval_request: ApprovalRequest, user_id: Optional[uuid.UUID]
-    ) -> None:
-        """Owner decisions require the bound human, never a bearer or AI vote."""
+    ) -> bool:
+        """Enforce private bindings and report whether owner consent applies."""
         from fastapi import HTTPException
         from preloop.models.crud.owner_consent import get_by_approval_async
 
@@ -1698,7 +1707,7 @@ class ApprovalService:
                 )
         consent = await get_by_approval_async(self.db, approval_request.id)
         if consent is None and approval_request.tool_name != "owner_consent":
-            return
+            return False
         if (
             consent is None
             or user_id is None
@@ -1707,6 +1716,56 @@ class ApprovalService:
             raise HTTPException(
                 status_code=403, detail="Only the owner can decide this request"
             )
+        return True
+
+    async def _require_decision_route(
+        self,
+        approval_request: ApprovalRequest,
+        user_id: uuid.UUID | None,
+        *,
+        approving: bool,
+    ) -> None:
+        """Authorize a vote after locking the request and before any effects."""
+        from fastapi import HTTPException
+        from preloop.models.crud import crud_account
+        from preloop.utils.permissions import user_holds_permission
+
+        owner_consent = await self._require_consent_owner(approval_request, user_id)
+        if approving:
+            await self._require_desktop_control_approver(approval_request, user_id)
+        if self._token_bearer_id and user_id and self._token_bearer_id != user_id:
+            raise HTTPException(403, "The credential does not match the recipient")
+        voter_id = user_id or self._token_bearer_id
+        if voter_id is None:
+            # A request-specific link delegates one anonymous decision. Private
+            # consent and desktop control have already applied their own rules.
+            return
+
+        def check(db: Session) -> None:
+            user = crud_approval_request.active_voter(
+                db, account_id=approval_request.account_id, user_id=voter_id
+            )
+            if user is None:
+                raise HTTPException(403, "An active account member is required")
+            if owner_consent:
+                # The immutable owner binding grants only this private decision.
+                return
+            if not user.is_superuser and not user_holds_permission(
+                db, user, "decide_approvals"
+            ):
+                account = crud_account.get(db, id=user.account_id)
+                if account is None or account.primary_user_id != user.id:
+                    raise HTTPException(403, "Approval permission required")
+            if approval_request.tool_name == DESKTOP_CONTROL_TOOL:
+                # Desktop approval uses the view binding above. Any decider
+                # can refuse control, regardless of the default workflow.
+                return
+            if not crud_approval_request.workflow_routes_to(
+                db, approval_request, user, for_vote=True
+            ):
+                raise HTTPException(403, "Only routed approvers can decide")
+
+        await self.db.run_sync(check)
 
     async def _require_desktop_control_approver(
         self, approval_request: ApprovalRequest, user_id: Optional[uuid.UUID]
@@ -1821,8 +1880,7 @@ class ApprovalService:
         if not approval_request:
             return None
 
-        await self._require_consent_owner(approval_request, user_id)
-        await self._require_desktop_control_approver(approval_request, user_id)
+        await self._require_decision_route(approval_request, user_id, approving=True)
         comment = self._item_decision_text(approval_request, comment, approving=True)
 
         # Do not re-decide an already-resolved or expired request.
@@ -2040,7 +2098,7 @@ class ApprovalService:
         if not approval_request:
             return None
 
-        await self._require_consent_owner(approval_request, user_id)
+        await self._require_decision_route(approval_request, user_id, approving=False)
         comment = self._item_decision_text(approval_request, comment, approving=False)
 
         # Do not re-decide an already-resolved or expired request.
