@@ -30,6 +30,7 @@ from preloop.api.endpoints.tool_sets import _translate_errors
 from preloop.models.db.session import get_db_session
 from preloop.services import action_inverse
 from preloop.services import builtin_conversation as agent
+from preloop.services.contribution_status import current_status
 
 router = APIRouter(prefix="/agent", tags=["Preloop agent"])
 
@@ -271,7 +272,7 @@ def conversation_events(
         else None,
         contribution=dict(
             id=str(proposal.id),
-            status=proposal.status,
+            status=current_status(proposal),
             revision=str(proposal.updated_at),
         )
         if proposal

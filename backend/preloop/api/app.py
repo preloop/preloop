@@ -12,7 +12,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncGenerator, Optional
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Optional
 from urllib.parse import quote
 from uuid import UUID
 
@@ -56,6 +56,9 @@ from preloop.services.api_traffic_recorder import shutdown_api_traffic_recorder
 from preloop.services.litellm_cost_map import pin_local_litellm_cost_map
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
 from preloop.sync.services.event_bus import close_nats, connect_nats  # NATS integration
+
+if TYPE_CHECKING:
+    from preloop.services.contribution_adapters import Adapters
 
 # Pin before create_app's role-gated imports can pull litellm.
 pin_local_litellm_cost_map()
@@ -414,9 +417,11 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Start the execution monitor for cleaning up stale executions (skip in testing mode)
     execution_monitor = None
     if not is_testing and is_api_role:
+        from preloop.services.contribution_status import monitor_check
         from preloop.services.execution_monitor import get_execution_monitor
 
         execution_monitor = get_execution_monitor()
+        execution_monitor.contribution_check = monitor_check(app)
         await execution_monitor.start()
         logger.info("Execution monitor started.")
     else:
@@ -951,6 +956,7 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if not is_testing and execution_monitor:
         try:
             await execution_monitor.stop()
+            execution_monitor.contribution_check = None
             logger.info("Execution monitor stopped.")
         except Exception as e:
             logger.error(f"Error stopping execution monitor: {type(e).__name__}")
@@ -1884,8 +1890,11 @@ class PreloopAPI(FastAPI):
         return ServerVersionMiddleware(super().build_middleware_stack())
 
 
-def create_app() -> FastAPI:
+def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
     """Create and configure the FastAPI application.
+
+    Args:
+        contributions: Optional installation capabilities for the human console.
 
     Returns:
         FastAPI: The configured FastAPI application.
@@ -1910,6 +1919,9 @@ def create_app() -> FastAPI:
         redoc_url=None,  # Disable the automatic redoc at /redoc
         lifespan=lifespan,
     )
+
+    if contributions is not None:
+        app.state.contribution_adapters = contributions
 
     # EE #66: 429 body with the stable ``rate_limited`` code and Retry-After.
     from preloop.services.rate_limit import install_rate_limit_handler

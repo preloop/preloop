@@ -109,3 +109,24 @@ def notices(
         .order_by(Proposal.updated_at.desc(), Proposal.id)
         .limit(limit)
     ).all()
+
+
+OBSERVABLE = (
+    "publication_pending",
+    "opened",
+    "closed",
+    "declined",
+    "merged",
+    "released",
+    "available",
+)
+
+
+def observations(db: Session, after: UUID | None, limit: int) -> Sequence[UUID]:
+    """Walk signed operations in bounded primary-key pages, including rollbacks."""
+    query = select(Proposal.id).where(
+        Proposal.confirmed_at.is_not(None), Proposal.status.in_(OBSERVABLE)
+    )
+    if after is not None:
+        query = query.where(Proposal.id > after)
+    return db.scalars(query.order_by(Proposal.id).limit(limit)).all()

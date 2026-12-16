@@ -35622,8 +35622,7 @@ paths:
       tags:
       - Preloop agent
       summary: Contribution Receipt
-      description: Authenticate private delivery evidence using a distinct installation
-        key.
+      description: Authenticate a refresh signal. Read the actual evidence independently.
       operationId: contribution_receipt_api_v1_contribution_receipts_post
       parameters:
       - name: signature
@@ -71468,12 +71467,7 @@ components:
       - number
       - state
       title: Delivery
-      description: 'One full observation from the installation''s trusted reconciler.
-
-
-        The join to deployment proof stays private. Independent of delivery order,
-
-        only the latest authenticated observation can change effective availability.'
+      description: Legacy signed signal. Payload claims never establish delivery facts.
     DeliveryPreview:
       properties:
         state:
