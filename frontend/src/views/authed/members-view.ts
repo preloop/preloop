@@ -28,6 +28,7 @@ import {
 } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { hasPermission } from '../../permissions';
+import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { formatRelativeTime } from '../../utils/date';
 
@@ -321,7 +322,9 @@ export class MembersView extends LitElement {
       if (!this.isConnected) return;
       this.session = session;
       if (session?.enabled)
-        document.title = `${this.pending ? 'Pending invitations' : 'People'} · Preloop`;
+        document.title = pageTitle(
+          this.pending ? 'Pending invitations' : 'People'
+        );
       this.inviting = invite && this.canInvite;
       this.creating =
         create &&

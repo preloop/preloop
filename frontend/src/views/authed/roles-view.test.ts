@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { pageTitle } from '../../utils/page-title';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { RolesView, permissionSentence } from './roles-view';
@@ -102,7 +103,7 @@ describe('roles-view', () => {
       'A Member who also decides on held calls routed to them.'
     );
     expect(all).to.contain('named workflow');
-    expect(document.title).to.equal('Roles · Preloop');
+    expect(document.title).to.equal(pageTitle('Roles'));
     const primary =
       skeleton.shadowRoot!.querySelector<HTMLAnchorElement>('.primary')!;
     expect(primary.textContent).to.equal('Assign role');

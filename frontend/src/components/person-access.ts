@@ -5,6 +5,7 @@ import { currentConsoleSession, consoleSessionReady } from '../console-session';
 import { ConsolePager } from '../console-paging';
 import { enterConsolePage } from '../console-transition';
 import { hasPermission } from '../permissions';
+import { pageTitle } from '../utils/page-title';
 import { formatRelativeTime } from '../utils/date';
 import { roleLabel } from '../utils/role-label';
 import {
@@ -209,7 +210,7 @@ export class PersonAccess extends LitElement {
       .then((person) => {
         if (!signal.aborted) {
           this.person = person;
-          document.title = `${person.name} · Preloop`;
+          document.title = pageTitle(person.name);
           this.route();
         }
       })
