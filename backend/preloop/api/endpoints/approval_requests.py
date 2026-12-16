@@ -228,43 +228,6 @@ def _reject_managed_publication_decision(
     raise HTTPException(status_code=403, detail="managed_credential_cannot_decide")
 
 
-async def _freeze_decision_evidence(
-    db: Session,
-    updated: ApprovalRequest,
-    current_user: User,
-    decision: str,
-    channel: str,
-) -> None:
-    """Keep the redacted rule snapshot and this vote with the request.
-
-    Runs after the vote committed. A failure here never undoes the vote: the
-    case reads the live rule context and says the snapshot is missing.
-    """
-    from preloop.models.crud import crud_work_case
-
-    def write() -> None:
-        try:
-            crud_work_case.record_decision_evidence(
-                db,
-                account_id=current_user.account_id,
-                request_id=updated.id,
-                actor_id=current_user.id,
-                decision=decision,
-                channel=channel,
-                at=datetime.now(timezone.utc),
-            )
-            db.commit()
-        except Exception as exc:  # noqa: BLE001 - evidence is best effort
-            db.rollback()
-            logger.warning(
-                "Decision evidence not stored for %s: %s",
-                updated.id,
-                type(exc).__name__,
-            )
-
-    await run_db_off_loop(write)
-
-
 async def _async_db_session() -> AsyncGenerator[AsyncSession, None]:
     """Yield an async session for handlers that must not block the event loop.
 
@@ -797,8 +760,13 @@ def _remember_scope(
         scope: Approved scope.
         user_id: Approver.
     """
-    if scope == "once" or getattr(approval_request, "status", None) != "approved":
-        # A quorum vote that did not resolve the request remembers nothing.
+    if (
+        scope == "once"
+        or approval_request.status != "approved"
+        or approval_request.approval_scope != scope
+        or approval_request.auto_approved_reason is not None
+    ):
+        # A timeout can approve the call without accepting this person's scope.
         return
     crud_approval_scope_grant.create_grant(
         db,
@@ -1069,18 +1037,11 @@ async def approve_request(
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to approve request")
 
-        await _advance_security_maintenance(db, updated)
-        await _freeze_decision_evidence(
-            db,
-            updated,
-            current_user,
-            "approved",
-            _decision_channel(request, current_user),
-        )
-        scope = decision.scope
-        await run_db_off_loop(
-            lambda: _remember_scope(db, updated, scope, current_user.id)
-        )
+        if approval_service.resolved_in_this_call:
+            await _advance_security_maintenance(db, updated)
+            await run_db_off_loop(
+                lambda: _remember_scope(db, updated, decision.scope, current_user.id)
+            )
 
         # Name the agent, key, session and flow run on the async session the
         # handler already holds (the sync request session would block the
@@ -1168,14 +1129,8 @@ async def decline_request(
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to decline request")
 
-        await _advance_security_maintenance(db, updated)
-        await _freeze_decision_evidence(
-            db,
-            updated,
-            current_user,
-            "declined",
-            _decision_channel(request, current_user),
-        )
+        if approval_service.resolved_in_this_call:
+            await _advance_security_maintenance(db, updated)
 
         # Name the agent, key, session and flow run on the async session the
         # handler already holds (the sync request session would block the
@@ -1303,14 +1258,8 @@ async def decide_request(
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to process decision")
 
-        await _advance_security_maintenance(db, updated)
-        await _freeze_decision_evidence(
-            db,
-            updated,
-            current_user,
-            "approved" if decision.approved else "declined",
-            _decision_channel(request, current_user),
-        )
+        if approval_service.resolved_in_this_call:
+            await _advance_security_maintenance(db, updated)
 
         # Name the agent, key, session and flow run on the async session the
         # handler already holds (the sync request session would block the
@@ -1533,7 +1482,7 @@ async def decide_requests_batch(
         results.append(
             ApprovalBatchItemResult(id=request_id, ok=True, status=updated_status)
         )
-        if isinstance(sync_db, Session):
+        if approval_service.resolved_in_this_call and isinstance(sync_db, Session):
             await _advance_security_maintenance(sync_db, updated)
 
     return ApprovalBatchResponse(results=results)
