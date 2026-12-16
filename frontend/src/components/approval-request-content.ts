@@ -1,4 +1,5 @@
 import './approval-code';
+import { sqlStatements } from '../utils/sql-inspection';
 import { argumentLanguage, type Inspection } from '../utils/argument-language';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
@@ -14,7 +15,8 @@ const PREVIEW_LENGTH = 600;
 
 /** Show only the request sites the server could inspect, in source order. */
 export function requestOutline(inspection: Inspection) {
-  if (!inspection?.requests) return nothing;
+  if (!inspection) return nothing;
+  if ('statements' in inspection) return sqlStatements(inspection);
   return html`<ol>
       ${inspection.requests.map((r) => html`<li><code>${r.method} ${r.path}</code></li>`)}
     </ol>

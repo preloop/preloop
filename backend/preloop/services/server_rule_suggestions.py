@@ -34,8 +34,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.services.code_call_profiles import code_argument, resolve_profile
-from preloop.services.code_call_inspection import Profile, code_binding
+from preloop.services.code_call_profiles import (
+    InspectionProfile,
+    inspection_root,
+    inspect_arguments,
+    code_argument,
+    resolve_profile,
+)
+from preloop.services.sql_inspection import SqlProfile, sql_profile
+from preloop.services.code_call_inspection import Profile
 from preloop.services.mcp_catalog import CatalogServer
 from preloop.services.mcp_tool_discovery import takes_free_form_code
 from preloop.services.policy.schema import (
@@ -47,6 +54,7 @@ from preloop.services.policy.schema import (
 )
 from preloop.services.policy_references import (
     InventoryServer,
+    InventoryTool,
     ToolInventory,
     build_tool_inventory,
     condition_arguments,
@@ -260,8 +268,20 @@ def _evaluates(
     )
 
 
+def _inspection_context(
+    profile: InspectionProfile | None, args: dict[str, Any]
+) -> dict[str, Any]:
+    """Run preset checks with the same binding as a live call."""
+    binding = inspect_arguments(profile, args)
+    if profile is None or binding is None:
+        return {}
+    return {"_bindings": {inspection_root(profile): binding}}
+
+
 def type_problem(
-    expression: Optional[str], schema: Dict[str, Any], profile: Profile | None = None
+    expression: Optional[str],
+    schema: Dict[str, Any],
+    profile: InspectionProfile | None = None,
 ) -> Optional[str]:
     """Why a condition does not parse or type-check against a schema, if so."""
     text = (expression or "").strip()
@@ -295,7 +315,7 @@ def type_problem(
             _evaluate_cel_condition(
                 text,
                 args,
-                {"_bindings": {"code": code_binding("", profile)}} if profile else {},
+                _inspection_context(profile, args),
             )
             return None
         except Exception:
@@ -357,7 +377,10 @@ def rule_problem(
     )
     if rule.enable_fetch_inspection and not profile:
         return "Fetch inspection requires an execute tool with a source argument."
-    if problem := type_problem(rule.expression, tool.input_schema, profile):
+    inspection = (
+        sql_profile(tool.upstream_name, tool.input_schema, tool.sql_setting) or profile
+    )
+    if problem := type_problem(rule.expression, tool.input_schema, inspection):
         return f'For "{rule.tool}", {problem}.'
     return None
 
@@ -387,14 +410,10 @@ def _matches(
     example: ExampleCall,
     rules: Sequence[SuggestedRule],
     existing: Dict[str, List[ToolCondition]],
-    profile: Profile | None = None,
+    profile: InspectionProfile | None = None,
 ) -> List[CheckMatch]:
     """Rules an example matches, existing ones first, through the evaluator."""
-    context = (
-        {"_bindings": {"code": code_binding(example.args[profile.argument], profile)}}
-        if profile
-        else {}
-    )
+    context = _inspection_context(profile, example.args)
     found: List[CheckMatch] = []
     for condition in existing.get(example.tool, []):
         try:
@@ -455,7 +474,9 @@ def check_suggestions(
         if (
             tool
             and not _unconditional(rule)
-            and takes_free_form_code(tool.upstream_name, tool.input_schema)
+            and takes_free_form_code(
+                tool.upstream_name, tool.input_schema, tool.sql_setting
+            )
         ):
             dropped.append(
                 f"{rule.tool} takes free-form code. Choose an action for every call."
@@ -739,16 +760,72 @@ def _read_inspection_settings(
 ) -> None:
     from preloop.models.crud import crud_tool_configuration
 
-    for tool in server.tools.values():
-        if code_argument(tool.upstream_name, tool.input_schema):
-            configs = crud_tool_configuration.get_for_server(
-                db, account_id=account_id, tool_name=tool.name, mcp_server_id=server_id
+    # Custom SQL mappings can apply to any name. Read once for the server.
+    for config in crud_tool_configuration.get_by_mcp_server(db, server_id):
+        if (
+            str(config.account_id) != str(account_id)
+            or config.managed_agent_id is not None
+        ):
+            continue
+        tool = server.tools.get(config.tool_name)
+        if tool and isinstance(config.custom_config, dict):
+            tool.inspection_setting = config.custom_config.get("code_inspection")
+            tool.sql_setting = config.custom_config.get("sql_inspection")
+
+
+def _sql_presets(
+    tool: InventoryTool, profile: SqlProfile, plan: SuggestionPlan
+) -> list[CodePreset]:
+    """Offer two function policies without changing any existing rules."""
+    presets = []
+    for title, hold, allow in (
+        (
+            "Read-only queries run, anything else needs approval",
+            "sql.writes",
+            "sql.read_only",
+        ),
+        (
+            "Require approval for unverified functions (strict)",
+            "!sql.strict_read_only",
+            "sql.strict_read_only",
+        ),
+    ):
+        conditions: list[tuple[str, Action]] = [
+            (hold, "require_approval"),
+            (allow, "allow"),
+        ]
+        rules = [
+            SuggestedRule(
+                tool=tool.name,
+                id=f"sql-{idx}",
+                expression=expr,
+                sentence=title,
+                description=title,
+                action=action,
+                ticked=True,
             )
-            for config in configs:
-                if config.managed_agent_id is None:
-                    tool.inspection_setting = (config.custom_config or {}).get(
-                        "code_inspection"
-                    )
+            for idx, (expr, action) in enumerate(conditions)
+        ]
+        checks = []
+        for query in (
+            "SELECT count(*) FROM orders",
+            "SELECT custom_report()",
+            "UPDATE orders SET paid = true",
+            "SELECT 1; DELETE FROM orders",
+        ):
+            example = ExampleCall(query, tool.name, {profile.argument: query})
+            checks.append(
+                SuggestionCheck(
+                    label=query,
+                    tool=tool.name,
+                    expected=None,
+                    matches=_matches(example, rules, plan.existing, profile),
+                )
+            )
+        presets.append(
+            CodePreset(name=title, tool=tool.name, rules=rules, checks=checks)
+        )
+    return presets
 
 
 class RuleSuggestionService:
@@ -831,6 +908,10 @@ class RuleSuggestionService:
         presets = []
         for tool in plan.server.tools.values():
             if tool_name and tool.name != tool_name:
+                continue
+            sql = sql_profile(tool.upstream_name, tool.input_schema, tool.sql_setting)
+            if sql:
+                presets.extend(_sql_presets(tool, sql, plan))
                 continue
             arg = code_argument(tool.upstream_name, tool.input_schema)
             if not arg:

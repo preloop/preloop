@@ -1,3 +1,4 @@
+import { argumentInspection } from '../../utils/argument-language';
 import { approvalRuleHref } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';
@@ -2414,7 +2415,7 @@ export class ApprovalsView extends AuthedElement {
                     .open=${this.previewId === request.id}
                   >
                     <summary class="arguments">Arguments</summary>
-                    ${this.previewId === request.id ? html`<approval-request-content outline .args=${args} .inspection=${context?.code_inspection}></approval-request-content>` : nothing}
+                    ${this.previewId === request.id ? html`<approval-request-content outline .args=${args} .inspection=${argumentInspection(context)}></approval-request-content>` : nothing}
                   </details>`
                 : nothing
             }

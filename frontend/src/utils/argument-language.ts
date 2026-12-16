@@ -1,6 +1,16 @@
 import type { ApprovalRuleContext } from '../types';
 
-export type Inspection = ApprovalRuleContext['code_inspection'];
+export type Inspection =
+  | ApprovalRuleContext['code_inspection']
+  | ApprovalRuleContext['sql_inspection'];
+
+export function argumentInspection(
+  context?: ApprovalRuleContext | null
+): Inspection {
+  if (context?.reference_only || context?.tool_args_redacted) return undefined;
+  return context?.sql_inspection ?? context?.code_inspection;
+}
+
 export const languages = {
   javascript: 'JavaScript',
   typescript: 'TypeScript',

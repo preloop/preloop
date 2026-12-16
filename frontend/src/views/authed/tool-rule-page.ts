@@ -68,7 +68,10 @@ import '../../components/rule-call-preview';
 import '../../components/approval-intent-setting';
 import '../../components/approval-code';
 import { requestOutline } from '../../components/approval-request-content';
-import { argumentLanguage } from '../../utils/argument-language';
+import {
+  argumentInspection,
+  argumentLanguage,
+} from '../../utils/argument-language';
 import { ruleWords } from '../../components/tool-rule-ladder';
 import { transitionRules } from '../../utils/rule-motion';
 import {
@@ -500,7 +503,7 @@ export class ToolRulePage extends LitElement {
         this.pinned = {
           arguments: withoutApprovalMetadata(request.tool_args),
           event_id: 'approval',
-          inspection: request.rule_context?.code_inspection,
+          inspection: argumentInspection(context),
         };
         draft.workflow = request.approval_workflow_id || draft.workflow;
       }
@@ -813,7 +816,7 @@ export class ToolRulePage extends LitElement {
         !this.scoped &&
         !['every', 'call'].includes(d.mode)
       )
-        return 'Use a code inspection preset or choose Every call.';
+        return 'Use an inspection preset or choose Every call.';
       try {
         if ((this.expression?.length || 0) > 10000)
           return 'Shorten the expression to 10,000 characters.';
@@ -1639,11 +1642,11 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 !this.editing &&
                 !this.scoped &&
                 this.tools.length === 1
-                  ? html`<h3>Code inspection presets</h3>
+                  ? html`<h3>Inspection presets</h3>
                       <code-rule-presets
                         .serverId=${code.source_id}
                         .toolName=${code.name}
-                        @code-rules-added=${() => this.finish('Code rules added.')}
+                        @code-rules-added=${() => this.finish('Inspection rules added.')}
                       ></code-rule-presets>`
                   : nothing
               }`

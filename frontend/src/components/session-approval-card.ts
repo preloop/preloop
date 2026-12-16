@@ -1,3 +1,4 @@
+import { argumentInspection } from '../utils/argument-language';
 import { hasExternalDecision } from '../actions/approval-actions';
 import { scopesForRequest } from '../utils/talk-control';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -375,7 +376,7 @@ export class SessionApprovalCard extends LitElement {
         <approval-request-content
           outline
           .args=${withoutApprovalMetadata(r.tool_args ?? {})}
-          .inspection=${r.rule_context?.code_inspection}
+          .inspection=${argumentInspection(r.rule_context)}
         ></approval-request-content>
       </details>
       ${

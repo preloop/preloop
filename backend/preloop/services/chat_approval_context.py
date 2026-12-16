@@ -132,6 +132,7 @@ def _argument_rows(tool: str, args: dict[str, Any]) -> list[tuple[str, str]]:
             "Server",
             "Rule",
             "Requests",
+            "Statements",
             "Explanation",
             "Agent reason",
         }:
@@ -201,7 +202,7 @@ def approval_context(
     ]
     requester = f"API key {caller[1]}" if caller[0] == "API key" else caller[1]
     headline = f"{requester} wants to run {tool}"
-    inspection = context.get("code_inspection")
+    inspection = context.get("sql_inspection") or context.get("code_inspection")
     if (
         inspection
         and tool_args
@@ -211,12 +212,24 @@ def approval_context(
             or context.get("tool_args_redacted")
         )
     ):
-        lines = [_display(f"{r['method']} {r['path']}") for r in inspection["requests"]]
-        requests = shorten("\n".join(lines), 2900)
-        if not inspection["complete"]:
-            requests += "\nThe code could not be fully read."
-        rows.append(("Requests", requests))
-        rows.append(("Code", "hidden, open in Preloop"))
+        if "statements" in inspection:
+            lines = [
+                _display(f"{s['kind']} {', '.join(s['relations'])}".strip())
+                for s in inspection["statements"]
+            ]
+            if not inspection["complete"]:
+                lines.append("The SQL could not be fully read.")
+            rows.append(("Statements", shorten("\n".join(lines), 2900)))
+            rows.extend(arguments)
+        else:
+            lines = [
+                _display(f"{r['method']} {r['path']}") for r in inspection["requests"]
+            ]
+            requests = shorten("\n".join(lines), 2900)
+            if not inspection["complete"]:
+                requests += "\nThe code could not be fully read."
+            rows.append(("Requests", requests))
+            rows.append(("Code", "hidden, open in Preloop"))
     else:
         rows.extend(arguments)
     return headline, [(label, value) for label, value in rows if value]
