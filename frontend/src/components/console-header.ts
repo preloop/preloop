@@ -1,6 +1,6 @@
 import { currentConsoleSession } from '../console-session';
 import { randomUuid } from '../utils/random-uuid';
-import { getBrandConfig } from '../brand-config';
+import { getBrandConfig, hasBrandConfig } from '../brand-config';
 import { releaseBlogUrl } from '../release-blog';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -58,6 +58,40 @@ import {
   type InboxCounts,
 } from '../console-inbox-item';
 import { showToast } from './confirm-dialog';
+
+/** Destinations shared by Find and the person menu in the new frame. */
+export function personHelpLinks(
+  version: string,
+  cloudSupport: boolean
+): [string, string][] {
+  if (!hasBrandConfig()) return [];
+  const brand = getBrandConfig();
+  const links: [string, string][] = [];
+  if (cloudSupport) links.push(['Ask Preloop support', 'cloud-support']);
+  if (brand.docs_url) links.push(['Documentation', brand.docs_url]);
+  const changelog = releaseBlogUrl(brand.changelog_url, version);
+  if (changelog) links.push(["What's new", changelog]);
+  if (brand.report_issue_url)
+    links.push(['Report an issue', brand.report_issue_url]);
+  return links.filter(([, value]) => {
+    if (value === 'cloud-support') return cloudSupport;
+    try {
+      return ['https:', 'http:'].includes(
+        new URL(value, location.origin).protocol
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function openPersonHelp(value: string): void {
+  if (value === 'cloud-support') {
+    window.dispatchEvent(new Event('preloop-open-support'));
+    return;
+  }
+  window.open(value, '_blank', 'noopener');
+}
 
 /** The sentence for a failed bell decision: the server's words when it sent any. */
 function decisionErrorMessage(
@@ -2132,18 +2166,8 @@ export class ConsoleHeader extends LitElement {
 
   /** Help in the new frame's person menu: the same links as the bar's menu. */
   private renderPersonHelp() {
-    let brand;
-    try {
-      brand = getBrandConfig();
-    } catch {
-      return nothing;
-    }
-    const links = [
-      ['Documentation', brand.docs_url],
-      ["What's new", releaseBlogUrl(brand.changelog_url, this.serverVersion)],
-      ['Report an issue', brand.report_issue_url],
-    ].filter(([, url]) => url) as [string, string][];
-    if (!links.length && !this.cloudSupport) return nothing;
+    const links = personHelpLinks(this.serverVersion, this.cloudSupport);
+    if (!links.length) return nothing;
     return html`<sl-menu-item data-testid="person-help">
       <sl-icon name="question-circle" slot="prefix"></sl-icon>
       Help
@@ -2152,14 +2176,9 @@ export class ConsoleHeader extends LitElement {
         aria-label="Help"
         @sl-select=${(event: CustomEvent<{ item: { value: string } }>) => {
           event.stopPropagation();
-          if (event.detail.item.value === 'cloud-support') {
-            window.dispatchEvent(new Event('preloop-open-support'));
-            return;
-          }
-          window.open(event.detail.item.value, '_blank', 'noopener');
+          openPersonHelp(event.detail.item.value);
         }}
       >
-        ${this.cloudSupport ? html`<sl-menu-item value="cloud-support">Ask Preloop support</sl-menu-item>` : nothing}
         ${links.map(
           ([label, url]) =>
             html`<sl-menu-item value=${url}>${label}</sl-menu-item>`

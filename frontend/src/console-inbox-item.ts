@@ -150,13 +150,20 @@ export function inboxFilters(pathname: string, search: string): InboxFilters {
     (!tab &&
       approvalsPath &&
       status !== 'pending' &&
-      (status === 'all' || INBOX_STATUSES.some(([value]) => value === status)));
+      (status === 'all' ||
+        status === 'decided' ||
+        INBOX_STATUSES.some(([value]) => value === status)));
   return {
     state: decided ? 'decided' : 'waiting',
     ...(decided &&
       status &&
       INBOX_STATUSES.some(([value]) => value === status) && { status }),
-    ...(decided && tool && tool.length <= 255 && { tool }),
+    ...(decided &&
+      tool &&
+      tool.length <= 255 &&
+      !(tool === 'all' && /^\/console\/approvals\/?$/.test(pathname)) && {
+        tool,
+      }),
     kind:
       kind && KIND_KEYS.has(kind)
         ? (kind as InboxKind)

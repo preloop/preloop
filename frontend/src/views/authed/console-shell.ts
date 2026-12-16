@@ -1,4 +1,4 @@
-import { hasPermission } from '../../permissions';
+import { canStartRunnerSession, hasPermission } from '../../permissions';
 import { sessionsShape, sessionsPath } from './sessions-route';
 import type { FormHost } from '../../services/console-form';
 import type { SessionsCollection } from './sessions-collection';
@@ -24,7 +24,11 @@ import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '../../components/logo-component';
 import '../../components/global-notice';
-import { PENDING_APPROVALS_EVENT } from '../../components/console-header';
+import {
+  PENDING_APPROVALS_EVENT,
+  openPersonHelp,
+  personHelpLinks,
+} from '../../components/console-header';
 import { InboxCountEvent } from '../../console-inbox-item';
 import '../../components/approval-bypass-banner';
 import '../../components/kill-switch-banner';
@@ -147,6 +151,7 @@ const NAV_PERMISSIONS: Record<string, string[]> = {
   '/console/approval': ['view_approvals'],
   '/console/audit': ['view_audit_logs'],
   '/console/settings/users': ['view_users'],
+  '/console/settings/roles': ['view_users'],
   '/console/settings/teams': ['view_teams'],
   '/console/settings/invitations': ['invite_users', 'view_users'],
   '/console/settings/account': ['manage_account', 'view_billing'],
@@ -228,6 +233,7 @@ export class ConsoleShell extends LitElement {
 
   @state()
   private features: FeaturesResponse['features'] = {};
+  private serverVersion = '';
 
   @state()
   private _featuresLoaded = false;
@@ -1007,6 +1013,7 @@ export class ConsoleShell extends LitElement {
     if (changed) this.replaceChildren();
     this._applyProfile(profile);
     this.features = features?.features ?? {};
+    this.serverVersion = features?.server_version ?? '';
     this._accountName = accountName;
     this._memberships = data.memberships;
     this._startPlanChoiceCheck(profile);
@@ -1234,7 +1241,7 @@ export class ConsoleShell extends LitElement {
       catalogue,
       members
     );
-    const findActions = [
+    const findActions: FindResult[] = [
       ...actionResults([
         ...actions,
         ...findOnlyActions(access, tree, catalogue),
@@ -1244,6 +1251,26 @@ export class ConsoleShell extends LitElement {
         ? [WORK_ACTIVITY]
         : []),
     ];
+    // The optional support assistant is checked live by Find.
+    for (const [label, value] of personHelpLinks(this.serverVersion, false)) {
+      findActions.push({
+        kind: 'action',
+        id: 'help.' + label,
+        label,
+        aliases: label === 'Documentation' ? ['Help', 'Docs'] : ['Help'],
+        detail: 'Help · Opens in a new tab',
+        href: '',
+        icon: 'question-circle',
+        open: () => {
+          if (
+            personHelpLinks(this.serverVersion, false).some(
+              ([name, url]) => name === label && url === value
+            )
+          )
+            openPersonHelp(value);
+        },
+      });
+    }
     return { tree, foot, actions, findActions };
   }
 
@@ -1276,13 +1303,12 @@ export class ConsoleShell extends LitElement {
     const newSession = id === NEW_SESSION_ACTION.id;
     if (!scope || !this._newFrame) return;
     if (newSession) {
-      if (
-        !this._findSessions ||
-        !this._navAccess().can(['control_managed_agent'])
-      )
+      if (!this._findSessions || !canStartRunnerSession(this._permissions))
         return;
     } else if (
-      !this._forms(this._catalogue).findActions.some((form) => form.id === id)
+      !this._forms(this._catalogue).findActions.some(
+        (form) => form.id === id && !form.open
+      )
     )
       return;
     this._form?.abort();
@@ -1303,7 +1329,7 @@ export class ConsoleShell extends LitElement {
       const action = newSession
         ? nav.children.sessions?.includes('sessions') &&
           this._findSessions &&
-          this._navAccess().can(['control_managed_agent']) &&
+          canStartRunnerSession(this._permissions) &&
           NEW_SESSION_ACTION
         : this._forms(catalogue).findActions.find((form) => form.id === id);
       if (!action) {
@@ -1659,6 +1685,16 @@ export class ConsoleShell extends LitElement {
       remountList = true;
     // A frame-only page (the rollout plan) is not found until then.
     if (next && home === 'not-found-view') remountList = true;
+    // The same bookmark uses different leaf components in the two frames.
+    if (
+      /^\/console\/(?:(?:people|settings)\/roles|inbox(?:\/approvals)?|approvals|attention)\/?$/.test(
+        this._currentPath
+      )
+    ) {
+      const match = router.match(this._currentPath, this._currentSearch);
+      if (match && match.chain[match.chain.length - 1]?.component !== home)
+        remountList = true;
+    }
     const leaveSetup =
       !next && (home === 'start-view' || home === 'rollout-plan');
     if (leaveSetup) {
@@ -1877,7 +1913,7 @@ export class ConsoleShell extends LitElement {
 
   @state() private _navigationAnnouncement = '';
   private _lastNavigationPath = window.location.pathname;
-  private _findTarget?: string;
+  private _findTarget?: { href: string; scope: string };
   private _pendingFocusPath: string | null = null;
   private _initialListFocus = false;
 
@@ -1998,8 +2034,10 @@ export class ConsoleShell extends LitElement {
     this._historyTraversal = false;
     // On phones the Find trigger is in the bottom bar. Match the committed
     // target even if the same reader was reused and only sessionId changed.
+    const target = this._findTarget;
     const fromFind =
-      this._findTarget === path + location.search + location.hash;
+      target?.href === path + location.search + location.hash &&
+      target.scope === this._scope;
     this._findTarget = undefined;
     if (
       fromFind &&
@@ -3021,7 +3059,7 @@ export class ConsoleShell extends LitElement {
         slot="find"
         .account=${currentConsoleSession()?.cache.scope.account ?? ''}
         @find-open=${(event: CustomEvent<string>) => {
-          this._findTarget = event.detail;
+          this._findTarget = { href: event.detail, scope: this._scope };
         }}
         .pages=${pageResults(tree, foot, access, navigation?.preview_access, mapAvailable)}
         .actions=${findActions}
@@ -3034,7 +3072,7 @@ export class ConsoleShell extends LitElement {
                 searchSessions(sessions, navigation.scope, query, signal)
             : null
         }
-        .canStartSession=${access.can(['control_managed_agent'])}
+        .canStartSession=${canStartRunnerSession(this._permissions)}
         .launch=${this._launch}
         ?ask=${this._agentOffered()}
         @refresh-actions=${this._refreshFindActions}

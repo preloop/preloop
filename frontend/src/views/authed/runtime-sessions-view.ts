@@ -210,6 +210,7 @@ export class RuntimeSessionsView extends LitElement {
 
   @state()
   private newSessionOpen = false;
+  private sessionFromFind?: () => boolean;
 
   @state()
   private newSessionError = '';
@@ -1915,12 +1916,14 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   /** Open the "New session" dialog over the runners the account can see. */
-  async openNewSession(): Promise<void> {
+  async openNewSession(current?: () => boolean): Promise<void> {
     this.newSessionError = '';
     try {
       const runners = await getRunners('sessions');
+      if (current && !current()) return;
       this.sessionRunners = runners.filter((runner) => !runner.ephemeral);
     } catch (error) {
+      if (current && !current()) return;
       this.newSessionError =
         error instanceof Error ? error.message : String(error);
       return;
@@ -1930,7 +1933,20 @@ export class RuntimeSessionsView extends LitElement {
         'No runner is registered. Install one on your machine first: preloop runner enable.';
       return;
     }
+    this.sessionFromFind = current;
     this.newSessionOpen = true;
+  }
+
+  private async closeNewSession(): Promise<void> {
+    const fromFind = this.sessionFromFind;
+    this.sessionFromFind = undefined;
+    this.newSessionOpen = false;
+    // Find has closed. Return to the equivalent control on this page.
+    await this.updateComplete;
+    if (fromFind?.() && !this.selectedSessionId)
+      this.renderRoot
+        .querySelector<HTMLElement>('.new-runner-session')
+        ?.focus();
   }
 
   private handleRunnerSessionStarted(
@@ -3850,7 +3866,7 @@ export class RuntimeSessionsView extends LitElement {
         <new-runner-session-dialog
           .runners=${this.sessionRunners}
           ?open=${this.newSessionOpen}
-          @runner-session-dialog-hide=${() => (this.newSessionOpen = false)}
+          @runner-session-dialog-hide=${this.closeNewSession}
           @runner-session-started=${this.handleRunnerSessionStarted}
         ></new-runner-session-dialog>
         <div class="dashboard extra-wide">

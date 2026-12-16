@@ -3,6 +3,7 @@ import sinon from 'sinon';
 
 import './agent-sessions-view';
 import type { AgentSessionsView } from './agent-sessions-view';
+import { pageTitle } from '../../utils/page-title';
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -46,6 +47,23 @@ describe('agent-sessions-view', () => {
     await el.updateComplete;
     return el;
   }
+
+  it('names the classic tab after the Resume conversations bookmark', async () => {
+    const previous = document.title;
+    const el = await mount([]);
+    try {
+      expect(document.title).to.equal(pageTitle('Resume conversations'));
+      expect(el.shadowRoot!.querySelector('h1')?.textContent).to.equal(
+        'Resume conversations'
+      );
+      expect(
+        el.shadowRoot!.querySelector('.header a')?.getAttribute('href')
+      ).to.equal('/console/runtime-sessions');
+    } finally {
+      document.title = previous;
+      el.remove();
+    }
+  });
 
   it('lists conversations that continue in place, not in a popup', async () => {
     const open = sinon.stub(window, 'open');

@@ -911,6 +911,27 @@ describe('RuntimeSessionsView', () => {
     expect(document.title).to.match(/^Sessions( · .+)?$/);
   });
 
+  it('ignores a late runner list after Find loses access', async () => {
+    const element = await fixture<RuntimeSessionsView>(
+      html`<runtime-sessions-view></runtime-sessions-view>`
+    );
+    let reply!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/runners?purpose=sessions')
+      .returns(new Promise<Response>((resolve) => (reply = resolve)));
+    let allowed = true;
+    const opening = element.openNewSession(() => allowed);
+    allowed = false;
+    reply(new Response(JSON.stringify([{ id: 'one', status: 'online' }])));
+    await opening;
+    await element.updateComplete;
+    const dialog = element.shadowRoot!.querySelector(
+      'new-runner-session-dialog'
+    )!;
+    expect(dialog.open).to.be.false;
+    expect(dialog.runners).to.be.empty;
+  });
+
   it('tells the user to install a runner when there is none', async () => {
     fetchStub.callsFake(
       async () =>

@@ -303,11 +303,26 @@ describe('Sessions collection', () => {
     expect(document.title).to.match(/^Sessions( · .+)?$/);
   });
 
+  it('does not request runners on a deep link without permission to start', async () => {
+    const el = await mount('?dialog=new-session', [
+      'view_runtime_sessions',
+      'control_managed_agent',
+      'view_flows',
+    ]);
+    expect(!!button(el, 'New session')).to.equal(false);
+    expect(
+      (window.fetch as sinon.SinonStub).withArgs(sinon.match(/runners\?/))
+        .called
+    ).to.be.false;
+  });
+
   it('opens the authorized runner picker on a phone without sending a message', async () => {
     await setViewport({ width: 360, height: 844 });
     const el = await mount('', [
       'view_runtime_sessions',
       'control_managed_agent',
+      'view_flows',
+      'execute_flows',
     ]);
     button(el, 'New session').click();
     await waitUntil(() => !!find(el, 'new-runner-session-dialog'));
@@ -486,6 +501,8 @@ describe('Sessions collection', () => {
       const el = await mount(location.search, [
         'view_runtime_sessions',
         'control_managed_agent',
+        'view_flows',
+        'execute_flows',
       ]);
       await waitUntil(() => !!find(el, 'new-runner-session-dialog'));
       const dialog = find(el, 'new-runner-session-dialog');
@@ -510,6 +527,8 @@ describe('Sessions collection', () => {
     const el = await mount('', [
       'view_runtime_sessions',
       'control_managed_agent',
+      'view_flows',
+      'execute_flows',
     ]);
     const trigger = button(el, 'New session');
     trigger.focus();
@@ -542,6 +561,8 @@ describe('Sessions collection', () => {
       const el = await mount('', [
         'view_runtime_sessions',
         'control_managed_agent',
+        'view_flows',
+        'execute_flows',
       ]);
       button(el, 'New session').click();
       await waitUntil(() => !!find(el, '.runner-error'));

@@ -1007,31 +1007,34 @@ def flow_creation_choices(
     requirements = flow_creation.preset_requirements(db, current_user, presets)
     sources = choices.originals(db, current_user, presets)
     _annotate_presets([*presets, *sources.values()])
-    return {
-        "items": [
+    items = []
+    for p in presets:
+        source_id = getattr(p, "source_preset_id", None)
+        original = sources.get(source_id) if source_id is not None else None
+        clone: dict[str, Any] = (
+            p.git_clone_config if isinstance(p.git_clone_config, dict) else {}
+        )
+        items.append(
             dict(
                 id=str(p.id),
                 name=p.name,
                 description=p.description,
                 prerequisite=requirements.get(p.id),
-                origin=sources[p.source_preset_id].name
-                if p.source_preset_id in sources
-                else None,
+                origin=original.name if original is not None else None,
                 reads_artifacts="search_artifacts"
                 in flow_creation.tool_names(p.allowed_mcp_tools),
                 slug=getattr(p, "slug", None),
                 account_id=str(p.account_id) if p.account_id else None,
                 agent_type=p.agent_type,
-                supports_persistent=p.supports_persistent,
+                supports_persistent=getattr(p, "supports_persistent", False),
                 trigger_event_source=p.trigger_event_source,
                 trigger_event_types=p.trigger_event_types,
                 tool_count=len(p.allowed_mcp_tools or []),
-                clones=bool((p.git_clone_config or {}).get("enabled")),
-                publishes=bool((p.git_clone_config or {}).get("create_pull_request")),
+                clones=bool(clone.get("enabled")),
+                publishes=bool(clone.get("create_pull_request")),
             )
-            for p in presets
-        ]
-    }
+        )
+    return {"items": items}
 
 
 def _reject_invalid_precheck(

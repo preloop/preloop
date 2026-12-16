@@ -1424,6 +1424,42 @@ describe('launchers in the console shell', () => {
   const findIn = (el: HTMLElement) =>
     el.shadowRoot!.querySelector('console-find-dialog');
 
+  it('finds only configured Help choices and opens a link without routing', async () => {
+    (window as any).BRAND_CONFIG.docs_url = 'https://example.com/docs';
+    const el = await mount(true);
+    const find = findIn(el)!;
+    await find.open();
+    const input = find.shadowRoot!.querySelector('input')!;
+    input.value = 'help';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    const choices = find.shadowRoot!.querySelectorAll('[role=option]');
+    expect(choices).to.have.length(1);
+    expect(choices[0].textContent).to.contain('Documentation');
+    const open = sinon.stub(window, 'open');
+    const go = sinon.stub(Router, 'go');
+    try {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(
+        open.calledOnceWithExactly(
+          'https://example.com/docs',
+          '_blank',
+          'noopener'
+        )
+      ).to.be.true;
+      expect(go.called).to.be.false;
+      expect(find.isOpen).to.be.false;
+    } finally {
+      go.restore();
+      open.restore();
+    }
+  });
+
+  it('keeps Help out of Find when the person menu has no destinations', async () => {
+    const find = findIn(await mount(true))!;
+    expect(findGroups('help', find.pages, find.actions)).to.be.empty;
+  });
+
   it('opens Find with Cmd/Ctrl+K', async () => {
     const el = await mount(true);
     await waitUntil(() => findIn(el));

@@ -122,6 +122,56 @@ describe('UserManagementView', () => {
     document.querySelectorAll('sl-alert').forEach((alert) => alert.remove());
   });
 
+  it('does not request users or roles when a Roles link is denied', async () => {
+    fetchStub = createFetchStub({ advancedRoles: true, permissions: [] });
+    const el = await fixture<UserManagementView>(
+      html`<user-management-view
+        .location=${{ pathname: '/console/people/roles' }}
+      ></user-management-view>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('.loading p'));
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) => /\/api\/v1\/(users|roles)\b/.test(String(call.args[0])))
+    ).to.be.false;
+  });
+
+  for (const rbac of [true, false]) {
+    it(`opens the existing role disclosure only when available (rbac=${rbac})`, async () => {
+      fetchStub = createFetchStub({
+        advancedRoles: rbac,
+        permissions: ['view_users'],
+        users: Array.from({ length: 30 }, (_, i) => ({
+          ...sampleUser,
+          id: 'member-' + i,
+        })),
+      });
+      const el = await fixture<UserManagementView>(
+        html`<user-management-view
+          .location=${{ pathname: '/console/people/roles' }}
+        ></user-management-view>`
+      );
+      await waitUntil(() => el.shadowRoot!.querySelector('.users-table'));
+      expect(
+        !!el.shadowRoot!.querySelector('details.people-options[open]')
+      ).to.equal(rbac);
+      if (rbac) {
+        const summary = el.shadowRoot!.querySelector(
+          '.people-options summary'
+        )!;
+        await waitUntil(
+          () => summary.getBoundingClientRect().bottom <= innerHeight
+        );
+      }
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) => String(call.args[0]).endsWith('/roles'))
+      ).to.equal(rbac);
+    });
+  }
+
   it('leads with users and shows grant guidance below the inventory for managers', async () => {
     fetchStub = createFetchStub({
       users: [sampleUser],

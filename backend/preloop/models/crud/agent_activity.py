@@ -80,7 +80,7 @@ def range_facts(
     Returns:
         Counts and last visible event, without guessing hidden values.
     """
-    observed = []
+    observed: list[datetime | None] = []
     calls = holds = None
     if scope is not None and scope.account == account_id:
         visible = session_collection.agent_sessions(

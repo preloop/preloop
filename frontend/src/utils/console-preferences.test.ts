@@ -284,6 +284,67 @@ describe('console preferences', () => {
     });
   }
 
+  it('maps a Decided Inbox tab to the classic history status', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/inbox/approvals?state=decided&tool=export&q=review'
+    );
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    router.setOutlet(document.createElement('div'));
+    try {
+      await router.setRoutes(
+        [{ path: '/console/approvals', component: 'div' }],
+        true
+      );
+      expect(await setNewConsole(false)).to.be.true;
+      expect(location.pathname + location.search).to.equal(
+        '/console/approvals?status=decided&tool=export&q=review'
+      );
+    } finally {
+      router.unsubscribe();
+      router.setOutlet(null);
+    }
+  });
+
+  it('keeps approval filters in both frames without retaining unrelated URL data', async () => {
+    const filters = '?status=decided&tool=review&q=a%26b';
+    history.replaceState(
+      null,
+      '',
+      '/console/inbox/approvals' + filters + '&extra=discard#fragment'
+    );
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    router.setOutlet(document.createElement('div'));
+    try {
+      await router.setRoutes(
+        [
+          { path: '/console/inbox/approvals', component: 'div' },
+          { path: '/console/approvals', component: 'div' },
+        ],
+        true
+      );
+      expect(await setNewConsole(false)).to.be.true;
+      expect(location.pathname + location.search + location.hash).to.equal(
+        '/console/approvals' + filters
+      );
+      // The shell replaces the routed leaf after the frame changes.
+      await router.render(location.pathname + location.search, {
+        history: 'replace',
+      });
+      history.replaceState(null, '', '?status=denied');
+      expect(await setNewConsole(true)).to.be.true;
+      expect(location.pathname + location.search).to.equal(
+        '/console/inbox/approvals?status=denied'
+      );
+    } finally {
+      router.unsubscribe();
+      router.setOutlet(null);
+    }
+  });
+
   it('restores a new-only page if the frame write fails after the guard', async () => {
     history.replaceState(null, '', '/console/map');
     server.new_console = true;

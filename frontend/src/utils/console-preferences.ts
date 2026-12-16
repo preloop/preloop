@@ -14,6 +14,7 @@ import {
   patchConsolePreferences,
 } from '../console-preferences-api';
 import type { Membership } from '../hierarchy-api';
+import { approvalStatusParam } from './list-filter-url';
 import type { PinDescriptor } from '../console-pins';
 import { LOCATION_CHANGED, router } from '../router';
 
@@ -534,9 +535,28 @@ function legacyTarget(): string | undefined {
 async function replaceRoute(to: string, signal: AbortSignal): Promise<boolean> {
   const current = location.href;
   const previous = router.location;
-  history.replaceState(history.state, '', to);
+  const target = new URL(to, current);
+  // Both approval lists read these filters. Carry them from the live URL
+  // on each switch, never from a saved return pointer.
+  const approvals = ['/console/approvals', '/console/inbox/approvals'];
+  const params = new URLSearchParams(location.search);
+  const fromApprovals =
+    approvals.includes(location.pathname) ||
+    (location.pathname === '/console/inbox' &&
+      (params.get('kind') === 'approvals' ||
+        params.get('filter') === 'approvals'));
+  if (fromApprovals && approvals.includes(to)) {
+    for (const key of ['status', 'tool', 'q']) {
+      const value =
+        key === 'status' ? approvalStatusParam(params) : params.get(key);
+      if (value !== null) target.searchParams.set(key, value);
+    }
+  }
+  history.replaceState(history.state, '', target);
   try {
-    await router.render(to, { history: 'replace' });
+    await router.render(target.pathname + target.search, {
+      history: 'replace',
+    });
   } finally {
     // Restore the original address if a guard cancelled the navigation.
     if (
@@ -607,7 +627,8 @@ window.addEventListener('storage', (event) => {
 });
 window.addEventListener(LOCATION_CHANGED, () => {
   if (pending) return;
-  returnTo = undefined;
+  // Replacing a frame-specific leaf at the same address keeps the return path.
+  if (returnTo?.to !== location.pathname) returnTo = undefined;
   if (framesReady && stale && !legacyTarget()) void loadConsolePreferences();
 });
 

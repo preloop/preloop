@@ -343,6 +343,14 @@ describe('AgentDetailView in the new console', () => {
     expect(
       $(el, '[data-testid="agent-case"] a')!.getAttribute('href')
     ).to.equal('/console/approval/case-1');
+    expect(
+      $(el, '[data-testid="agent-case"] .chip')!.getAttribute('variant')
+    ).to.equal('success');
+    expect(
+      $$(el, '[data-testid="agent-session"] .chip').map((chip) =>
+        chip.getAttribute('variant')
+      )
+    ).to.eql(['success', 'neutral']);
     const first = $(el, '[data-testid="agent-session"] .ap-title-link')!;
     expect(first.textContent!.trim()).to.equal(
       'api-fixes · Look up a support request'

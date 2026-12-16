@@ -23,7 +23,7 @@ import { type ConsoleReadCache, readStatus } from '../../console-read-cache';
 import { warmOnIntent } from '../../console-intent';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import type { ListAnchor } from '../../components/console-windowed-list';
-import { hasPermission } from '../../permissions';
+import { canStartRunnerSession, hasPermission } from '../../permissions';
 import {
   querySessions,
   readSessionTurns,
@@ -127,10 +127,7 @@ export class SessionsCollection extends LitElement {
     );
   }
   private get canStartSession(): boolean {
-    return (
-      this.allowed &&
-      hasPermission(this.session.permissions, 'control_managed_agent')
-    );
+    return this.allowed && canStartRunnerSession(this.session.permissions);
   }
   private get modified(): boolean {
     return (

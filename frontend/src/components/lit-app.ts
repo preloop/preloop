@@ -296,8 +296,12 @@ export function consoleChildRoutes(): Route[] {
       component: 'subscriptions-view',
     },
     { path: 'settings/users', component: 'user-management-view' },
-    // New in the rebuilt People section; the old frame never links here.
-    { path: 'settings/roles', component: 'roles-view' },
+    {
+      path: 'settings/roles',
+      component: 'roles-view',
+      matchesSearch: () => isNewConsole(),
+    },
+    { path: 'settings/roles', component: 'user-management-view' },
     {
       path: 'settings/users/:userId',
       component: 'user-detail-view',
@@ -772,7 +776,14 @@ export class LitApp extends LitElement {
             const path = context.pathname.replace(/^\/console\/?|\/$/g, '');
             if (
               path &&
-              !['sessions', 'start', 'plan', ...INBOX_PATHS].includes(path)
+              ![
+                'sessions',
+                'start',
+                'plan',
+                'people/roles',
+                'settings/roles',
+                ...INBOX_PATHS,
+              ].includes(path)
             )
               void context.route.load?.().catch(() => undefined);
           }

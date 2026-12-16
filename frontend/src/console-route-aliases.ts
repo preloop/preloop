@@ -557,7 +557,27 @@ export function withConsoleAliases(children: readonly Route[]): Route[] {
     const legacy = byPath.get(alias.legacy);
     if (legacy) {
       const { children: _children, ...route } = legacy;
+      if (alias.path === 'people/:userId') {
+        // Literal paths match before decoding. An encoded spelling of
+        // "roles" must reach the same host, never a person lookup.
+        route.action = (context, commands) =>
+          context.params.userId === 'roles'
+            ? commands.redirect(
+                '/console/people/roles' + context.search + context.hash
+              )
+            : legacy.action?.(context, commands);
+      }
       aliases.push({ ...route, path: alias.path });
+      if (alias.path === 'people/roles') {
+        // Keep the old frame's Roles disclosure ahead of the person wildcard.
+        const users = byPath.get('settings/users');
+        if (users)
+          aliases.push({
+            ...users,
+            path: alias.path,
+            matchesSearch: () => !isNewConsole(),
+          });
+      }
     } else if (alias.path === 'people/access') {
       // The hierarchy adapter is optional. Refused calls always have a return path.
       const access = {

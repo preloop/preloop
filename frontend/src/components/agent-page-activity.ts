@@ -12,7 +12,7 @@
  */
 import { LitElement, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import { statusBadge, type StatusTone } from '../utils/status-badge';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 
 import type { AgentActivity } from '../agent-page-api';
@@ -29,6 +29,7 @@ import {
   caseApprover,
   caseDecision,
   caseSentence,
+  type CaseTone,
   type AgentRangeChoice,
   type AgentSessionFilter,
 } from '../utils/agent-page';
@@ -42,7 +43,7 @@ import {
 } from '../utils/session-window';
 import { stateLabels } from '../views/authed/session-criteria';
 
-const CHIP: Record<string, string> = {
+const CHIP: Record<CaseTone, StatusTone> = {
   ok: 'success',
   warn: 'warning',
   bad: 'danger',
@@ -243,9 +244,7 @@ export class AgentPageActivity extends LitElement {
             </div>
           </div>
           <div class="ap-row-side">
-            <sl-badge class="chip" variant=${CHIP[decision.tone]} pill
-              >${decision.label}</sl-badge
-            >
+            ${statusBadge(decision.label, CHIP[decision.tone])}
             <a
               class="ap-open"
               href=${row.href}
@@ -309,12 +308,7 @@ export class AgentPageActivity extends LitElement {
         </div>
       </div>
       <div class="ap-row-side">
-        <sl-badge
-          class="chip"
-          variant=${live ? 'success' : row.state === 'idle' ? 'warning' : 'neutral'}
-          pill
-          >${live ? 'Active' : stateLabels[row.state]}</sl-badge
-        >
+        ${statusBadge(live ? 'Active' : stateLabels[row.state], live ? 'success' : row.state === 'idle' ? 'warning' : 'neutral')}
         <a
           class="ap-window"
           href=${sessionCaseHref(row.id, { mode: 'live', popup: true })}

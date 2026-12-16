@@ -51,6 +51,7 @@ describe('console route aliases', () => {
 
   afterEach(() => {
     router.unsubscribe();
+    resetConsolePreferencesForTest();
     outlet.remove();
     window.history.replaceState({}, '', '/');
   });
@@ -106,8 +107,32 @@ describe('console route aliases', () => {
     }
   });
 
+  it('reserves Roles for the existing Users host without taking over person links', async () => {
+    for (const segment of ['roles', '%72oles']) {
+      await router.render(`/console/people/${segment}?filter=a%2Fb#section`);
+      expect(leaf().localName).to.equal('user-management-view');
+      expect(leaf().location?.params).not.to.have.property('userId');
+      expect(legacyConsolePath(router.location!.pathname)).to.equal(
+        '/console/settings/roles'
+      );
+      expect(router.location!.search).to.equal('?filter=a%2Fb');
+      expect(router.location!.hash).to.equal('#section');
+    }
+    await router.render('/console/settings/roles');
+    expect(leaf().localName).to.equal('user-management-view');
+    setNewConsoleForTest(true);
+    await router.render('/console/people/%72oles?filter=a%2Fb#section');
+    expect(leaf().localName).to.equal('roles-view');
+    expect(router.location!.search).to.equal('?filter=a%2Fb');
+    expect(router.location!.hash).to.equal('#section');
+    await router.render('/console/people/roles-1');
+    expect(leaf().localName).to.equal('user-detail-view');
+    expect(leaf().location?.params).to.deep.include({ userId: 'roles-1' });
+  });
+
   for (const alias of CONSOLE_ROUTE_ALIASES.filter((a) => !a.capability)) {
     it(`mounts ${alias.component} at /console/${alias.path} and its old path`, async () => {
+      if (alias.path === 'people/roles') setNewConsoleForTest(true);
       const next = sample(alias.path);
       const legacy = sample(alias.legacy);
       await router.render(`${next.url}?filter=open#row-2`);
@@ -160,9 +185,13 @@ describe('console route aliases', () => {
       // A frame-only leaf (new Home, Start, plan) yields to the old page
       // while the old frame is selected.
       if (
-        ['briefing-view', 'start-view', 'rollout-plan', 'home-map'].includes(
-          leafRoute.component
-        )
+        [
+          'briefing-view',
+          'start-view',
+          'rollout-plan',
+          'home-map',
+          'roles-view',
+        ].includes(leafRoute.component)
       ) {
         expect(leafRoute.matchesSearch?.(params)).to.equal(false);
         continue;

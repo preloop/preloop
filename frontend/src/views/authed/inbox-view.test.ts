@@ -182,6 +182,38 @@ describe('Inbox, the routed queue', () => {
     );
   });
 
+  for (const path of ['/console/approvals', '/console/inbox/approvals']) {
+    it(
+      'opens the Decided tab for the old history link at ' + path,
+      async () => {
+        const view = await mount(path, '?status=decided&tool=export&q=review');
+        await ready(view);
+        for (const endpoint of ['/console/inbox', '/console/inbox/count']) {
+          const params = requests.find((u) =>
+            u.pathname.endsWith(endpoint)
+          )!.searchParams;
+          expect(params.get('kind')).to.equal('approvals');
+          expect(params.get('state')).to.equal('decided');
+          expect(params.has('status')).to.be.false;
+          expect(params.get('tool')).to.equal('export');
+          expect(params.get('q')).to.equal('review');
+        }
+      }
+    );
+  }
+
+  it('keeps explicit Waiting and treats all as a tool sentinel only on the legacy page', () => {
+    expect(
+      inboxFilters('/console/approvals', '?state=waiting&status=decided').state
+    ).to.equal('waiting');
+    expect(
+      inboxFilters('/console/approvals', '?status=decided&tool=all').tool
+    ).to.equal(undefined);
+    expect(
+      inboxFilters('/console/inbox/approvals', '?status=decided&tool=all').tool
+    ).to.equal('all');
+  });
+
   it('keeps Decided status and full tool choices in the URL, page and count', async () => {
     counts = { ...counts, decided: 1, tools: ['publish', 'export'] };
     const search = '?state=decided&status=declined&tool=export';

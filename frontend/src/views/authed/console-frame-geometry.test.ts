@@ -1690,6 +1690,73 @@ describe('console frame in the shell', () => {
     expect(launch.calledOnceWith('session.start')).to.be.true;
   });
 
+  it('only offers Help support with its feature and a ready assistant', async () => {
+    choice = true;
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () =>
+        json({ features: { policies_console: true, cloud_support: true } })
+      );
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    const assistant = document.createElement('support-assistant');
+    const support = async () => {
+      const input = find.shadowRoot!.querySelector('input')!;
+      input.value = 'help';
+      input.dispatchEvent(new Event('input'));
+      await find.updateComplete;
+      return find.shadowRoot!.textContent!.includes('Ask Preloop support');
+    };
+    await find.open();
+    expect(await support()).to.be.false;
+    document.body.append(assistant);
+    try {
+      expect(await support()).to.be.false;
+      Object.defineProperty(assistant, 'available', { value: true });
+      expect(await support()).to.be.true;
+    } finally {
+      assistant.remove();
+    }
+    expect(await support()).to.be.false;
+  });
+
+  it('drops stale New session choices when a required permission disappears', async () => {
+    choice = true;
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    const allowed = [
+      'view_runtime_sessions',
+      'control_managed_agent',
+      'view_flows',
+      'execute_flows',
+    ];
+    await find.open();
+    const input = find.shadowRoot!.querySelector('input')!;
+    input.value = 'new session';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    const stale =
+      find.shadowRoot!.querySelector<HTMLElement>('[data-kind=action]')!;
+    expect(stale.textContent).to.contain('New session');
+    const launch = sinon.stub().resolves();
+    find.launch = launch;
+    for (const omitted of allowed) {
+      (el as any)._applyProfile({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: allowed.filter((p) => p !== omitted),
+      });
+      await el.updateComplete;
+      await find.updateComplete;
+      expect(
+        find.shadowRoot!.querySelector('[data-kind=action]'),
+        omitted
+      ).to.equal(null);
+      stale.click();
+      expect(launch.called).to.be.false;
+    }
+  });
+
   it('requires control for New session and rechecks access before opening it', async () => {
     choice = true;
     const el = await mount();

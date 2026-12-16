@@ -12,7 +12,10 @@ import { deliveryFailureText } from '../../services/chat-api';
 import { REST_API_PREFIX } from '../../api-path';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
-import { replaceListFilters } from '../../utils/list-filter-url';
+import {
+  approvalStatusParam,
+  replaceListFilters,
+} from '../../utils/list-filter-url';
 import { html, css, nothing, unsafeCSS } from 'lit';
 import {
   unifiedInboxChosen,
@@ -20,7 +23,8 @@ import {
 } from '../../console-inbox-item';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
-import { Router } from '../../router';
+import { LOCATION_CHANGED, Router } from '../../router';
+import { isNewConsole } from '../../utils/console-preferences';
 import {
   AuthedElement,
   fetchWithAuth,
@@ -664,7 +668,8 @@ export class ApprovalsView extends AuthedElement {
       if (unified) return;
     }
     this.readFilterLocation();
-    window.addEventListener('popstate', this.onFilterPopState);
+    window.addEventListener('popstate', this.onFilterNavigation);
+    window.addEventListener(LOCATION_CHANGED, this.onFilterNavigation);
     this.addEventListener('keydown', this.onKeyDown);
     void this.loadFlowGrants();
     this.connectWebSocket();
@@ -734,7 +739,8 @@ export class ApprovalsView extends AuthedElement {
     if (this.causeRefreshTimer !== null)
       window.clearTimeout(this.causeRefreshTimer);
     this.causeRefreshTimer = null;
-    window.removeEventListener('popstate', this.onFilterPopState);
+    window.removeEventListener('popstate', this.onFilterNavigation);
+    window.removeEventListener(LOCATION_CHANGED, this.onFilterNavigation);
     if (this.filterSearchTimer !== null)
       window.clearTimeout(this.filterSearchTimer);
     this.removeEventListener('keydown', this.onKeyDown);
@@ -1375,7 +1381,11 @@ export class ApprovalsView extends AuthedElement {
     let filtered = [...this.approvalRequests];
 
     // Status filter
-    if (this.statusFilter !== 'all') {
+    if (this.statusFilter === 'decided') {
+      filtered = filtered.filter(
+        (r) => isResolvedStatus(r.status) || !!r.my_decision
+      );
+    } else if (this.statusFilter !== 'all') {
       filtered = filtered.filter(
         (r) =>
           r.status === this.statusFilter &&
@@ -1457,6 +1467,7 @@ export class ApprovalsView extends AuthedElement {
   static readonly STATUS_VALUES = new Set([
     'all',
     'pending',
+    'decided',
     'approved',
     'declined',
     'expired',
@@ -1488,17 +1499,33 @@ export class ApprovalsView extends AuthedElement {
   private filterSearchTimer: number | null = null;
   private readFilterLocation(): void {
     const params = new URLSearchParams(window.location.search);
-    this.statusFilter = ApprovalsView.normalizeStatus(params.get('status'));
+    this.statusFilter = ApprovalsView.normalizeStatus(
+      approvalStatusParam(params)
+    );
     this.toolFilter = params.get('tool') ?? 'all';
     this.searchQuery = params.get('q') ?? '';
   }
-  private onFilterPopState = (): void => {
+  private onFilterNavigation = (): void => {
+    // A query-only navigation reuses this view. Back may also announce
+    // the same filters a second time when the router finishes.
+    const { statusFilter, toolFilter, searchQuery } = this;
     this.readFilterLocation();
+    if (
+      statusFilter === this.statusFilter &&
+      toolFilter === this.toolFilter &&
+      searchQuery === this.searchQuery
+    )
+      return;
     this.applyFilters();
     this.reloadFromFirstPage();
   };
   private syncFilterLocation(): void {
+    const params = new URLSearchParams(location.search);
+    const tabs = ['decided', 'waiting'];
     replaceListFilters({
+      // A new choice on the classic page supersedes the original Inbox tab.
+      ...(tabs.includes(params.get('state') ?? '') && { state: null }),
+      ...(tabs.includes(params.get('tab') ?? '') && { tab: null }),
       // The default is left out of the URL; "all" has to be spelled out.
       status:
         this.statusFilter === ApprovalsView.DEFAULT_STATUS
@@ -1948,6 +1975,11 @@ export class ApprovalsView extends AuthedElement {
             >
               <sl-option value="all">All statuses</sl-option>
               <sl-option value="pending">Pending</sl-option>
+              ${
+                isNewConsole() || this.statusFilter === 'decided'
+                  ? html`<sl-option value="decided">Decided</sl-option>`
+                  : nothing
+              }
               <sl-option value="approved">Approved</sl-option>
               <sl-option value="declined">Denied</sl-option>
               <sl-option value="expired">Timed out</sl-option>

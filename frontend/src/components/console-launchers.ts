@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
@@ -80,7 +81,7 @@ export function rankFindLabel(
 }
 
 /** One result row of Find. */
-export interface FindResult {
+export type FindResult = {
   kind: 'page' | 'object' | 'action';
   /** Stable id for de-duplication and ties. */
   id: string;
@@ -97,7 +98,9 @@ export interface FindResult {
   phrases?: readonly string[];
   /** Other authorized names, e.g. a person's username. */
   aliases?: readonly string[];
-}
+  /** Configured Help links open without navigating the console. */
+  open?: () => void;
+};
 
 export interface FindGroup {
   label: string;
@@ -300,7 +303,8 @@ const SUPPORT_ACTION: FindResult = {
   label: 'Ask Preloop support',
   icon: 'question-circle',
   href: '',
-  detail: 'Open support',
+  detail: 'Help · Open support',
+  aliases: ['Help'],
 };
 
 /** One entry of the Add menu: a link to an existing creation form. */
@@ -1384,7 +1388,14 @@ export class ConsoleFindDialog extends LitElement {
   }
 
   private _choose(result: FindResult | undefined): void {
-    if (!result) return;
+    if (!result || !this._open) return;
+    if (result.kind === 'action' && !this._availableActions.includes(result))
+      return;
+    if (result.open) {
+      this.close();
+      result.open();
+      return;
+    }
     const draft = invitationDraft(result.id, this._query);
     this._returnFocus = null;
     this.close();
@@ -1540,40 +1551,44 @@ export class ConsoleFindDialog extends LitElement {
                           <div class="eyebrow" aria-hidden="true">
                             ${group.label} · ${group.results.length}
                           </div>
-                          ${group.results.map((result) => {
-                            const i = index++;
-                            const isActive = result === active;
-                            return html`<div
-                              id=${optionId(i)}
-                              role="option"
-                              class="item ${isActive ? 'active' : ''}"
-                              aria-selected=${isActive ? 'true' : 'false'}
-                              data-kind=${result.kind}
-                              data-href=${result.href}
-                              @pointerenter=${() => this._warm(result)}
-                              @mousemove=${() => (this._chosen = result)}
-                              @click=${() => this._choose(result)}
-                            >
-                              <sl-icon
-                                name=${result.icon}
-                                aria-hidden="true"
-                              ></sl-icon>
-                              <span class="grow"
-                                ><span class="label">${result.label}</span
-                                ><span class="meta"
-                                  >${result.detail}</span
-                                ></span
+                          ${repeat(
+                            group.results,
+                            (result) => result.kind + ':' + result.id,
+                            (result) => {
+                              const i = index++;
+                              const isActive = result === active;
+                              return html`<div
+                                id=${optionId(i)}
+                                role="option"
+                                class="item ${isActive ? 'active' : ''}"
+                                aria-selected=${isActive ? 'true' : 'false'}
+                                data-kind=${result.kind}
+                                data-href=${result.href ?? nothing}
+                                @pointerenter=${() => this._warm(result)}
+                                @mousemove=${() => (this._chosen = result)}
+                                @click=${() => this._choose(result)}
                               >
-                              ${
-                                isActive
-                                  ? html`<sl-icon
-                                      name="chevron-right"
-                                      aria-hidden="true"
-                                    ></sl-icon>`
-                                  : nothing
-                              }
-                            </div>`;
-                          })}
+                                <sl-icon
+                                  name=${result.icon}
+                                  aria-hidden="true"
+                                ></sl-icon>
+                                <span class="grow"
+                                  ><span class="label">${result.label}</span
+                                  ><span class="meta"
+                                    >${result.detail}</span
+                                  ></span
+                                >
+                                ${
+                                  isActive
+                                    ? html`<sl-icon
+                                        name="chevron-right"
+                                        aria-hidden="true"
+                                      ></sl-icon>`
+                                    : nothing
+                                }
+                              </div>`;
+                            }
+                          )}
                         </div>`
                     )}
                   </div>
@@ -1683,7 +1698,7 @@ export class ConsoleFindDialog extends LitElement {
                     ?disabled=${!active}
                     @click=${() => this._choose(active)}
                   >
-                    ${active?.kind === 'action' ? 'Open dialog' : 'Open'}
+                    ${active?.kind === 'action' && !active.open ? 'Open dialog' : 'Open'}
                   </button>
                 </footer>`
             : nothing
