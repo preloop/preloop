@@ -1,3 +1,8 @@
+import './flow-choice-list';
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import type { FlowChoiceList } from './flow-choice-list';
+import { hasPermission } from '../permissions';
+import type { FlowChoice } from '../flow-creation-api';
 import { FlowScope } from '../utils/flow-scope';
 import '../table/table-pagination';
 import {
@@ -27,6 +32,7 @@ import {
   listProjects,
   getFlowPresetSummaries,
   getFlowPreset,
+  getFlowRepositoryProject,
   getUserProfile,
   updateRunnerConsent,
   type HarnessOption,
@@ -377,6 +383,14 @@ export function flattenFilterConditions(flow: any): void {
   flow.trigger_config = { ...flat, ...nested };
 }
 
+export interface CreationEditor {
+  name: string;
+  preset?: FlowChoice & Record<string, unknown>;
+  restored?: string;
+  permissions: string[] | null;
+  params: URLSearchParams;
+}
+
 @customElement('preloop-flow-form')
 export class PreloopFlowForm extends LitElement {
   static styles = [
@@ -405,6 +419,116 @@ export class PreloopFlowForm extends LitElement {
         display: block;
       }
 
+      :host([guided]) [hidden] {
+        display: none !important;
+      }
+      :host([guided]) sl-card::part(base),
+      :host([guided]) sl-details::part(base) {
+        border: 0;
+        background: var(--console-surface);
+        box-shadow: none;
+        border-radius: var(--sl-border-radius-large);
+        gap: 0;
+      }
+      :host([guided]) sl-card::part(header) {
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      :host([guided])
+        :is(
+          sl-card,
+          sl-details,
+          sl-select,
+          sl-textarea,
+          sl-input,
+          .form-grid > *
+        ) {
+        min-width: 0;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+      }
+      :host([guided]) .projects {
+        grid-column: 1/-1;
+      }
+      :host([guided]) sl-radio {
+        margin-block: var(--sl-spacing-x-small);
+      }
+      :host([guided]) form {
+        gap: var(--sl-spacing-medium);
+      }
+      :host([guided]) sl-radio-group sl-radio {
+        display: inline-block;
+        width: calc(100% / 3);
+        min-width: min(100%, 15rem);
+        vertical-align: top;
+      }
+      @media (max-width: 767px) {
+        :host([guided]) sl-radio-group sl-radio {
+          width: 100%;
+          margin: 0;
+        }
+      }
+      :host([guided]) sl-radio small {
+        display: block;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        margin-top: var(--sl-spacing-2x-small);
+      }
+      :host([guided]) .card-header-title {
+        font-size: var(--console-text-card-title);
+        font-weight: 600;
+      }
+      :host([guided]) .more-options sl-details::part(base) {
+        border-top: 1px solid var(--console-hairline);
+        border-radius: 0;
+      }
+      :host([guided]) .more-options sl-details::part(content) {
+        padding-inline: 0;
+      }
+      :host([guided]) .more-options sl-card::part(body) {
+        padding-inline: 0;
+      }
+      :host([guided]) .more-options sl-card::part(header) {
+        display: none;
+      }
+      :host([guided]) sl-details::part(summary) {
+        overflow-wrap: anywhere;
+      }
+      :host([guided]) flow-choice-list {
+        display: block;
+        margin-block: var(--sl-spacing-small);
+      }
+      :host([guided]) .prompt {
+        margin-top: var(--sl-spacing-medium);
+      }
+      :host([guided]) .form-grid {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      }
+      @media (max-width: 1199px) {
+        :host([guided]) .form-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      :host([guided]) .loading {
+        padding: var(--sl-spacing-large);
+        background: var(--console-surface);
+      }
+      :host([guided]) .loading sl-skeleton {
+        height: var(--sl-input-height-medium);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        :host([guided]) {
+          --sl-input-height-medium: 44px;
+          --sl-input-height-small: 44px;
+        }
+        :host([guided]) :is(sl-radio, sl-checkbox, sl-switch)::part(base) {
+          min-height: 44px;
+          align-items: center;
+        }
+        :host([guided]) .form-grid,
+        :host([guided]) .chain-trigger-match-row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
       .form-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -647,6 +771,38 @@ export class PreloopFlowForm extends LitElement {
     `,
   ];
 
+  /** The wizard owns navigation. The same editor owns every draft field. */
+  @property({ attribute: false }) creation?: CreationEditor;
+  @state() private chatSelected = false;
+  private trackersRequested = false;
+  private async requestCreationTrackers(): Promise<void> {
+    this.trackersRequested = true;
+    try {
+      this.trackers = await getTrackers();
+    } catch {
+      this.referenceListsFailed = ['trackers'];
+    }
+  }
+  private lastDraft = '';
+  private can(right: string): boolean {
+    return !this.creation || hasPermission(this.creation.permissions, right);
+  }
+
+  private publishDraft(): void {
+    if (!this.creation || this._loadingReferenceData || !this.isConnected)
+      return;
+    const value = this.formFingerprint();
+    if (value === this.lastDraft) return;
+    this.lastDraft = value;
+    this.dispatchEvent(new CustomEvent('creation-draft', { detail: value }));
+  }
+
+  /** Validate through the existing form, including its Shoelace controls. */
+  public submitCreation(): void {
+    if (this.creation && !this._loadingReferenceData)
+      this.renderRoot.querySelector('form')?.requestSubmit();
+  }
+
   private formSnapshot: string | null = null;
   private oauthStarting = false;
   private restoredSnapshot: string | null = null;
@@ -655,6 +811,12 @@ export class PreloopFlowForm extends LitElement {
   private formFingerprint(): string {
     return JSON.stringify({
       flow: this.flow,
+      ...(this.creation
+        ? {
+            chatSelected: this.chatSelected,
+            precheckTouched: this.precheckTouched,
+          }
+        : {}),
       triggerType: this.triggerType,
       executionPath: this.flowExecutionPath,
       targetAgentId: this.targetAgentId,
@@ -701,7 +863,7 @@ export class PreloopFlowForm extends LitElement {
   };
 
   private syncUnloadGuard(): void {
-    const dirty = this.isConnected && this.isDirty;
+    const dirty = !this.creation && this.isConnected && this.isDirty;
     if (dirty === this.unloadRegistered) return;
     if (dirty) window.addEventListener('beforeunload', this.beforeUnload);
     else window.removeEventListener('beforeunload', this.beforeUnload);
@@ -709,8 +871,18 @@ export class PreloopFlowForm extends LitElement {
   }
 
   protected updated(): void {
+    this.publishDraft();
+    if (
+      this.creation &&
+      !this._loadingReferenceData &&
+      !this.trackersRequested &&
+      this.can('view_trackers') &&
+      (this.triggerType === 'tracker' || this.flow.git_clone_config?.enabled)
+    )
+      void this.requestCreationTrackers();
     if (
       this.flow.git_clone_config?.enabled &&
+      !this.creation &&
       !this.repositoryProjectsRequested
     ) {
       void this.loadRepositoryProjects();
@@ -1068,6 +1240,10 @@ export class PreloopFlowForm extends LitElement {
   }
 
   private handleGithubOauthStarting = () => {
+    if (this.creation) {
+      this.publishDraft();
+      return;
+    }
     this.oauthStarting = true;
     this.syncUnloadGuard();
     sessionStorage.setItem(
@@ -1088,6 +1264,7 @@ export class PreloopFlowForm extends LitElement {
   };
 
   private handleGithubOauthFailed = () => {
+    if (this.creation) return;
     this.oauthStarting = false;
     this.syncUnloadGuard();
     sessionStorage.removeItem('preloop_flow_form_state');
@@ -1133,16 +1310,28 @@ export class PreloopFlowForm extends LitElement {
     this._loadingReferenceData = true;
 
     // Restore saved state if returning from OAuth
-    const savedStateStr = sessionStorage.getItem('preloop_flow_form_state');
+    const savedStateStr = this.creation
+      ? this.creation.restored
+      : sessionStorage.getItem('preloop_flow_form_state');
     let restoredFromOAuth = false;
     let restoredRoutingRules = false;
     let restoredLabelRules = false;
     if (savedStateStr) {
-      sessionStorage.removeItem('preloop_flow_form_state');
+      if (!this.creation) sessionStorage.removeItem('preloop_flow_form_state');
       try {
         const saved = JSON.parse(savedStateStr);
         if (saved && saved.flow) {
           this.flow = saved.flow;
+          if (this.creation) {
+            this.chatSelected = saved.chatSelected === true;
+            this.precheckTouched = saved.precheckTouched === true;
+            this._resultSchemaText = saved.resultSchema;
+            saved.routingRules = saved.routing;
+            saved.labelRules = saved.labels;
+            saved.flowExecutionPath = saved.executionPath;
+            saved.approvalWindowAmount = saved.approvalAmount;
+            saved.approvalWindowUnit = saved.approvalUnit;
+          }
           if (Array.isArray(saved.routingRules)) {
             this.routingRules = saved.routingRules;
             restoredRoutingRules = true;
@@ -1203,29 +1392,36 @@ export class PreloopFlowForm extends LitElement {
         harnessOptions,
         profile,
       ] = await Promise.all([
-        getTrackers().catch(remember('trackers')),
-        getAIModels().catch(remember('models')),
-        getAllTools().catch(() => []),
-        getMCPServers().catch(() => []),
+        (!this.creation || this.creation.params.has('trackerId')) &&
+        this.can('view_trackers')
+          ? getTrackers().catch(remember('trackers'))
+          : [],
+        this.creation ? [] : getAIModels().catch(remember('models')),
+        this.can('view_tools') ? getAllTools().catch(() => []) : [],
+        this.can('view_mcp_servers') ? getMCPServers().catch(() => []) : [],
         // The flow page has usually just read this list to decide what to
         // render; take its answer rather than ask again.
-        this.prefetchedAgents
-          ? Promise.resolve({ items: this.prefetchedAgents })
-          : getAccountAgents({ limit: 100 }).catch(() => ({ items: [] })),
+        !this.can('view_agents')
+          ? { items: [] }
+          : this.prefetchedAgents
+            ? Promise.resolve({ items: this.prefetchedAgents })
+            : getAccountAgents({ limit: 100 }).catch(() => ({ items: [] })),
         getRunners().catch(() => []),
         getAccountOrganization().catch(() => null),
-        this.loadFlows()
-          .then((result) => ({ ok: true as const, ...result }))
-          .catch((error: unknown) => {
-            console.error(
-              'Failed to load account flows for the callable picker:',
-              error
-            );
-            return { ok: false as const };
-          }),
+        this.creation
+          ? { ok: true as const, flows: [], truncated: true }
+          : this.loadFlows()
+              .then((result) => ({ ok: true as const, ...result }))
+              .catch((error: unknown) => {
+                console.error(
+                  'Failed to load account flows for the callable picker:',
+                  error
+                );
+                return { ok: false as const };
+              }),
         getFlowHarnessOptions().catch(() => [] as HarnessOption[]),
         getUserProfile().catch(() => null),
-        !this.flow.id || this.flow.source_preset_id
+        !this.creation && (!this.flow.id || this.flow.source_preset_id)
           ? this.loadCatalog()
           : undefined,
       ]);
@@ -1240,6 +1436,7 @@ export class PreloopFlowForm extends LitElement {
         this.accountFlowsLoadError = true;
       }
       this.trackers = trackers;
+      this.trackersRequested = Boolean(this.creation?.params.has('trackerId'));
       this.models = models;
       this.referenceListsFailed = failedLists;
       this.availableTools = tools;
@@ -1253,6 +1450,7 @@ export class PreloopFlowForm extends LitElement {
       this.hostedMinutesLeft = account?.hosted_minutes_remaining ?? null;
 
       if (
+        !this.creation &&
         restoredFromOAuth &&
         this.triggerType === 'tracker' &&
         this.trackers.length > 0
@@ -1262,20 +1460,58 @@ export class PreloopFlowForm extends LitElement {
       }
 
       // Check if preset_id URL parameter is present
-      const urlParams = new URLSearchParams(window.location.search);
-      const presetId = urlParams.get('preset_id');
+      const urlParams =
+        this.creation?.params ?? new URLSearchParams(window.location.search);
+      const presetId = this.creation ? null : urlParams.get('preset_id');
+      if (this.creation) {
+        const preset = this.creation.preset;
+        this.presets = preset ? [preset] : [];
+        this.sourcePresetId = preset?.id ?? null;
+        this.pickerSelectedId = this.sourcePresetId ?? BLANK_PRESET_ID;
+        if (!restoredFromOAuth) {
+          if (preset) await this.selectPreset(structuredClone(preset));
+          else this.selectBlankFlow();
+        }
+        this.flow.name = this.creation.name;
+        const returned = urlParams.get('trackerId');
+        if (
+          returned &&
+          this.triggerType === 'tracker' &&
+          this.trackers.some((t) => t.id === returned)
+        ) {
+          if (returned !== this.flow.trigger_event_source) {
+            delete this.flow.trigger_organization_id;
+            delete this.flow.trigger_project_ids;
+          }
+          this.flow.trigger_event_source = returned;
+          const project = urlParams.get('project');
+          if (project && this.can('view_projects')) {
+            const chosen = await getFlowRepositoryProject(project).catch(
+              () => null
+            );
+            if (chosen?.organization_id) {
+              this.flow.trigger_organization_id = chosen.organization_id;
+              this.flow.trigger_project_ids = [chosen.id];
+            }
+          }
+        }
+      }
+      if (this.creation && !this.can('view_ai_models'))
+        delete this.flow.ai_model_id;
       this.capturePresetSnapshot();
       if (presetId && !this.flow.id && !restoredFromOAuth) {
         await this.applyPresetSelection(presetId);
       }
 
       // Check if agent_id URL parameter is present
-      const urlAgentId = urlParams.get('agent_id');
+      const urlAgentId =
+        this.creation && restoredFromOAuth ? null : urlParams.get('agent_id');
       const urlAgent = urlAgentId
         ? this.longRunningAgents.find((a) => a.id === urlAgentId)
         : undefined;
       if (
-        urlParams.get('agent_type') === 'cursor' ||
+        (!(this.creation && restoredFromOAuth) &&
+          urlParams.get('agent_type') === 'cursor') ||
         (urlAgent &&
           urlAgent.agent_kind === 'cursor' &&
           !getAgentControlState(urlAgent).enabled)
@@ -1334,7 +1570,9 @@ export class PreloopFlowForm extends LitElement {
         this.updateModelSelectionForAgent();
       }
     } catch (e) {
-      console.error('Failed to load reference data for flow form:', e);
+      if (this.creation)
+        this.formError = 'Could not load choices. Go back and try again.';
+      else console.error('Failed to load reference data for flow form:', e);
     } finally {
       this._loadingReferenceData = false;
       await this.updateComplete;
@@ -1359,10 +1597,12 @@ export class PreloopFlowForm extends LitElement {
           failed.push('trackers');
           return null;
         }),
-        getAIModels().catch(() => {
-          failed.push('models');
-          return null;
-        }),
+        this.creation
+          ? null
+          : getAIModels().catch(() => {
+              failed.push('models');
+              return null;
+            }),
       ]);
       if (trackers) this.trackers = trackers;
       if (models) this.models = models;
@@ -1550,7 +1790,12 @@ export class PreloopFlowForm extends LitElement {
   private async syncTriggerStateFromFlow() {
     const source = this.flow?.trigger_event_source;
     if (source !== CHAIN_TRIGGER_SOURCE) this.loadedChainFlowId = undefined;
-    if (source === 'webhook') {
+    if (
+      (this.creation || this.reviewChanges) &&
+      (source === 'manual' || source === 'chat')
+    ) {
+      this.triggerType = source;
+    } else if (source === 'webhook') {
       this.triggerType = 'webhook';
     } else if (source === 'schedule') {
       this.triggerType = 'schedule';
@@ -1570,7 +1815,10 @@ export class PreloopFlowForm extends LitElement {
       this.triggerType = 'webhook';
     }
 
-    const tracker = this.triggerType === 'tracker' ? source : undefined;
+    const tracker =
+      this.triggerType === 'tracker' && this.can('view_organizations')
+        ? source
+        : undefined;
     await Promise.all([
       this.loadOrganizations(tracker),
       this.loadProjects(
@@ -1586,6 +1834,7 @@ export class PreloopFlowForm extends LitElement {
   }
 
   private loadProjects(org?: string) {
+    if (this.creation) return Promise.resolve();
     return this.projectScope.load(org, async (organizationId) =>
       (await listProjects({ organizationId })).filter(
         (row) => row.organization_id === organizationId
@@ -1718,7 +1967,13 @@ export class PreloopFlowForm extends LitElement {
       this.clearEventFilters();
     }
     this.triggerType = newType;
-    if (newType === 'flow') {
+    if (newType === 'manual' || newType === 'chat') {
+      this.flow.trigger_event_source = newType;
+      this.flow.trigger_event_types =
+        newType === 'chat' ? ['chat_question'] : [];
+      delete this.flow.trigger_organization_id;
+      delete this.flow.trigger_project_ids;
+    } else if (newType === 'flow') {
       this.flow.trigger_event_source = CHAIN_TRIGGER_SOURCE;
       this.flow.trigger_event_types = [CHAIN_TRIGGER_EVENT_TYPE];
       this.flow.trigger_organization_id = undefined;
@@ -1748,11 +2003,24 @@ export class PreloopFlowForm extends LitElement {
 
   private async handleTrackerChange(e: any) {
     const trackerId = e.target.value;
-    if (trackerId !== this.flow.trigger_event_source) {
+    const previous = this.flow.trigger_event_source;
+    // A tracker's first assignment completes the preset's filter. A change
+    // of connection invalidates filters bound to the previous tracker.
+    if (trackerId !== previous && (!this.creation || previous)) {
       this.clearEventFilters();
     }
     this.flow.trigger_event_source = trackerId;
-    this.flow.trigger_event_types = undefined;
+    if (!this.creation || previous) this.flow.trigger_event_types = undefined;
+    if (this.creation && !previous) {
+      const eligible = new Set(
+        getTrackerEventOptions(
+          this.trackers.find((t) => t.id === trackerId)?.tracker_type
+        ).map((e) => e.value)
+      );
+      this.flow.trigger_event_types = (
+        this.flow.trigger_event_types || []
+      ).filter((value: string) => eligible.has(value));
+    }
     this.flow.trigger_organization_id = undefined;
     this.flow.trigger_project_ids = undefined;
 
@@ -1774,6 +2042,7 @@ export class PreloopFlowForm extends LitElement {
       (t) => t.id === this.flow.trigger_event_source
     );
     if (!tracker) return [];
+    if (this.creation) return getTrackerEventOptions(tracker.tracker_type);
     const known = getTrackerEventOptions(tracker.tracker_type);
     // A saved event the tracker's list does not offer still gets an option:
     // without one the select hides it and the next change drops it silently.
@@ -2087,27 +2356,52 @@ export class PreloopFlowForm extends LitElement {
                   ${trackerMissing ? html`<sl-option value=${repo.tracker_id}>Saved tracker (${repo.tracker_id})</sl-option>` : nothing}
                   ${this.repositoryTrackers.map((tracker) => html`<sl-option value=${tracker.id}>${tracker.name}</sl-option>`)}
                 </sl-select>
-                <sl-select
-                  label="Project (optional)"
-                  data-repository-field="project_id"
-                  .value=${repo.project_id || ''}
-                  clearable
-                  @sl-change=${(event: Event) => {
-                    repo.project_id =
-                      (event.target as HTMLSelectElement).value || undefined;
-                    this.requestUpdate();
-                  }}
-                >
-                  ${
-                    repo.project_id &&
-                    !projects.some((project) => project.id === repo.project_id)
-                      ? html`<sl-option value=${repo.project_id}
-                          >Saved project (${repo.project_id})</sl-option
-                        >`
+                ${
+                  this.creation
+                    ? repo.tracker_id &&
+                      this.can('view_projects') &&
+                      this.can('view_organizations')
+                      ? html` <div>
+                          <strong>Project (optional)</strong
+                          ><flow-choice-list
+                            kind="project"
+                            .tracker=${repo.tracker_id}
+                            .selected=${repo.project_id ? [repo.project_id] : []}
+                            @choice=${(event: CustomEvent<FlowChoice>) => {
+                              repo.project_id =
+                                repo.project_id === event.detail.id
+                                  ? undefined
+                                  : event.detail.id;
+                              this.requestUpdate();
+                            }}
+                          ></flow-choice-list>
+                        </div>`
                       : nothing
-                  }
-                  ${projects.map((project) => html`<sl-option value=${project.id}>${project.name}</sl-option>`)}
-                </sl-select>
+                    : html`<sl-select
+                        label="Project (optional)"
+                        data-repository-field="project_id"
+                        .value=${repo.project_id || ''}
+                        clearable
+                        @sl-change=${(event: Event) => {
+                          repo.project_id =
+                            (event.target as HTMLSelectElement).value ||
+                            undefined;
+                          this.requestUpdate();
+                        }}
+                      >
+                        ${
+                          repo.project_id &&
+                          !projects.some(
+                            (project) => project.id === repo.project_id
+                          )
+                            ? html`<sl-option value=${repo.project_id}
+                                >Saved project (${repo.project_id})</sl-option
+                              >`
+                            : nothing
+                        }
+                        ${projects.map((project) => html`<sl-option value=${project.id}>${project.name}</sl-option>`)}
+                      </sl-select>`
+                }
                 <sl-input
                   label="Repository URL (optional)"
                   data-repository-field="repository_url"
@@ -2379,6 +2673,22 @@ export class PreloopFlowForm extends LitElement {
     this.chainClientError = null;
     this.revisionConflict = false;
 
+    if (this.creation && !this.flow.prompt_template?.trim()) {
+      await this.failField('.prompt', 'Enter a prompt for the agent.');
+      return;
+    }
+    if (
+      this.creation &&
+      this.triggerType === 'tracker' &&
+      this.flow.trigger_event_source &&
+      !this.flow.trigger_project_ids?.length
+    ) {
+      await this.failField(
+        'flow-choice-list[kind=project], [data-field=tracker]',
+        'Choose the repository or project that can start this flow.'
+      );
+      return;
+    }
     if (!this.flow.name) {
       await this.failField('[data-field="name"]', 'Flow name is required.');
       return;
@@ -2612,6 +2922,45 @@ export class PreloopFlowForm extends LitElement {
         payload.preset_update_available = false;
       }
 
+      if (this.creation) {
+        // Creation has nothing to clear. Omit inactive fields so a preset
+        // cannot silently grant access when its trigger or runner changes.
+        if (this.triggerType !== 'schedule') delete payload.schedule_config;
+        if (this.triggerType !== 'webhook') delete payload.webhook_config;
+        if (this.triggerType !== 'tracker') {
+          delete payload.trigger_organization_id;
+          delete payload.trigger_project_ids;
+          if (this.triggerType !== 'flow') delete payload.trigger_config;
+        }
+        if (!this.chatSelected && this.triggerType !== 'chat')
+          delete payload.chat_alias;
+        if (!this.showsIssueCommentOption) delete payload.notifications;
+        if (!this.showsReviewInstructions()) delete payload.review_instructions;
+        if (this.isNativeHostExecFlow() || this.harnessRoutedHostedType())
+          delete payload.ai_model_id;
+        if (!this.customImageContext().visible) {
+          delete payload.agent_config.image;
+          delete payload.agent_config.docker_image;
+        }
+        if (!this.opensPullRequest) delete payload.agent_config.feedback;
+        if (!['opencode', 'deepseek'].includes(payload.agent_type))
+          delete payload.agent_config.interactive;
+        if (this.triggerType !== 'chat') {
+          delete payload.agent_config.chat_agent_relay;
+          delete payload.agent_config.chat_account_assistant;
+        }
+        if (
+          !this.flow.git_clone_config?.enabled &&
+          !this.flow.git_clone_config?.review_publication &&
+          !this.flow.git_clone_config?.platform_review
+        )
+          delete payload.git_clone_config;
+        if (this.flow.result_schema && !resultSchema.touched)
+          payload.result_schema = this.flow.result_schema;
+        if (this.flow.precheck && !this.precheckTouched)
+          payload.precheck = this.flow.precheck;
+      }
+
       // The parent saves asynchronously. It hands that save back through
       // `waitUntil`, so the button stays busy (and a second click is
       // ignored) until the request settles, not just until this event is
@@ -2634,6 +2983,7 @@ export class PreloopFlowForm extends LitElement {
       if (pending.length > 0) {
         const outcomes = await Promise.allSettled(pending);
         if (
+          !this.creation &&
           !this.formError &&
           outcomes.every((result) => result.status === 'fulfilled')
         )
@@ -2846,22 +3196,40 @@ export class PreloopFlowForm extends LitElement {
                     </sl-button>
                   </div>
                 </div>
-                <sl-select
-                  label="Model"
-                  placeholder="This flow's model"
-                  .value=${rule.ai_model_id || ''}
-                  @sl-change=${(e: Event) =>
-                    this.updateLabelRule(
-                      index,
-                      'ai_model_id',
-                      (e.target as HTMLSelectElement).value
-                    )}
-                >
-                  <sl-option value="">This flow's model</sl-option>
-                  ${selectableModels.map(
-                    (m) => html`<sl-option .value=${m.id}>${m.name}</sl-option>`
-                  )}
-                </sl-select>
+                ${
+                  this.creation
+                    ? this.can('view_ai_models')
+                      ? html` <div>
+                          <strong>Model</strong>
+                          <flow-choice-list
+                            kind="model"
+                            .selected=${rule.ai_model_id ? [rule.ai_model_id] : []}
+                            .allowed=${this.flowExecutionPath === 'persistent' ? this.selectedPersistentTarget()?.configured_models?.map((row: { ai_model_id: string }) => row.ai_model_id) : undefined}
+                            @choice=${(event: CustomEvent<FlowChoice>) => this.updateLabelRule(index, 'ai_model_id', event.detail.id === rule.ai_model_id ? '' : event.detail.id)}
+                          ></flow-choice-list>
+                          <small>This flow's model</small>
+                        </div>`
+                      : nothing
+                    : html`<sl-select
+                        label="Model"
+                        placeholder="This flow's model"
+                        .value=${rule.ai_model_id || ''}
+                        @sl-change=${(e: Event) =>
+                          this.updateLabelRule(
+                            index,
+                            'ai_model_id',
+                            (e.target as HTMLSelectElement).value
+                          )}
+                      >
+                        <sl-option value="">This flow's model</sl-option>
+                        ${selectableModels.map(
+                          (m) =>
+                            html`<sl-option .value=${m.id}
+                              >${m.name}</sl-option
+                            >`
+                        )}
+                      </sl-select>`
+                }
                 <sl-select
                   label="Reasoning effort"
                   .value=${rule.reasoning_effort || ''}
@@ -3288,21 +3656,39 @@ export class PreloopFlowForm extends LitElement {
                   <sl-option value="pi">Pi</sl-option>
                   <sl-option value="deepseek">DeepSeek Harness</sl-option>
                 </sl-select>
-                <sl-select
-                  label="Model"
-                  placeholder="Select AI model"
-                  .value=${rule.ai_model_id || ''}
-                  @sl-change=${(e: Event) =>
-                    this.updateRoutingRule(
-                      index,
-                      'ai_model_id',
-                      (e.target as HTMLSelectElement).value
-                    )}
-                >
-                  ${selectableModels.map(
-                    (m) => html`<sl-option .value=${m.id}>${m.name}</sl-option>`
-                  )}
-                </sl-select>
+                ${
+                  this.creation
+                    ? this.can('view_ai_models')
+                      ? html` <div>
+                          <strong>Model</strong>
+                          <flow-choice-list
+                            kind="model"
+                            .selected=${rule.ai_model_id ? [rule.ai_model_id] : []}
+                            .allowed=${this.flowExecutionPath === 'persistent' ? this.selectedPersistentTarget()?.configured_models?.map((row: { ai_model_id: string }) => row.ai_model_id) : undefined}
+                            @choice=${(event: CustomEvent<FlowChoice>) => this.updateRoutingRule(index, 'ai_model_id', event.detail.id === rule.ai_model_id ? '' : event.detail.id)}
+                          ></flow-choice-list>
+                          <small>Select AI model</small>
+                        </div>`
+                      : nothing
+                    : html`<sl-select
+                        label="Model"
+                        placeholder="Select AI model"
+                        .value=${rule.ai_model_id || ''}
+                        @sl-change=${(e: Event) =>
+                          this.updateRoutingRule(
+                            index,
+                            'ai_model_id',
+                            (e.target as HTMLSelectElement).value
+                          )}
+                      >
+                        ${selectableModels.map(
+                          (m) =>
+                            html`<sl-option .value=${m.id}
+                              >${m.name}</sl-option
+                            >`
+                        )}
+                      </sl-select>`
+                }
               </div>
             `
           )}
@@ -4452,7 +4838,11 @@ export class PreloopFlowForm extends LitElement {
   private async handleAIModelCreated(event: CustomEvent) {
     const newModel = event.detail.model;
     this.isAddingAIModel = false;
-    this.models = await getAIModels().catch(() => []);
+    if (this.creation)
+      void this.renderRoot
+        .querySelector<FlowChoiceList>('flow-choice-list[kind=model]')
+        ?.load();
+    else this.models = await getAIModels().catch(() => []);
     if (newModel && newModel.id) {
       this.flow.ai_model_id = newModel.id;
     }
@@ -4473,6 +4863,9 @@ export class PreloopFlowForm extends LitElement {
           server_name?: string;
         };
         return {
+          ...(this.creation && 'server_id' in rec
+            ? { server_id: rec.server_id }
+            : {}),
           server_name: rec.server_name || 'preloop-mcp',
           tool_name: rec.tool_name || rec.name || '',
         };
@@ -4715,9 +5108,16 @@ export class PreloopFlowForm extends LitElement {
       allowed_mcp_tools: [],
       git_clone_config: { enabled: false },
       notifications: defaultFlowNotifications(),
-      is_enabled: true,
+      is_enabled: !this.creation,
+      ...(this.creation
+        ? {
+            trigger_event_source: 'manual',
+            trigger_event_types: [],
+            agent_type: 'codex',
+          }
+        : {}),
     };
-    this.triggerType = 'webhook';
+    this.triggerType = this.creation ? 'manual' : 'webhook';
     this.routingRules = [];
     this.labelRules = [];
     this.capturePresetSnapshot();
@@ -4777,11 +5177,41 @@ export class PreloopFlowForm extends LitElement {
       custom_commands: preset.custom_commands,
       is_enabled: false,
     };
+    if (this.creation) {
+      delete this.flow.custom_commands;
+      for (const field of [
+        'runner_pool',
+        'result_schema',
+        'validate_result',
+        'notifications',
+        'review_instructions',
+        'callable_flows',
+        'approval_window_seconds',
+        'precheck',
+        'ai_model_id',
+        'chat_alias',
+      ]) {
+        if (preset[field] != null)
+          this.flow[field] = structuredClone(preset[field]);
+      }
+      this.flow.is_enabled = preset.is_enabled === true;
+      this.chatSelected = Boolean(preset.chat_alias);
+      if (['manual', 'chat'].includes(preset.trigger_event_source)) {
+        this.triggerType = preset.trigger_event_source;
+        this.flow.trigger_event_source = this.triggerType;
+        if (this.triggerType === 'chat')
+          this.flow.chat_alias ||=
+            preset.slug === 'ask-agent' ? 'agent' : 'preloop';
+      } else if (this.triggerType === 'webhook')
+        this.flow.trigger_event_source = 'webhook';
+      if (preset.agent_config?.execution_path === 'persistent')
+        this.flowExecutionPath = 'persistent';
+    }
     this.syncRoutingRulesFromConfig(preset.agent_config);
     this.syncLabelRulesFromConfig(preset.agent_config);
     this.sourcePresetId = preset.id;
     const generation = this.presetGeneration;
-    await this._autoPopulatePresetFields();
+    if (!this.creation) await this._autoPopulatePresetFields();
     if (generation !== this.presetGeneration || !this.isConnected) return;
     await this.syncTriggerStateFromFlow();
     await this.updateComplete;
@@ -4914,6 +5344,20 @@ export class PreloopFlowForm extends LitElement {
           condition below is the gate.
         </p>
         ${
+          this.creation && this.can('view_flows')
+            ? html` <flow-choice-list
+                kind="flow"
+                .selected=${[this.chainUpstreamId]}
+                @choice=${(event: CustomEvent<FlowChoice>) =>
+                  this.setChainField(() => {
+                    this.accountFlows = [event.detail];
+                    this.chainUpstreamId = event.detail.id;
+                    this.chainUpstreamName = '';
+                  })}
+              ></flow-choice-list>`
+            : nothing
+        }
+        ${
           byName
             ? html`<sl-input
                 label="Upstream flow"
@@ -4921,7 +5365,7 @@ export class PreloopFlowForm extends LitElement {
                 required
                 placeholder="Flow name"
                 class=${upstreamError ? 'field-invalid' : ''}
-                help-text="The account's flow list is incomplete, so type the flow's name."
+                help-text=${this.creation ? 'Select a flow above or enter its exact name.' : "The account's flow list is incomplete, so type the flow's name."}
                 .value=${this.chainUpstreamName || selectedName || this.chainUpstreamId}
                 @sl-input=${(e: Event) =>
                   this.setChainField(() => {
@@ -5188,16 +5632,16 @@ export class PreloopFlowForm extends LitElement {
   private renderCallableFlows() {
     const selfName = (this.flow?.name || '').trim();
     const selfKey = selfName.toLowerCase();
-    const others = uniqueFlowsById(this.accountFlows).filter(
-      (candidate: any) => {
-        const name =
-          typeof candidate?.name === 'string' ? candidate.name.trim() : '';
-        if (!name) return false;
-        if (candidate.is_preset === true) return false;
-        if (this.flow?.id && candidate.id === this.flow.id) return false;
-        return name.toLowerCase() !== selfKey;
-      }
-    );
+    const others = uniqueFlowsById(
+      this.creation ? [] : this.accountFlows
+    ).filter((candidate: any) => {
+      const name =
+        typeof candidate?.name === 'string' ? candidate.name.trim() : '';
+      if (!name) return false;
+      if (candidate.is_preset === true) return false;
+      if (this.flow?.id && candidate.id === this.flow.id) return false;
+      return name.toLowerCase() !== selfKey;
+    });
     const known = new Set(
       others.map((candidate: any) => candidate.name.trim().toLowerCase())
     );
@@ -5232,7 +5676,9 @@ export class PreloopFlowForm extends LitElement {
             : nothing
         }
         ${
-          !this.accountFlowsLoadError && !this.accountFlowsComplete
+          !this.creation &&
+          !this.accountFlowsLoadError &&
+          !this.accountFlowsComplete
             ? html`<p
                 class="callable-flows-help"
                 data-callable-flows-incomplete
@@ -5243,16 +5689,36 @@ export class PreloopFlowForm extends LitElement {
             : nothing
         }
         ${
-          others.length > 0
-            ? others.map((candidate: any) =>
-                this.renderCallableFlowRow(candidate.name.trim(), { rejected })
-              )
-            : this.accountFlowsLoadError
-              ? nothing
-              : html`<p class="callable-flows-empty" data-callable-flows-empty>
-                  This account has no other flows yet, so there is nothing for
-                  this flow to call. Create a second flow and it appears here.
-                </p>`
+          this.creation
+            ? this.can('view_flows')
+              ? html` <flow-choice-list
+                  kind="flow"
+                  .selected=${this.callableFlows.map((entry) => entry.flow)}
+                  @choice=${(event: CustomEvent<FlowChoice>) => {
+                    const name = event.detail.name.trim();
+                    if (name.toLowerCase() !== selfKey)
+                      this.handleCallableFlowToggle(
+                        name,
+                        !findCallableEntry(this.callableFlows, name)
+                      );
+                  }}
+                ></flow-choice-list>`
+              : nothing
+            : others.length > 0
+              ? others.map((candidate: any) =>
+                  this.renderCallableFlowRow(candidate.name.trim(), {
+                    rejected,
+                  })
+                )
+              : this.accountFlowsLoadError
+                ? nothing
+                : html`<p
+                    class="callable-flows-empty"
+                    data-callable-flows-empty
+                  >
+                    This account has no other flows yet, so there is nothing for
+                    this flow to call. Create a second flow and it appears here.
+                  </p>`
         }
         ${orphans.map((entry) =>
           this.renderCallableFlowRow(entry.flow, {
@@ -5929,6 +6395,14 @@ export class PreloopFlowForm extends LitElement {
 
   render() {
     if (this._loadingReferenceData) {
+      if (this.creation)
+        return html`<div aria-busy="true" class="loading">
+          ${['Event', 'Agent and model', 'Prompt'].map(
+            (label) =>
+              html`<p>${label}</p>
+                <sl-skeleton></sl-skeleton>`
+          )}
+        </div>`;
       return html`
         <div
           style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: var(--sl-spacing-3x-large); gap: var(--sl-spacing-medium);"
@@ -5994,6 +6468,85 @@ export class PreloopFlowForm extends LitElement {
     );
     const mcpTools = visibleTools.filter((tool) => tool.source === 'mcp');
 
+    const chatOptions = html`
+      <sl-details
+        .open=${this.triggerType === 'chat'}
+        summary="Conversations and chat (optional)"
+        data-chat-trigger
+        data-interactive-settings
+      >
+        <sl-switch
+          data-field="interactive"
+          .checked=${this.flow.agent_config?.interactive?.enabled === true}
+          ?disabled=${!['opencode', 'deepseek'].includes(this.flow.agent_type)}
+          @sl-change=${(event: Event) => this.setInteractiveSetting('enabled', (event.target as HTMLInputElement).checked)}
+          >Interactive conversations</sl-switch
+        >
+        <p>
+          ${['opencode', 'deepseek'].includes(this.flow.agent_type) ? 'Start a conversation from this flow. Its hosted container waits for follow-up messages.' : 'Interactive conversations require hosted OpenCode or DeepSeek Harness. Pi and other harnesses are not supported.'}
+        </p>
+        <sl-input
+          type="number"
+          min="1"
+          label="Maximum turns per conversation"
+          data-field="interactive-max-turns"
+          .value=${String(this.flow.agent_config?.interactive?.max_turns ?? 30)}
+          ?disabled=${!this.flow.agent_config?.interactive?.enabled}
+          @sl-input=${(event: Event) => this.setInteractiveSetting('max_turns', Number((event.target as HTMLInputElement).value))}
+        ></sl-input>
+        <sl-input
+          type="number"
+          min="1"
+          label="Idle timeout (seconds)"
+          data-field="interactive-idle-timeout"
+          help-text="The container stays running while it waits. Messages after it stops resume the saved session."
+          .value=${String(this.flow.agent_config?.interactive?.idle_timeout_seconds ?? 600)}
+          ?disabled=${!this.flow.agent_config?.interactive?.enabled}
+          @sl-input=${(event: Event) => this.setInteractiveSetting('idle_timeout_seconds', Number((event.target as HTMLInputElement).value))}
+        ></sl-input>
+
+        ${
+          this.creation && this.triggerType !== 'chat'
+            ? html`<sl-switch
+                .checked=${this.chatSelected}
+                @sl-change=${(e: Event) => {
+                  this.chatSelected = (e.target as HTMLInputElement).checked;
+                }}
+                >Let people start this flow from chat</sl-switch
+              >`
+            : nothing
+        }
+        ${
+          !this.creation || this.chatSelected || this.triggerType === 'chat'
+            ? html` <sl-input
+                data-field="chat_alias"
+                label=${this.creation ? 'Chat alias' : 'Chat flow alias (optional)'}
+                ?required=${!!this.creation}
+                help-text=${this.creation ? 'Choose a unique alias using lowercase letters, digits and hyphens. People can ask ALIAS TEXT.' : 'Opt in to ask ALIAS TEXT. Leave blank to disable chat. Use lowercase letters, digits, and hyphens; unique in your account.'}
+                .value=${this.flow.chat_alias || ''}
+                pattern="[a-z0-9-]+"
+                maxlength="40"
+                @sl-input=${(e: Event) => {
+                  this.flow = {
+                    ...this.flow,
+                    chat_alias: (e.target as HTMLInputElement).value || null,
+                  };
+                }}
+              ></sl-input>`
+            : nothing
+        }
+      </sl-details>
+    `;
+    const runtimeOptions = html`
+      <sl-details
+        data-advanced="runtime"
+        summary=${`${this.creation ? 'Profile and image' : 'Advanced runtime'}: ${this.normalizedFlowRunnerPool() || 'account default runner'}${this.customImageValue ? ', custom image' : ''}${this.hostExecProfileName() ? ', host profile' : ''}`}
+        .open=${Boolean(this.flow.runner_pool || this.customImageValue || this.hostExecProfileName())}
+      >
+        ${this.creation ? nothing : this.renderRunnerPoolField()}
+        ${this.renderHostExecProfileField()} ${this.renderCustomImageField()}
+      </sl-details>
+    `;
     return html`
       ${
         this.isAddingTracker
@@ -6064,7 +6617,9 @@ export class PreloopFlowForm extends LitElement {
             : nothing
         }
         ${
-          this.sourcePresetId && this.flow.is_enabled === false
+          !this.creation &&
+          this.sourcePresetId &&
+          this.flow.is_enabled === false
             ? html`<sl-alert
                 variant="primary"
                 open
@@ -6076,7 +6631,7 @@ export class PreloopFlowForm extends LitElement {
             : nothing
         }
         ${
-          !this.flow.id
+          !this.creation && !this.flow.id
             ? html`
                 ${this.loadingPreset ? html`<p role="status">Loading preset…</p>` : nothing}
                 <preloop-flow-preset-picker
@@ -6098,81 +6653,38 @@ export class PreloopFlowForm extends LitElement {
               `
             : nothing
         }
+        ${
+          this.creation
+            ? nothing
+            : html`
+                <sl-card class="info">
+                  <div slot="header" class="card-header-title">
+                    <sl-icon name="info-circle"></sl-icon> Flow information
+                  </div>
+                  <sl-input
+                    label="Flow name"
+                    data-field="name"
+                    .value=${this.flow.name || ''}
+                    @sl-input=${(e: Event) => this.handleInputChange('name', e)}
+                    required
+                    placeholder="e.g. PR Code Reviewer"
+                  ></sl-input>
+                  <sl-textarea
+                    label="Description"
+                    .value=${this.flow.description || ''}
+                    @sl-input=${(e: Event) => this.handleInputChange('description', e)}
+                    placeholder="Describe the purpose of this flow..."
+                  ></sl-textarea>
+                </sl-card>
+              `
+        }
         <sl-card>
           <div slot="header" class="card-header-title">
-            <sl-icon name="info-circle"></sl-icon> Flow information
-          </div>
-          <sl-input
-            label="Flow name"
-            data-field="name"
-            .value=${this.flow.name || ''}
-            @sl-input=${(e: Event) => this.handleInputChange('name', e)}
-            required
-            placeholder="e.g. PR Code Reviewer"
-          ></sl-input>
-          <sl-textarea
-            label="Description"
-            .value=${this.flow.description || ''}
-            @sl-input=${(e: Event) => this.handleInputChange('description', e)}
-            placeholder="Describe the purpose of this flow..."
-          ></sl-textarea>
-        </sl-card>
-
-        <sl-card>
-          <div slot="header" class="card-header-title">
-            <sl-icon name="calendar-event"></sl-icon> Trigger configuration
+            <sl-icon name="calendar-event"></sl-icon>
+            ${this.creation ? 'What starts the flow' : 'Trigger configuration'}
           </div>
 
-          <sl-details
-            summary="Conversations and chat (optional)"
-            data-chat-trigger
-            data-interactive-settings
-          >
-            <sl-switch
-              data-field="interactive"
-              .checked=${this.flow.agent_config?.interactive?.enabled === true}
-              ?disabled=${!['opencode', 'deepseek'].includes(this.flow.agent_type)}
-              @sl-change=${(event: Event) => this.setInteractiveSetting('enabled', (event.target as HTMLInputElement).checked)}
-              >Interactive conversations</sl-switch
-            >
-            <p>
-              ${['opencode', 'deepseek'].includes(this.flow.agent_type) ? 'Start a conversation from this flow. Its hosted container waits for follow-up messages.' : 'Interactive conversations require hosted OpenCode or DeepSeek Harness. Pi and other harnesses are not supported.'}
-            </p>
-            <sl-input
-              type="number"
-              min="1"
-              label="Maximum turns per conversation"
-              data-field="interactive-max-turns"
-              .value=${String(this.flow.agent_config?.interactive?.max_turns ?? 30)}
-              ?disabled=${!this.flow.agent_config?.interactive?.enabled}
-              @sl-input=${(event: Event) => this.setInteractiveSetting('max_turns', Number((event.target as HTMLInputElement).value))}
-            ></sl-input>
-            <sl-input
-              type="number"
-              min="1"
-              label="Idle timeout (seconds)"
-              data-field="interactive-idle-timeout"
-              help-text="The container stays running while it waits. Messages after it stops resume the saved session."
-              .value=${String(this.flow.agent_config?.interactive?.idle_timeout_seconds ?? 600)}
-              ?disabled=${!this.flow.agent_config?.interactive?.enabled}
-              @sl-input=${(event: Event) => this.setInteractiveSetting('idle_timeout_seconds', Number((event.target as HTMLInputElement).value))}
-            ></sl-input>
-
-            <sl-input
-              data-field="chat_alias"
-              label="Chat flow alias (optional)"
-              help-text="Opt in to ask ALIAS TEXT. Leave blank to disable chat. Use lowercase letters, digits, and hyphens; unique in your account."
-              .value=${this.flow.chat_alias || ''}
-              pattern="[a-z0-9-]+"
-              maxlength="40"
-              @sl-input=${(e: Event) => {
-                this.flow = {
-                  ...this.flow,
-                  chat_alias: (e.target as HTMLInputElement).value || null,
-                };
-              }}
-            ></sl-input>
-          </sl-details>
+          ${!this.creation || this.triggerType === 'chat' ? chatOptions : nothing}
           <div style="margin-bottom: var(--sl-spacing-large);">
             <sl-radio-group
               label="Trigger type"
@@ -6181,159 +6693,246 @@ export class PreloopFlowForm extends LitElement {
                 this.handleTriggerTypeChange(e.target.value)}
               style="display: flex; gap: var(--sl-spacing-large);"
             >
-              <sl-radio value="webhook">Webhook</sl-radio>
-              <sl-radio value="tracker">Tracker event</sl-radio>
-              <sl-radio value="schedule">Schedule</sl-radio>
-              <sl-radio value="flow">Flow result</sl-radio>
+              ${
+                this.creation
+                  ? html`${[
+                      ['manual', 'Manual', 'Run on demand.'],
+                      [
+                        'tracker',
+                        'Tracker event',
+                        'React to a change in a repository.',
+                      ],
+                      [
+                        'schedule',
+                        'Schedule',
+                        'Run on a timer in a time zone.',
+                      ],
+                      ['webhook', 'Webhook', 'Receive an authenticated call.'],
+                      ['flow', 'Flow result', 'Follow another flow’s run.'],
+                      ['chat', 'Chat', 'Answer a question sent to an alias.'],
+                    ].map(
+                      ([value, label, help]) =>
+                        html`<sl-radio
+                          value=${value}
+                          ?disabled=${(value === 'tracker' && !['view_trackers', 'view_organizations', 'view_projects'].every((right) => this.can(right))) || (value === 'flow' && !this.can('view_flows'))}
+                          >${label}<small>${help}</small></sl-radio
+                        >`
+                    )}`
+                  : html` ${this.triggerType === 'manual' ? html`<sl-radio value="manual">Manual</sl-radio>` : nothing}
+                      <sl-radio value="webhook">Webhook</sl-radio>
+                      <sl-radio value="tracker">Tracker event</sl-radio>
+                      <sl-radio value="schedule">Schedule</sl-radio>
+                      <sl-radio value="flow">Flow result</sl-radio>
+                      ${this.triggerType === 'chat' ? html`<sl-radio value="chat">Chat</sl-radio>` : nothing}`
+              }
             </sl-radio-group>
           </div>
 
           ${
-            this.triggerType === 'webhook'
-              ? html`
-                  <div>
-                    <p
-                      style="color: var(--sl-color-neutral-600); margin-bottom: var(--sl-spacing-medium);"
-                    >
-                      This flow will be triggered by an external POST HTTP
-                      webhook call. Webhook endpoint URLs will be generated
-                      after creation.
-                    </p>
-                  </div>
-                `
-              : this.triggerType === 'schedule'
-                ? html`
-                    <div>
-                      <p
-                        style="color: var(--sl-color-neutral-600); margin-bottom: var(--sl-spacing-medium);"
-                      >
-                        This flow runs automatically on the schedule below.
-                        Pausing the flow suspends the schedule.
-                      </p>
-                      <schedule-config-editor
-                        .value=${this.flow.schedule_config}
-                        @schedule-change=${(e: CustomEvent) => {
-                          this.flow.schedule_config = e.detail.value;
-                        }}
-                      ></schedule-config-editor>
-                    </div>
-                  `
-                : this.triggerType === 'flow'
-                  ? this.renderChainTrigger()
-                  : html`
-                      <div class="form-grid">
-                        <div
-                          style="display: flex; flex-direction: column; gap: var(--sl-spacing-2x-small);"
+            this.triggerType === 'manual'
+              ? html`<p>
+                  Run on demand from the flow page. No connection is required.
+                </p>`
+              : this.triggerType === 'chat'
+                ? html`<p>
+                    Start when someone asks the alias in a connected chat.
+                  </p>`
+                : this.triggerType === 'webhook'
+                  ? html`
+                      <div>
+                        <p
+                          style="color: var(--sl-color-neutral-600); margin-bottom: var(--sl-spacing-medium);"
                         >
-                          <sl-select
-                            label="Tracker"
-                            data-field="tracker"
-                            required
-                            placeholder="Select a tracker"
-                            .value=${this.flow.trigger_event_source || ''}
-                            @sl-change=${this.handleTrackerChange}
-                            style="margin-bottom: 0;"
-                          >
-                            ${this.trackers.map(
-                              (t) =>
-                                html`<sl-option .value=${t.id}
-                                  >${t.name} (${t.tracker_type})</sl-option
-                                >`
-                            )}
-                          </sl-select>
-                          <sl-button
-                            size="small"
-                            variant="text"
-                            @click=${this.openAddTrackerDialog}
-                            style="align-self: flex-start; margin-top: -0.25rem; height: auto; padding: 0;"
-                          >
-                            <sl-icon slot="prefix" name="plus-lg"></sl-icon> Add
-                            new tracker
-                          </sl-button>
-                        </div>
-
-                        <sl-select
-                          label="Organization"
-                          placeholder="Select an organization"
-                          .value=${this.flow.trigger_organization_id || ''}
-                          @sl-change=${this.handleOrganizationChange}
-                          ?disabled=${
-                            this.orgStatus === 'loading' ||
-                            !this.flow.trigger_event_source
-                          }
-                        >
-                          ${this.organizations.map(
-                            (org) =>
-                              html`<sl-option .value=${org.id}
-                                >${org.name}</sl-option
-                              >`
-                          )}
-                        </sl-select>
-
-                        ${this.renderScopeStatus('Organizations')}
-                        <sl-select
-                          label="Projects (optional)"
-                          help-text=${projectScopeHelp}
-                          placeholder=${
-                            this.flow.trigger_organization_id &&
-                            scopedProjects.length === 0
-                              ? 'No projects available'
-                              : 'All projects'
-                          }
-                          multiple
-                          clearable
-                          .value=${this.flow.trigger_project_ids || []}
-                          @sl-change=${(e: any) => {
-                            this.flow.trigger_project_ids = e.target.value;
-                          }}
-                          ?disabled=${
-                            !this.flow.trigger_organization_id ||
-                            (scopedProjects.length === 0 &&
-                              !hasProjectSelection)
-                          }
-                        >
-                          ${scopedProjects.map(
-                            (project) =>
-                              html`<sl-option .value=${project.id}
-                                >${project.name || project.identifier || project.key}</sl-option
-                              >`
-                          )}
-                        </sl-select>
-
-                        ${this.renderScopeStatus('Projects')}
-                        <sl-select
-                          label="Events"
-                          data-field="events"
-                          help-text=${this.eventsHelpText()}
-                          placeholder="Select the events that trigger this flow"
-                          multiple
-                          .value=${this.flow.trigger_event_types || []}
-                          @sl-change=${(e: any) => {
-                            this.flow.trigger_event_types = e.target.value;
-                            // The issue comment section is gated on these event
-                            // types. `flow` is mutated in place, so without this
-                            // the section only appears after some unrelated
-                            // update happens to re-render the form.
-                            this.requestUpdate();
-                          }}
-                        >
-                          ${this.getEventOptions().map(
-                            (ev) =>
-                              html`<sl-option .value=${ev.value}
-                                >${ev.name}</sl-option
-                              >`
-                          )}
-                        </sl-select>
+                          This flow will be triggered by an external POST HTTP
+                          webhook call. Webhook endpoint URLs will be generated
+                          after creation.
+                        </p>
                       </div>
-                      ${this.flow.trigger_event_source ? this.renderEventFilters() : nothing}
                     `
+                  : this.triggerType === 'schedule'
+                    ? html`
+                        <div>
+                          <p
+                            style="color: var(--sl-color-neutral-600); margin-bottom: var(--sl-spacing-medium);"
+                          >
+                            This flow runs automatically on the schedule below.
+                            Pausing the flow suspends the schedule.
+                          </p>
+                          <schedule-config-editor
+                            .value=${this.flow.schedule_config}
+                            @schedule-change=${(e: CustomEvent) => {
+                              this.flow.schedule_config = e.detail.value;
+                            }}
+                          ></schedule-config-editor>
+                        </div>
+                      `
+                    : this.triggerType === 'flow'
+                      ? this.renderChainTrigger()
+                      : html`
+                          <div class="form-grid">
+                            <div
+                              style="display: flex; flex-direction: column; gap: var(--sl-spacing-2x-small);"
+                            >
+                              <sl-select
+                                label="Tracker"
+                                data-field="tracker"
+                                required
+                                placeholder="Select a tracker"
+                                .value=${this.flow.trigger_event_source || ''}
+                                @sl-change=${this.handleTrackerChange}
+                                style="margin-bottom: 0;"
+                              >
+                                ${this.trackers.map(
+                                  (t) =>
+                                    html`<sl-option
+                                      .value=${t.id}
+                                      ?disabled=${!!this.creation && (t.is_valid === false || t.is_active === false)}
+                                      >${t.name}
+                                      (${t.tracker_type})${this.creation ? (t.is_valid === false || t.is_active === false ? ' · Check connection' : ' · Connected') : ''}</sl-option
+                                    >`
+                                )}
+                              </sl-select>
+                              ${
+                                this.creation
+                                  ? this.can('create_trackers')
+                                    ? html`<sl-button
+                                        size="small"
+                                        @click=${() => this.dispatchEvent(new CustomEvent('connect-tracker'))}
+                                        >Connect a tracker</sl-button
+                                      >`
+                                    : nothing
+                                  : html` <sl-button
+                                      size="small"
+                                      variant="text"
+                                      @click=${this.openAddTrackerDialog}
+                                      style="align-self: flex-start; margin-top: -0.25rem; height: auto; padding: 0;"
+                                    >
+                                      <sl-icon
+                                        slot="prefix"
+                                        name="plus-lg"
+                                      ></sl-icon>
+                                      Add new tracker
+                                    </sl-button>`
+                              }
+                            </div>
+
+                            <sl-select
+                              label="Organization"
+                              placeholder="Select an organization"
+                              .value=${this.flow.trigger_organization_id || ''}
+                              @sl-change=${this.handleOrganizationChange}
+                              ?disabled=${
+                                this.orgStatus === 'loading' ||
+                                !this.flow.trigger_event_source
+                              }
+                            >
+                              ${this.organizations.map(
+                                (org) =>
+                                  html`<sl-option .value=${org.id}
+                                    >${org.name}</sl-option
+                                  >`
+                              )}
+                            </sl-select>
+
+                            ${this.renderScopeStatus('Organizations')}
+                            ${
+                              this.creation
+                                ? this.flow.trigger_organization_id
+                                  ? html`<div class="projects">
+                                      <strong
+                                        >Repositories ·
+                                        ${this.flow.trigger_project_ids?.length || 0}
+                                        selected</strong
+                                      >
+                                      <flow-choice-list
+                                        kind="project"
+                                        tabindex="-1"
+                                        .tracker=${this.flow.trigger_event_source}
+                                        .organization=${this.flow.trigger_organization_id}
+                                        .selected=${this.flow.trigger_project_ids || []}
+                                        @choice=${(
+                                          e: CustomEvent<FlowChoice>
+                                        ) => {
+                                          const ids = new Set<string>(
+                                            this.flow.trigger_project_ids || []
+                                          );
+                                          if (ids.has(e.detail.id))
+                                            ids.delete(e.detail.id);
+                                          else ids.add(e.detail.id);
+                                          this.flow = {
+                                            ...this.flow,
+                                            trigger_project_ids: [...ids],
+                                          };
+                                        }}
+                                      ></flow-choice-list>
+                                    </div>`
+                                  : nothing
+                                : html` <sl-select
+                                      label="Projects (optional)"
+                                      help-text=${projectScopeHelp}
+                                      placeholder=${
+                                        this.flow.trigger_organization_id &&
+                                        scopedProjects.length === 0
+                                          ? 'No projects available'
+                                          : 'All projects'
+                                      }
+                                      multiple
+                                      clearable
+                                      .value=${this.flow.trigger_project_ids || []}
+                                      @sl-change=${(e: any) => {
+                                        this.flow.trigger_project_ids =
+                                          e.target.value;
+                                      }}
+                                      ?disabled=${
+                                        !this.flow.trigger_organization_id ||
+                                        (scopedProjects.length === 0 &&
+                                          !hasProjectSelection)
+                                      }
+                                    >
+                                      ${scopedProjects.map(
+                                        (project) =>
+                                          html`<sl-option .value=${project.id}
+                                            >${project.name || project.identifier || project.key}</sl-option
+                                          >`
+                                      )}
+                                    </sl-select>
+
+                                    ${this.renderScopeStatus('Projects')}`
+                            }
+                            <sl-select
+                              label="Events"
+                              data-field="events"
+                              help-text=${this.eventsHelpText()}
+                              placeholder="Select the events that trigger this flow"
+                              multiple
+                              .value=${this.flow.trigger_event_types || []}
+                              @sl-change=${(e: any) => {
+                                this.flow.trigger_event_types = e.target.value;
+                                // The issue comment section is gated on these event
+                                // types. `flow` is mutated in place, so without this
+                                // the section only appears after some unrelated
+                                // update happens to re-render the form.
+                                this.requestUpdate();
+                              }}
+                            >
+                              ${this.getEventOptions().map(
+                                (ev) =>
+                                  html`<sl-option .value=${ev.value}
+                                    >${ev.name}</sl-option
+                                  >`
+                              )}
+                            </sl-select>
+                          </div>
+                          ${this.flow.trigger_event_source ? this.renderEventFilters() : nothing}
+                        `
           }
           ${this.renderPrecheckSection()}
         </sl-card>
 
         <sl-card>
           <div slot="header" class="card-header-title">
-            <sl-icon name="robot"></sl-icon> AI agent and model configuration
+            <sl-icon name="robot"></sl-icon>
+            ${this.creation ? 'Agent, model and runner' : 'AI agent and model configuration'}
           </div>
 
           ${
@@ -6412,6 +7011,7 @@ export class PreloopFlowForm extends LitElement {
               : html`
                   <sl-select
                     label="Agent runtime"
+                    help-text=${this.creation ? 'Runs the prompt using the selected model and permitted tools. Private profiles use the sign-in on your runner.' : nothing}
                     .value=${this.flow.agent_type || 'codex'}
                     @sl-change=${(e: any) =>
                       this.selectAgentType(e.target.value)}
@@ -6474,24 +7074,88 @@ export class PreloopFlowForm extends LitElement {
                         <div
                           style="display: flex; flex-direction: column; gap: var(--sl-spacing-2x-small); margin-bottom: var(--sl-spacing-medium);"
                         >
-                          <sl-select
-                            label="AI model"
-                            placeholder="Select an AI model"
-                            help-text="Choose an account model or a built-in model. Shared models cannot be bound to flows."
-                            .value=${this.flow.ai_model_id || ''}
-                            @sl-change=${(e: any) => {
-                              this.flow.ai_model_id = e.target.value;
-                            }}
-                            style="margin-bottom: 0;"
-                          >
-                            ${selectableModels.map(
-                              (m) =>
-                                html`<sl-option .value=${m.id}
-                                  >${m.name}</sl-option
-                                >`
-                            )}
-                          </sl-select>
+                          ${
+                            this.creation
+                              ? this.can('view_ai_models')
+                                ? html`
+                                    <strong>Model</strong>
+                                    <flow-choice-list
+                                      kind="model"
+                                      .selected=${this.flow.ai_model_id ? [this.flow.ai_model_id] : []}
+                                      .allowed=${this.flowExecutionPath === 'persistent' ? this.selectedPersistentTarget()?.configured_models?.map((row: { ai_model_id: string }) => row.ai_model_id) : undefined}
+                                      @choices-loaded=${(
+                                        e: CustomEvent<{
+                                          rows: FlowChoice[];
+                                          search: string;
+                                        }>
+                                      ) => {
+                                        this.models = Array.from(
+                                          new Map(
+                                            [
+                                              ...this.models,
+                                              ...e.detail.rows,
+                                            ].map((m) => [m.id, m])
+                                          ).values()
+                                        );
+                                        if (
+                                          !this.creation?.restored &&
+                                          !e.detail.search &&
+                                          this.flow.ai_model_id === undefined &&
+                                          this.flowExecutionPath !==
+                                            'persistent'
+                                        ) {
+                                          const model = e.detail.rows.find(
+                                            (m) => m.is_default
+                                          );
+                                          if (model)
+                                            this.flow = {
+                                              ...this.flow,
+                                              ai_model_id: model.id,
+                                            };
+                                        }
+                                      }}
+                                      @choice=${(
+                                        e: CustomEvent<FlowChoice>
+                                      ) => {
+                                        this.flow = {
+                                          ...this.flow,
+                                          ai_model_id:
+                                            this.flow.ai_model_id ===
+                                            e.detail.id
+                                              ? null
+                                              : e.detail.id,
+                                        };
+                                      }}
+                                    ></flow-choice-list>
+                                    <small
+                                      >Choose the account default or another
+                                      model. Select it again to clear it.</small
+                                    >
+                                  `
+                                : html`<p>
+                                    Ask an admin for model access or use a
+                                    compatible private runner.
+                                  </p>`
+                              : html` <sl-select
+                                  label="AI model"
+                                  placeholder="Select an AI model"
+                                  help-text="Choose an account model or a built-in model. Shared models cannot be bound to flows."
+                                  .value=${this.flow.ai_model_id || ''}
+                                  @sl-change=${(e: any) => {
+                                    this.flow.ai_model_id = e.target.value;
+                                  }}
+                                  style="margin-bottom: 0;"
+                                >
+                                  ${selectableModels.map(
+                                    (m) =>
+                                      html`<sl-option .value=${m.id}
+                                        >${m.name}</sl-option
+                                      >`
+                                  )}
+                                </sl-select>`
+                          }
                           <sl-button
+                            ?hidden=${!this.can('create_ai_models')}
                             size="small"
                             variant="text"
                             @click=${this.openAddAIModelDialog}
@@ -6514,19 +7178,11 @@ export class PreloopFlowForm extends LitElement {
           }
           ${this.renderSessionSummarySetting()} ${this.renderReviewPrivacy()}
           ${this.renderHarnessPicker()}
-          <sl-details
-            data-advanced="runtime"
-            summary=${`Advanced runtime: ${this.normalizedFlowRunnerPool() || 'account default runner'}${this.customImageValue ? ', custom image' : ''}${this.hostExecProfileName() ? ', host profile' : ''}`}
-            .open=${Boolean(this.flow.runner_pool || this.customImageValue || this.hostExecProfileName())}
-          >
-            ${this.renderRunnerPoolField()} ${this.renderHostExecProfileField()}
-            ${this.renderCustomImageField()}
-          </sl-details>
-
+          ${this.creation ? this.renderRunnerPoolField() : runtimeOptions}
           <sl-textarea
             class="prompt"
             ${ref(this.bindPromptResize)}
-            label="Prompt template"
+            label=${this.creation ? 'Prompt' : 'Prompt template'}
             rows="6"
             placeholder="System instruction that directs the agent's goal..."
             .value=${this.flow.prompt_template || ''}
@@ -6538,7 +7194,7 @@ export class PreloopFlowForm extends LitElement {
 
         <sl-details
           data-advanced="tools"
-          summary=${`Allowed MCP tools: ${(this.flow.allowed_mcp_tools || []).length} selected`}
+          summary=${`${this.creation ? 'Tools' : 'Allowed MCP tools'}: ${(this.flow.allowed_mcp_tools || []).length} selected`}
         >
           <sl-card>
             <div slot="header" class="card-header-title">
@@ -6680,300 +7336,23 @@ export class PreloopFlowForm extends LitElement {
             </div>
           </sl-card>
         </sl-details>
-        <sl-details
-          data-advanced="git"
-          summary=${`Advanced Git workspace: ${this.flow.git_clone_config?.enabled ? 'cloning enabled' : 'off'}`}
-          .open=${Boolean(this.flow.git_clone_config?.enabled)}
-        >
-          <sl-card>
-            <div slot="header" class="card-header-title">
-              <sl-icon name="git"></sl-icon> Git clone configuration
-            </div>
-            <sl-checkbox
-              data-git-clone-enabled
-              .checked=${this.flow.git_clone_config?.enabled || false}
-              @sl-change=${(e: any) =>
-                this.handleGitCloneToggle(e.target.checked)}
-              style="margin-bottom: var(--sl-spacing-medium);"
-            >
-              Enable git workspace cloning
-            </sl-checkbox>
-            ${
-              this.flow.git_clone_config?.enabled
-                ? nothing
-                : html`<p class="checkbox-help" data-git-clone-off-help>
-                    ${GIT_CLONE_OFF_HELP}
-                  </p>`
-            }
-            ${
-              !this.flow.git_clone_config?.enabled &&
-              this.flow.git_clone_config?.repositories?.length
-                ? html`<p class="checkbox-help" data-disabled-repositories-help>
-                    Saving with cloning disabled clears the saved repository
-                    list. Re-enable before saving to keep these entries.
-                  </p>`
-                : nothing
-            }
-            ${
-              this.flow.git_clone_config?.enabled
-                ? html`
-                    ${this.renderGitRepositories()}
-                    <div
-                      class="form-grid"
-                      style="margin-top: var(--sl-spacing-medium);"
-                    >
-                      <sl-input
-                        label="Git author name"
-                        placeholder="Preloop"
-                        .value=${this.flow.git_clone_config?.git_user_name || ''}
-                        @sl-input=${(e: any) => {
-                          this.flow.git_clone_config = {
-                            ...this.flow.git_clone_config,
-                            git_user_name: e.target.value,
-                          };
-                        }}
-                      ></sl-input>
-
-                      <sl-input
-                        label="Git author email"
-                        placeholder="git@preloop.ai"
-                        .value=${this.flow.git_clone_config?.git_user_email || ''}
-                        @sl-input=${(e: any) => {
-                          this.flow.git_clone_config = {
-                            ...this.flow.git_clone_config,
-                            git_user_email: e.target.value,
-                          };
-                        }}
-                      ></sl-input>
-
-                      <sl-input
-                        label="Source branch (optional)"
-                        data-git="source_branch"
-                        .value=${this.flow.git_clone_config?.source_branch || ''}
-                        help-text=${SOURCE_BRANCH_HELP}
-                        @sl-input=${(e: any) => {
-                          this.flow.git_clone_config = {
-                            ...this.flow.git_clone_config,
-                            source_branch: e.target.value,
-                          };
-                          this.requestUpdate();
-                        }}
-                      ></sl-input>
-                      ${this.renderPinnedBranchWarning()}
-
-                      <div style="grid-column: 1 / -1;">
-                        <sl-checkbox
-                          data-git="create_pull_request"
-                          .checked=${
-                            this.flow.git_clone_config?.create_pull_request ||
-                            false
-                          }
-                          @sl-change=${(e: any) => {
-                            this.flow.git_clone_config = {
-                              ...this.flow.git_clone_config,
-                              create_pull_request: e.target.checked,
-                            };
-                            this.requestUpdate();
-                          }}
-                        >
-                          Create a pull or merge request on commit
-                        </sl-checkbox>
-                        <p class="checkbox-help" data-pr-options-hint>
-                          Enables PR review and CI follow-up, and the issue
-                          comment when an issue event triggers this flow.
-                        </p>
-                      </div>
-                    </div>
-                  `
-                : nothing
-            }
-          </sl-card>
-        </sl-details>
-
-        ${this.opensPullRequest ? this.renderFeedbackControls() : nothing}
         ${
-          this.showsIssueCommentOption
+          this.creation
             ? html`
-                <sl-details
-                  data-advanced="notifications"
-                  summary=${`Advanced notifications: ${this.flow.notifications?.on_success?.comment_on_trigger_issue ? 'issue comment enabled' : 'off'}`}
-                  .open=${Boolean(this.flow.notifications?.on_success?.comment_on_trigger_issue)}
-                >
-                  <sl-card data-notifications-card>
-                    <div slot="header" class="card-header-title">
-                      <sl-icon name="bell"></sl-icon> Notifications
-                    </div>
-                    <p class="notifications-help">
-                      Tell someone when this flow opens a pull request. The
-                      comment goes on the issue that triggered the run. Failed
-                      executions always appear on Overview.
-                    </p>
-                    <sl-checkbox
-                      data-notification="on_success_comment"
-                      .checked=${
-                        this.flow.notifications?.on_success
-                          ?.comment_on_trigger_issue || false
-                      }
-                      @sl-change=${(e: any) =>
-                        this.handleSuccessCommentToggle(e.target.checked)}
-                    >
-                      Comment on the triggering issue when a pull request is
-                      opened
-                    </sl-checkbox>
-                  </sl-card>
+                <sl-details summary="More options" class="more-options">
+                  <sl-textarea
+                    label="Description"
+                    .value=${this.flow.description || ''}
+                    @sl-input=${(e: Event) => this.handleInputChange('description', e)}
+                    placeholder="Describe the purpose of this flow..."
+                  ></sl-textarea>
+
+                  ${this.triggerType === 'chat' ? nothing : chatOptions}
+                  ${runtimeOptions} ${this.renderExtraOptions()}
                 </sl-details>
               `
-            : nothing
+            : this.renderExtraOptions()
         }
-
-        <sl-details
-          data-advanced="limits"
-          summary=${`Advanced limits: ${this.flow.max_budget == null ? 'no spend limit' : '$' + this.flow.max_budget + ' per run'}, ${this.flow.max_iterations == null ? 'no model-call limit' : this.flow.max_iterations + ' model calls'}`}
-          .open=${Boolean(this.flow.timeout_seconds != null || this.flow.approval_window_seconds != null || this.flow.max_budget != null || this.flow.max_iterations != null)}
-        >
-          <sl-card>
-            <div slot="header" class="card-header-title">
-              <sl-icon name="shield"></sl-icon> Execution limits and safety
-            </div>
-            <div class="form-grid">
-              <sl-input
-                type="number"
-                name="timeout_seconds"
-                label="Execution timeout (seconds)"
-                min=${FLOW_TIMEOUT_MIN_SECONDS}
-                max=${FLOW_TIMEOUT_MAX_SECONDS}
-                step="1"
-                placeholder="Deployment default"
-                help-text=${`Maximum duration of one execution: ${FLOW_TIMEOUT_MIN_SECONDS}–${FLOW_TIMEOUT_MAX_SECONDS} seconds (1 minute–24 hours). Leave blank to use the deployment default.`}
-                .value=${this.flow.timeout_seconds == null ? '' : String(this.flow.timeout_seconds)}
-                @sl-input=${(e: Event) => this.handleInputChange('timeout_seconds', e)}
-              ></sl-input>
-
-              <!-- The approval window is the other half of the timeout: how
-                 long a human has to answer a question this flow asks. While
-                 the question is outstanding the run is parked, so this time
-                 does not spend the execution timeout above. -->
-              <div class="approval-window-field">
-                <sl-input
-                  type="number"
-                  name="approval_window_amount"
-                  label="Approval window"
-                  min="1"
-                  step="1"
-                  placeholder="Default (5 minutes)"
-                  .value=${
-                    this.approvalWindowAmount == null
-                      ? ''
-                      : String(this.approvalWindowAmount)
-                  }
-                  @sl-input=${this.handleApprovalWindowAmountChange}
-                ></sl-input>
-                <sl-select
-                  name="approval_window_unit"
-                  label="Unit"
-                  .value=${this.approvalWindowUnit}
-                  @sl-change=${this.handleApprovalWindowUnitChange}
-                >
-                  ${APPROVAL_WINDOW_UNITS.map(
-                    (unit) =>
-                      html`<sl-option value=${unit.value}
-                        >${unit.label}</sl-option
-                      >`
-                  )}
-                </sl-select>
-              </div>
-              <p class="approval-window-help">
-                How long a human has to answer a question or approval this flow
-                raises (1 minute to 30 days). While the question is outstanding
-                the execution is parked: no container, no runner, and the
-                execution timeout above is paused. Leave blank for the
-                deployment default of 5 minutes.
-              </p>
-
-              <sl-input
-                type="number"
-                label="Spend limit per run (USD)"
-                data-field="max_budget"
-                min="0.01"
-                step="0.01"
-                placeholder="No limit"
-                help-text="The run stops when its estimated model spend reaches this amount. Leave blank for no limit."
-                .value=${this.flow.max_budget == null ? '' : String(this.flow.max_budget)}
-                @sl-input=${(e: Event) => this.handleInputChange('max_budget', e)}
-              ></sl-input>
-              ${
-                this.flow.agent_type === 'cursor'
-                  ? html`<p class="notifications-help" data-cursor-limits-note>
-                      ${CURSOR_METERING_NOTE}
-                    </p>`
-                  : nothing
-              }
-
-              <sl-input
-                type="number"
-                label="Maximum model calls per run"
-                data-field="max_iterations"
-                min="1"
-                step="1"
-                placeholder="No limit"
-                help-text="The run stops after this many model requests (agent iterations). Leave blank for no limit."
-                .value=${
-                  this.flow.max_iterations == null
-                    ? ''
-                    : String(this.flow.max_iterations)
-                }
-                @sl-input=${(e: Event) =>
-                  this.handleInputChange('max_iterations', e)}
-              ></sl-input>
-            </div>
-          </sl-card>
-        </sl-details>
-
-        <sl-details
-          data-advanced="result-schema"
-          summary=${`Result schema: ${this.resultSchemaText.trim() ? (this.flow.validate_result === false ? 'set, not checked' : 'checked at capture') : 'none'}`}
-          .open=${Boolean(this.resultSchemaText.trim())}
-        >
-          <sl-card>
-            <div slot="header" class="card-header-title">
-              <sl-icon name="braces"></sl-icon> Result schema
-            </div>
-            <p class="notifications-help">
-              Optional JSON Schema (draft 2020-12, up to 64 KiB) for the
-              result.json the agent writes. When it is checked, a run whose
-              result does not match ends Failed with the category "result schema
-              invalid" and the errors are listed on the execution. The result is
-              still stored. Leave blank for no check.
-            </p>
-            <sl-textarea
-              data-field="result_schema"
-              label="Schema (JSON)"
-              rows="8"
-              resize="auto"
-              placeholder='{"type": "object", "required": ["status", "verdict"]}'
-              .value=${this.resultSchemaText}
-              @sl-input=${(e: Event) => {
-                this._resultSchemaText = (
-                  e.target as HTMLTextAreaElement
-                ).value;
-              }}
-            ></sl-textarea>
-            <sl-checkbox
-              data-field="validate_result"
-              .checked=${this.flow.validate_result !== false}
-              ?disabled=${!this.resultSchemaText.trim()}
-              @sl-change=${(e: Event) => {
-                this.flow = {
-                  ...this.flow,
-                  validate_result: (e.target as HTMLInputElement).checked,
-                };
-              }}
-            >
-              Validate result
-            </sl-checkbox>
-          </sl-card>
-        </sl-details>
-
         ${
           this.formError
             ? html`
@@ -7003,28 +7382,326 @@ export class PreloopFlowForm extends LitElement {
               `
             : nothing
         }
-
-        <div class="form-actions">
-          <sl-button
-            variant="default"
-            @click=${this.handleCancel}
-            ?disabled=${this.isSaving}
-          >
-            Cancel
-          </sl-button>
-          <sl-button
-            type="submit"
-            variant="primary"
-            ?disabled=${this.loadingPreset}
-            ?loading=${this.isSaving}
-          >
-            ${
-              this.submitLabel ||
-              (this.flow.id ? 'Save changes' : 'Create flow')
-            }
-          </sl-button>
-        </div>
+        ${
+          this.creation
+            ? nothing
+            : html`<div class="form-actions">
+                <sl-button
+                  variant="default"
+                  @click=${this.handleCancel}
+                  ?disabled=${this.isSaving}
+                >
+                  Cancel
+                </sl-button>
+                <sl-button
+                  type="submit"
+                  variant="primary"
+                  ?disabled=${this.loadingPreset}
+                  ?loading=${this.isSaving}
+                >
+                  ${
+                    this.submitLabel ||
+                    (this.flow.id ? 'Save changes' : 'Create flow')
+                  }
+                </sl-button>
+              </div>`
+        }
       </form>
+    `;
+  }
+  private renderExtraOptions(): TemplateResult {
+    return html`
+      <sl-details
+        data-advanced="git"
+        summary=${`Advanced Git workspace: ${this.flow.git_clone_config?.enabled ? 'cloning enabled' : 'off'}`}
+        .open=${Boolean(this.flow.git_clone_config?.enabled)}
+      >
+        <sl-card>
+          <div slot="header" class="card-header-title">
+            <sl-icon name="git"></sl-icon> Git clone configuration
+          </div>
+          <sl-checkbox
+            data-git-clone-enabled
+            .checked=${this.flow.git_clone_config?.enabled || false}
+            @sl-change=${(e: any) =>
+              this.handleGitCloneToggle(e.target.checked)}
+            style="margin-bottom: var(--sl-spacing-medium);"
+          >
+            Enable git workspace cloning
+          </sl-checkbox>
+          ${
+            this.flow.git_clone_config?.enabled
+              ? nothing
+              : html`<p class="checkbox-help" data-git-clone-off-help>
+                  ${GIT_CLONE_OFF_HELP}
+                </p>`
+          }
+          ${
+            !this.flow.git_clone_config?.enabled &&
+            this.flow.git_clone_config?.repositories?.length
+              ? html`<p class="checkbox-help" data-disabled-repositories-help>
+                  Saving with cloning disabled clears the saved repository list.
+                  Re-enable before saving to keep these entries.
+                </p>`
+              : nothing
+          }
+          ${
+            this.flow.git_clone_config?.enabled
+              ? html`
+                  ${this.renderGitRepositories()}
+                  <div
+                    class="form-grid"
+                    style="margin-top: var(--sl-spacing-medium);"
+                  >
+                    <sl-input
+                      label="Git author name"
+                      placeholder="Preloop"
+                      .value=${this.flow.git_clone_config?.git_user_name || ''}
+                      @sl-input=${(e: any) => {
+                        this.flow.git_clone_config = {
+                          ...this.flow.git_clone_config,
+                          git_user_name: e.target.value,
+                        };
+                      }}
+                    ></sl-input>
+
+                    <sl-input
+                      label="Git author email"
+                      placeholder="git@preloop.ai"
+                      .value=${this.flow.git_clone_config?.git_user_email || ''}
+                      @sl-input=${(e: any) => {
+                        this.flow.git_clone_config = {
+                          ...this.flow.git_clone_config,
+                          git_user_email: e.target.value,
+                        };
+                      }}
+                    ></sl-input>
+
+                    <sl-input
+                      label="Source branch (optional)"
+                      data-git="source_branch"
+                      .value=${this.flow.git_clone_config?.source_branch || ''}
+                      help-text=${SOURCE_BRANCH_HELP}
+                      @sl-input=${(e: any) => {
+                        this.flow.git_clone_config = {
+                          ...this.flow.git_clone_config,
+                          source_branch: e.target.value,
+                        };
+                        this.requestUpdate();
+                      }}
+                    ></sl-input>
+                    ${this.renderPinnedBranchWarning()}
+
+                    <div style="grid-column: 1 / -1;">
+                      <sl-checkbox
+                        data-git="create_pull_request"
+                        .checked=${
+                          this.flow.git_clone_config?.create_pull_request ||
+                          false
+                        }
+                        @sl-change=${(e: any) => {
+                          this.flow.git_clone_config = {
+                            ...this.flow.git_clone_config,
+                            create_pull_request: e.target.checked,
+                          };
+                          this.requestUpdate();
+                        }}
+                      >
+                        Create a pull or merge request on commit
+                      </sl-checkbox>
+                      <p class="checkbox-help" data-pr-options-hint>
+                        Enables PR review and CI follow-up, and the issue
+                        comment when an issue event triggers this flow.
+                      </p>
+                    </div>
+                  </div>
+                `
+              : nothing
+          }
+        </sl-card>
+      </sl-details>
+
+      ${this.opensPullRequest ? this.renderFeedbackControls() : nothing}
+      ${
+        this.showsIssueCommentOption
+          ? html`
+              <sl-details
+                data-advanced="notifications"
+                summary=${`Advanced notifications: ${this.flow.notifications?.on_success?.comment_on_trigger_issue ? 'issue comment enabled' : 'off'}`}
+                .open=${Boolean(this.flow.notifications?.on_success?.comment_on_trigger_issue)}
+              >
+                <sl-card data-notifications-card>
+                  <div slot="header" class="card-header-title">
+                    <sl-icon name="bell"></sl-icon> Notifications
+                  </div>
+                  <p class="notifications-help">
+                    Tell someone when this flow opens a pull request. The
+                    comment goes on the issue that triggered the run. Failed
+                    executions always appear on Overview.
+                  </p>
+                  <sl-checkbox
+                    data-notification="on_success_comment"
+                    .checked=${
+                      this.flow.notifications?.on_success
+                        ?.comment_on_trigger_issue || false
+                    }
+                    @sl-change=${(e: any) =>
+                      this.handleSuccessCommentToggle(e.target.checked)}
+                  >
+                    Comment on the triggering issue when a pull request is
+                    opened
+                  </sl-checkbox>
+                </sl-card>
+              </sl-details>
+            `
+          : nothing
+      }
+
+      <sl-details
+        data-advanced="limits"
+        summary=${`Advanced limits: ${this.flow.max_budget == null ? 'no spend limit' : '$' + this.flow.max_budget + ' per run'}, ${this.flow.max_iterations == null ? 'no model-call limit' : this.flow.max_iterations + ' model calls'}`}
+        .open=${Boolean(this.flow.timeout_seconds != null || this.flow.approval_window_seconds != null || this.flow.max_budget != null || this.flow.max_iterations != null)}
+      >
+        <sl-card>
+          <div slot="header" class="card-header-title">
+            <sl-icon name="shield"></sl-icon> Execution limits and safety
+          </div>
+          <div class="form-grid">
+            <sl-input
+              type="number"
+              name="timeout_seconds"
+              label="Execution timeout (seconds)"
+              min=${FLOW_TIMEOUT_MIN_SECONDS}
+              max=${FLOW_TIMEOUT_MAX_SECONDS}
+              step="1"
+              placeholder="Deployment default"
+              help-text=${`Maximum duration of one execution: ${FLOW_TIMEOUT_MIN_SECONDS}–${FLOW_TIMEOUT_MAX_SECONDS} seconds (1 minute–24 hours). Leave blank to use the deployment default.`}
+              .value=${this.flow.timeout_seconds == null ? '' : String(this.flow.timeout_seconds)}
+              @sl-input=${(e: Event) => this.handleInputChange('timeout_seconds', e)}
+            ></sl-input>
+
+            <!-- The approval window is the other half of the timeout: how
+                 long a human has to answer a question this flow asks. While
+                 the question is outstanding the run is parked, so this time
+                 does not spend the execution timeout above. -->
+            <div class="approval-window-field">
+              <sl-input
+                type="number"
+                name="approval_window_amount"
+                label="Approval window"
+                min="1"
+                step="1"
+                placeholder="Default (5 minutes)"
+                .value=${
+                  this.approvalWindowAmount == null
+                    ? ''
+                    : String(this.approvalWindowAmount)
+                }
+                @sl-input=${this.handleApprovalWindowAmountChange}
+              ></sl-input>
+              <sl-select
+                name="approval_window_unit"
+                label="Unit"
+                .value=${this.approvalWindowUnit}
+                @sl-change=${this.handleApprovalWindowUnitChange}
+              >
+                ${APPROVAL_WINDOW_UNITS.map(
+                  (unit) =>
+                    html`<sl-option value=${unit.value}
+                      >${unit.label}</sl-option
+                    >`
+                )}
+              </sl-select>
+            </div>
+            <p class="approval-window-help">
+              How long a human has to answer a question or approval this flow
+              raises (1 minute to 30 days). While the question is outstanding
+              the execution is parked: no container, no runner, and the
+              execution timeout above is paused. Leave blank for the deployment
+              default of 5 minutes.
+            </p>
+
+            <sl-input
+              type="number"
+              label="Spend limit per run (USD)"
+              data-field="max_budget"
+              min="0.01"
+              step="0.01"
+              placeholder="No limit"
+              help-text="The run stops when its estimated model spend reaches this amount. Leave blank for no limit."
+              .value=${this.flow.max_budget == null ? '' : String(this.flow.max_budget)}
+              @sl-input=${(e: Event) => this.handleInputChange('max_budget', e)}
+            ></sl-input>
+            ${
+              this.flow.agent_type === 'cursor'
+                ? html`<p class="notifications-help" data-cursor-limits-note>
+                    ${CURSOR_METERING_NOTE}
+                  </p>`
+                : nothing
+            }
+
+            <sl-input
+              type="number"
+              label="Maximum model calls per run"
+              data-field="max_iterations"
+              min="1"
+              step="1"
+              placeholder="No limit"
+              help-text="The run stops after this many model requests (agent iterations). Leave blank for no limit."
+              .value=${
+                this.flow.max_iterations == null
+                  ? ''
+                  : String(this.flow.max_iterations)
+              }
+              @sl-input=${(e: Event) =>
+                this.handleInputChange('max_iterations', e)}
+            ></sl-input>
+          </div>
+        </sl-card>
+      </sl-details>
+
+      <sl-details
+        data-advanced="result-schema"
+        summary=${`Result schema: ${this.resultSchemaText.trim() ? (this.flow.validate_result === false ? 'set, not checked' : 'checked at capture') : 'none'}`}
+        .open=${Boolean(this.resultSchemaText.trim())}
+      >
+        <sl-card>
+          <div slot="header" class="card-header-title">
+            <sl-icon name="braces"></sl-icon> Result schema
+          </div>
+          <p class="notifications-help">
+            Optional JSON Schema (draft 2020-12, up to 64 KiB) for the
+            result.json the agent writes. When it is checked, a run whose result
+            does not match ends Failed with the category "result schema invalid"
+            and the errors are listed on the execution. The result is still
+            stored. Leave blank for no check.
+          </p>
+          <sl-textarea
+            data-field="result_schema"
+            label="Schema (JSON)"
+            rows="8"
+            resize="auto"
+            placeholder='{"type": "object", "required": ["status", "verdict"]}'
+            .value=${this.resultSchemaText}
+            @sl-input=${(e: Event) => {
+              this._resultSchemaText = (e.target as HTMLTextAreaElement).value;
+            }}
+          ></sl-textarea>
+          <sl-checkbox
+            data-field="validate_result"
+            .checked=${this.flow.validate_result !== false}
+            ?disabled=${!this.resultSchemaText.trim()}
+            @sl-change=${(e: Event) => {
+              this.flow = {
+                ...this.flow,
+                validate_result: (e.target as HTMLInputElement).checked,
+              };
+            }}
+          >
+            Validate result
+          </sl-checkbox>
+        </sl-card>
+      </sl-details>
     `;
   }
 }
