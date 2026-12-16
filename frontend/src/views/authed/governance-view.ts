@@ -8,6 +8,7 @@ import {
 } from './reports-page';
 import { badge, recordRead } from './record-list';
 import type { ConsoleSession } from '../../console-session';
+import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
 import { auditActor, auditHref } from '../../utils/audit-link';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -95,6 +96,25 @@ const EVIDENCE_SOURCES: Record<string, string> = {
   policy_notice_hit: 'Policy rule match',
   spend_outlier_finding: 'Spend outlier',
 };
+/** Plain words for the kinds a first-seen finding names. */
+const FIRST_SEEN_KINDS: Record<string, string> = {
+  discovered_agent: 'agent',
+  mcp_tool: 'tool',
+  cli_client: 'client',
+  gateway_subject: 'gateway identity',
+};
+/**
+ * A finding title as people read it. The review names first-seen items by
+ * their internal kind ("First seen discovered_agent: …"); say the kind in
+ * words and keep the item's own label untouched.
+ */
+export function findingTitle(title: string): string {
+  return title.replace(
+    /^First seen ([a-z][a-z0-9_]*): /,
+    (_, kind: string) =>
+      `First seen ${FIRST_SEEN_KINDS[kind] ?? kind.replace(/_/g, ' ')}: `
+  );
+}
 /** `section` deep links from the weekly email, by finding category. */
 export const SECTIONS: Record<string, string> = {
   spend_outlier: 'Spend spikes',
@@ -726,7 +746,8 @@ export class GovernanceView extends LitElement {
         ? html`<div class="notice" data-unsubscribe>
             <p>
               <strong>Stop the weekly report email?</strong> You can turn it
-              back on in Policies, AI usage policy.
+              back on in ${isNewConsole() ? 'Rules' : 'Policies'}, AI usage
+              policy.
             </p>
             <div class="detail-actions">
               <sl-button
@@ -839,7 +860,7 @@ export class GovernanceView extends LitElement {
   }
   private findingList(rows: GovernanceFinding[], dismissed = false) {
     const filtered = rows.filter((row) =>
-      `${row.title} ${row.rule_ref ?? ''} ${row.suggestion}`
+      `${findingTitle(row.title)} ${row.rule_ref ?? ''} ${row.suggestion}`
         .toLowerCase()
         .includes(this.search.toLowerCase())
     );
@@ -878,7 +899,7 @@ export class GovernanceView extends LitElement {
                   <td>
                     <a
                       href=${consoleHref(`/console/governance/findings/${encodeURIComponent(row.id)}`)}
-                      >${row.title}</a
+                      >${findingTitle(row.title)}</a
                     >
                   </td>
                   <td title=${KIND_HELP[row.kind] ?? ''}>
@@ -929,7 +950,7 @@ export class GovernanceView extends LitElement {
             html`<article class="finding-card">
               <a
                 href=${consoleHref(`/console/governance/findings/${encodeURIComponent(row.id)}`)}
-                >${row.title}</a
+                >${findingTitle(row.title)}</a
               >
               <p>
                 ${humanize(row.kind)} · ${humanize(row.severity)} ·
@@ -1179,7 +1200,7 @@ export class GovernanceView extends LitElement {
   private detailView(row: GovernanceFinding) {
     const week = this.runs.find((run) => run.id === row.run_id);
     return html`<a href=${consoleHref('/console/governance')}>All findings</a>
-      <h2>${row.title}</h2>
+      <h2>${findingTitle(row.title)}</h2>
       ${week ? html`<p class="muted">Week of ${day(week.window_start)} to ${day(week.window_end)} (UTC)</p>` : nothing}
       <dl>
         <dt>Kind</dt>
@@ -1384,7 +1405,7 @@ export class GovernanceView extends LitElement {
                         </select></label
                       >
                       <span slot="count"
-                        >${!this.findings.length && this.selectedRun?.model_analysis_enabled !== false && (!this.selectedRun || this.selectedRun.sessions_summarized === 0) ? 'Not yet reviewed' : `${this.findings.filter((row) => `${row.title} ${row.rule_ref ?? ''} ${row.suggestion}`.toLowerCase().includes(this.search.toLowerCase())).length} of ${this.findings.length} findings on this page`}${this.offset ? ` · starting at ${this.offset + 1}` : ''}</span
+                        >${!this.findings.length && this.selectedRun?.model_analysis_enabled !== false && (!this.selectedRun || this.selectedRun.sessions_summarized === 0) ? 'Not yet reviewed' : `${this.findings.filter((row) => `${findingTitle(row.title)} ${row.rule_ref ?? ''} ${row.suggestion}`.toLowerCase().includes(this.search.toLowerCase())).length} of ${this.findings.length} findings on this page`}${this.offset ? ` · starting at ${this.offset + 1}` : ''}</span
                       >
                     </list-toolbar>
                     ${
@@ -1583,7 +1604,7 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
         title: 'Review finding',
         action: 'Review decision',
         body: () =>
-          html` <p>${row.title}</p>
+          html` <p>${findingTitle(row.title)}</p>
             <label
               >Decision
               ${selectField('Decision', decision, choices, (v) => {
@@ -1620,7 +1641,7 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
             title: 'Review decision',
             action: choices[decision],
             body: () =>
-              html`<p>${choices[decision]} · ${row.title}</p>
+              html`<p>${choices[decision]} · ${findingTitle(row.title)}</p>
                 <p>${reason}</p>
                 <p>
                   Record the decision and reason with your identity and time.
@@ -1714,7 +1735,8 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
             }
           </section>`;
     return this.shell(
-      row?.title ?? 'Review the exception and its evidence.',
+      (row && findingTitle(row.title)) ||
+        'Review the exception and its evidence.',
       manage
         ? this.primary('Review finding', () => row && this.review(row), !row)
         : nothing,
@@ -1802,7 +1824,7 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
         ['Finding', 'State', 'Week'],
         (r) => ({
           id: r.id,
-          name: r.title,
+          name: findingTitle(r.title),
           href: WEEKLY + '/findings/' + r.id,
           warm: () => warm(this.session, FINDINGS + '/' + r.id),
           facts: [
