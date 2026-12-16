@@ -14,6 +14,7 @@ export interface Sample extends Measurements {
   touchStart?: { duration: number; endFromCapture: number };
   feedbackSignal?: Observation['feedbackSignal'];
   unverified?: string[];
+  coalesced?: string[];
   longest: number;
   shift: number;
   rows: number;
@@ -220,7 +221,8 @@ function only<T>(items: T[]): T | undefined {
   return items.length === 1 ? items[0] : undefined;
 }
 
-export type FrameMatch = { time: number } | { unverified: string };
+export type FrameMatch =
+  { time: number; coalesced?: boolean } | { unverified: string };
 
 /** Pair the trace once per visit, independently of the raw gate. */
 export function frameTimeline(
@@ -249,6 +251,20 @@ export function frameTimeline(
       duration: (touch.end - touch.begin.ts) / 1000,
       endFromCapture: (touch.end - input.ts) / 1000,
     };
+
+  function stage(report: Span, name: string): Span | undefined {
+    return only(
+      paired.filter(
+        ({ begin, end }) =>
+          begin.name === name &&
+          begin.pid === report.begin.pid &&
+          begin.tid === report.begin.tid &&
+          begin.id === report.begin.id &&
+          begin.ts >= report.begin.ts &&
+          end <= report.end
+      )
+    );
+  }
 
   function match(label: string): FrameMatch {
     const mark = only(sorted.filter((t) => t.name === label));
@@ -303,61 +319,35 @@ export function frameTimeline(
     );
     if (layer?.tree === undefined || layer.frame === undefined)
       return { unverified: 'layer tree' };
+    // Chromium can fork a compositor-only reporter with the very same
+    // BeginFrame identity. Only the main reporter contains the send interval.
     const report = only(
-      paired.filter(
-        ({ begin, end }) =>
-          begin.name === 'PipelineReporter' &&
-          begin.pid === mark.pid &&
-          begin.sequence === main.sequence &&
-          begin.ts <= render.begin.ts &&
-          end >= render.end
-      )
+      paired.filter(({ begin, end }) => {
+        if (
+          begin.name !== 'PipelineReporter' ||
+          begin.pid !== mark.pid ||
+          begin.sequence !== main.sequence ||
+          begin.ts > render.begin.ts ||
+          end < render.end
+        )
+          return false;
+        const sent = stage({ begin, end }, 'SendBeginMainFrameToCommit');
+        return (
+          sent && sent.begin.ts <= render.begin.ts && sent.end >= render.end
+        );
+      })
     );
     if (!report?.begin.source) return { unverified: 'frame reporter' };
     if (!report.begin.presented)
       return { unverified: 'dropped, partial or coalesced frame' };
-
-    const stage = (name: string): Span | undefined =>
-      only(
-        paired.filter(
-          ({ begin, end }) =>
-            begin.name === name &&
-            begin.pid === mark.pid &&
-            begin.tid === report.begin.tid &&
-            begin.id === report.begin.id &&
-            begin.ts >= report.begin.ts &&
-            end <= report.end
-        )
-      );
-    const sent = stage('SendBeginMainFrameToCommit');
-    const commit = stage('Commit');
-    if (
-      !sent ||
-      !commit ||
-      sent.begin.ts > render.begin.ts ||
-      sent.end < render.end ||
-      sent.end !== commit.begin.ts
-    )
+    const sent = stage(report, 'SendBeginMainFrameToCommit');
+    const commit = stage(report, 'Commit');
+    if (!sent || !commit || sent.end !== commit.begin.ts)
       return { unverified: 'commit' };
-    const activation = stage('Activation');
-    if (
-      !activation ||
-      activation.begin.ts < commit.end ||
-      !only(
-        sorted.filter(
-          (t) =>
-            t.name === 'ActivateLayerTree' &&
-            t.pid === mark.pid &&
-            t.tid === report.begin.tid &&
-            t.ts >= activation.begin.ts &&
-            t.ts <= activation.end &&
-            t.tree === layer.tree &&
-            t.frame === layer.frame
-        )
-      )
-    )
+    const activation = stage(report, 'Activation');
+    if (!activation || activation.begin.ts < commit.end)
       return { unverified: 'activation' };
-    const submission = stage(submitStage);
+    const submission = stage(report, submitStage);
     if (
       !submission ||
       submission.begin.ts < activation.end ||
@@ -365,29 +355,71 @@ export function frameTimeline(
     )
       return { unverified: 'submission' };
 
-    // A previous submission can present during this render. Require both the
-    // matching renderer callback and the independent display event.
-    const shown = only(
+    // The activated tree must still be the one being submitted.
+    const active = only(
       sorted.filter(
         (t) =>
-          renderer(t) &&
-          t.name === 'AnimationFrame::Presentation' &&
-          t.id === render.begin.id &&
-          t.source === report.begin.source &&
-          t.sequence === main.sequence &&
-          t.ts === submission.end
+          t.name === 'ActivateLayerTree' &&
+          t.pid === mark.pid &&
+          t.tid === report.begin.tid &&
+          t.tree === layer.tree &&
+          t.ts >= activation.begin.ts &&
+          t.ts <= submission.begin.ts
       )
     );
+    if (!active || active.ts > activation.end || active.frame !== layer.frame)
+      return { unverified: 'activation' };
+
+    const callbacks = sorted.filter(
+      (t) =>
+        renderer(t) &&
+        t.name === 'AnimationFrame::Presentation' &&
+        t.id === render.begin.id &&
+        t.ts === submission.end
+    );
+    const sequence = callbacks[0]?.sequence;
     if (
-      !shown ||
+      !sequence ||
+      callbacks.some(
+        (t) => t.source !== report.begin.source || t.sequence !== sequence
+      ) ||
       !only(
         sorted.filter(
-          (t) => t.name === 'Display::FrameDisplayed' && t.ts === shown.ts
+          (t) => t.name === 'Display::FrameDisplayed' && t.ts === submission.end
         )
       )
     )
       return { unverified: 'display' };
-    return { time: (shown.ts - input.ts) / 1000 + inputDelay };
+    const time = (submission.end - input.ts) / 1000 + inputDelay;
+    if (sequence === main.sequence) return { time };
+
+    // Multiple callbacks can name the later compositor frame that carried
+    // this update. Require the exact same submission interval on both tracks.
+    const carrier = only(
+      paired.filter((other) => {
+        const t = other.begin;
+        if (
+          t.name !== 'PipelineReporter' ||
+          t.pid !== mark.pid ||
+          t.tid !== report.begin.tid ||
+          t.id === report.begin.id ||
+          !t.presented ||
+          t.source !== report.begin.source ||
+          t.sequence !== sequence ||
+          t.ts <= report.begin.ts ||
+          other.end !== submission.end
+        )
+          return false;
+        const shared = stage(other, submitStage);
+        return (
+          shared?.begin.ts === submission.begin.ts &&
+          shared.end === submission.end
+        );
+      })
+    );
+    if (!carrier || sequence < main.sequence)
+      return { unverified: 'shared submission' };
+    return { time, coalesced: true };
   }
   return { match, touchStart };
 }
@@ -432,6 +464,7 @@ export function measureFrames(
 ): Sample {
   const { match, touchStart } = frameTimeline(ticks, state.delay);
   const unverified: string[] = [];
+  const coalesced: string[] = [];
   const issues = [...state.issues];
   const raw: Measurements = { sections: {} };
   const verified: Measurements = { sections: {} };
@@ -440,7 +473,10 @@ export function measureFrames(
     const result = incomplete
       ? { unverified: 'incomplete trace' }
       : match('console-' + label);
-    if ('time' in result) return result.time;
+    if ('time' in result) {
+      if (result.coalesced) coalesced.push(name);
+      return result.time;
+    }
     if (required)
       unverified.push('unverified ' + label + ': ' + result.unverified);
   };
@@ -465,6 +501,7 @@ export function measureFrames(
     touchStart,
     feedbackSignal: state.feedbackSignal,
     unverified,
+    coalesced,
     issues,
     longest: state.longest,
     shift: state.shift,

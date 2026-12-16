@@ -248,6 +248,44 @@ describe('Chromium presentation identity', () => {
     expect(match(ticks)).to.deep.equal({ unverified: 'submission' });
   });
 
+  it('links a joint submission only when both reporters identify the same display', () => {
+    const ticks = trace();
+    const callback = ticks.find(
+      (t) => t.name === 'AnimationFrame::Presentation'
+    )!;
+    callback.sequence = 10;
+    ticks.push(
+      { ...callback },
+      // The compositor-only fork never received the main-thread update.
+      ...span('PipelineReporter', 45000, 53000, {
+        ...frame,
+        id: '0x2',
+        presented: false,
+      }),
+      ...span('PipelineReporter', 60000, 69789, {
+        ...frame,
+        id: '0x3',
+        sequence: 10,
+        presented: true,
+      }),
+      ...span(submit, 68744, 69789, { id: '0x3' })
+    );
+    expect(match(ticks)).to.deep.equal({ time: 68.789, coalesced: true });
+    const companion = ticks.find(
+      (t) => t.name === submit && t.id === '0x3' && t.ph === 'b'
+    )!;
+    companion.ts++;
+    expect(match(ticks)).to.have.property('unverified');
+    companion.ts--;
+    callback.sequence = 11;
+    expect(match(ticks)).to.have.property('unverified');
+    callback.sequence = 10;
+    ticks.push(
+      tick('ActivateLayerTree', 60000, { ...layer, tid: 3, frame: 7 })
+    );
+    expect(match(ticks)).to.have.property('unverified');
+  });
+
   it('requires every link, including the independent display, and never substitutes TouchStart', () => {
     for (const name of [
       'Commit',
