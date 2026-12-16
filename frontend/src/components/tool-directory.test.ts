@@ -617,6 +617,13 @@ describe('Console server inventory', () => {
       const header = connections.shadowRoot!.querySelector('view-header')!;
       expect(header.getAttribute('headerText')).to.equal('Connections');
       expect(header.getAttribute('description')).to.include('provider sign-in');
+      await setViewport({ width: 390, height: 844 });
+      await waitUntil(
+        () =>
+          connections
+            .querySelector('sl-button[slot=trigger]')!
+            .getBoundingClientRect().height >= 44
+      );
       expect(
         header.querySelector('[variant="primary"]')?.textContent?.trim()
       ).to.equal('Connect an agent');

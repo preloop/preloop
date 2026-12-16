@@ -335,7 +335,9 @@ def _agent_scope(db: Session, actor: models.User) -> Any:
     )
 
 
-def _keys(db: Session, actor: models.User, admin: bool) -> Any:
+def _keys(
+    db: Session, actor: models.User, admin: bool, *, agent_scope: Any = None
+) -> Any:
     """Project explicit key bindings only. Names never establish ownership."""
     k, a, cred = models.ApiKey, models.ManagedAgent, models.ManagedAgentCredential
     binding = func.coalesce(
@@ -364,7 +366,7 @@ def _keys(db: Session, actor: models.User, admin: bool) -> Any:
             and_(
                 cast(a.id, String) == binding,
                 a.account_id == k.account_id,
-                _agent_scope(db, actor),
+                agent_scope if agent_scope is not None else _agent_scope(db, actor),
             ),
         )
         .where(
@@ -583,7 +585,7 @@ def _seen(filters: list[Any], column: Any, seen: str) -> None:
         )
 
 
-def _agent_rows(db: Session, actor: models.User) -> Any:
+def _agent_rows(actor: models.User, agent_scope: Any) -> Any:
     """Fold only authenticated links. Every unlinked candidate keeps its own id."""
     a, c, d, u = (
         models.ManagedAgent,
@@ -663,7 +665,7 @@ def _agent_rows(db: Session, actor: models.User) -> Any:
         )
         .outerjoin(reports, and_(r.managed_agent_id == a.id, r.rank == 1, local))
         .outerjoin(u, and_(u.id == a.owner_user_id, u.account_id == account, local))
-        .where(_agent_scope(db, actor))
+        .where(agent_scope)
     )
     discovered = select(
         func.concat("candidate:", r.id),
@@ -704,7 +706,10 @@ def agents(
     admin: bool,
 ) -> dict[str, Any]:
     """Page stable row ids before enriching managed summaries and credentials."""
-    rows = _agent_rows(db, actor)
+    # Optional authorizers inspect every candidate. Reuse this exact predicate
+    # for the key previews, only within the same request and database session.
+    agent_scope = _agent_scope(db, actor)
+    rows = _agent_rows(actor, agent_scope)
     c = rows.c
     filters = []
     for term in query.split():
@@ -749,6 +754,28 @@ def agents(
             c.device.is_not(None),
         )
         filters.append(reported if coverage == "reported" else ~reported)
+    if count:
+        # Keep the filter choices unfiltered, and the per-kind counts filtered.
+        # All three come from a single scan of the same visible rows.
+        totals = db.execute(
+            select(c.agent_kind, c.source, func.count().filter(*filters), func.count())
+            .select_from(rows)
+            .group_by(c.agent_kind, c.source)
+            .order_by(c.agent_kind, c.source)
+        ).all()
+        page: dict[str, Any] = {
+            "matched": sum(matches for _, _, matches, _ in totals),
+            "total": sum(size for _, _, _, size in totals),
+            "kinds": list(dict.fromkeys(row.agent_kind for row in totals)),
+            "sources": sorted({row.source for row in totals}),
+        }
+        if group:
+            groups: dict[str, int] = {}
+            for agent_kind, _, matches, _ in totals:
+                if matches:
+                    groups[agent_kind] = groups.get(agent_kind, 0) + matches
+            page["groups"] = groups
+        return page
     key = {
         "name": c.name,
         "state": c.state,
@@ -757,27 +784,9 @@ def agents(
         "source": c.source,
         "device": c.device,
     }.get(sort.lstrip("-"), c.seen)
-    if group and not count:
+    if group:
         key = func.concat(c.agent_kind, "/", cast(key, String))
-    page = _page(db, rows, filters, key, sort, count, cursor, limit)
-    if count:
-        page["kinds"] = list(
-            db.scalars(select(c.agent_kind).distinct().order_by(c.agent_kind))
-        )
-        page["sources"] = list(
-            db.scalars(select(c.source).distinct().order_by(c.source))
-        )
-        if group:
-            page["groups"] = dict(
-                db.execute(
-                    select(c.agent_kind, func.count())
-                    .where(*filters)
-                    .group_by(c.agent_kind)
-                )
-                .tuples()
-                .all()
-            )
-        return page
+    page = _page(db, rows, filters, key, sort, False, cursor, limit)
     page_rows = page["items"]
     caller_can_manage = user_holds_permission(db, actor, "manage_own_agents")
     for item in page_rows:
@@ -793,7 +802,7 @@ def agents(
         r["agent_id"]: r for r in page_rows if r["agent_id"] and r["state"] != "shared"
     }
     if by_id and (admin or caller_can_manage):
-        k = _keys(db, actor, admin).c
+        k = _keys(db, actor, admin, agent_scope=agent_scope).c
         # Keep the payload bounded even after years of credential rotation.
         # Rank after applying the viewer's key and agent visibility predicates.
         states = ("active", "expired", "revoked")

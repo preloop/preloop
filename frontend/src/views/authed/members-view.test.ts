@@ -158,6 +158,8 @@ describe('members-view', () => {
     expect(count).to.deep.equal({ matched: 2, total: 5 });
     const [pageUrl, countUrl] = urls.map((u) => new URL(u, location.origin));
     expect(pageUrl!.searchParams.get('cursor')).to.equal('abc');
+    expect(pageUrl!.searchParams.get('part')).to.equal('page');
+    expect(countUrl!.searchParams.get('part')).to.equal('count');
     for (const url of [pageUrl!, countUrl!]) {
       expect(url.pathname).to.match(/\/people$/);
       expect(url.searchParams.get('q')).to.equal('ja');
@@ -167,6 +169,85 @@ describe('members-view', () => {
       expect(url.searchParams.get('team_id')).to.equal('team');
       expect(url.searchParams.get('tool_set_id')).to.equal('set');
     }
+    localStorage.removeItem('accessToken');
+  });
+
+  it('shows only supplied member sign-in facts, including unverified and never', async () => {
+    localStorage.setItem('accessToken', 'local');
+    session(['view_users', 'manage_users']);
+    const sign_in = {
+      user_source: 'oauth',
+      oauth_provider: 'github',
+      email_verified: false,
+      last_login: '2026-01-15T00:00:00Z',
+    };
+    const data = {
+      ...page(),
+      items: [
+        { ...items[0], sign_in },
+        {
+          ...items[0],
+          key: 'm:2',
+          sign_in: {
+            user_source: 'local',
+            email_verified: true,
+            last_login: null,
+          },
+        },
+        { ...items[0], key: 'm:3', sign_in: null, email: null },
+        { ...items[1], sign_in },
+      ],
+    };
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input) =>
+        String(input).includes('/features')
+          ? Response.json({ features: { rbac: true, user_management: true } })
+          : Response.json(data)
+      );
+    const el = await mount();
+    const rows = el
+      .shadowRoot!.querySelector('console-windowed-list')!
+      .shadowRoot!.querySelectorAll('tr[data-id]');
+    expect(rows[0]!.textContent).to.contain('GitHub');
+    expect(rows[0]!.textContent).to.contain('Unverified');
+    expect(rows[0]!.querySelector('time')?.dateTime).to.equal(
+      sign_in.last_login
+    );
+    expect(rows[1]!.textContent).to.contain('Password');
+    expect(rows[1]!.textContent).to.contain('Never');
+    for (const i of [2, 3])
+      expect(rows[i]!.textContent).not.to.match(
+        /GitHub|Unverified|Never|Password/
+      );
+    await waitUntil(() =>
+      el.shadowRoot!.textContent?.includes('Account artifact grants')
+    );
+    expect(
+      el.shadowRoot!.querySelector('.artifact-policy a')?.getAttribute('href')
+    ).to.contain('#optional-scoped-readers');
+    setConsoleSession(null);
+    await el.updateComplete;
+    expect(
+      el
+        .shadowRoot!.querySelector('console-route-skeleton')!
+        .shadowRoot!.querySelector('.more, .primary')
+    ).to.equal(null);
+    expect(
+      el.shadowRoot!.querySelector('console-windowed-list, .artifact-policy')
+    ).to.equal(null);
+    localStorage.removeItem('accessToken');
+  });
+
+  it('does not open a restricted member form or show artifact configuration', async () => {
+    history.replaceState({}, '', '/console/people?dialog=create');
+    localStorage.setItem('accessToken', 'local');
+    session(['view_users']);
+    sinon.stub(window, 'fetch').callsFake(async () => Response.json(page()));
+    const el = await mount();
+    expect(
+      el.shadowRoot!.querySelector('member-create-dialog, .artifact-policy')
+    ).to.equal(null);
     localStorage.removeItem('accessToken');
   });
 
@@ -336,7 +417,8 @@ describe('members-view', () => {
     const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
     skeleton.shadowRoot!.querySelector<HTMLAnchorElement>('.more a')!.click();
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector('member-create-dialog')).to.exist;
+    const modal = el.shadowRoot!.querySelector('member-create-dialog')!;
+    await waitUntil(() => modal.shadowRoot?.activeElement?.matches('.title'));
     expect(location.search).to.contain('dialog=create');
     localStorage.removeItem('accessToken');
   });
@@ -444,6 +526,77 @@ describe('members-view', () => {
     window.history.replaceState({}, '', '/console/people?dialog=invite');
     const el = await mount();
     expect(el.shadowRoot!.querySelector('invite-person')!.open).to.equal(true);
+    localStorage.removeItem('accessToken');
+  });
+
+  it('focuses and clears an editable suggestion on a reused Invite route', async () => {
+    session();
+    localStorage.setItem('accessToken', 't');
+    const requests = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      return new Response(
+        JSON.stringify(
+          url.includes('/features')
+            ? { features: { rbac: true } }
+            : url.endsWith('/roles')
+              ? { roles: [], total: 0 }
+              : url.includes('/tool-sets') || url.includes('approval-workflows')
+                ? []
+                : page()
+        )
+      );
+    });
+    history.replaceState({}, '', '/console/people?dialog=invite');
+    const view = await mount();
+    const invite = view.shadowRoot!.querySelector('invite-person')!;
+    const root = invite.shadowRoot!;
+    const field = () =>
+      root.querySelector<HTMLInputElement>('input[type=email]')!;
+    for (const email of ['First@example.com', 'next@example.com']) {
+      const request = new AbortController();
+      await view.openConsoleForm({
+        id: 'person.invite',
+        email,
+        signal: request.signal,
+      });
+      await waitUntil(
+        () =>
+          root
+            .querySelector('sl-dialog')!
+            .shadowRoot!.activeElement?.getAttribute('part') === 'title'
+      );
+      expect(field().value).to.equal(email);
+      expect(root.querySelector('input[name=role]:checked')).to.equal(null);
+      field().value = 'edited@example.com';
+      field().dispatchEvent(new Event('input'));
+      root.querySelector<HTMLElement>('sl-button[variant=primary]')!.click();
+      await invite.updateComplete;
+      expect(root.textContent).to.contain('Choose a role.');
+      expect(location.href).not.to.contain('example.com');
+      request.abort();
+      await view.updateComplete;
+      await invite.updateComplete;
+      expect(invite.open).to.be.false;
+      expect(field().value).to.equal('');
+    }
+    expect(requests.getCalls().some((call) => call.args[1]?.method === 'POST'))
+      .to.be.false;
+    localStorage.removeItem('accessToken');
+  });
+
+  it('does not open a dialog from the URL or Find without invite access', async () => {
+    session(['view_users']);
+    localStorage.setItem('accessToken', 't');
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(page())));
+    history.replaceState({}, '', '/console/people?dialog=invite');
+    const view = await mount();
+    await view.openConsoleForm({
+      id: 'person.invite',
+      signal: new AbortController().signal,
+    });
+    expect(view.shadowRoot!.querySelector('invite-person')!.open).to.be.false;
     localStorage.removeItem('accessToken');
   });
 

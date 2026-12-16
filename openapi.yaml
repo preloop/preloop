@@ -49437,11 +49437,14 @@ paths:
         \ and cancelled invitations. Defaults to\n        active, inactive, pending\
         \ and expired.\n    team_id: Members of, or invitations planned for, this\
         \ team.\n    tool_set_id: Members assigned, or invitations planned with, this\
-        \ set.\n    role: ``admin``, ``member`` or ``approver``.\n    descending:\
-        \ List names in reverse alphabetical order.\n    cursor: ``next_cursor`` of\
-        \ the previous page.\n    limit: Page size, at most 200.\n\nReturns:\n   \
-        \ PeopleResponse: Rows, the next cursor and independent counts.\n\nRaises:\n\
-        \    HTTPException: 422 for an unknown state, role or a bad cursor."
+        \ set.\n    role: ``admin``, ``member`` or ``approver``.\n    role_origin:\
+        \ Check stored origins for IDs from the installed role\n        catalogue.\
+        \ Returns no members, permissions or additional IDs.\n    part: Page or count\
+        \ only. Defaults to both for existing readers.\n    descending: List names\
+        \ in reverse alphabetical order.\n    cursor: ``next_cursor`` of the previous\
+        \ page.\n    limit: Page size, at most 200.\n\nReturns:\n    PeopleResponse:\
+        \ Rows, the next cursor and independent counts.\n\nRaises:\n    HTTPException:\
+        \ 422 for an unknown state, role or a bad cursor."
       operationId: list_people_api_v1_people_get
       security:
       - bearerAuth: []
@@ -49490,6 +49493,29 @@ paths:
           - type: string
           - type: 'null'
           title: Role
+      - name: role_origin
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+              format: uuid
+            maxItems: 50
+          - type: 'null'
+          title: Role Origin
+      - name: part
+        in: query
+        required: false
+        schema:
+          enum:
+          - page
+          - count
+          - both
+          type: string
+          default: both
+          title: Part
       - name: descending
         in: query
         required: false
@@ -85560,6 +85586,35 @@ components:
 
 
         Offboarding a member leaves these working; admins review or rotate them.'
+    MemberSignIn:
+      properties:
+        user_source:
+          type: string
+          title: User Source
+        oauth_provider:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Oauth Provider
+        email_verified:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Email Verified
+        last_login:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Login
+      type: object
+      required:
+      - user_source
+      - oauth_provider
+      - email_verified
+      - last_login
+      title: MemberSignIn
+      description: The same membership facts as Users, only for available profiles.
     MemberVisibilitySettings:
       properties:
         members_view_others_work:
@@ -88325,6 +88380,15 @@ components:
             type: integer
           type: object
           title: Counts
+        role_origins:
+          anyOf:
+          - additionalProperties:
+              type: boolean
+            propertyNames:
+              format: uuid
+            type: object
+          - type: 'null'
+          title: Role Origins
       type: object
       required:
       - items
@@ -88418,6 +88482,10 @@ components:
             format: date-time
           - type: 'null'
           title: Last Activity
+        sign_in:
+          anyOf:
+          - $ref: '#/components/schemas/MemberSignIn'
+          - type: 'null'
         expires_at:
           anyOf:
           - type: string

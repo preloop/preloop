@@ -66,6 +66,7 @@ class PeopleFilter:
     team_id: UUID | None = None
     tool_set_id: UUID | None = None
     role: RoleLabel | None = None
+    role_controls: bool = True
 
 
 @dataclass
@@ -127,16 +128,14 @@ def _approver_ids(db: Session, account_id: UUID) -> set[UUID]:
     return users
 
 
-def _admin_role_ids(db: Session, account_id: UUID) -> list[UUID]:
-    """System or account roles that the Admin label stands for."""
+def _admin_role_ids(db: Session) -> list[UUID]:
+    """Only global built-ins carry the Admin label."""
     return list(
         db.scalars(
             select(models.Role.id).where(
                 models.Role.name.in_(ADMIN_ROLE_NAMES),
-                or_(
-                    models.Role.account_id.is_(None),
-                    models.Role.account_id == account_id,
-                ),
+                models.Role.is_system_role.is_(True),
+                models.Role.account_id.is_(None),
             )
         ).all()
     )
@@ -144,7 +143,9 @@ def _admin_role_ids(db: Session, account_id: UUID) -> list[UUID]:
 
 def _ids_text_contains(column: Any, ids: Iterable[UUID]) -> ColumnElement[bool]:
     """Match a comma-separated id column against any of ``ids``."""
-    clauses = [column.ilike(f"%{i}%") for i in ids]
+    # UUIDs are comma-separated. A malformed entry containing a role ID
+    # must not match a grant that parse_ids would discard.
+    clauses = [column.op("~*")(rf"(^|,)\s*{i}\s*(,|$)") for i in ids]
     return or_(*clauses) if clauses else false()
 
 
@@ -195,8 +196,10 @@ def _member_select(
     if flt.tool_set_id is not None:
         query = query.where(user.tool_set_id == flt.tool_set_id)
     if flt.role is not None:
-        admin_ids = _admin_role_ids(db, account_id)
-        is_admin = (
+        if not flt.role_controls:
+            return query if flt.role == "admin" else query.where(false())
+        admin_ids = _admin_role_ids(db)
+        direct = (
             select(models.UserRole.user_id)
             .where(
                 models.UserRole.user_id == user.id,
@@ -206,6 +209,18 @@ def _member_select(
             if admin_ids
             else false()
         )
+        via_team = (
+            select(models.TeamMembership.user_id)
+            .join(models.Team, models.Team.id == models.TeamMembership.team_id)
+            .join(models.TeamRole, models.TeamRole.team_id == models.Team.id)
+            .where(
+                models.TeamMembership.user_id == user.id,
+                models.Team.account_id == account_id,
+                models.TeamRole.role_id.in_(admin_ids),
+            )
+            .exists()
+        )
+        is_admin = or_(direct, via_team)
         is_approver = user.id.in_(approvers) if approvers else false()
         query = query.where(
             {
@@ -254,9 +269,9 @@ def _invitation_select(
             set_column == flt.tool_set_id if set_column is not None else false()
         )
     if flt.role is not None:
-        is_admin = _ids_text_contains(
-            invitation.role_ids, _admin_role_ids(db, account_id)
-        )
+        if not flt.role_controls:
+            return query if flt.role == "admin" else query.where(false())
+        is_admin = _ids_text_contains(invitation.role_ids, _admin_role_ids(db))
         is_approver = (
             workflow_column.is_not(None) if workflow_column is not None else false()
         )
@@ -283,6 +298,7 @@ def list_people(
     limit: int = 50,
     descending: bool = False,
     now: datetime | None = None,
+    part: Literal["page", "count", "both"] = "both",
 ) -> PeoplePage:
     """Return one page of member and invitation keys and their counts.
 
@@ -294,6 +310,7 @@ def list_people(
         descending: Reverse both the name and stable tie-breaker.
         limit: Page size, at most ``MAX_LIMIT``.
         now: Clock for invitation expiry (tests).
+        part: Select the page, independent counts or both for older clients.
 
     Returns:
         Keys in sort order, the next cursor, and counts: ``members`` and
@@ -308,6 +325,24 @@ def list_people(
     approvers = _approver_ids(db, account_id) if flt.role else set()
     members = _member_select(db, account_id, flt, approvers)
     invitations = _invitation_select(db, account_id, flt, now)
+    counts: dict[str, int] = {}
+    if part != "page":
+        unfiltered = PeopleFilter(states=DEFAULT_STATES)
+        counts = {
+            "members": _count(db, members),
+            "invitations": _count(db, invitations),
+            "all_members": _count(
+                db, _member_select(db, account_id, unfiltered, set())
+            ),
+            "open_invitations": _count(
+                db,
+                _invitation_select(
+                    db, account_id, PeopleFilter(states=("pending",)), now
+                ),
+            ),
+        }
+    if part == "count":
+        return PeoplePage(keys=[], next_cursor=None, counts=counts)
     merged = union_all(members, invitations).subquery("people")
     query = select(merged.c.kind, merged.c.id, merged.c.sort, merged.c.key)
     columns = (merged.c.sort, merged.c.key)
@@ -320,16 +355,6 @@ def list_people(
     rows = db.execute(query.order_by(*order).limit(limit + 1)).all()
     more = len(rows) > limit
     rows = rows[:limit]
-    unfiltered = PeopleFilter(states=DEFAULT_STATES)
-    counts = {
-        "members": _count(db, members),
-        "invitations": _count(db, invitations),
-        "all_members": _count(db, _member_select(db, account_id, unfiltered, set())),
-        "open_invitations": _count(
-            db,
-            _invitation_select(db, account_id, PeopleFilter(states=("pending",)), now),
-        ),
-    }
     return PeoplePage(
         keys=[(row.kind, row.id) for row in rows],
         next_cursor=encode_cursor(rows[-1].sort, rows[-1].key) if more else None,
@@ -337,13 +362,21 @@ def list_people(
     )
 
 
+@dataclass(frozen=True)
+class RoleIdentity:
+    """An account-visible role and its stored provenance."""
+
+    name: str
+    system: bool
+
+
 def role_label(
-    role_names: Iterable[str], *, approver: bool, role_controls: bool
+    roles: Iterable[RoleIdentity], *, approver: bool, role_controls: bool
 ) -> dict[str, Any]:
     """Project the three labels from effective roles and workflow duty.
 
     Args:
-        role_names: Names of the direct and inherited roles.
+        roles: Scoped identities of the direct and inherited roles.
         approver: Named on an approval workflow, directly or by team.
         role_controls: Whether the account enforces roles at all.
 
@@ -351,7 +384,8 @@ def role_label(
         ``label`` (admin, member or approver), ``owner`` and ``extra``: any
         role the label does not stand for, listed so it is shown separately.
     """
-    names = {n for n in role_names if n}
+    identities = set(roles)
+    names = {r.name for r in identities if r.system}
     owner = "owner" in names
     if not role_controls:
         # Without role controls every member can manage the account; never
@@ -363,11 +397,12 @@ def role_label(
         label = "approver"
     else:
         label = "member"
-    known = {"owner", "admin", "executor", "viewer"}
+    known = {"owner", "admin", "executor"}
+    extra = {r.name for r in identities if not r.system or r.name not in known}
     return {
         "label": label,
         "owner": owner,
-        "extra": sorted(names - known),
+        "extra": sorted(extra),
         "enforced": True,
     }
 
@@ -425,6 +460,25 @@ def team_names(db: Session, account_id: UUID, ids: set[UUID]) -> dict[UUID, str]
     )
 
 
+def role_identities(
+    db: Session, account_id: UUID, ids: set[UUID]
+) -> dict[UUID, RoleIdentity]:
+    """Names of system roles and this account's roles among ``ids``."""
+    if not ids:
+        return {}
+    role = models.Role
+    rows = db.execute(
+        select(role.id, role.name, role.is_system_role).where(
+            role.id.in_(ids),
+            or_(
+                and_(role.account_id.is_(None), role.is_system_role.is_(True)),
+                and_(role.account_id == account_id, role.is_system_role.is_(False)),
+            ),
+        )
+    )
+    return {key: RoleIdentity(name, system) for key, name, system in rows}
+
+
 def role_names(db: Session, account_id: UUID, ids: set[UUID]) -> dict[UUID, str]:
     """Names of system roles and this account's roles among ``ids``."""
     if not ids:
@@ -466,6 +520,8 @@ __all__ = [
     "member_details",
     "parse_ids",
     "role_label",
+    "role_identities",
+    "RoleIdentity",
     "role_names",
     "team_names",
 ]

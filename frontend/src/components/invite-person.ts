@@ -1,3 +1,4 @@
+import { directoryRoles } from '../services/directory-roles';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -8,7 +9,6 @@ import {
   fetchWithAuth,
   getApprovalWorkflows,
   getFeatures,
-  getRoles,
   getTeams,
 } from '../api';
 import { REST_API_PREFIX } from '../api-path';
@@ -45,6 +45,14 @@ export const ROLE_NAME: Record<RoleChoice, string> = {
   member: 'executor',
   approver: 'executor',
 };
+
+/** Never substitute an account role for the built-in behind an invite label. */
+function inviteRole(roles: Role[], choice: RoleChoice): Role | undefined {
+  const matches = roles.filter(
+    (r) => r.is_system_role === true && r.name === ROLE_NAME[choice]
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const STEPS = ['Person', 'Tools', 'Review', 'Verify'] as const;
@@ -86,7 +94,7 @@ export function invitationBody(input: {
     team_ids: input.teamIds,
   };
   if (input.rolesEnforced) {
-    const role = input.roles.find((r) => r.name === ROLE_NAME[input.role]);
+    const role = inviteRole(input.roles, input.role);
     body.role_ids = role ? [role.id] : [];
   }
   if (input.toolSet === NO_TOOLS) body.no_tools = true;
@@ -255,7 +263,7 @@ export class InvitePerson extends LitElement {
         : await getFeatures().catch(() => null);
       this.rolesEnforced = features?.features?.rbac === true;
       const [roles, teams, sets, workflows, choices] = await Promise.all([
-        this.rolesEnforced ? getRoles() : Promise.resolve({ roles: [] }),
+        this.rolesEnforced ? directoryRoles() : Promise.resolve({ roles: [] }),
         getTeams(0, 100).catch(() => ({ teams: [] })),
         toolSetRequest<ToolSet[]>(),
         getApprovalWorkflows().catch(() => []),
@@ -310,14 +318,12 @@ export class InvitePerson extends LitElement {
 
   /** Approver needs a workflow; a Member without enrollment rights is told so. */
   get roleLimit(): string {
-    if (!this.rolesEnforced) return '';
-    const role = this.roles.find((r) => r.name === ROLE_NAME[this.roleChoice]);
+    if (!this.rolesEnforced || !this.roleChosen) return '';
+    const role = inviteRole(this.roles, this.roleChoice);
+    if (!role) return 'This role is not available in this account.';
+    if (!Array.isArray(role.permissions)) return 'Permissions unavailable.';
     const granted = permissionsOf(role);
-    if (
-      this.roleChoice !== 'admin' &&
-      !granted.has('manage_agents') &&
-      !granted.has('manage_own_agents')
-    )
+    if (!granted.has('manage_agents') && !granted.has('manage_own_agents'))
       return 'This role cannot connect agents.';
     return '';
   }
@@ -331,19 +337,16 @@ export class InvitePerson extends LitElement {
       this.fieldError = 'Choose the workflow this approver decides for.';
       return false;
     }
-    if (
-      this.rolesEnforced &&
-      !this.roles.some((r) => r.name === ROLE_NAME[this.roleChoice])
-    ) {
+    if (this.rolesEnforced && !inviteRole(this.roles, this.roleChoice)) {
       this.fieldError = 'This role is not available in this account.';
       return false;
     }
     if (
       this.rolesEnforced &&
       this.handoffPermission &&
-      !permissionsOf(
-        this.roles.find((r) => r.name === ROLE_NAME[this.roleChoice])
-      ).has(this.handoffPermission)
+      !permissionsOf(inviteRole(this.roles, this.roleChoice)).has(
+        this.handoffPermission
+      )
     ) {
       this.fieldError =
         'This person needs more access. Choose a role that can perform the step.';
