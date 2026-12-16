@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import hmac
-
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Dict, List, Optional
-
+from typing import Annotated, Any, Dict, List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -27,8 +25,8 @@ from preloop.models.db.session import get_db_session
 from preloop.schemas.subscription_quota import (
     ProviderSeatRead,
     ProviderSubscriptionRead,
-    SubscriptionIdentity,
     SubscriptionAgent,
+    SubscriptionIdentity,
     SubscriptionListResponse,
     SubscriptionLoginIdentity,
     SubscriptionMergePlan,
@@ -194,11 +192,121 @@ def list_subscriptions(
     Returns:
         The stored logins, their subscription and seat membership, and provider coverage.
     """
-    entries = provider_subscription.list_for_account(db, account.id)
+    return _project(account, db)
+
+
+def _directory(
+    db: Session, account_id: UUID, search: str
+) -> tuple[int, list[UUID | dict[str, Any]]]:
+    """Filter the same ordered index for totals and pages, keeping seats intact."""
+    directory = provider_subscription.seat_directory(db, account_id)
+    known = {
+        (row["email"] or "").strip().lower()
+        for row in directory
+        if row["provider"] == "anthropic"
+    }
+    devices = [
+        row
+        for row in claude_org_seat.enrolled_seats(db, account_id)
+        if row["email"] not in known
+    ]
+    owners = {item["member_user_id"] for item in devices if item["member_user_id"]}
+    names = (
+        {
+            str(user.id): user.full_name or user.username
+            for user in crud_user.get_by_ids(
+                db, account_id=str(account_id), user_ids=owners
+            )
+        }
+        if owners
+        else {}
+    )
+    term = search.strip().casefold()
+    matches: list[UUID | dict[str, Any]] = []
+    for row in directory:
+        facts = [
+            row["provider"],
+            _PROVIDER_LABELS.get(row["provider"]),
+            row["email"],
+            row["plan_label"],
+            row["full_name"] or row["username"],
+        ]
+        if term in " ".join(filter(None, facts)).casefold():
+            matches.append(row["id"])
+    for item in sorted(devices, key=lambda d: str(d["device_id"])):
+        if (
+            term
+            in " ".join(
+                filter(
+                    None,
+                    [
+                        "Claude",
+                        item["connection_name"],
+                        item["email"],
+                        names.get(str(item["member_user_id"])),
+                    ],
+                )
+            ).casefold()
+        ):
+            matches.append(item)
+    return len(directory) + len(devices), matches
+
+
+@router.get("/seats/count")
+@require_permission("view_cost")
+def count_seats(
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    q: str = Query("", max_length=200),
+) -> dict[str, int]:
+    """Count seats, including enrolled devices without a gateway login."""
+    total, rows = _directory(db, account.id, q)
+    return {"matched": len(rows), "total": total}
+
+
+@router.get("/seats")
+@require_permission("view_cost")
+def page_seats(
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    q: str = Query("", max_length=200),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=50),
+) -> SubscriptionListResponse:
+    """Load quota and login details for only the requested seats."""
+    _, rows = _directory(db, account.id, q)
+    page = rows[offset : offset + limit]
+    return _project(
+        account,
+        db,
+        seat_ids=[row for row in page if isinstance(row, UUID)],
+        org_seats=[row for row in page if isinstance(row, dict)],
+    )
+
+
+def _project(
+    account: models.Account,
+    db: Session,
+    *,
+    seat_ids: list[UUID] | None = None,
+    org_seats: list[dict[str, Any]] | None = None,
+) -> SubscriptionListResponse:
+    """Share the existing permission-scoped projection with the legacy list."""
+    entries = (
+        provider_subscription.list_for_account(db, account.id, seat_ids=seat_ids)
+        if seat_ids is not None
+        else provider_subscription.list_for_account(db, account.id)
+    )
     user_ids = {
         agent["owner_user_id"] for entry in entries for agent in entry["agents"]
     }
-    windows = provider_seat_quota.list_for_account(db, account.id)
+    windows = (
+        provider_seat_quota.list_for_account(db, account.id, seat_ids=seat_ids)
+        if seat_ids is not None
+        else provider_seat_quota.list_for_account(db, account.id)
+    )
     user_ids.update(
         UUID(user_id)
         for entry in entries
@@ -206,7 +314,8 @@ def list_subscriptions(
     )
     user_ids.update(entry["subscription"].owner_user_id for entry in entries)
     user_ids.update(entry["seat"].assigned_user_id for entry in entries)
-    org_seats = claude_org_seat.enrolled_seats(db, account.id)
+    if org_seats is None:
+        org_seats = claude_org_seat.enrolled_seats(db, account.id)
     user_ids.update(seat["member_user_id"] for seat in org_seats)
     user_ids.discard(None)
     users = {

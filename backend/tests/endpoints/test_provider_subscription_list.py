@@ -97,6 +97,22 @@ def test_each_login_once_with_bounded_queries(
         }
     assert 4 <= len(queries) <= 12
 
+    path = "/api/v1/account/subscriptions/seats"
+    assert client.get(path + "/count").json() == {"matched": 198, "total": 198}
+    assert client.get(path + "/count", params={"q": test_user.email}).json() == {
+        "matched": 1,
+        "total": 198,
+    }
+    filtered = client.get(path, params={"q": test_user.email, "limit": 1}).json()
+    assert len(filtered["subscriptions"]) == 3
+    assert filtered["provider_subscriptions"][0]["seats"] == actual["seats"]
+    paged = []
+    for offset in range(0, 200, 50):
+        page = client.get(path, params={"offset": offset, "limit": 50})
+        assert page.is_success
+        paged.extend(row["id"] for row in page.json()["subscriptions"])
+    assert len(paged) == 200 and set(paged) == ids
+
 
 def test_view_cost_denial_hides_identity(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -120,6 +136,10 @@ def test_view_cost_denial_hides_identity(
     response = client.get("/api/v1/account/subscriptions")
     assert response.status_code == 403
     assert "view_cost" in seen
+    for route in ("seats", "seats/count"):
+        denied = client.get(f"/api/v1/account/subscriptions/{route}")
+        assert denied.status_code == 403
+        assert "email" not in denied.text
     assert (
         "email" not in response.text and "provider_subscriptions" not in response.text
     )

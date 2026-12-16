@@ -388,7 +388,7 @@ const FOOT: readonly EntrySpec[] = [
         allowed: perm('view_policies'),
       },
       {
-        label: 'Chat connections',
+        label: 'Chat',
         href: '/console/settings/integrations/chat',
         allowed: (a) => a.capability('chat_connections'),
       },

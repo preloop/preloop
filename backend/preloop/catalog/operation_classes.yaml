@@ -1656,3 +1656,15 @@
   check_project_hook_api_v1_work_trackers__tracker_id__hooks__project_id__post
 - R GET /api/v1/work/trackers/{tracker_id}/issues/{issue_id}
   issue_detail_api_v1_work_trackers__tracker_id__issues__issue_id__get
+- H POST /api/v1/auth/api-keys/review
+  review_key_api_v1_auth_api_keys_review_post
+- H POST /api/v1/auth/api-keys/reveal
+  reveal_key_api_v1_auth_api_keys_reveal_post
+- R GET /api/v1/auth/api-keys/inventory/count
+  inventory_counts_api_v1_auth_api_keys_inventory_count_get
+- R GET /api/v1/auth/api-keys/inventory
+  inventory_api_v1_auth_api_keys_inventory_get
+- R GET /api/v1/account/subscriptions/seats/count
+  count_seats_api_v1_account_subscriptions_seats_count_get
+- R GET /api/v1/account/subscriptions/seats
+  page_seats_api_v1_account_subscriptions_seats_get

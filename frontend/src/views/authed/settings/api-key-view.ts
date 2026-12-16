@@ -1,3 +1,12 @@
+import '../../../components/effective-access-preview';
+import { hasPermission } from '../../../permissions';
+import { isNewConsole } from '../../../utils/console-preferences';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../../console-session';
+import { readKeyFacts } from './key-facts';
+import { settingsStyles } from './settings-sections';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/upstream-connections';
 import { apiKeyDisplayName } from '../../../utils/api-key-name';
@@ -70,6 +79,7 @@ function splitAllowedModels(value: string): string[] {
 export class ApiKeyView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   static styles = [
+    settingsStyles,
     unsafeCSS(consoleStyles),
     css`
       :host {
@@ -264,10 +274,72 @@ export class ApiKeyView extends LitElement {
     }
   }
 
-  async loadData() {
-    if (!this.keyId) return;
+  @state() private sample = false;
 
+  private renderSample() {
+    const session = currentConsoleSession();
+    const agent = this.apiKey?.managed_agent_id;
+    if (
+      !session ||
+      !hasPermission(session.permissions, 'manage_account') ||
+      this.isRetired() ||
+      !this.apiKey?.scopes?.includes('mcp:write')
+    )
+      return nothing;
+    return html`<details
+      class="settings-body"
+      @toggle=${(event: Event) => (this.sample = (event.target as HTMLDetailsElement).open)}
+    >
+      <summary>Try a tool call</summary>
+      <p>
+        Preview the caller’s tool rules without making a call. Key limits and
+        budgets may restrict access further.
+      </p>
+      ${
+        this.sample
+          ? html`<effective-access-preview
+              .fixedCaller=${true}
+              .subject=${{ kind: agent ? 'agent' : 'member', id: agent || session.cache.scope.effectivePerson }}
+              .assign=${!!this.apiKey.tool_set_id}
+              .toolSetId=${this.apiKey.tool_set_id ?? ''}
+            ></effective-access-preview>`
+          : nothing
+      }
+    </details>`;
+  }
+
+  private generation = 0;
+  private release?: () => void;
+  private reset = (): void => {
+    ++this.generation;
+    this.release?.();
+    this.apiKey = this.governance = this.usageSummary = null;
+    this.toolCatalog =
+      this.aiModels =
+      this.approvalWorkflows =
+      this.mcpServers =
+        [];
+    this.scopedToolRules = {};
+    this.toolEnabledOverrides = {};
+    this.governanceAllowedModels = '';
     this.loading = true;
+  };
+
+  disconnectedCallback(): void {
+    this.reset();
+    super.disconnectedCallback();
+  }
+
+  async loadData(): Promise<void> {
+    const id = this.keyId;
+    if (!id) return;
+    if (this.apiKey?.id !== id) this.reset();
+    const version = ++this.generation;
+    const session = await consoleSessionReady();
+    if (version !== this.generation) return;
+    this.release?.();
+    this.release = session?.cache.onDispose(this.reset);
+    this.loading = !session?.enabled || !this.apiKey;
     this.error = null;
 
     try {
@@ -289,6 +361,18 @@ export class ApiKeyView extends LitElement {
         ).toISOString();
       }
 
+      const cached = session?.enabled
+        ? session.cache.read({ resource: 'api-key', filters: { id } }, () =>
+            readKeyFacts(id)
+          )
+        : null;
+      if (cached?.hit) this.apiKey = cached.hit.value;
+      const keyRead = cached
+        ? cached.refresh.then((data) => {
+            if (version === this.generation) this.apiKey = data;
+            return data;
+          })
+        : getApiKey(id);
       const [
         keyData,
         governanceData,
@@ -299,7 +383,7 @@ export class ApiKeyView extends LitElement {
         features,
         modelsData,
       ] = await Promise.all([
-        getApiKey(this.keyId),
+        keyRead,
         getApiKeyGovernance(this.keyId),
         getApiKeyGatewayUsageSummary(this.keyId, { startDate }).catch(
           () => null
@@ -311,6 +395,7 @@ export class ApiKeyView extends LitElement {
         getAIModels().catch(() => []),
       ]);
 
+      if (version !== this.generation || id !== this.keyId) return;
       this.apiKey = keyData;
       this.governance = governanceData;
       this.usageSummary = summaryData;
@@ -330,10 +415,18 @@ export class ApiKeyView extends LitElement {
           governanceData.config.tool_enabled_overrides || {};
       }
     } catch (err: any) {
+      if (version !== this.generation) return;
+      if (session?.enabled) {
+        this.apiKey = null;
+        session.cache.invalidate('api-key', 'api-keys', 'api-keys.count');
+        this.error =
+          'This key is unavailable. Check your access and try again.';
+        return;
+      }
       console.error('Error loading API key data:', err);
       this.error = err.message || 'Failed to load API key details';
     } finally {
-      this.loading = false;
+      if (version === this.generation) this.loading = false;
     }
   }
 
@@ -354,6 +447,12 @@ export class ApiKeyView extends LitElement {
 
     try {
       await deleteApiKey(this.keyId);
+      currentConsoleSession()?.cache.invalidate(
+        'api-key',
+        'api-keys',
+        'api-keys.count',
+        'settings:API keys'
+      );
       Router.go(consoleHref('/console/settings/api-keys'));
     } catch (err: any) {
       console.error('Error revoking API key:', err);
@@ -375,14 +474,68 @@ export class ApiKeyView extends LitElement {
         .map((s) => s.trim())
         .filter(Boolean);
 
-      this.governance.config.allowed_models = allowed_models;
-      this.governance.config.tool_rules = this.scopedToolRules;
-      this.governance.config.tool_enabled_overrides = this.toolEnabledOverrides;
-
-      this.governance = await updateApiKeyGovernance(
-        this.keyId,
-        this.governance.config
-      );
+      const version = this.generation;
+      const previous = this.governance.config;
+      const proposed = {
+        ...previous,
+        allowed_models,
+        tool_rules: this.scopedToolRules,
+        tool_enabled_overrides: this.toolEnabledOverrides,
+      };
+      if (isNewConsole()) {
+        if (this.isRetired()) throw Error('Retired keys cannot be edited.');
+        const changedTools = Array.from(
+          new Set([
+            ...Object.keys(previous.tool_rules ?? {}),
+            ...Object.keys(previous.tool_enabled_overrides ?? {}),
+            ...Object.keys(this.scopedToolRules),
+            ...Object.keys(this.toolEnabledOverrides),
+          ])
+        ).filter(
+          (name) =>
+            previous.tool_enabled_overrides?.[name] !==
+              this.toolEnabledOverrides[name] ||
+            JSON.stringify(previous.tool_rules?.[name]) !==
+              JSON.stringify(this.scopedToolRules[name])
+        );
+        const accept = await confirmDialog({
+          title: 'What this allows',
+          message: `Models · ${previous.allowed_models?.join(', ') || 'All eligible models'} → ${allowed_models.join(', ') || 'All eligible models'}`,
+          detail:
+            (changedTools.length
+              ? 'Changed tools · ' +
+                changedTools
+                  .map(
+                    (name) =>
+                      name +
+                      ' (' +
+                      (this.toolEnabledOverrides[name] === false
+                        ? 'blocked'
+                        : this.toolEnabledOverrides[name]
+                          ? 'enabled'
+                          : 'inherited') +
+                      ')'
+                  )
+                  .join(', ') +
+                '. '
+              : '') +
+            'Requests outside the key scope or tool set stay blocked. Budget and approval rules still apply to the next call.',
+          confirmLabel: 'Save limits',
+        });
+        if (version !== this.generation) return;
+        if (!accept) {
+          this.governanceAllowedModels = (previous.allowed_models ?? []).join(
+            ', '
+          );
+          this.scopedToolRules = previous.tool_rules ?? {};
+          this.toolEnabledOverrides = previous.tool_enabled_overrides ?? {};
+          this.restrictDraft = false;
+          if (propagateError) throw Error('Changes discarded.');
+          return;
+        }
+      }
+      const updated = await updateApiKeyGovernance(this.keyId, proposed);
+      if (version === this.generation) this.governance = updated;
     } catch (err: any) {
       console.error('Error updating governance:', err);
       showToast(err.message || 'Failed to update governance policy', 'danger');
@@ -680,6 +833,14 @@ export class ApiKeyView extends LitElement {
   }
 
   render() {
+    if (this.loading && isNewConsole())
+      return html` <view-header
+          headerText=${this.apiKey?.name || 'API key'}
+        ></view-header>
+        <section class="settings-panel settings-body" aria-busy="true">
+          ${this.apiKey ? html`Your key · ${this.apiKey.activity_status} · Expires ${this.apiKey.expires_at || 'Never'}` : nothing}
+          <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton>
+        </section>`;
     if (this.loading) {
       return html`
         <div class="loading-container">
@@ -695,6 +856,7 @@ export class ApiKeyView extends LitElement {
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
             <strong>Error loading API key</strong><br />
             ${this.error}
+            ${isNewConsole() ? html`<sl-button @click=${this.loadData}>Retry</sl-button>` : nothing}
           </sl-alert>
           <div style="margin-top: var(--sl-spacing-medium)">
             <sl-button
@@ -746,7 +908,32 @@ export class ApiKeyView extends LitElement {
                 </sl-alert>`
               : nothing
         }
-
+        ${
+          isNewConsole()
+            ? html` <section class="settings-panel">
+                <h2>What this allows</h2>
+                <div class="settings-row">
+                  <strong>Owner</strong><span>You</span
+                  ><small>Key ending in …${this.apiKey.id.slice(-6)}</small>
+                </div>
+                <div class="settings-row">
+                  <strong>Tool calls</strong
+                  ><span
+                    >${this.isRetired() ? 'Blocked' : this.apiKey.scopes?.includes('mcp:read') && !this.apiKey.scopes.includes('mcp:write') ? 'Discovery only' : 'Check tool rules'}</span
+                  ><small
+                    >${this.apiKey.tool_set_id ? 'Tools outside this set are excluded.' : 'Account rules apply.'}</small
+                  >
+                </div>
+                <div class="settings-row">
+                  <strong>Model requests</strong
+                  ><span
+                    >${this.isRetired() ? 'Blocked' : this.allowedEntries().length ? this.allowedEntries().length + ' selected' : 'Account limits'}</span
+                  ><small>Budget rules apply even for allowed models.</small>
+                </div>
+                ${this.renderSample()}
+              </section>`
+            : nothing
+        }
         <div class="layout">
           <div class="main-column">
             <sl-card class="details-card">
@@ -855,10 +1042,14 @@ export class ApiKeyView extends LitElement {
               </div>
             </sl-card>
 
-            <upstream-connections
-              kind="key"
-              .principalId=${this.keyId || ''}
-            ></upstream-connections>
+            ${
+              isNewConsole() && this.isRetired()
+                ? nothing
+                : html`<upstream-connections
+                    kind="key"
+                    .principalId=${this.keyId || ''}
+                  ></upstream-connections>`
+            }
             <sl-card>
               <h2 class="section-header">Session observer</h2>
               <preloop-session-observer
@@ -877,7 +1068,10 @@ export class ApiKeyView extends LitElement {
             </sl-card>
           </div>
 
-          <div class="sidebar">
+          <div
+            class="sidebar"
+            ?inert=${isNewConsole() && (this.isRetired() || this.updatingGovernance)}
+          >
             <sl-card>
               <h2 class="section-header">Allowed models and spend</h2>
               ${this.renderAllowlist()}

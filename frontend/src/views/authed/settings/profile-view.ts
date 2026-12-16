@@ -1,3 +1,5 @@
+import { SettingsSections, settingsStyles } from './settings-sections';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, html, css, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -19,6 +21,7 @@ import '../../../components/view-header';
 
 @customElement('profile-view')
 export class ProfileView extends LitElement {
+  private readonly sections = new SettingsSections(this, 'Personal');
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state()
   private user: UserProfile | null = null;
@@ -184,10 +187,72 @@ export class ProfileView extends LitElement {
     }
   }
 
-  render() {
+  private displayName() {
     return html`
-      <view-header headerText="Profile" width="narrow"> </view-header>
-      <div class="column-layout narrow">
+      <sl-input
+        label="Display name"
+        .value="${this.fullName}"
+        @sl-input="${(e: Event) =>
+          (this.fullName = (e.target as HTMLInputElement).value)}"
+      ></sl-input>
+    `;
+  }
+  private avatarActions() {
+    return html`<div class="avatar-actions">
+      <sl-button
+        size="small"
+        @click=${() =>
+          (
+            this.renderRoot.querySelector('#avatar-input') as HTMLInputElement
+          )?.click()}
+      >
+        Upload photo
+      </sl-button>
+      ${
+        this.user?.avatar_url
+          ? html`<sl-button
+              size="small"
+              variant="text"
+              @click=${this._handleDeleteAvatar}
+              >Remove</sl-button
+            >`
+          : ''
+      }
+      <input
+        aria-label="Profile avatar image"
+        id="avatar-input"
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        style="display:none"
+        @change=${this._onAvatarFileSelected}
+      />
+    </div>`;
+  }
+
+  render() {
+    if (this.sections.landing) return this.sections.render();
+    return html`
+      <view-header
+        headerText="Profile"
+        width="narrow"
+        description=${isNewConsole() ? 'Your display name appears on decisions across your accounts.' : ''}
+      >
+        ${
+          isNewConsole()
+            ? html`<sl-button
+                slot="main-column"
+                variant="primary"
+                size="small"
+                class="settings-button"
+                ?disabled=${!this.user || this.signInRequired || this.updatingProfile}
+                ?loading=${this.updatingProfile}
+                @click=${() => this.renderRoot.querySelector('form')?.requestSubmit()}
+                >Save profile</sl-button
+              >`
+            : ''
+        }
+      </view-header>
+      <div class="column-layout ${isNewConsole() ? 'dashboard' : 'narrow'}">
         <div class="main-column">
           <div class="card">
             <div class="card-body">
@@ -198,37 +263,14 @@ export class ProfileView extends LitElement {
                   .seed=${this.user?.username || ''}
                   .size=${80}
                 ></user-avatar>
-                <div class="avatar-actions">
-                  <sl-button
-                    size="small"
-                    @click=${() =>
-                      (
-                        this.renderRoot.querySelector(
-                          '#avatar-input'
-                        ) as HTMLInputElement
-                      )?.click()}
-                  >
-                    Upload photo
-                  </sl-button>
-                  ${
-                    this.user?.avatar_url
-                      ? html`<sl-button
-                          size="small"
-                          variant="text"
-                          @click=${this._handleDeleteAvatar}
-                          >Remove</sl-button
-                        >`
-                      : ''
-                  }
-                  <input
-                    aria-label="Profile avatar image"
-                    id="avatar-input"
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    style="display:none"
-                    @change=${this._onAvatarFileSelected}
-                  />
-                </div>
+                ${
+                  isNewConsole()
+                    ? html`<details>
+                        <summary>Picture options</summary>
+                        ${this.avatarActions()}
+                      </details>`
+                    : this.avatarActions()
+                }
                 ${
                   this.avatarMessage
                     ? html`<p class="avatar-msg">${this.avatarMessage}</p>`
@@ -243,6 +285,7 @@ export class ProfileView extends LitElement {
               </p>
               ${this.signInRequired ? html`<a href="/login">Sign in with your updated identity</a>` : ''}
               <form @submit="${this.handleUpdateProfile}">
+                ${isNewConsole() ? this.displayName() : ''}
                 <sl-input
                   label="Username"
                   .value="${this.username}"
@@ -299,19 +342,27 @@ export class ProfileView extends LitElement {
                       </div>`
                     : ''
                 }
-                <sl-input
-                  label="Full name"
-                  .value="${this.fullName}"
-                  @sl-input="${(e: Event) =>
-                    (this.fullName = (e.target as HTMLInputElement).value)}"
-                ></sl-input>
-                <sl-button
-                  variant="primary"
-                  type="submit"
-                  ?disabled=${this.signInRequired || this.updatingProfile}
-                  ?loading=${this.updatingProfile}
-                  >Update profile</sl-button
-                >
+                ${
+                  isNewConsole()
+                    ? ''
+                    : html`
+                        <sl-input
+                          label="Full name"
+                          .value="${this.fullName}"
+                          @sl-input="${(e: Event) =>
+                            (this.fullName = (
+                              e.target as HTMLInputElement
+                            ).value)}"
+                        ></sl-input>
+                        <sl-button
+                          variant="primary"
+                          type="submit"
+                          ?disabled=${this.signInRequired || this.updatingProfile}
+                          ?loading=${this.updatingProfile}
+                          >Update profile</sl-button
+                        >
+                      `
+                }
                 <p
                   id="profile-update-status"
                   role="status"
@@ -324,12 +375,34 @@ export class ProfileView extends LitElement {
             </div>
           </div>
         </div>
+        ${
+          isNewConsole()
+            ? html`<aside class="settings-panel settings-links">
+                <h2>Sign-in and delivery</h2>
+                <a
+                  class="settings-row"
+                  href="/console/settings/personal/security"
+                  >Security</a
+                >
+                <a
+                  class="settings-row"
+                  href="/console/settings/personal/notifications"
+                  >Notifications</a
+                >
+                <div class="settings-body settings-meta">
+                  Changing your email signs you out on all devices. Sign in
+                  again to verify the new address.
+                </div>
+              </aside>`
+            : ''
+        }
       </div>
     `;
   }
 
   static styles = [
     unsafeCSS(consoleStyles),
+    settingsStyles,
     css`
       h2,
       h3 {
@@ -346,6 +419,16 @@ export class ProfileView extends LitElement {
         margin: 0 0.5rem 0.5rem 0;
       }
 
+      .dashboard .card {
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--sl-border-radius-large);
+        padding: var(--sl-spacing-medium);
+      }
+      .dashboard summary {
+        cursor: pointer;
+        padding: var(--sl-spacing-small);
+      }
       .avatar-section {
         display: flex;
         align-items: center;

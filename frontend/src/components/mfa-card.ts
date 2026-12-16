@@ -123,6 +123,7 @@ export class MfaCard extends LitElement {
       storeMfaTokens(data);
       this.secret = this.qr = '';
       this.enabled = true;
+      this.dispatchEvent(new Event('factor-changed'));
       this.remaining = 10;
       this.codes = data.recovery_codes;
       this.saved = false;
@@ -169,6 +170,7 @@ export class MfaCard extends LitElement {
       });
       const removed = this.needsSetup;
       this.enabled = this.needsSetup = false;
+      this.dispatchEvent(new Event('factor-changed'));
       this.remaining = 0;
       this.recovery = false;
       this.message = removed

@@ -1,3 +1,5 @@
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/chat-setup-wizard';
 import {
@@ -211,7 +213,8 @@ export class ChatConnectionsView extends LitElement {
       }
     } catch (error) {
       if (this.isConnected && generation === this.generation)
-        this.error = this.errorText(error);
+        if (isNewConsole()) this.updateConnections([]);
+      this.error = this.errorText(error);
     } finally {
       if (generation === this.generation) this.loading = false;
     }
@@ -705,30 +708,77 @@ export class ChatConnectionsView extends LitElement {
   }
 
   render() {
-    return html`<view-header headerText="Chat connections"></view-header>
-      <main>
-        <p>
-          Ask Preloop about your agents and spend, receive approval requests,
-          and send notes to running sessions from your team's chat.
-        </p>
-        <p>
-          Link your own account to use your existing permissions. Slack
-          workflows can send approval requests to a channel, to approvers’ DMs,
-          or both.
-          <a href=${consoleHref('/console/settings/notification-preferences')}
-            >Personal notification preferences</a
-          >
-        </p>
+    return html`<view-header
+        headerText=${isNewConsole() ? 'Chat' : 'Chat connections'}
+        description=${isNewConsole() ? 'Link an identity and check which messages reach your workspace.' : ''}
+      >
+        ${
+          isNewConsole() && this.canManage && !this.showForm
+            ? html`
+                <sl-button
+                  size="small"
+                  slot="main-column"
+                  data-action="create"
+                  variant="primary"
+                  ?disabled=${this.busy}
+                  @click=${() => (this.showForm = true)}
+                  >Connect chat</sl-button
+                >
+              `
+            : nothing
+        }
+      </view-header>
+      <main class=${isNewConsole() ? 'workspace' : ''}>
+        ${
+          isNewConsole()
+            ? html`
+                <h2>Workspace</h2>
+                <p>
+                  Connect the workspace first. Link your own identity separately
+                  to receive messages and use your existing permissions.
+                  <a href="/console/settings/personal/notifications"
+                    >Notifications</a
+                  >
+                </p>
+                <details>
+                  <summary>What this allows</summary>
+                  <p>
+                    The assistant can read flows you can see. Starting a flow
+                    needs an explicit command and permission. A message cannot
+                    grant a decision outside your assignment.
+                  </p>
+                </details>
+              `
+            : html`<p>
+                  Ask Preloop about your agents and spend, receive approval
+                  requests, and send notes to running sessions from your team's
+                  chat.
+                </p>
+                <p>
+                  Link your own account to use your existing permissions. Slack
+                  workflows can send approval requests to a channel, to
+                  approvers’ DMs, or both.
+                  <a
+                    href=${consoleHref('/console/settings/notification-preferences')}
+                    >Personal notification preferences</a
+                  >
+                </p>`
+        }
         ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
         ${
           this.loading
-            ? html`<p role="status">Loading chat connections…</p>`
+            ? isNewConsole()
+              ? html`<div role="status" aria-label="Loading settings">
+                  <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton
+                  ><sl-skeleton></sl-skeleton>
+                </div>`
+              : html`<p role="status">Loading chat connections…</p>`
             : html`
                 <div class="actions">
                   <sl-button ?disabled=${this.busy} @click=${this.load}
                     >Refresh</sl-button
                   >${
-                    this.canManage
+                    this.canManage && !isNewConsole()
                       ? html`<sl-button
                           data-action="create"
                           variant="primary"
@@ -758,6 +808,23 @@ export class ChatConnectionsView extends LitElement {
       }
       a {
         color: var(--sl-color-primary-700);
+      }
+      main.workspace {
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--sl-border-radius-large);
+        padding: var(--sl-spacing-medium);
+        overflow-wrap: anywhere;
+      }
+      .workspace h2 {
+        margin-top: 0;
+        font-size: var(--console-text-card-title);
+      }
+      .workspace details {
+        margin-block: var(--sl-spacing-medium);
+      }
+      .workspace summary {
+        cursor: pointer;
       }
       main {
         max-width: 850px;

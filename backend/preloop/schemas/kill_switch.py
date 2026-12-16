@@ -18,6 +18,7 @@ HALT_ALL_SCOPES: List[str] = list(HALT_SCOPES)
 class KillSwitchActivateRequest(BaseModel):
     """Request body for activating the kill switch."""
 
+    expected_account_id: UUID | None = None
     scopes: List[HaltScope] = Field(
         default_factory=lambda: list(HALT_SCOPES),
         description=(
@@ -34,6 +35,9 @@ class KillSwitchActivateRequest(BaseModel):
 
 class KillSwitchDeactivateRequest(BaseModel):
     """Request body for a staged or full re-enable."""
+
+    expected_account_id: UUID | None = None
+    expected_activation: dict[HaltScope, datetime] | None = None
 
     reason: Optional[str] = Field(
         None, max_length=500, description="Reason for recovery, recorded for audit"
@@ -52,6 +56,10 @@ class KillSwitchScopeState(BaseModel):
     """Render-ready state for one halted scope."""
 
     scope: HaltScope
+    operation_id: UUID | None = None
+    checked_at: datetime | None = None
+    stop_requested: int | None = None
+    stop_confirmed: int | None = None
     activated_by_user_id: Optional[UUID] = None
     activated_by_username: Optional[str] = None
     activated_at: Optional[datetime] = None
@@ -66,6 +74,9 @@ class KillSwitchStatus(BaseModel):
     point of the banner.
     """
 
+    account_id: UUID | None = None
+    account_name: str | None = None
+    checked_at: datetime | None = None
     active: bool = Field(..., description="Whether any scope is currently halted")
     scopes: List[KillSwitchScopeState] = Field(
         default_factory=list,

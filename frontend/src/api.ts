@@ -10538,6 +10538,7 @@ export async function getKillSwitchStatus(): Promise<KillSwitchStatus> {
  * `manage_kill_switch` permission server-side.
  */
 export async function activateKillSwitch(params: {
+  expected_account_id?: string;
   scopes?: KillSwitchScope[];
   reason?: string | null;
 }): Promise<KillSwitchStatus> {
@@ -10547,6 +10548,7 @@ export async function activateKillSwitch(params: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        expected_account_id: params.expected_account_id,
         scopes: params.scopes,
         reason: params.reason ?? null,
       }),
@@ -10566,6 +10568,8 @@ export async function activateKillSwitch(params: {
  * behavior, then tools, then flows.
  */
 export async function deactivateKillSwitch(params: {
+  expected_account_id?: string;
+  expected_activation?: Record<string, string>;
   scopes?: KillSwitchScope[];
   reason?: string | null;
 }): Promise<KillSwitchStatus> {
@@ -10575,6 +10579,8 @@ export async function deactivateKillSwitch(params: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        expected_account_id: params.expected_account_id,
+        expected_activation: params.expected_activation,
         scopes: params.scopes,
         reason: params.reason ?? null,
       }),
