@@ -160,7 +160,7 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
   '/console/agents/connections': ['connected clients', 'agent connections'],
   '/console/people/access': ['access grants'],
   '/console/flows': ['pause', 'pause flow', 'resume flow'],
-  '/console/agents/connections/ci': ['ci identities'],
+  '/console/agents/connections/ci': ['ci connections'],
   '/console/tools': ['mcp tools', 'mcp servers'],
   '/console/models': ['ai models'],
   '/console/settings/account?tab=sso': ['sso', 'single sign on'],

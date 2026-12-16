@@ -1,5 +1,6 @@
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import { PagedFlows, rangeStartDate, type FlowQuery } from './paged-flows';
+import '../../components/console-route-skeleton';
 import './flow-windowed-list';
 import { renderHeaderColumnPicker, renderListHeaders } from '../../table';
 import {

@@ -390,13 +390,21 @@ function listRead(api: RegExp, response: Response): string | undefined {
   return size;
 }
 
+// A native document navigation destroys the observer along with the shell.
+// Report that failed visit and keep measuring the rest of the group.
+function finishObservation() {
+  if (!window.consoleObservation) return null;
+  window.finishConsoleObservation();
+  return window.consoleObservation;
+}
+
 async function measure(
   page: Page,
   frame: Frame,
   journey: Journey,
   mode: Mode,
   ticks: Tick[]
-): Promise<Sample> {
+): Promise<Sample | { issues: string[] }> {
   await page.goto('/console' + (journey.source ?? '/settings/profile'));
   await page.locator('console-shell').waitFor();
   await page
@@ -452,9 +460,13 @@ async function measure(
     else if (mode === 'pointer') await link.click();
     else await page.keyboard.press('Enter');
     await page
-      .waitForFunction(() => window.consoleObservation.ready, null, {
-        timeout: 5000,
-      })
+      .waitForFunction(
+        () => !window.consoleObservation || window.consoleObservation.ready,
+        null,
+        {
+          timeout: 5000,
+        }
+      )
       .catch(() => {});
     await page.waitForTimeout(300);
     const issues: string[] = [];
@@ -466,18 +478,20 @@ async function measure(
     }
     if (
       journey.list &&
-      (await page.evaluate(() => window.consoleObservation.ready))
+      (await page.evaluate(() => window.consoleObservation?.ready))
     )
       await exercise(page, journey);
-    const state = await page.evaluate(() => {
-      window.finishConsoleObservation();
-      return window.consoleObservation;
-    });
+    const state = await page.evaluate(finishObservation);
     const done = new Promise<void>((resolve) =>
       client.once('Tracing.tracingComplete', () => resolve())
     );
     await client.send('Tracing.end');
     await done;
+    if (!state) {
+      return {
+        issues: [...issues, 'remounted shell', 'missing first visible fact'],
+      };
+    }
     const time = (name: string) =>
       presentation(ticks, 'console-' + name, state.delay);
     const sections: Record<string, number> = {};
@@ -501,6 +515,26 @@ async function measure(
     await client.detach();
   }
 }
+
+test('a document replacement fails the shell and useful content checks', async ({
+  page,
+}) => {
+  await page.route(baseURL + '/**', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<console-shell><a href="/detail">Open</a></console-shell>',
+    })
+  );
+  await page.goto(baseURL);
+  await page.evaluate(observe, {
+    target: await page.locator('a').elementHandle(),
+    destination: { leaf: 'detail-view', useful: '.row' },
+    keyboard: false,
+  });
+  await page.locator('a').click();
+  await page.waitForURL('**/detail');
+  expect(await page.evaluate(finishObservation)).toBeNull();
+});
 
 test('probe separates row reads from independent counts for the same list', async ({
   page,
@@ -654,6 +688,7 @@ for (const frame of ['old', 'new'] as const)
                 signedIn = Date.now();
               }
               const samples: Sample[] = [];
+              const lost: { index: number; issues: string[] }[] = [];
               const traces: Tick[][] = [];
               const metadata = {
                 frame,
@@ -679,15 +714,15 @@ for (const frame of ['old', 'new'] as const)
                 traces.push(ticks);
                 try {
                   await localOnly(context);
-                  samples.push(
-                    await measure(
-                      await context.newPage(),
-                      frame,
-                      journey,
-                      mode,
-                      ticks
-                    )
+                  const sample = await measure(
+                    await context.newPage(),
+                    frame,
+                    journey,
+                    mode,
+                    ticks
                   );
+                  if ('sections' in sample) samples.push(sample);
+                  else lost.push({ index: i, issues: sample.issues });
                 } catch (error) {
                   console.log(
                     'Missing sample',
@@ -702,7 +737,10 @@ for (const frame of ['old', 'new'] as const)
                 }
               }
               const result = assess(samples, repetitions, mode);
-              const report = { ...metadata, ...result, samples };
+              for (const { issues } of lost)
+                for (const issue of issues)
+                  if (!result.issues.includes(issue)) result.issues.push(issue);
+              const report = { ...metadata, ...result, samples, lost };
               await writeFile(
                 info.outputPath(prefix + '-timings.json'),
                 JSON.stringify(report)

@@ -1068,9 +1068,24 @@ export class ConsoleShell extends LitElement {
     );
   }
 
+  /** A hidden slot alone cannot prevent a light-DOM child from fetching. */
+  get canReadAccessGrants(): boolean {
+    return (
+      this._permissionsLoaded &&
+      (!this._newFrame ||
+        (!this._profileUnavailable &&
+          hasAnyPermission(this._permissions, ['manage_users'])))
+    );
+  }
+
   private _deniedPermissionForPath(path: string): string | null {
     // A new-navigation path is gated as the page it mounts.
     const normalized = legacyConsolePath(this._normalizePath(path));
+    if (
+      normalized === '/console/settings/access-grants' &&
+      !this.canReadAccessGrants
+    )
+      return 'manage_users';
     // Flag-hidden Policies page: same permission-denied surface as an RBAC
     // block, so a direct URL never renders an empty shell.
     if (
