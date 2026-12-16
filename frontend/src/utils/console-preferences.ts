@@ -50,6 +50,8 @@ export interface ConsolePreferences {
   show_everything: boolean;
   sections: Partial<Record<ConsoleSection, boolean>>;
   home_tab: 'briefing' | 'map' | null;
+  /** Home's Usage unit for this person, account and scope; null when unset. */
+  usage_unit?: 'dollars' | 'tokens' | null;
 }
 export type ConsolePreferenceUpdate = Partial<
   Omit<ConsolePreferences, 'scope' | 'revision' | 'impersonating'>
