@@ -366,3 +366,44 @@ def test_gateway_refreshes_ten_minutes_ahead_of_expiry(
             )
             is expected
         )
+
+
+@pytest.mark.parametrize("already_rotated", [False, True])
+def test_codex_rechecks_rejected_access_under_lock(
+    monkeypatch: pytest.MonkeyPatch, already_rotated: bool
+) -> None:
+    from preloop.services.secret_service import crud_secret_reference
+
+    service = SecretService()
+    stored = {
+        "type": "oauth_openai_codex",
+        "account_id": "acct",
+        "access": "old",
+        "refresh": "single-use",
+        "expires": 4102444800000,
+    }
+    secret = models.SecretReference(
+        id=uuid4(),
+        backend_type=LOCAL_ENCRYPTED_BACKEND,
+        secret_kind="ai_model_credentials",
+        encrypted_value=encrypt_value(json.dumps(stored)),
+        meta_data={"credential_type": stored["type"]},
+    )
+    model = models.AIModel(id=uuid4(), credentials_secret=secret)
+    rotated = {**stored, "access": "new", "refresh": "next"}
+
+    def lock(db: Any, *, secret_id: Any, inspect: Any) -> dict[str, Any]:
+        if already_rotated:
+            secret.encrypted_value = encrypt_value(json.dumps(rotated))
+        payload, due = inspect(secret)
+        assert due is not already_rotated
+        return payload
+
+    monkeypatch.setattr(crud_secret_reference, "inspect_for_refresh", lock)
+    provider = MagicMock(return_value=rotated)
+    monkeypatch.setattr(service, "_refresh_openai_codex_token", provider)
+    result = service.resolve_ai_model_credentials(
+        model, db=MagicMock(), allow_refresh=True, rejected_access="old"
+    )
+    assert result and result.value == "new"
+    assert provider.call_count == int(not already_rotated)
