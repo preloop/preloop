@@ -79,6 +79,7 @@ export interface FindResult {
   icon: string;
   href: string;
   group?: string;
+  /** Canonical session id (runtime id or `thread-` alias) for Open in window. */
   runtimeSessionId?: string;
   /** Leading phrases that select an action (`invite`). */
   phrases?: readonly string[];
@@ -602,13 +603,13 @@ export async function searchSessions(
       include_snippet_text: false,
     }).fresh;
     const matches = page.items.flatMap((row) => {
-      const href = row.runtime_session_id
-        ? sessionHref(row.runtime_session_id)
-        : row.conversation_id &&
-          '/console/flow-conversations/' +
-            encodeURIComponent(row.conversation_id) +
-            '/talk';
-      if (!href) return [];
+      // The canonical id: the runtime session, or the hosted thread alias.
+      // Both open the case and both get Open in window.
+      const canonical =
+        row.runtime_session_id ||
+        (row.conversation_id ? 'thread-' + row.conversation_id : '');
+      if (!canonical) return [];
+      const href = sessionHref(canonical);
       const date = new Date(row.last_activity_at || row.started_at);
       const time = Number.isFinite(date.valueOf())
         ? date.toLocaleString(undefined, {
@@ -632,7 +633,7 @@ export async function searchSessions(
           kind: 'object' as const,
           group: 'Sessions',
           id: 'session:' + row.id,
-          runtimeSessionId: row.runtime_session_id || undefined,
+          runtimeSessionId: canonical,
           label: row.display_title,
           detail,
           aliases: row.agent_name ? [row.agent_name] : [],

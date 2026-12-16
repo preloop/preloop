@@ -46996,6 +46996,50 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/cases/session/{session_id}:
+    get:
+      tags:
+      - work_cases
+      summary: Read Session Case
+      description: "Read the \"In this case\" blocks of one session or hosted thread.\n\
+        \nThe session is resolved under the caller's reader scope first, so a\nsession\
+        \ the caller cannot read is a 404 here exactly as in the reader.\nEach block\
+        \ says what is missing instead of guessing: people outside the\nown-work rule\
+        \ are hidden, held calls need ``view_approvals`` to be named,\nspend needs\
+        \ ``view_cost`` and records need ``view_audit_logs``.\n\nArgs:\n    session_id:\
+        \ A runtime session id or a ``thread-`` alias.\n    current_user: The caller.\n\
+        \    db: Database session.\n\nReturns:\n    The session case.\n\nRaises:\n\
+        \    HTTPException: 404 when the session is missing or hidden."
+      operationId: read_session_case_api_v1_cases_session__session_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionCase'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/cases/{kind}/{case_id}/record:
     get:
       tags:
@@ -96651,6 +96695,64 @@ components:
       - evicted_count_30d
       title: SessionArtifactUsageResponse
       description: Account session-artifact usage against the storage budget.
+    SessionAskedBy:
+      properties:
+        person:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Person
+        person_hidden:
+          type: boolean
+          title: Person Hidden
+          default: false
+        connection:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Connection
+        sign_in:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Sign In
+        missing:
+          type: boolean
+          title: Missing
+          default: false
+      type: object
+      title: SessionAskedBy
+      description: Who started the session, through which connection and sign-in.
+    SessionCase:
+      properties:
+        kind:
+          type: string
+          const: session
+          title: Kind
+          default: session
+        id:
+          type: string
+          title: Id
+        asked_by:
+          $ref: '#/components/schemas/SessionAskedBy'
+        rules:
+          $ref: '#/components/schemas/SessionRules'
+        result:
+          $ref: '#/components/schemas/SessionResult'
+        cost:
+          $ref: '#/components/schemas/SessionCost'
+        record:
+          $ref: '#/components/schemas/CaseRecord'
+      type: object
+      required:
+      - id
+      - asked_by
+      - rules
+      - result
+      - cost
+      - record
+      title: SessionCase
+      description: The "In this case" blocks of a session or hosted thread.
     SessionControl:
       properties:
         version:
@@ -96720,6 +96822,41 @@ components:
       - delivery
       title: SessionControl
       description: Current admission and observed controller, scoped to this reader.
+    SessionCost:
+      properties:
+        visible:
+          type: boolean
+          title: Visible
+          default: true
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        currency:
+          type: string
+          title: Currency
+          default: USD
+        requests:
+          type: integer
+          title: Requests
+          default: 0
+        unpriced_requests:
+          type: integer
+          title: Unpriced Requests
+          default: 0
+        metered:
+          type: boolean
+          title: Metered
+          default: false
+        spend_href:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Spend Href
+      type: object
+      title: SessionCost
+      description: Estimated spend with its unit and how much of it was priced.
     SessionEmbeddingCorpus:
       properties:
         vectors:
@@ -97200,6 +97337,42 @@ components:
       type: object
       title: SessionQuery
       description: One combined name and transcript search, or an unfiltered collection.
+    SessionResult:
+      properties:
+        state:
+          type: string
+          title: State
+        ended_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Ended At
+        stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Stop Reason
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary
+        run_status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Run Status
+        run_href:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Run Href
+      type: object
+      required:
+      - state
+      title: SessionResult
+      description: How the session stands or ended, with the stored summary.
     SessionRow:
       properties:
         id:
@@ -97329,6 +97502,83 @@ components:
       - control
       title: SessionRow
       description: One canonical interaction, including optional hosted routing.
+    SessionRuleRow:
+      properties:
+        id:
+          type: string
+          title: Id
+        tool_name:
+          type: string
+          title: Tool Name
+        server_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Server Name
+        rule_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule Name
+        status:
+          type: string
+          title: Status
+        requested_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Requested At
+        href:
+          type: string
+          title: Href
+      type: object
+      required:
+      - id
+      - tool_name
+      - status
+      - href
+      title: SessionRuleRow
+      description: One held call raised in the session.
+    SessionRules:
+      properties:
+        total:
+          type: integer
+          title: Total
+          default: 0
+        pending:
+          type: integer
+          title: Pending
+          default: 0
+        approved:
+          type: integer
+          title: Approved
+          default: 0
+        declined:
+          type: integer
+          title: Declined
+          default: 0
+        other:
+          type: integer
+          title: Other
+          default: 0
+        rows:
+          items:
+            $ref: '#/components/schemas/SessionRuleRow'
+          type: array
+          title: Rows
+        can_open:
+          type: boolean
+          title: Can Open
+          default: false
+        href:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Href
+      type: object
+      title: SessionRules
+      description: 'Rules evaluated in the session: the held calls and how they ended.'
     SessionSavedSearchCreate:
       properties:
         name:

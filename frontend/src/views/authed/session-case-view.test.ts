@@ -5,7 +5,7 @@ import { invalidateApiCaches } from '../../api';
 import { consoleRouteLoadingRenderer } from '../../console-loading';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
-import { router } from '../../router';
+import { Router, router } from '../../router';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import type { SessionRow } from '../../session-reader-api';
 import { resetSessionWindowsForTests } from '../../utils/session-window';
@@ -13,6 +13,7 @@ import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import {
   controllerLabel,
   EMPTY_SESSION,
+  hostedReadOnlyReason,
   hostedTalkPath,
   NO_ACCESS,
   readOnlyReason,
@@ -22,6 +23,7 @@ import {
   type SessionCaseView,
 } from './session-case-view';
 import './session-case-view';
+import { NEW_SESSION_WAITING } from '../../components/session-new-dialog';
 
 const ID = '10420000-0000-4000-8000-000000000001';
 const AGENT = 'a0000000-0000-4000-8000-00000000000a';
@@ -92,6 +94,7 @@ describe('session-case-view', () => {
   let released: number;
   let releaseStatus: number;
   let receiptAction: 'send_message' | 'release';
+  let extra: (url: URL, init?: RequestInit) => Response | null;
 
   const mount = async (
     search = '?mode=live',
@@ -146,7 +149,8 @@ describe('session-case-view', () => {
     releaseStatus = 200;
     summary = () => json(row());
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
-    sinon.stub(window, 'fetch').callsFake(async (input) => {
+    extra = () => null;
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(String(input), location.origin);
       if (optimizeRequest && url.pathname.includes('/optimizations/'))
         return optimizeRequest(url.pathname);
@@ -168,6 +172,8 @@ describe('session-case-view', () => {
           total: 155,
           watermark: 201,
         });
+      const special = extra(url, init);
+      if (special) return special;
       if (url.pathname === '/api/v1/sessions/resolve') {
         resolves++;
         return summary();
@@ -555,8 +561,12 @@ describe('session-case-view', () => {
   it('marks an empty session and names missing facts', async () => {
     summary = () =>
       json(row({ turn_count: 0, model: null, estimated_cost: null }));
-    const el = await mount();
+    const el = await mount('?mode=replay');
     expect(frame(el)!.empty).to.equal(EMPTY_SESSION);
+    // In Live the transcript owns the empty state, so control-only history
+    // with no counted prompt is never contradicted by a case notice.
+    const live = await mount();
+    expect(frame(live)!.empty).to.equal('');
     expect(
       sessionFacts(row({ model: null, estimated_cost: null }))
     ).to.include.members(['Model not reported', 'Cost not metered']);
@@ -948,5 +958,327 @@ describe('session-case-view', () => {
       expect(shadow(el, 'article')).to.equal(null);
       expect(calls).not.to.include('generate');
     });
+  });
+
+  const CONV = '20000000-0000-4000-8000-000000000002';
+  const THREAD = 'thread-' + CONV;
+  const hostedRow = (overrides: Partial<SessionRow> = {}) =>
+    row({
+      id: THREAD,
+      runtime_session_id: null,
+      conversation_id: CONV,
+      agent_id: null,
+      agent_kind: null,
+      agent_name: null,
+      flow_id: 'f0000000-0000-4000-8000-00000000000f',
+      terminal_location: null,
+      title: 'Check refund retries',
+      display_title: 'Check refund retries',
+      control: {
+        ...row().control,
+        controller: 'unknown',
+        owner: true,
+        remaining_turns: 9,
+      },
+      ...overrides,
+    });
+  const thread = (state = 'waiting') => ({
+    id: CONV,
+    flow_id: 'f0000000-0000-4000-8000-00000000000f',
+    owner_user_id: 'u1',
+    execution_id: null,
+    state,
+    notice: '',
+    can_write: true,
+    flow_name: 'Example flow',
+    turns: 1,
+    max_turns: 10,
+    idle_deadline: null,
+    messages: [],
+  });
+  const mountAt = async (
+    id: string,
+    permissions: string[] | null
+  ): Promise<SessionCaseView> => {
+    history.replaceState(null, '', `/console/sessions/${id}?mode=live`);
+    setConsoleSession({ enabled: true, permissions, cache });
+    const el = await fixture<SessionCaseView>(
+      html`<session-case-view></session-case-view>`
+    );
+    await waitUntil(() => (frame(el)?.heading ?? '') !== '', 'no case');
+    return el;
+  };
+
+  it('opens a hosted thread in Live without leaving for the old reader', async () => {
+    const render = sinon.spy(router, 'render');
+    summary = () => json(hostedRow());
+    const posts: Array<Record<string, unknown>> = [];
+    let fail = true;
+    extra = (url, init) => {
+      if (url.pathname === `/api/v1/flow-conversations/${CONV}`)
+        return json(thread());
+      if (url.pathname === `/api/v1/flow-conversations/${CONV}/messages`) {
+        posts.push(JSON.parse(String(init?.body)));
+        if (fail) {
+          fail = false;
+          return json({ detail: 'Busy, try again.' }, 409);
+        }
+        return json(thread('working'));
+      }
+      return null;
+    };
+    const el = await mountAt(THREAD, [
+      'view_runtime_sessions',
+      'execute_flows',
+    ]);
+    try {
+      await waitUntil(() => shadow(el, 'talk-composer'), 'no hosted composer');
+      expect(render.called).to.equal(false);
+      expect(location.pathname).to.equal('/console/sessions/' + THREAD);
+      expect(frame(el)!.tabs.map((tab) => tab.id)).to.deep.equal(['live']);
+      const transcript = shadow(
+        el,
+        'session-live-transcript'
+      ) as HTMLElement & {
+        conversationId: string;
+        sessionId: string;
+      };
+      expect(transcript.conversationId).to.equal(CONV);
+      expect(transcript.sessionId).to.equal('');
+      // The agent panel's activity mounts on the canonical thread identity.
+      expect(
+        shadow(el, 'preloop-agent-activity')!.getAttribute('conversation-id')
+      ).to.equal(CONV);
+      // No takeover: no Release, no takeover notice, no Agent Control read.
+      expect(shadow(el, '[data-testid="case-release"]')).to.equal(null);
+      expect(shadow(el, '[data-testid="takeover-notice"]')).to.equal(null);
+      await waitUntil(() => frame(el)!.facts.includes('1 of 10 turns'));
+      const composer = shadow(el, 'talk-composer') as HTMLElement & {
+        sendMessage: (text: string, source?: string) => Promise<void>;
+      };
+      // A failed send keeps its request id for the retry of the same text.
+      let failed = false;
+      try {
+        await composer.sendMessage('Check retries', 'voice');
+      } catch {
+        failed = true;
+      }
+      expect(failed).to.equal(true);
+      await composer.sendMessage('Check retries', 'voice');
+      expect(posts).to.have.length(2);
+      expect(posts[0].request_id).to.equal(posts[1].request_id);
+      expect(posts[1]).to.include({
+        message: 'Check retries',
+        input_source: 'voice',
+      });
+      const paths = (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin).pathname);
+      expect(paths.some((path) => path.includes('/control'))).to.equal(false);
+    } finally {
+      render.restore();
+    }
+  });
+
+  it('explains a read-only hosted thread instead of a composer', async () => {
+    summary = () =>
+      json(hostedRow({ control: { ...hostedRow().control, owner: false } }));
+    extra = (url) =>
+      url.pathname === `/api/v1/flow-conversations/${CONV}`
+        ? json(thread())
+        : null;
+    const el = await mountAt(THREAD, [
+      'view_runtime_sessions',
+      'execute_flows',
+    ]);
+    await waitUntil(() => shadow(el, '[data-testid="read-only-reason"]'));
+    expect(shadow(el, 'talk-composer')).to.equal(null);
+    expect(
+      shadow(el, '[data-testid="read-only-reason"]')!.textContent
+    ).to.contain('Only the person who started this conversation');
+    expect(
+      hostedReadOnlyReason(hostedRow(), ['view_runtime_sessions'], null)
+    ).to.contain('permission to run flows');
+    expect(sessionTabs(true, true).map((tab) => tab.id)).to.deep.equal([
+      'live',
+    ]);
+  });
+
+  it('shows Asked by, Rules evaluated, Result, Cost and Record', async () => {
+    extra = (url) =>
+      url.pathname === `/api/v1/cases/session/${ID}`
+        ? json({
+            kind: 'session',
+            id: ID,
+            asked_by: {
+              person: 'Jane Doe',
+              person_hidden: false,
+              connection: 'Claude Code',
+              sign_in: 'Agent sign-in',
+              missing: false,
+            },
+            rules: {
+              total: 2,
+              pending: 1,
+              approved: 1,
+              declined: 0,
+              other: 0,
+              rows: [
+                {
+                  id: 'r1',
+                  tool_name: 'create_refund',
+                  server_name: 'payments',
+                  rule_name: 'Refunds over 100',
+                  status: 'pending',
+                  requested_at: null,
+                  href: '/console/approvals/r1',
+                },
+              ],
+              can_open: true,
+              href: '/console/inbox?tab=decided',
+            },
+            result: {
+              state: 'live',
+              ended_at: null,
+              stop_reason: null,
+              summary: 'Checked refund retries.',
+              run_status: null,
+              run_href: null,
+            },
+            cost: {
+              visible: true,
+              estimated_cost: 0.25,
+              currency: 'USD',
+              requests: 2,
+              unpriced_requests: 1,
+              metered: true,
+              spend_href: '/console/spend',
+            },
+            record: {
+              retention_days: 90,
+              retention_class: 'evidence',
+              can_open: true,
+              events: [],
+              more: false,
+              missing: true,
+              href: '/console/audit?q=' + ID,
+            },
+          })
+        : null;
+    const el = await mount();
+    const blocks = shadow(el, 'session-case-blocks')!;
+    expect(blocks.getAttribute('slot')).to.equal('case-blocks');
+    await waitUntil(() =>
+      (blocks.shadowRoot?.textContent ?? '').includes('Jane Doe')
+    );
+    const body = blocks.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    for (const title of [
+      'Asked by',
+      'Rules evaluated',
+      'Result',
+      'Cost',
+      'Record',
+    ])
+      expect(body).to.contain(title);
+    expect(body).to.contain('Jane Doe · Claude Code · Agent sign-in');
+    expect(body).to.contain('2 held calls · 1 approved · 1 waiting');
+    expect(body).to.contain('Est. 0.2500 USD · 2 model requests');
+    expect(body).to.contain('lower bound');
+    expect(body).to.contain('No audit events name this session yet.');
+    expect(blocks.shadowRoot!.querySelector('a[href="/console/approvals/r1"]'))
+      .to.exist;
+  });
+
+  it('keeps the transcript when the case blocks cannot load', async () => {
+    const el = await mount();
+    const blocks = shadow(el, 'session-case-blocks')!;
+    await waitUntil(() =>
+      (blocks.shadowRoot?.textContent ?? '').includes('could not load')
+    );
+    expect(frame(el)!.noAccess).to.equal('');
+  });
+
+  it('opens New session from More without sending or claiming', async () => {
+    extra = (url) =>
+      url.pathname === '/api/v1/agents'
+        ? json({
+            items: [
+              {
+                ...agent,
+                supports_new_session: true,
+                lifecycle_state: 'active',
+              },
+              {
+                ...agent,
+                id: 'b0000000-0000-4000-8000-00000000000b',
+                display_name: 'Read only',
+                control_enabled: false,
+                lifecycle_state: 'active',
+              },
+            ],
+            total: 2,
+          })
+        : null;
+    const el = await mount('?mode=live', [
+      'view_runtime_sessions',
+      'control_managed_agent',
+    ]);
+    shadow(el, '[data-testid="case-new-session"]')!.click();
+    const dialog = shadow(el, 'session-new-dialog') as HTMLElement & {
+      open: boolean;
+    };
+    await waitUntil(() =>
+      dialog.shadowRoot?.querySelector('[data-testid="new-session-agent"]')
+    );
+    expect(dialog.open).to.equal(true);
+    const options = [...dialog.shadowRoot!.querySelectorAll('option')].map(
+      (option) => option.textContent!.trim()
+    );
+    // Only permitted targets: the agent without control is not offered.
+    expect(options).to.deep.equal(['Claude Code']);
+    const writes = (window.fetch as sinon.SinonStub)
+      .getCalls()
+      .filter(
+        (call) => (call.args[1] as RequestInit | undefined)?.method === 'POST'
+      );
+    expect(writes).to.have.length(0);
+    // A started session opens its own case.
+    const go = sinon.stub(Router, 'go').returns(true);
+    try {
+      dialog.shadowRoot!.querySelector('talk-composer')!.dispatchEvent(
+        new CustomEvent('talk-message-sent', {
+          detail: { response: {} },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await waitUntil(() =>
+        dialog.shadowRoot!.querySelector('[data-testid="new-session-waiting"]')
+      );
+      expect(
+        dialog.shadowRoot!.querySelector('[data-testid="new-session-waiting"]')!
+          .textContent
+      ).to.contain(NEW_SESSION_WAITING);
+      dialog.shadowRoot!.querySelector('talk-composer')!.dispatchEvent(
+        new CustomEvent('talk-message-sent', {
+          detail: { response: { target_session_id: 'new-session-1' } },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await waitUntil(() => go.called);
+      expect(go.firstCall.args[0]).to.equal(
+        '/console/sessions/new-session-1?mode=live'
+      );
+      expect(dialog.open).to.equal(false);
+    } finally {
+      go.restore();
+    }
+  });
+
+  it('offers no New session without permission to control an agent', async () => {
+    const el = await mount('?mode=live', ['view_runtime_sessions']);
+    expect(shadow(el, '[data-testid="case-new-session"]')).to.equal(null);
+    expect(shadow(el, 'session-new-dialog')).to.equal(null);
   });
 });
