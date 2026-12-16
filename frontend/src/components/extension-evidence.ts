@@ -37,7 +37,7 @@ export type Key = Pick<
   'agent_kind' | 'extension_kind' | 'extension_id'
 >;
 export type Selection = Key & { revision?: number };
-export interface Approval extends ExtensionDecision {
+export interface Approval extends ExtensionDecision, Key {
   revision: number;
   decided_at: string;
   previous_hashes?: string[];
@@ -99,11 +99,26 @@ export function route(k: Key): string {
       .join('/')
   );
 }
-export function preflight(k: Key, signal?: AbortSignal): Promise<Review> {
-  return request<Review>(
+export function sameIdentity(a: Key, b: Key): boolean {
+  return (
+    a.agent_kind === b.agent_kind &&
+    a.extension_kind === b.extension_kind &&
+    a.extension_id === b.extension_id
+  );
+}
+export async function preflight(k: Key, signal?: AbortSignal): Promise<Review> {
+  const review = await request<Review>(
     path + '?' + new URLSearchParams({ view: 'review', ...keyOf(k) }),
     { signal }
   );
+  if (
+    !sameIdentity(k, review) ||
+    (review.approval &&
+      (!sameIdentity(k, review.approval) ||
+        review.approval.revision !== review.revision))
+  )
+    throw new Error('Review does not match the requested extension');
+  return review;
 }
 export function readScope(
   session: ConsoleSession,

@@ -14,6 +14,7 @@ import {
   inventory,
   delivery,
   type Installation,
+  type Key,
 } from './extension-evidence';
 import { setConsoleSession } from '../console-session';
 import {
@@ -63,6 +64,8 @@ const reported = {
   delivered: 0,
   denial: { status: 'will_block' },
   approval: {
+    ...key,
+    revision: 3,
     approval_state: 'approved',
     content_scope: 'exact',
     pins: [{ content_hash: old }],
@@ -79,7 +82,12 @@ const page = (changes: Record<string, unknown> = {}): MockRoute => ({
   body: ({ search }: RecordedCall) => {
     const q = new URLSearchParams(search);
     if (q.get('view') === 'review')
-      return { ...reported, ...changes, extension_id: q.get('extension_id') };
+      return {
+        ...reported,
+        approval: { ...reported.approval, extension_id: q.get('extension_id') },
+        ...changes,
+        extension_id: q.get('extension_id'),
+      };
     if (q.has('count'))
       return { matched: 212, total: 212, installations: 272, reported_only: 1 };
     if (q.has('freeze'))
@@ -109,9 +117,13 @@ const page = (changes: Record<string, unknown> = {}): MockRoute => ({
   },
 });
 const receipt = {
+  ...key,
   revision: 4,
   approval_state: 'approved',
   content_scope: 'exact',
+  version_constraint: null,
+  note: null,
+  previous_hashes: [old],
   pins: [{ content_hash: hash }],
 };
 describe('Grouped extension decisions', () => {
@@ -140,7 +152,7 @@ describe('Grouped extension decisions', () => {
     localStorage.clear();
     sessionStorage.clear();
   });
-  async function dialog(items = [key]): Promise<ShadowRoot> {
+  async function dialog(items: Key[] = [key]): Promise<ShadowRoot> {
     const el = await fixture(
       html`<extension-bulk-review
         .session=${session}
@@ -221,7 +233,7 @@ describe('Grouped extension decisions', () => {
         }),
       ],
     });
-    const root = await dialog();
+    const root = await dialog([{ ...key, extension_kind: 'mcp_server' }]);
     expect(find(root, 'Pin')).to.equal(undefined);
     expect(find(root, 'Approve')).to.equal(undefined);
     await click(root, 'Any version');
@@ -381,26 +393,91 @@ describe('Grouped extension decisions', () => {
     await nextFrame();
     expect(root.querySelector('tool-directory-list')).to.equal(null);
   });
-  it('treats a wrong saved hash as unconfirmed, even for the expected revision', async () => {
+  it('rejects a preflight for a different identity before offering a decision', async () => {
+    api = mockApi({ routes: [page({ agent_kind: 'different' })] });
+    const root = await dialog();
+    expect(root.textContent).to.contain('Could not load');
+    expect(find(root, 'Approve')).to.equal(undefined);
+  });
+  it('confirms denial while retaining dormant pins and clearing the version constraint', async () => {
+    api = mockApi({
+      routes: [
+        page({ approval: { ...reported.approval, version_constraint: '1.4' } }),
+        {
+          path: approvals + route(key),
+          method: 'PUT',
+          body: {
+            ...receipt,
+            approval_state: 'unapproved',
+            content_scope: null,
+            pins: reported.approval.pins,
+          },
+        },
+      ],
+    });
+    const root = await dialog();
+    await click(root, 'Deny');
+    await click(root, 'Review');
+    await click(root, 'Save decision');
+    await waitUntil(() => !!find(root, 'Done'));
+    expect(api.callsTo(approvals + route(key), 'PUT')[0].body).to.deep.include({
+      approval_state: 'unapproved',
+      version_constraint: null,
+      hashes: [],
+    });
+  });
+  it('does not count the same returned pin twice when keeping an older one', async () => {
     api = mockApi({
       routes: [
         page(),
         {
           path: approvals + route(key),
           method: 'PUT',
-          body: { ...receipt, pins: [{ content_hash: old }] },
+          body: { ...receipt, pins: [...receipt.pins, ...receipt.pins] },
         },
       ],
     });
     const root = await dialog();
     await click(root, 'Approve');
+    const retain = root.querySelector('sl-checkbox')!;
+    retain.checked = true;
+    retain.dispatchEvent(new CustomEvent('sl-change'));
+    await nextFrame();
     await click(root, 'Review');
     await click(root, 'Save decision');
-    await waitUntil(
-      () => !!root.textContent?.includes('could not be confirmed')
-    );
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('could not be confirmed');
     expect(find(root, 'Done')).to.equal(undefined);
   });
+  for (const [field, change] of Object.entries({
+    identity: second,
+    constraint: { version_constraint: '2.0' },
+    history: { previous_hashes: [] },
+    pin: { pins: [{ content_hash: old }] },
+    reason: { note: 'Changed reason' },
+  })) {
+    it(`rejects a receipt with the wrong ${field} even at the expected revision`, async () => {
+      api = mockApi({
+        routes: [
+          page(),
+          {
+            path: approvals + route(key),
+            method: 'PUT',
+            body: { ...receipt, ...change },
+          },
+        ],
+      });
+      const root = await dialog();
+      await click(root, 'Approve');
+      await click(root, 'Review');
+      await click(root, 'Save decision');
+      await waitUntil(
+        () => !!root.querySelector('[role=alert]') || !!find(root, 'Done')
+      );
+      expect(root.textContent).to.contain('could not be confirmed');
+      expect(find(root, 'Done')).to.equal(undefined);
+    });
+  }
   it('leaves mixed and withheld definitions for individual review', async () => {
     api = mockApi({
       routes: [
