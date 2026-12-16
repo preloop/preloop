@@ -18,6 +18,8 @@ export interface ConfirmDialogOptions {
   returnFocusOnCancel?: HTMLElement;
   /** Drop a scoped question when its page or signed-in identity goes away. */
   signal?: AbortSignal;
+  /** Use the new console's narrow sheet and touch targets. */
+  consoleForm?: boolean;
   confirmLabel?: string;
   cancelLabel?: string;
   rememberKey?: string;
@@ -74,6 +76,23 @@ export class ConfirmDialog extends LitElement {
        */
       :host {
         display: block;
+      }
+      sl-dialog[data-console-form] {
+        --sl-input-height-medium: 32px;
+        overflow-wrap: anywhere;
+      }
+      sl-dialog[data-console-form] .message,
+      sl-dialog[data-console-form] .detail {
+        line-height: 1.5;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-dialog[data-console-form] {
+          --sl-input-height-medium: 44px;
+        }
+        sl-dialog[data-console-form]::part(close-button__base) {
+          min-height: 44px;
+          min-width: 44px;
+        }
       }
       .message {
         color: var(--sl-color-neutral-800);
@@ -187,6 +206,7 @@ export class ConfirmDialog extends LitElement {
     const variant = options.variant || 'primary';
     return html`
       <sl-dialog
+        ?data-console-form=${options.consoleForm}
         label=${options.title}
         role=${this.isOpen ? (variant === 'danger' ? 'alertdialog' : 'dialog') : nothing}
         aria-modal=${this.isOpen ? 'true' : nothing}

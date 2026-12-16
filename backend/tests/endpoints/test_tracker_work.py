@@ -1017,6 +1017,22 @@ async def test_disconnect_soft_deletes_only_this_tracker(
     assert crud.crud_project.get(scope.db, id=scope.project.id)
 
 
+def hook_preview(scope: SimpleNamespace) -> dict[str, Any]:
+    """Get the same uncached pending count and consent scope as the console."""
+    from preloop.api.endpoints import trackers
+
+    preview: dict[str, Any] = trackers.tracker_inventory(
+        tracker_id=scope.tracker.id,
+        projects=True,
+        count=True,
+        state="pending",
+        hook_preview=True,
+        db=scope.db,
+        current_user=scope.user,
+    )
+    return preview
+
+
 def test_check_missing_hooks_leaves_other_hooks_alone(
     scope: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1072,15 +1088,17 @@ def test_check_missing_hooks_leaves_other_hooks_alone(
         return state
 
     monkeypatch.setattr(trackers, "_check_hook", check)
-    body = trackers.MissingHookCheck()
+    preview = hook_preview(scope)
+    assert preview["matched"] == 14
+    body = trackers.MissingHookCheck(continuation=preview["continuation"])
     first = trackers.check_missing_hooks(
         scope.tracker.id, body, db=scope.db, current_user=scope.user
     )
     assert first["checked"] == 10 and first["remaining"] == 4
-    assert not first["failed"] and first["after"]
+    assert not first["failed"] and first["continuation"]
     second = trackers.check_missing_hooks(
         scope.tracker.id,
-        trackers.MissingHookCheck(after=first["after"]),
+        trackers.MissingHookCheck(continuation=first["continuation"]),
         db=scope.db,
         current_user=scope.user,
     )
@@ -1115,22 +1133,93 @@ def test_check_missing_hooks_stops_on_provider_failure(
         raise RuntimeError("provider unavailable")
 
     monkeypatch.setattr(trackers, "_check_hook", fail)
+    body = trackers.MissingHookCheck(continuation=hook_preview(scope)["continuation"])
     result = trackers.check_missing_hooks(
         scope.tracker.id,
-        trackers.MissingHookCheck(),
+        body,
         db=scope.db,
         current_user=scope.user,
     )
     assert result == {
         "checked": 0,
         "outcomes": {},
-        "after": None,
+        "continuation": None,
         "remaining": 1,
         "failed": True,
     }
     assert inventory(scope)["items"][0].state == "pending"
+    with pytest.raises(HTTPException) as replay:
+        trackers.check_missing_hooks(
+            scope.tracker.id, body, db=scope.db, current_user=scope.user
+        )
+    assert replay.value.status_code == 409
     with pytest.raises(HTTPException) as exc:
         trackers.check_missing_hooks(
-            uuid4(), trackers.MissingHookCheck(), db=scope.db, current_user=scope.user
+            uuid4(), body, db=scope.db, current_user=scope.user
         )
     assert exc.value.status_code == 404
+
+
+def test_missing_hook_receipt_swap_requires_new_consent(
+    scope: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delivery and a new pending receipt can leave the count unchanged."""
+    from unittest.mock import Mock
+
+    from preloop.api.endpoints import trackers
+    from preloop.models.crud.tracker_hook_receipt import record_delivery
+
+    second = scope.create(
+        models.Project,
+        name="web",
+        slug="example/web",
+        identifier="43",
+        organization_id=scope.org.id,
+    )
+    record_subscription(scope.db, scope.tracker.id, second.id, "registered")
+    first = hook_preview(scope)
+    assert first["matched"] == 1
+    record_delivery(scope.db, scope.tracker, scope.project.identifier, "push", "event")
+    record_subscription(scope.db, scope.tracker.id, second.id, "pending")
+    fresh = hook_preview(scope)
+    assert fresh["matched"] == 1
+
+    check = Mock(return_value="registered")
+    monkeypatch.setattr(trackers, "_check_hook", check)
+    with pytest.raises(HTTPException) as exc:
+        trackers.check_missing_hooks(
+            scope.tracker.id,
+            trackers.MissingHookCheck(continuation=first["continuation"]),
+            db=scope.db,
+            current_user=scope.user,
+        )
+    assert exc.value.status_code == 409
+    check.assert_not_called()
+    trackers.check_missing_hooks(
+        scope.tracker.id,
+        trackers.MissingHookCheck(continuation=fresh["continuation"]),
+        db=scope.db,
+        current_user=scope.user,
+    )
+    check.assert_called_once()
+    assert check.call_args.args[-1].id == second.id
+
+
+def test_missing_hook_claim_requires_the_original_receipt(
+    scope: SimpleNamespace,
+) -> None:
+    """Only one concurrent claimant can consume a pending revision."""
+    from preloop.models.crud.tracker_hook_receipt import (
+        claim_missing_hook,
+        missing_hook_projects,
+    )
+
+    for _ in range(2):
+        args = (scope.db, scope.user.account_id, scope.tracker.id)
+        (target,) = missing_hook_projects(*args, after=None)
+        revision = scope.tracker.last_updated
+        project = claim_missing_hook(*args, target, revision)
+        assert project and project.slug == "example/api"
+        assert claim_missing_hook(*args, target, revision) is None
+        row = inventory(scope)["items"][0]
+        assert row.state == "pending" and not row.checked_at and not row.delivered_at

@@ -1,12 +1,16 @@
 """Trackers router for registering and managing issue trackers."""
 
+import hashlib
+import json
 import logging
 import os
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
+import jwt
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -24,6 +28,7 @@ from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.auth.permissions import has_permission
 from preloop.api.common import get_tracker_client
 from preloop.api.loop_safety import run_db_off_loop
+from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
@@ -38,10 +43,14 @@ from preloop.models.crud.tracker import (
     scope_summary,
     tracker_context,
     tracker_work,
-    missing_hook_projects,
     visible_project,
 )
-from preloop.models.crud.tracker_hook_receipt import record_subscription
+from preloop.models.crud.tracker_hook_receipt import (
+    MissingHookTarget,
+    claim_missing_hook,
+    missing_hook_projects,
+    record_subscription,
+)
 from preloop.models.db.session import get_db_session
 from preloop.plugins.base import get_plugin_manager
 from preloop.schemas.auth import AuthUserResponse
@@ -70,6 +79,7 @@ from preloop.services.tracker_preview import (
     PresetPreview,
     TrackerDraft,
     TrackerPreview,
+    hook_revision,
     preset_preview,
     tracker_preview,
 )
@@ -86,6 +96,7 @@ from preloop.services.tracker_tool_unlock import (
     enabled_map_from_configs,
     unlocked_tool_names_after_tracker,
 )
+from preloop.services.work_selection import SELECTION_TTL, holds_permission
 from preloop.sync.exceptions import (
     TrackerAuthenticationError,
     TrackerConnectionError,
@@ -1999,12 +2010,30 @@ def tracker_inventory(
     since: datetime | None = None,
     sort: str = "name",
     count: bool = False,
+    hook_preview: bool = False,
     cursor: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=50),
     db: Session = Depends(get_db_session),
     current_user: AuthUserResponse = Depends(get_current_active_user),
 ) -> dict[str, Any]:
-    """Read the scoped list or its count without credential-bearing fields."""
+    """Read the scoped list or its count without credential-bearing fields.
+
+    Use hook_preview with a single tracker's pending project count for a
+    short-lived continuation. No hook is attempted during this read.
+    """
+    if hook_preview:
+        if not (tracker_id and projects and count and state == "pending") or (
+            search or since or preferred or provider
+        ):
+            raise HTTPException(422, "Preview missing hooks for one tracker.")
+        batch = _missing_hook_batch(db, current_user, tracker_id)
+        return {
+            "tracker_id": tracker_id,
+            "tracker_type": batch.tracker.tracker_type,
+            "name": batch.tracker.name,
+            "matched": batch.count,
+            "continuation": batch.continuation,
+        }
     result = tracker_work(
         db,
         current_user.account_id,
@@ -2137,10 +2166,102 @@ def check_project_hook(
 MISSING_HOOK_BATCH = 10
 
 
-class MissingHookCheck(BaseModel):
-    """Continue a check of missing hooks after the last handled repository."""
+class MissingHookCheck(BaseModel, extra="forbid"):
+    """Consent from the pending count or the last completed batch."""
 
-    after: UUID | None = None
+    continuation: str = Field(min_length=1, max_length=1024)
+
+
+@dataclass(frozen=True)
+class _HookBatch:
+    tracker: models.Tracker
+    count: int
+    targets: list[MissingHookTarget]
+    continuation: str | None
+
+
+def _missing_hook_batch(
+    db: Session,
+    user: AuthUserResponse,
+    tracker_id: UUID,
+    continuation: str | None = None,
+) -> _HookBatch:
+    """Bind the pending count and each continuation to one authorized snapshot.
+
+    Args:
+        db: Database session.
+        user: Current account member.
+        tracker_id: Tracker being reviewed.
+        continuation: Signed scope of all unprocessed targets, absent at preview.
+
+    Returns:
+        The first ten frozen identities and a signed digest. At preview the
+        digest covers all rows. At apply it covers only the untouched suffix
+        of the very same read, before any provider calls.
+
+    Raises:
+        HTTPException: Access, grant, expiry or membership check failed.
+    """
+    if not all(
+        holds_permission(db, user, p) for p in ("view_trackers", "edit_trackers")
+    ):
+        raise HTTPException(403, "Tracker access required.")
+    tracker = crud_tracker.get_by_id_and_account(
+        db,
+        id=str(tracker_id),
+        account_id=str(user.account_id),
+        include_deleted=False,
+    )
+    if not tracker:
+        raise HTTPException(404, "Tracker unavailable.")
+    audience = "missing-hooks/" + hook_revision(db, tracker, user.account_id, user.id)
+    after = None
+    expires = int((datetime.now(UTC) + SELECTION_TTL).timestamp())
+    if continuation:
+        try:
+            claims = jwt.decode(
+                continuation,
+                settings.security.secret_key,
+                algorithms=["HS256"],
+                audience=audience,
+                options={"require": ["aud", "exp", "scope", "after"]},
+            )
+            after = UUID(claims["after"]) if claims["after"] else None
+            expires = claims["exp"]
+        except (jwt.PyJWTError, ValueError, TypeError) as exc:
+            raise HTTPException(409, "Review missing hooks again.") from exc
+
+    targets: list[MissingHookTarget] = []
+    whole, remaining = hashlib.sha256(), hashlib.sha256()
+    count = 0
+    for target in missing_hook_projects(db, user.account_id, tracker_id, after=after):
+        # These adapters fall back to a configured default without an address.
+        if tracker.tracker_type in {"bitbucket_dc", "azure_devops"} and not target.slug:
+            raise HTTPException(409, "Missing repository address.")
+        row = json.dumps(target, default=str).encode()
+        whole.update(row)
+        count += 1
+        if count <= MISSING_HOOK_BATCH:
+            targets.append(target)
+        else:
+            remaining.update(row)
+    if continuation and claims["scope"] != whole.hexdigest():
+        raise HTTPException(
+            409, "The repositories changed. Review missing hooks again."
+        )
+    token = None
+    if count and (not continuation or count > len(targets)):
+        token = jwt.encode(
+            {
+                "aud": audience,
+                "exp": expires,
+                "after": str(targets[-1].id) if continuation else "",
+                "scope": (remaining if continuation else whole).hexdigest(),
+            },
+            settings.security.secret_key,
+            algorithm="HS256",
+        )
+    return _HookBatch(tracker, count, targets, token)
 
 
 @router.post("/work/trackers/{tracker_id}/hooks")
@@ -2151,36 +2272,27 @@ def check_missing_hooks(
     db: Session = Depends(get_db_session),
     current_user: AuthUserResponse = Depends(get_current_active_user),
 ) -> dict[str, Any]:
-    """Check up to ten visible repositories that have no registration on record.
+    """Attempt registration for up to ten repositories in the confirmed scope.
 
-    Verified, registered, provider-managed, manual and refused hooks are left
-    alone. The caller pages with ``after`` so each repository is checked at
-    most once per pass. A provider failure stops the batch and reports what
-    was checked; nothing claims delivery.
+    Only a pending count preview or the last successful batch can authorize
+    the next page. A changed scope or uncertain result ends this pass.
+    Registration alone never verifies delivery.
     """
     ensure_permission_in_oss(db, current_user, "edit_trackers")
-    tracker = crud_tracker.get_by_id_and_account(
-        db,
-        id=str(tracker_id),
-        account_id=str(current_user.account_id),
-        include_deleted=False,
-    )
-    if not tracker:
-        raise HTTPException(404, "Tracker unavailable.")
-    projects, missing = missing_hook_projects(
-        db,
-        current_user.account_id,
-        tracker_id,
-        after=body.after,
-        limit=MISSING_HOOK_BATCH,
-    )
+    batch = _missing_hook_batch(db, current_user, tracker_id, body.continuation)
+    tracker_revision = batch.tracker.last_updated
     outcomes: dict[str, int] = {}
-    after = body.after
-    failed = False
-    for project in projects:
+    failed = changed = False
+    for target in batch.targets:
         try:
+            project = claim_missing_hook(
+                db, current_user.account_id, tracker_id, target, tracker_revision
+            )
+            if project is None:
+                changed = True
+                break
             state = _check_hook(db, current_user, tracker_id, project)
-        except Exception as exc:  # A provider outage ends the pass, not the page.
+        except Exception as exc:  # Never retry a provider request of unknown outcome.
             logger.warning(
                 "Missing hook check stopped for tracker %s: %s",
                 tracker_id,
@@ -2189,14 +2301,14 @@ def check_missing_hooks(
             failed = True
             break
         outcomes[state] = outcomes.get(state, 0) + 1
-        after = project.id
     checked = sum(outcomes.values())
     return {
         "checked": checked,
         "outcomes": outcomes,
-        "after": str(after) if after else None,
-        "remaining": max(missing - checked, 0),
-        "failed": failed,
+        "continuation": None if failed or changed else batch.continuation,
+        "remaining": batch.count - checked,
+        "failed": failed or changed,
+        **({"changed": True} if changed else {}),
     }
 
 

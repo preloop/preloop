@@ -11309,7 +11309,12 @@ paths:
       tags:
       - Trackers
       summary: Tracker Inventory
-      description: Read the scoped list or its count without credential-bearing fields.
+      description: 'Read the scoped list or its count without credential-bearing fields.
+
+
+        Use hook_preview with a single tracker''s pending project count for a
+
+        short-lived continuation. No hook is attempted during this read.'
       operationId: tracker_inventory_api_v1_work_trackers_get
       security:
       - bearerAuth: []
@@ -11381,6 +11386,13 @@ paths:
           type: boolean
           default: false
           title: Count
+      - name: hook_preview
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Hook Preview
       - name: cursor
         in: query
         required: false
@@ -11473,17 +11485,15 @@ paths:
       tags:
       - Trackers
       summary: Check Missing Hooks
-      description: 'Check up to ten visible repositories that have no registration
-        on record.
+      description: 'Attempt registration for up to ten repositories in the confirmed
+        scope.
 
 
-        Verified, registered, provider-managed, manual and refused hooks are left
+        Only a pending count preview or the last successful batch can authorize
 
-        alone. The caller pages with ``after`` so each repository is checked at
+        the next page. A changed scope or uncertain result ends this pass.
 
-        most once per pass. A provider failure stops the batch and reports what
-
-        was checked; nothing claims delivery.'
+        Registration alone never verifies delivery.'
       operationId: check_missing_hooks_api_v1_work_trackers__tracker_id__hooks_post
       security:
       - bearerAuth: []
@@ -59314,7 +59324,6 @@ components:
         file:
           anyOf:
           - type: string
-            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -59332,7 +59341,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -59368,7 +59376,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -59380,7 +59387,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -59463,7 +59469,6 @@ components:
         file:
           anyOf:
           - type: string
-            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -59495,7 +59500,6 @@ components:
       properties:
         audio:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -59512,7 +59516,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -59523,7 +59526,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -59534,7 +59536,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -59569,7 +59570,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -70110,24 +70110,20 @@ components:
           title: End
         q:
           type: string
-          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
-            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
-          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
-          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -70166,30 +70162,25 @@ components:
           default: false
         decision:
           type: string
-          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
-          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
-          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -70203,7 +70194,6 @@ components:
         event_type:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -84695,15 +84685,17 @@ components:
       description: Non-sensitive factor state.
     MissingHookCheck:
       properties:
-        after:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: After
+        continuation:
+          type: string
+          maxLength: 1024
+          minLength: 1
+          title: Continuation
+      additionalProperties: false
       type: object
+      required:
+      - continuation
       title: MissingHookCheck
-      description: Continue a check of missing hooks after the last handled repository.
+      description: Consent from the pending count or the last completed batch.
     MobileDeviceRegistration:
       properties:
         platform:
