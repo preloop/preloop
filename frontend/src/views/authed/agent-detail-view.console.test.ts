@@ -1,0 +1,685 @@
+/**
+ * The agent page in the new console: header facts, six range totals, recent
+ * cases, five sessions, Talk and Open in window, tabs and old links.
+ * Synthetic data only; every request is answered by a local stub.
+ */
+import { expect, fixture, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+
+import './agent-detail-view.ts';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
+import { invalidateApiCaches } from '../../api';
+import { resetSessionWindowsForTests } from '../../utils/session-window';
+import type { AgentDetailView } from './agent-detail-view';
+
+type Json = Record<string, unknown>;
+
+function agent(overrides: Json = {}): Json {
+  return {
+    id: 'agent-1',
+    runtime_session_id: 'rs-1',
+    display_name: 'Example Agent',
+    session_source_type: 'claude_code',
+    session_source_id: 'claude-code-example',
+    session_reference: null,
+    agent_kind: 'claude_code',
+    enrolled_via: 'runtime_session_token',
+    lifecycle_state: 'active',
+    lifecycle_updated_at: '2026-12-01T10:00:00Z',
+    onboarding_state: 'fully_onboarded',
+    live_validation_supported: true,
+    live_validation_passed: true,
+    owner_user_id: 'user-1',
+    owner_username: 'Jane Doe',
+    owner_email: 'jane@example.com',
+    control_enabled: true,
+    control_online: true,
+    control_state: 'online',
+    control_capabilities: ['send_text_prompt'],
+    tags: {},
+    ...overrides,
+  };
+}
+
+function sessionRow(id: string, overrides: Json = {}): Json {
+  return {
+    id,
+    runtime_session_id: id,
+    conversation_id: null,
+    execution_id: null,
+    flow_id: null,
+    title: 'Look up a support request',
+    display_title: 'Look up a support request',
+    terminal_location: null,
+    source: 'claude_code',
+    state: 'live',
+    agent_id: 'agent-1',
+    agent_kind: 'claude_code',
+    agent_name: 'Example Agent',
+    model: null,
+    started_at: '2026-12-16T09:00:00Z',
+    last_activity_at: '2026-12-16T09:30:00Z',
+    last_exchange_at: null,
+    duration_seconds: 60,
+    turn_count: 2,
+    request_count: 3,
+    estimated_cost: 0.42,
+    can_continue: true,
+    control: {
+      version: '1',
+      delivery: 'send',
+      mode: null,
+      turn_state: null,
+      controller: 'you',
+      can_release: false,
+      queued_prompts: 0,
+      owner: true,
+      offline_reason: null,
+      remaining_turns: null,
+      idle_deadline: null,
+    },
+    match_id: null,
+    excerpt: null,
+    ...overrides,
+  };
+}
+
+interface World {
+  agent: Json;
+  activity: Json | (() => Promise<Response>);
+  sessions: (body: Json) => Json[];
+  newest: Json[];
+  credentials: Json[];
+  rules: Json;
+  requests: Array<{ url: string; body?: Json }>;
+}
+
+let world: World;
+const PANELS = (globalThis as { W09_PANELS?: string[] }).W09_PANELS ?? [
+  'notes',
+  'vnc',
+  'ssh',
+  'dashboard',
+  'associated-flows',
+];
+let fetchStub: sinon.SinonStub;
+
+function json(value: unknown, status = 200): Response {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function defaultWorld(): World {
+  return {
+    agent: agent(),
+    activity: {
+      totals: {
+        tool_calls: 742,
+        held: 16,
+        denied: 8,
+        last_seen: '2026-12-16T09:59:00Z',
+      },
+      cases: [
+        {
+          id: 'case-1',
+          kind: 'approval',
+          tool_name: 'read_customer',
+          server_name: 'billing',
+          summary: 'Read a customer record',
+          status: 'approved',
+          approver: 'Jane Doe',
+          approver_hidden: false,
+          decided_by_rule: false,
+          requested_at: '2026-12-16T09:58:00Z',
+          resolved_at: '2026-12-16T09:59:00Z',
+          href: '/console/approval/case-1',
+        },
+      ],
+      cases_visible: true,
+      next_cursor: null,
+    },
+    sessions: () => [
+      sessionRow('s-1', {
+        terminal_location: { multiplexer: 'herdr', tab_label: 'api-fixes' },
+      }),
+      sessionRow('s-2', { title: 'Check refund retries', state: 'ended' }),
+    ],
+    newest: [sessionRow('s-1')],
+    credentials: [
+      {
+        id: 'k1',
+        name: 'laptop',
+        scopes: [],
+        status: 'active',
+        created_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'k2',
+        name: 'old',
+        scopes: [],
+        status: 'revoked',
+        created_at: '2026-11-01T00:00:00Z',
+      },
+    ],
+    rules: { search: [{ id: 'r1' }, { id: 'r2' }], refund: [{ id: 'r3' }] },
+    requests: [],
+  };
+}
+
+async function route(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  const url = typeof input === 'string' ? input : input.toString();
+  const body = init?.body ? (JSON.parse(String(init.body)) as Json) : undefined;
+  world.requests.push({ url, body });
+  if (url.includes('/sessions/query')) {
+    const limit = Number(body?.limit ?? 50);
+    const items = limit === 1 ? world.newest : world.sessions(body ?? {});
+    return json({
+      items,
+      total: items.length,
+      next_cursor: null,
+      snapshot: 's',
+      coverage: null,
+    });
+  }
+  if (
+    url.includes('/agents/agent-1/activity') ||
+    url.includes('/agents/agent-2/activity')
+  ) {
+    if (typeof world.activity === 'function') return world.activity();
+    return json(world.activity);
+  }
+  if (url.includes('/governance'))
+    return json({ config: { tool_rules: world.rules } });
+  if (url.endsWith('/credentials')) return json(world.credentials);
+  if (/\/agents\/agent-[12](\?|$)/.test(url)) {
+    const id = url.includes('agent-2') ? 'agent-2' : 'agent-1';
+    return json({
+      agent: {
+        ...world.agent,
+        id,
+        display_name:
+          id === 'agent-2' ? 'Second Agent' : world.agent.display_name,
+      },
+      aggregate: {
+        session_count: 86,
+        total_requests: 900,
+        successful_requests: 890,
+        failed_requests: 10,
+        token_usage: {
+          prompt_tokens: 1,
+          completion_tokens: 1,
+          total_tokens: 2,
+        },
+        estimated_cost: 26.84,
+        latest_model_alias: null,
+        latest_provider_name: null,
+        last_request_at: '2026-12-16T09:50:00Z',
+      },
+      devices: [],
+      usage_by_model: [],
+      activity_by_server: [],
+      activity_by_tool: [],
+      sessions: [],
+    });
+  }
+  if (url.includes('/notes')) return json({ notes: [], total: 3 });
+  return json({}, 404);
+}
+
+async function mount(search = ''): Promise<AgentDetailView> {
+  const element = document.createElement(
+    'agent-detail-view'
+  ) as AgentDetailView;
+  window.history.replaceState(null, '', '/console/agents/agent-1' + search);
+  element.onBeforeEnter({ params: { agentId: 'agent-1' }, search });
+  await fixture(element);
+  await waitUntil(
+    () => element.shadowRoot!.querySelector('h1[data-agent-heading]'),
+    'heading',
+    { timeout: 3000 }
+  );
+  return element;
+}
+
+const $ = <T extends Element = HTMLElement>(
+  el: AgentDetailView,
+  selector: string
+) => el.shadowRoot!.querySelector<T>(selector);
+const $$ = <T extends Element = HTMLElement>(
+  el: AgentDetailView,
+  selector: string
+) => Array.from(el.shadowRoot!.querySelectorAll<T>(selector));
+
+describe('AgentDetailView in the new console', () => {
+  const originalUrl = window.location.href;
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-access-token');
+    invalidateApiCaches();
+    resetSessionWindowsForTests();
+    sessionStorage.removeItem('preloop.agent-page.return');
+    world = defaultWorld();
+    fetchStub = sinon.stub(window, 'fetch').callsFake(route);
+    setNewConsoleForTest(true);
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_agents', 'manage_account'],
+      cache: new ConsoleReadCache({
+        account: 'acct-1',
+        scope: 'own',
+        person: 'p',
+        effectivePerson: 'p',
+        accessRevision: '1',
+      }),
+    });
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, '', originalUrl);
+    fetchStub.restore();
+    setConsoleSession(null);
+    resetConsolePreferencesForTest();
+    localStorage.clear();
+    sinon.restore();
+  });
+
+  it('shows linked header values, the six totals, cases and sessions without a viewer', async () => {
+    const el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-rules-link"]'));
+    const facts = $(el, '[data-testid="agent-header-facts"]')!.textContent!;
+    expect(facts).to.contain('Jane Doe');
+    expect(
+      $(el, '[data-testid="agent-connections-link"]')!.textContent
+    ).to.match(/1\s+connection/);
+    expect($(el, '[data-testid="agent-rules-link"]')!.textContent).to.match(
+      /3\s+rules/
+    );
+    expect($(el, '.ap-crumb a')!.getAttribute('href')).to.equal(
+      '/console/agents'
+    );
+    expect(document.title).to.contain('Example Agent');
+
+    await waitUntil(() => !$(el, '[data-testid="agent-facts"] sl-skeleton'));
+    const strip = $(el, '[data-testid="agent-facts"]')!.textContent!.replace(
+      /\s+/g,
+      ' '
+    );
+    for (const word of [
+      'Sessions 86',
+      'Tool calls 742',
+      'Held 16',
+      'Denied 8',
+      'Estimated cost $26.84 est.',
+      'Last seen',
+    ])
+      expect(strip).to.contain(word);
+
+    await waitUntil(() => $$(el, '[data-testid="agent-session"]').length === 2);
+    expect($(el, '[data-testid="agent-case"]')!.textContent).to.contain(
+      'Read a customer record.'
+    );
+    expect(
+      $(el, '[data-testid="agent-case"] a')!.getAttribute('href')
+    ).to.equal('/console/approval/case-1');
+    const first = $(el, '[data-testid="agent-session"] .ap-title-link')!;
+    expect(first.textContent!.trim()).to.equal(
+      'api-fixes · Look up a support request'
+    );
+    expect(first.getAttribute('href')).to.equal(
+      '/console/sessions/s-1?mode=live'
+    );
+    expect($(el, 'preloop-session-observer')).to.equal(null);
+    expect(
+      $$(el, '[role="tab"]').map((tab) => tab.textContent!.trim())
+    ).to.deep.equal(['Activity', 'Access', 'Rules', 'Cost', 'Extensions']);
+  });
+
+  it('links All sessions with the agent, range and state and filters only the five', async () => {
+    const el = await mount('?range=last-7');
+    await waitUntil(() => $(el, '[data-testid="agent-all-sessions"]'));
+    const link = () =>
+      new URL(
+        $(el, '[data-testid="agent-all-sessions"]')!.getAttribute('href')!,
+        location.origin
+      );
+    expect(link().pathname).to.equal('/console/sessions');
+    expect(link().searchParams.get('agentId')).to.equal('agent-1');
+    expect(link().searchParams.get('range')).to.equal('last-7');
+    expect(link().searchParams.has('status')).to.equal(false);
+
+    const activityReads = world.requests.filter((r) =>
+      r.url.includes('/activity')
+    ).length;
+    const select = $<HTMLSelectElement>(el, 'agent-page-activity select')!;
+    select.value = 'ended';
+    select.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    await waitUntil(() => link().searchParams.get('status') === 'ended');
+    const query = world.requests
+      .filter(
+        (r) =>
+          r.url.includes('/sessions/query') && (r.body?.limit as number) === 5
+      )
+      .pop()!;
+    expect((query.body!.filters as Json).state).to.equal('ended');
+    expect((query.body!.filters as Json).agent_id).to.equal('agent-1');
+    // The filter leaves the facts and cases alone, and lands in the address.
+    expect(
+      world.requests.filter((r) => r.url.includes('/activity')).length
+    ).to.equal(activityReads);
+    expect(new URL(location.href).searchParams.get('status')).to.equal('ended');
+  });
+
+  it('changes all six totals with the range', async () => {
+    const el = await mount();
+    await waitUntil(() => !$(el, '[data-testid="agent-facts"] sl-skeleton'));
+    const select = $<HTMLSelectElement>(el, '[data-testid="agent-range"]')!;
+    select.value = 'last-90';
+    select.dispatchEvent(new Event('change'));
+    await waitUntil(
+      () => new URL(location.href).searchParams.get('range') === 'last-90'
+    );
+    const ninety = Date.now() - 90 * 864e5;
+    const read = (fragment: string) =>
+      world.requests.filter((r) => r.url.includes(fragment)).pop()!.url;
+    const start = (url: string) =>
+      Date.parse(new URL(url, location.origin).searchParams.get('start_date')!);
+    await waitUntil(
+      () => Math.abs(start(read('/activity')) - ninety) < 120_000
+    );
+    await waitUntil(
+      () => Math.abs(start(read('include=aggregate')) - ninety) < 120_000
+    );
+  });
+
+  it('offers Talk to the newest session only with control, and no primary without', async () => {
+    const el = await mount('?status=ended');
+    await waitUntil(() => $(el, '[data-testid="agent-talk"]'));
+    expect($(el, '[data-testid="agent-talk"]')!.getAttribute('href')).to.equal(
+      '/console/sessions/s-1?mode=live&compose=1'
+    );
+    expect($$(el, '.ap-primary').length).to.equal(1);
+
+    world.newest = [
+      sessionRow('s-1', {
+        control: {
+          ...(sessionRow('s-1').control as Json),
+          delivery: 'blocked',
+        },
+      }),
+    ];
+    $(el, '[data-testid="agent-talk"]')!.click();
+    await waitUntil(() => $(el, '[data-page-notice]'));
+    expect(el.shadowRoot!.activeElement).to.equal($(el, '[data-page-notice]'));
+    expect(location.pathname).to.equal('/console/agents/agent-1');
+    expect($(el, '[data-testid="agent-talk"]')).to.equal(null);
+    expect($$(el, '.ap-primary').length).to.equal(0);
+  });
+
+  it('keeps Talk for an offline agent so Live can explain', async () => {
+    world.newest = [
+      sessionRow('s-1', {
+        control: {
+          ...(sessionRow('s-1').control as Json),
+          delivery: 'blocked',
+          offline_reason: 'offline',
+        },
+      }),
+    ];
+    const el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-talk"]'));
+  });
+
+  it('shows no Talk for a shared read-only agent', async () => {
+    world.agent = agent({
+      is_shared: true,
+      read_only: true,
+      owner_name: 'Example Org',
+    });
+    const el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-talk-window"]'));
+    expect($(el, '[data-testid="agent-talk"]')).to.equal(null);
+    expect(
+      $(el, '[data-testid="agent-header-facts"]')!.textContent!.replace(
+        /\s+/g,
+        ' '
+      )
+    ).to.contain('read only');
+  });
+
+  it('opens and reuses session windows, falls back to a tab, and leaves phones to the link', async () => {
+    const el = await mount();
+    await waitUntil(
+      () => $$(el, '[data-testid="agent-session"] .ap-window').length === 2
+    );
+    const popup = {
+      closed: false,
+      focus: sinon.spy(),
+      location: { href: 'about:blank' },
+    };
+    const open = sinon.stub(window, 'open').returns(popup as unknown as Window);
+    const [one, two] = $$(el, '[data-testid="agent-session"] .ap-window');
+    one!.click();
+    one!.click();
+    expect(open.callCount).to.equal(1);
+    expect(open.firstCall.args[1]).to.equal('preloop-session-acct-1-s-1');
+    expect(String(open.firstCall.args[0])).to.contain('window=1');
+    two!.click();
+    expect(open.callCount).to.equal(2);
+    expect(open.secondCall.args[1]).to.equal('preloop-session-acct-1-s-2');
+
+    // The window beside Talk targets the newest session with the composer.
+    open.resetHistory();
+    resetSessionWindowsForTests();
+    $(el, '[data-testid="agent-talk-window"]')!.click();
+    expect(String(open.firstCall.args[0])).to.contain(
+      '/console/sessions/s-1?window=1&mode=live&compose=1'
+    );
+
+    // Blocked popup: a tab opens instead and the page says so.
+    open.reset();
+    resetSessionWindowsForTests();
+    open.onFirstCall().returns(null);
+    open.onSecondCall().returns(popup as unknown as Window);
+    $$(el, '[data-testid="agent-session"] .ap-window')[1]!.click();
+    await el.updateComplete;
+    const activity = $(el, 'agent-page-activity') as HTMLElement & {
+      updateComplete: Promise<unknown>;
+    };
+    await activity.updateComplete;
+    expect(activity.textContent).to.contain('opened in a new tab');
+
+    // Phone: the ordinary link opens the session full screen here.
+    open.reset();
+    resetSessionWindowsForTests();
+    const media = sinon
+      .stub(window, 'matchMedia')
+      .returns({ matches: true } as MediaQueryList);
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+    const link = $$(el, '[data-testid="agent-session"] .ap-window')[0]!;
+    link.addEventListener('click', (e) => e.preventDefault(), { once: true });
+    link.dispatchEvent(event);
+    expect(open.called).to.equal(false);
+    media.restore();
+  });
+
+  it('translates every old tab value and opens More panels', async () => {
+    const expected: Record<string, string> = {
+      sessions: 'Activity',
+      tools: 'Rules',
+      models: 'Cost',
+      credentials: 'Access',
+      extensions: 'Extensions',
+      access: 'Access',
+      rules: 'Rules',
+      cost: 'Cost',
+    };
+    for (const [value, label] of Object.entries(expected)) {
+      const el = await mount('?tab=' + value);
+      expect(
+        $(el, '[role="tab"][aria-selected="true"]')!.textContent!.trim(),
+        value
+      ).to.equal(label);
+      el.remove();
+    }
+    world.agent = agent({ tags: { compute: 'ssh', vnc: 'true' } });
+    for (const panel of PANELS) {
+      const el = await mount('?tab=' + panel);
+      await waitUntil(() => $(el, '.ap-panel-head h2'), panel);
+      expect($(el, '[role="tab"][aria-selected="true"]'), panel).to.equal(null);
+      el.remove();
+    }
+  });
+
+  it('opens Activity for a panel the agent does not support', async () => {
+    const el = await mount('?tab=desktop');
+    expect($(el, '.ap-panel-head')).to.equal(null);
+    expect(
+      $(el, '[role="tab"][aria-selected="true"]')!.textContent!.trim()
+    ).to.equal('Activity');
+  });
+
+  it('opens Notes from More and returns to Activity', async () => {
+    const el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-more"]'));
+    const menu = $(el, 'sl-dropdown')!;
+    const notes = menu.querySelector<HTMLElement>(
+      'sl-menu-item[value="panel:notes"]'
+    );
+    expect(notes, 'Notes item').to.exist;
+    menu.dispatchEvent(
+      new CustomEvent('sl-select', {
+        detail: { item: { value: 'panel:notes' } },
+      })
+    );
+    await waitUntil(() => $(el, 'agent-notes-tab'));
+    expect(new URL(location.href).searchParams.get('tab')).to.equal('notes');
+    ($(el, '.ap-panel-head button') as HTMLButtonElement).click();
+    await el.updateComplete;
+    expect(
+      $(el, '[role="tab"][aria-selected="true"]')!.textContent!.trim()
+    ).to.equal('Activity');
+  });
+
+  it('keeps Cursor guidance in Rules and More', async () => {
+    world.agent = agent({
+      agent_kind: 'cursor',
+      session_source_type: 'cursor',
+    });
+    const el = await mount('?tab=rules');
+    await waitUntil(() => $(el, '[data-cursor-runner-route]'));
+    expect($(el, 'sl-menu-item[value="cursor-flow"]')).to.exist;
+  });
+
+  it('sends an old session link to Live instead of an embedded viewer', async () => {
+    const element = document.createElement(
+      'agent-detail-view'
+    ) as AgentDetailView;
+    const pops: string[] = [];
+    const onPop = () => pops.push(location.pathname + location.search);
+    window.addEventListener('popstate', onPop);
+    element.onBeforeEnter({
+      params: { agentId: 'agent-1' },
+      search: '?session=s-9',
+    });
+    window.removeEventListener('popstate', onPop);
+    expect(pops).to.deep.equal(['/console/sessions/s-9?mode=live']);
+  });
+
+  it('ignores a slow answer for the previous agent', async () => {
+    let release!: (value: Response) => void;
+    world.activity = () =>
+      new Promise<Response>((resolve) => (release = resolve));
+    const el = await mount();
+    world.activity = defaultWorld().activity;
+    el.onBeforeEnter({ params: { agentId: 'agent-2' }, search: '' });
+    await waitUntil(() => $(el, 'h1')?.textContent?.includes('Second Agent'));
+    await waitUntil(() => !$(el, '[data-testid="agent-facts"] sl-skeleton'));
+    release(
+      json({
+        totals: { tool_calls: 1, held: 1, denied: 1, last_seen: null },
+        cases: [],
+        cases_visible: true,
+        next_cursor: null,
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect($(el, '[data-testid="agent-facts"]')!.textContent).to.contain('742');
+  });
+
+  it('says when cases are not visible and when there are none', async () => {
+    world.activity = {
+      totals: { tool_calls: 0, held: 0, denied: 0, last_seen: null },
+      cases: [],
+      cases_visible: false,
+      next_cursor: null,
+    };
+    let el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-cases-no-access"]'));
+    el.remove();
+    invalidateApiCaches();
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_agents'],
+      cache: new ConsoleReadCache({
+        account: 'acct-1',
+        scope: 'own',
+        person: 'p2',
+        effectivePerson: 'p2',
+        accessRevision: '2',
+      }),
+    });
+    world.activity = { ...(world.activity as Json), cases_visible: true };
+    el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-cases-empty"]'));
+    expect($(el, '[data-testid="agent-cases-empty"]')!.textContent).to.contain(
+      'Once this agent acts'
+    );
+  });
+
+  it('returns focus to the session link that was followed', async () => {
+    sessionStorage.setItem(
+      'preloop.agent-page.return',
+      JSON.stringify({ agentId: 'agent-1', key: 'session:s-2' })
+    );
+    const el = await mount();
+    await waitUntil(
+      () =>
+        el.shadowRoot!.activeElement?.getAttribute('data-return-key') ===
+        'session:s-2',
+      'focus',
+      { timeout: 3000 }
+    );
+  });
+
+  it('moves between tabs with the arrow keys', async () => {
+    const el = await mount();
+    const first = $(el, '[role="tab"][data-tab="activity"]')!;
+    first.focus();
+    first.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+    );
+    await el.updateComplete;
+    await waitUntil(
+      () => el.shadowRoot!.activeElement?.getAttribute('data-tab') === 'access'
+    );
+    expect(new URL(location.href).searchParams.get('tab')).to.equal('access');
+    el.shadowRoot!.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'End', bubbles: true })
+    );
+    await waitUntil(
+      () =>
+        el.shadowRoot!.activeElement?.getAttribute('data-tab') === 'extensions'
+    );
+  });
+});

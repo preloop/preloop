@@ -131,6 +131,7 @@
   "GET /api/v1/agents/items/{item_id}": "deny",
   "GET /api/v1/agents/managed-config/bundles": "deny",
   "GET /api/v1/agents/{agent_id}": "deny",
+  "GET /api/v1/agents/{agent_id}/activity": "deny",
   "GET /api/v1/agents/{agent_id}/approval-grants": "deny",
   "GET /api/v1/agents/{agent_id}/control/attachments/{attachment_id}/content": "deny",
   "GET /api/v1/agents/{agent_id}/control/attachments/{attachment_id}/preview": "deny",

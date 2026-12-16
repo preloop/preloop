@@ -8307,6 +8307,99 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/activity:
+    get:
+      tags:
+      - Account
+      summary: Read Agent Activity
+      description: "Return one agent's range facts and recent cases, newest first.\n\
+        \nArgs:\n    agent_id: The managed agent.\n    account: The caller's account.\n\
+        \    current_user: The caller.\n    db: Database session.\n    start_date:\
+        \ Range start; 30 days before ``end_date`` when omitted.\n    end_date: Range\
+        \ end; now when omitted.\n    limit: Cases per page.\n    cursor: ``next_cursor``\
+        \ of the previous page.\n    case_status: Keep only cases in this state.\n\
+        \nReturns:\n    The facts and a page of cases. Cases name an approver only\
+        \ when the\n    caller may read other people's work.\n\nRaises:\n    HTTPException:\
+        \ 404 for an agent the caller cannot see."
+      operationId: read_agent_activity_api_v1_agents__agent_id__activity_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Agent Id
+      - name: start_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+      - name: end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 10
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: case_status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - pending
+            - approved
+            - declined
+            - expired
+            - cancelled
+            type: string
+          - type: 'null'
+          title: Case Status
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentActivityResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/{agent_id}/shared-sessions:
     get:
       tags:
@@ -54405,6 +54498,34 @@ components:
       title: AgentAccessAsk
       description: Ask about the current member's own refusal without sharing the
         draft.
+    AgentActivityResponse:
+      properties:
+        totals:
+          $ref: '#/components/schemas/AgentRangeTotals'
+        cases:
+          items:
+            $ref: '#/components/schemas/AgentRecentCase'
+          type: array
+          title: Cases
+        cases_visible:
+          type: boolean
+          title: Cases Visible
+          default: true
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - totals
+      title: AgentActivityResponse
+      description: 'Range facts and one page of recent cases for the agent page.
+
+
+        ``cases_visible`` is False when the caller may read the agent but not its
+
+        approval cases; the facts stay, the list says why it is empty.'
     AgentApprovalSummary:
       properties:
         agent_kind:
@@ -55548,6 +55669,92 @@ components:
         bounded: the object travels into approval ``tool_args`` and onto the
 
         session timeline, and this is untrusted network input.'
+    AgentRangeTotals:
+      properties:
+        tool_calls:
+          type: integer
+          title: Tool Calls
+        held:
+          type: integer
+          title: Held
+        denied:
+          type: integer
+          title: Denied
+        last_seen:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Seen
+      type: object
+      required:
+      - tool_calls
+      - held
+      - denied
+      title: AgentRangeTotals
+      description: Range facts of one agent beside its windowed usage aggregate.
+    AgentRecentCase:
+      properties:
+        id:
+          type: string
+          title: Id
+        kind:
+          type: string
+          const: approval
+          title: Kind
+          default: approval
+        tool_name:
+          type: string
+          title: Tool Name
+        server_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Server Name
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary
+        status:
+          type: string
+          title: Status
+        approver:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Approver
+        approver_hidden:
+          type: boolean
+          title: Approver Hidden
+          default: false
+        decided_by_rule:
+          type: boolean
+          title: Decided By Rule
+          default: false
+        requested_at:
+          type: string
+          format: date-time
+          title: Requested At
+        resolved_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Resolved At
+        href:
+          type: string
+          title: Href
+      type: object
+      required:
+      - id
+      - tool_name
+      - status
+      - requested_at
+      - href
+      title: AgentRecentCase
+      description: One approval case raised by the agent, as the agent page lists
+        it.
     AgentRuleUpdate:
       properties:
         revision:
