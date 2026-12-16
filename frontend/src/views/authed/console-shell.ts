@@ -792,6 +792,8 @@ export class ConsoleShell extends LitElement {
       this._handleHeadingReady
     );
     this.addEventListener('console-view-updated', this._handleHeadingReady);
+    this.addEventListener('console-lane-add', this._laneAdd as EventListener);
+    this.addEventListener('console-launch', this._laneLaunch as EventListener);
     window.addEventListener(LOCATION_CHANGED, this._handleLocationChanged);
     window.addEventListener(
       PENDING_APPROVALS_EVENT,
@@ -1109,6 +1111,29 @@ export class ConsoleShell extends LitElement {
     ];
     return { tree, foot, actions, findActions };
   }
+
+  /**
+   * A Map lane plus asks for the same permitted Add entries as the top bar,
+   * filtered to that lane. Nothing is opened until the person picks one.
+   */
+  private _laneAdd = (
+    event: CustomEvent<{
+      ids: string[];
+      respond: (actions: AddAction[]) => void;
+    }>
+  ): void => {
+    event.stopPropagation();
+    const { actions } = this._forms(this._catalogue);
+    event.detail.respond(
+      actions.filter((action) => event.detail.ids.includes(action.id))
+    );
+  };
+
+  /** Opening from a lane goes through the same reauthorized launch. */
+  private _laneLaunch = (event: CustomEvent<{ id: string }>): void => {
+    event.stopPropagation();
+    void this._launch(event.detail.id);
+  };
 
   /** Reauthorize first, then hand the draft to the mounted host exactly once. */
   private _launch = async (id: string, email?: string): Promise<void> => {
@@ -1961,6 +1986,14 @@ export class ConsoleShell extends LitElement {
       this._handleHeadingReady
     );
     this.removeEventListener('console-view-updated', this._handleHeadingReady);
+    this.removeEventListener(
+      'console-lane-add',
+      this._laneAdd as EventListener
+    );
+    this.removeEventListener(
+      'console-launch',
+      this._laneLaunch as EventListener
+    );
     window.removeEventListener(LOCATION_CHANGED, this._handleLocationChanged);
     window.removeEventListener('popstate', this._handleLocationChanged);
     window.removeEventListener('resize', this._onResize);
