@@ -3878,6 +3878,36 @@ export class FlowExecutionView extends LitElement {
     </section>`;
   }
 
+  private hasIncompleteReview(execution: FlowExecution): boolean {
+    const result = execution.result;
+    return (
+      execution.status === 'FAILED' &&
+      execution.failure_category === 'agent_reported_failure' &&
+      execution.platform_review?.status === 'status_only' &&
+      execution.result_schema_validation?.valid === true &&
+      result?.verdict === 'error' &&
+      result.success === false &&
+      typeof result.review === 'string' &&
+      result.review.trim().length > 0
+    );
+  }
+
+  private renderIncompleteReview(execution: FlowExecution) {
+    if (!this.hasIncompleteReview(execution)) return nothing;
+    const { review, findings } = execution.result;
+    const count = Array.isArray(findings) ? findings.length : 0;
+    return html`
+      <section class="output-section" data-testid="incomplete-review">
+        <h2 class="section-title">Incomplete review</h2>
+        <p>
+          Only the commit status was published. This review is incomplete.
+          ${count ? `It contains ${count} provisional finding${count === 1 ? '' : 's'}.` : ''}
+        </p>
+        <pre class="output-summary">${review}</pre>
+      </section>
+    `;
+  }
+
   private renderOutputPanel(execution: FlowExecution) {
     const stopReason = automaticStopReason(execution);
     const hasAnything =
@@ -3970,6 +4000,7 @@ export class FlowExecutionView extends LitElement {
               </p>`
             : ''
         }
+        ${this.renderIncompleteReview(execution)}
         ${renderResultSchemaErrors(execution.result_schema_validation)}
         ${
           execution.platform_review
@@ -5029,7 +5060,7 @@ ${execution.resolved_input_prompt}</pre>
                             class="show-full-error"
                             data-testid="show-full-error"
                             @click=${this.showFullError}
-                            >Show full error</sl-button
+                            >${this.hasIncompleteReview(execution) ? 'Read incomplete review' : 'Show full error'}</sl-button
                           >`
                         : nothing
                     }
