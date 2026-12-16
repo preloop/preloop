@@ -1271,6 +1271,8 @@ export interface ManagedAgentUpdateRequest {
   reason?: string | null;
   /** Owner only: whether other members need approval to start a session. */
   others_may_start_sessions?: 'ask_me' | 'allow' | 'deny';
+  /** The reviewed access revision, checked again when the owner changes. */
+  access_revision?: string;
 }
 
 export interface SubjectGovernanceConfig {

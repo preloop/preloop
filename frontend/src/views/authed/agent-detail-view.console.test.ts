@@ -632,6 +632,123 @@ describe('AgentDetailView in the new console', () => {
     }
   });
 
+  describe('changing the owner', () => {
+    const REV = 'b'.repeat(64);
+    const NEXT = 'c'.repeat(64);
+    const respond = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const view = (outcome: string) => ({
+      outcome,
+      scope: 'saved',
+      controlling: null,
+      stages: [],
+      assignments: [],
+      credential: {},
+      approval_route: null,
+      unknowns: [],
+    });
+    let patches: Record<string, unknown>[];
+    let previews: Record<string, unknown>[];
+
+    async function openOwner(access: () => Response): Promise<AgentDetailView> {
+      patches = [];
+      previews = [];
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const method = (init?.method || 'GET').toUpperCase();
+          if (url.endsWith('/agents/agent-1/access') && method === 'GET')
+            return access();
+          if (url.endsWith('/agents/agent-1/access/preview')) {
+            previews.push(JSON.parse(String(init!.body)));
+            return respond({
+              agent_id: 'agent-1',
+              owner_user_id: 'user-2',
+              revision: NEXT,
+              samples: [
+                {
+                  tool_id: 'srv/read_customer',
+                  reason: 'read',
+                  before: view('allowed'),
+                  preview: view('blocked'),
+                },
+              ],
+            });
+          }
+          if (url.endsWith('/agents/agent-1') && method === 'PATCH') {
+            patches.push(JSON.parse(String(init!.body)));
+            return respond(world.agent);
+          }
+          return route(input, init);
+        }
+      );
+      const el = await mount();
+      const host = el as unknown as {
+        availableUsers: { id: string; username: string; email: string }[];
+        promptChangeOwner(): void;
+      };
+      host.availableUsers = [
+        { id: 'user-2', username: 'jane', email: 'jane@example.com' },
+      ];
+      host.promptChangeOwner();
+      await waitUntil(
+        () =>
+          $(el, '[data-owner-review]') &&
+          !$(el, '[data-owner-review][aria-busy]'),
+        'owner review'
+      );
+      return el;
+    }
+
+    it('compares saved access and sends the reviewed revision', async () => {
+      const el = await openOwner(() =>
+        respond({ agent_id: 'agent-1', owner_user_id: 'user-1', revision: REV })
+      );
+      expect(previews[0]).to.deep.equal({
+        revision: REV,
+        owner_user_id: 'user-2',
+      });
+      const text = $(el, '[data-owner-review]')!.textContent!;
+      expect(text).to.contain('read_customer');
+      expect(text).to.match(/Saved\s+Allowed\s+·\s+Proposed\s+Refused/);
+      ($(el, '[data-owner-confirm]') as HTMLElement).click();
+      await waitUntil(() => patches.length === 1, 'saved');
+      expect(patches[0]).to.deep.equal({
+        owner_user_id: 'user-2',
+        access_revision: NEXT,
+      });
+    });
+
+    it('writes nothing when the change is cancelled', async () => {
+      const el = await openOwner(() =>
+        respond({ agent_id: 'agent-1', owner_user_id: 'user-1', revision: REV })
+      );
+      const cancel = [
+        ...el.shadowRoot!.querySelectorAll<HTMLElement>(
+          '.owner-dialog [slot="footer"] sl-button'
+        ),
+      ].find((b) => b.textContent!.trim() === 'Cancel')!;
+      cancel.click();
+      await el.updateComplete;
+      expect($(el, '[data-owner-review]')).to.equal(null);
+      expect(patches).to.have.length(0);
+    });
+
+    it('says what is unknown when the comparison is not permitted', async () => {
+      const el = await openOwner(() => respond({ detail: 'no' }, 403));
+      expect($(el, '[data-owner-review]')!.textContent).to.contain(
+        'Cannot tell yet how access changes.'
+      );
+      expect(previews).to.have.length(0);
+      ($(el, '[data-owner-confirm]') as HTMLElement).click();
+      await waitUntil(() => patches.length === 1, 'saved');
+      expect(patches[0]).to.deep.equal({ owner_user_id: 'user-2' });
+    });
+  });
+
   it('keeps Cursor guidance in Rules and More', async () => {
     world.agent = agent({
       agent_kind: 'cursor',
