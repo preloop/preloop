@@ -334,6 +334,40 @@ describe('Flows shared list behind the personal switch', () => {
     );
   });
 
+  it('returns focus to the row on Back when the leaf connects before the Back mark', async () => {
+    history.replaceState(null, '', '/console/flows');
+    const first = await mount(cache);
+    await waitUntil(() => !!list(first)?.rows.length);
+    const entry = history.state;
+    const previous = list(first)!;
+    await nextFrame();
+    previous
+      .shadowRoot!.querySelector<HTMLAnchorElement>('[data-id="flow-4"] a')!
+      .focus();
+    await nextFrame();
+    first.remove();
+    // Open a flow, then Back: the same history entry returns, while the
+    // shell has not marked the traversal yet when the leaf connects.
+    history.pushState(null, '', '/console/flows/flow-4');
+    history.replaceState(entry, '', '/console/flows');
+    const back = await mount(cache);
+    await waitUntil(
+      () =>
+        list(back)
+          ?.shadowRoot?.activeElement?.closest('[data-id]')
+          ?.getAttribute('data-id') === 'flow-4',
+      'focus returns to the opened row',
+      { timeout: 3000 }
+    );
+    // A new visit to the list from the sidebar starts at the heading.
+    back.remove();
+    history.pushState(null, '', '/console/flows');
+    const fresh = await mount(cache);
+    await waitUntil(() => !!list(fresh)?.rows.length);
+    await nextFrame();
+    expect(list(fresh)?.shadowRoot?.activeElement ?? null).to.equal(null);
+  });
+
   it('never restores an earlier permitted page after a 403 refresh', async () => {
     const first = await mount(cache);
     await waitUntil(() => !!list(first)?.rows.length);
@@ -430,7 +464,9 @@ describe('Flows shared list behind the personal switch', () => {
     expect(view.selection.count).to.equal(0);
     await nextFrame();
     view
-      .shadowRoot!.querySelector<HTMLElement>('.page-actions sl-button')!
+      .shadowRoot!.querySelector<HTMLElement>(
+        '.page-actions sl-menu-item[value="presets"]'
+      )!
       .click();
     await waitUntil(
       () =>
@@ -443,6 +479,59 @@ describe('Flows shared list behind the personal switch', () => {
       .click();
     expect(go.calledWith('/console/flows/new?preset_id=sample')).to.equal(true);
   });
+
+  for (const width of [390, 1440])
+    it(`keeps one action row with More and one primary at ${width}`, async () => {
+      await setViewport({ width, height: width === 390 ? 844 : 900 });
+      const view = await mount(cache);
+      await waitUntil(() => !!list(view)?.rows.length);
+      const actions = view.shadowRoot!.querySelector('.page-actions')!;
+      const visible = [...actions.querySelectorAll(':scope > sl-button')].map(
+        (b) => b.textContent!.trim()
+      );
+      expect(visible).to.deep.equal(['Set up review']);
+      const skeleton = view.shadowRoot!.querySelector<ConsoleRouteSkeleton>(
+        'console-route-skeleton'
+      )!;
+      const primary = skeleton.shadowRoot!.querySelector('a.primary')!;
+      expect(primary.textContent!.trim()).to.equal('New flow');
+      const trigger = actions.querySelector<HTMLElement>(
+        'sl-dropdown > sl-button[slot="trigger"]'
+      )!;
+      expect(trigger.textContent!.trim()).to.equal('More');
+      // Phone action standard: one row under the sentence.
+      const centres = [
+        trigger,
+        ...actions.querySelectorAll(':scope > sl-button'),
+        primary,
+      ].map((el) => {
+        const box = el.getBoundingClientRect();
+        return box.top + box.height / 2;
+      });
+      for (const centre of centres) expect(centre).to.be.closeTo(centres[0], 2);
+      const items = [...actions.querySelectorAll('sl-menu-item')].map((i) =>
+        i.textContent!.trim()
+      );
+      expect(items).to.deep.equal(['Presets', 'Runs', 'Flow settings']);
+      // Presets opens over the page and Escape returns to More.
+      trigger.click();
+      await nextFrame();
+      actions
+        .querySelector<HTMLElement>('sl-menu-item[value="presets"]')!
+        .click();
+      await waitUntil(() => !!view.shadowRoot!.querySelector('.preset-dialog'));
+      const dialog = view.shadowRoot!.querySelector<
+        HTMLElement & { hide(): Promise<void> }
+      >('.preset-dialog')!;
+      await dialog.hide();
+      await waitUntil(() => !view.shadowRoot!.querySelector('.preset-dialog'));
+      await waitUntil(
+        () =>
+          view.shadowRoot!.activeElement === trigger ||
+          trigger.matches(':focus-within'),
+        'focus returns to More'
+      );
+    });
 
   it('keeps trigger, outcome and window totals visible in phone cards', async () => {
     await setViewport({ width: 390, height: 844 });

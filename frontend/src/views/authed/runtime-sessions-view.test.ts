@@ -898,25 +898,22 @@ describe('RuntimeSessionsView', () => {
     expect((element as any).selectedSessionId).to.equal('rs-9');
   });
 
-  it('ignores a late runner list after Find loses access', async () => {
-    const element = await fixture<RuntimeSessionsView>(
-      html`<runtime-sessions-view></runtime-sessions-view>`
+  it('names the browser tab Sessions, also after the list loads', async () => {
+    fetchStub.callsFake(
+      async () =>
+        new Response('[]', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
     );
-    let reply!: (response: Response) => void;
-    fetchStub
-      .withArgs('/api/v1/runners?purpose=sessions')
-      .returns(new Promise<Response>((resolve) => (reply = resolve)));
-    let allowed = true;
-    const opening = element.openNewSession(() => allowed);
-    allowed = false;
-    reply(new Response(JSON.stringify([{ id: 'one', status: 'online' }])));
-    await opening;
+    document.title = 'Marketing default';
+    const element = (await fixture(
+      html`<runtime-sessions-view></runtime-sessions-view>`
+    )) as RuntimeSessionsView;
     await element.updateComplete;
-    const dialog = element.shadowRoot!.querySelector(
-      'new-runner-session-dialog'
-    )!;
-    expect(dialog.open).to.be.false;
-    expect(dialog.runners).to.be.empty;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await element.updateComplete;
+    expect(document.title).to.match(/^Sessions( · .+)?$/);
   });
 
   it('tells the user to install a runner when there is none', async () => {

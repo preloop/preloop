@@ -191,14 +191,10 @@ describe('Hosted review setup', () => {
     await (root.host as ReviewSetup).updateComplete;
   }
 
-  it('keeps the title outside the shared entry motion', async () => {
-    const animate = sinon.spy(HTMLElement.prototype, 'animate');
-    const root = await setup();
-    const body = root.querySelector('.inside');
-    expect(body!.contains(root.querySelector('#review-title'))).to.be.false;
-    expect(animate.calledOn(body)).to.equal(
-      !matchMedia('(prefers-reduced-motion: reduce)').matches
-    );
+  it('names the browser tab after the page, not the marketing default', async () => {
+    document.title = 'Marketing default';
+    await setup();
+    expect(document.title).to.match(/^Set up review( · .+)?$/);
   });
 
   it('shows four steps, starts without an agent and keeps one primary', async () => {

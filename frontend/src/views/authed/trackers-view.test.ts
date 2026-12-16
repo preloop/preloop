@@ -106,6 +106,12 @@ describe('TrackersView', () => {
     window.history.replaceState({}, '', window.location.pathname);
   });
 
+  it('names the browser tab after the page, not the marketing default', async () => {
+    document.title = 'Marketing default';
+    element = await fixture(html`<trackers-view></trackers-view>`);
+    expect(document.title).to.match(/^Trackers( · .+)?$/);
+  });
+
   it('keeps failures visible and folds only long diagnostics', async () => {
     const message = 'Verify the callback address. '.repeat(8);
     Object.assign(element, {

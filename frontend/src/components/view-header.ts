@@ -193,14 +193,21 @@ export class ViewHeader extends LitElement {
       nav.sections {
         border-bottom: none;
       }
+      /* Section links carry no underline, so a minimum width only left an
+         empty gap after short words ("Plan"). Touch keeps the target size. */
       nav.sections a {
         font-size: var(--console-text-meta);
         border: none;
+        min-width: 0;
       }
       @media (max-width: 767px), (pointer: coarse) {
         nav a,
         nav summary {
           min-height: 44px;
+        }
+        nav.sections a {
+          min-width: 44px;
+          justify-content: center;
         }
       }
       .description,
@@ -232,6 +239,40 @@ export class ViewHeader extends LitElement {
           display: flex;
           flex-wrap: wrap;
           gap: var(--sl-spacing-small);
+        }
+        /* One reading order on every phone page: title, the sentence, then
+           the action row, then the page tabs. */
+        .main-column {
+          display: flex;
+          flex-direction: column;
+        }
+        .main-column .header {
+          display: contents;
+        }
+        .main-column h1 {
+          order: 1;
+        }
+        .description,
+        ::slotted([slot='description']) {
+          order: 2;
+        }
+        ::slotted([slot='main-column']) {
+          order: 3;
+          margin-top: var(--sl-spacing-small);
+        }
+        /* A lone action keeps its natural width, like a row of actions. */
+        ::slotted(sl-button[slot='main-column']),
+        ::slotted(button[slot='main-column']),
+        ::slotted(a[slot='main-column']) {
+          width: auto;
+          align-self: flex-start;
+        }
+        ::slotted([slot='meta']) {
+          order: 4;
+        }
+        .main-column > nav,
+        .main-column > :not(.header, .description, slot) {
+          order: 5;
         }
       }
     `,

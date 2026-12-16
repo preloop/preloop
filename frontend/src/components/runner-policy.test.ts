@@ -385,6 +385,34 @@ describe('runner requirement console', () => {
       '101–101 of 101'
     );
   });
+  it('uses the console look for the roster in the new frame', async () => {
+    const { setNewConsoleForTest, resetConsolePreferencesForTest } =
+      await import('../utils/console-preferences');
+    setNewConsoleForTest(true);
+    try {
+      members = [member('compliant', 'user-1')];
+      total = 1;
+      const el = await roster();
+      await waitUntil(() => !!el.shadowRoot!.querySelector('table'));
+      const root = el.shadowRoot!;
+      // Console buttons, not native grey ones, and one sentence of state.
+      expect(root.querySelectorAll('button')).to.have.length(0);
+      const labels = [...root.querySelectorAll('sl-button')].map((b) =>
+        b.textContent!.trim()
+      );
+      expect(labels).to.include.members([
+        'Refresh compliance',
+        'Previous members',
+        'Next members',
+      ]);
+      for (const button of root.querySelectorAll('sl-button'))
+        expect(button.getAttribute('variant') ?? 'default').to.equal('default');
+      expect(el.hasAttribute('modern')).to.equal(true);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
   it('keeps the current roster and page after failed pagination or refresh', async () => {
     members = Array.from({ length: 100 }, (_, i) =>
       member('compliant', `user-${i}`)

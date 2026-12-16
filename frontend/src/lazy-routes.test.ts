@@ -23,6 +23,19 @@ describe('lazy route modules', () => {
     outlet.remove();
   });
 
+  it('offers the support address only where support is on', () => {
+    const paths = (caps: string[]) =>
+      capabilityRoutesFor(new Set(caps))
+        .filter((route) => route.component === 'support-view')
+        .map((route) => route.path);
+    expect(paths([])).to.eql([]);
+    expect(paths(['cloud_support'])).to.include.members([
+      'support',
+      'settings/support',
+    ]);
+    expect(capabilityRouteLoaders['support-view']).to.be.a('function');
+  });
+
   it('registers governance list and detail lazily only with the plugin', () => {
     expect(
       capabilityRoutesFor(new Set()).some(

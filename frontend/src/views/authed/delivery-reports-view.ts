@@ -996,7 +996,8 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
       receipts = data?.receipts ?? [];
     const status = s
       ? 'Weekly on ' + DAYS[s.weekday] + 's at ' + s.at + ' ' + s.zone + '.'
-      : 'A weekly report brings delivery and cost together.';
+      : // The empty table carries the pitch; the header states the fact.
+        'No weekly report is scheduled.';
     const filters = html`${selectField('Delivery', String(this.filters.state ?? ''), { '': 'Any state', Delivered: 'Delivered', SUCCEEDED: 'Completed', FAILED: 'Failed', TIMEOUT: 'Timeout', TIMED_OUT: 'Timed out' }, (v) => this.filter('state', v))}
       <details class="advanced">
         <summary>Filters</summary>

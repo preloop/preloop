@@ -238,6 +238,12 @@ describe('Sessions collection', () => {
     });
   }
 
+  it('names the browser tab after the page, not the marketing default', async () => {
+    document.title = 'Marketing default';
+    await mount();
+    expect(document.title).to.match(/^Sessions( · .+)?$/);
+  });
+
   it('opens the authorized runner picker on a phone without sending a message', async () => {
     await setViewport({ width: 360, height: 844 });
     const el = await mount('', [

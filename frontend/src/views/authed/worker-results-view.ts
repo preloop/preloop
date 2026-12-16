@@ -219,6 +219,15 @@ export class WorkerResultsView extends LitElement {
       align-items: center;
       margin-top: 12px;
     }
+    .search select {
+      min-height: 32px;
+      font: inherit;
+      padding: 4px 8px;
+      border: 1px solid var(--sl-color-neutral-300);
+      border-radius: 6px;
+      background: transparent;
+      color: inherit;
+    }
     .search input {
       flex: 1 1 240px;
       min-height: 32px;
@@ -246,6 +255,7 @@ export class WorkerResultsView extends LitElement {
     }
     @media (max-width: 767px), (pointer: coarse) {
       .search input,
+      .search select,
       .chip button {
         min-height: 44px;
       }
@@ -409,6 +419,21 @@ export class WorkerResultsView extends LitElement {
           this.searchTimer = window.setTimeout(() => void this.load(), 250);
         }}
       />
+      <select
+        aria-label="Results"
+        .value=${this.filter}
+        @change=${(event: Event) => {
+          this.filter = (event.target as HTMLSelectElement).value;
+          void this.load();
+        }}
+      >
+        ${Object.entries({ '': 'All results', ...labels }).map(
+          ([key, label]) =>
+            html`<option value=${key} ?selected=${key === this.filter}>
+              ${label}${this.countFor(key)}
+            </option>`
+        )}
+      </select>
       ${
         this.parent
           ? html`<span class="chip" data-testid="parent-chip"
@@ -474,22 +499,25 @@ export class WorkerResultsView extends LitElement {
                   >Sessions</sl-button
                 >
               </view-header>
-              ${this.enhanced ? this.renderSearch() : nothing}
-              <nav aria-label="Filter results">
-                ${Object.entries({ '': 'All', ...labels }).map(
-                  ([key, label]) =>
-                    html`<sl-button
-                      size="small"
-                      variant=${key === this.filter ? 'primary' : 'default'}
-                      aria-pressed=${key === this.filter}
-                      @click=${() => {
-                        this.filter = key;
-                        void this.load();
-                      }}
-                      >${label}${this.countFor(key)}</sl-button
-                    >`
-                )}
-              </nav>`
+              ${
+                this.enhanced
+                  ? this.renderSearch()
+                  : html`<nav aria-label="Filter results">
+                      ${Object.entries({ '': 'All', ...labels }).map(
+                        ([key, label]) =>
+                          html`<sl-button
+                            size="small"
+                            variant=${key === this.filter ? 'primary' : 'default'}
+                            aria-pressed=${key === this.filter}
+                            @click=${() => {
+                              this.filter = key;
+                              void this.load();
+                            }}
+                            >${label}${this.countFor(key)}</sl-button
+                          >`
+                      )}
+                    </nav>`
+              }`
       }
       ${this.renderResults()}
       ${

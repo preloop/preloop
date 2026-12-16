@@ -49,6 +49,13 @@ const LEGACY_CAPABILITY_ROUTES: readonly CapabilityRoute[] = [
     path: 'support/:conversationId',
     component: 'support-conversation-view',
   },
+  // The support address, and the one under Settings people try first.
+  { capability: 'cloud_support', path: 'support', component: 'support-view' },
+  {
+    capability: 'cloud_support',
+    path: 'settings/support',
+    component: 'support-view',
+  },
   {
     capability: 'fleet_coverage',
     path: 'settings/device-fleet',
@@ -103,6 +110,7 @@ export const CAPABILITY_ROUTES: readonly CapabilityRoute[] = [
 export const capabilityRouteLoaders: ComponentLoaders = {
   'support-conversation-view': () =>
     import('./views/authed/support-conversation-view'),
+  'support-view': () => import('./views/authed/support-view'),
   'device-fleet-view': () => import('./views/authed/device-fleet-view'),
   'governance-view': () => import('./views/authed/governance-view'),
   'inference-hooks-view': () =>

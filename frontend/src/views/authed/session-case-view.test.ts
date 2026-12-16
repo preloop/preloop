@@ -738,6 +738,28 @@ describe('session-case-view', () => {
       }
     });
 
+    it('settles layout without a resize loop through rapid width changes', async () => {
+      const loops: string[] = [];
+      const record = (event: ErrorEvent): void => {
+        if (/ResizeObserver loop/.test(event.message))
+          loops.push(event.message);
+      };
+      window.addEventListener('error', record);
+      try {
+        const el = await mount('?mode=optimize', null, true);
+        await waitUntil(() => shadow(el, 'article'));
+        for (let round = 0; round < 3; round++)
+          for (const width of [390, 1440, 820, 390, 1280, 1440]) {
+            await setViewport({ width, height: width === 390 ? 844 : 900 });
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+          }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      } finally {
+        window.removeEventListener('error', record);
+      }
+      expect(loops).to.deep.equal([]);
+    });
+
     it('mounts only a visible window of applied changes on demand', async () => {
       const items = Array.from({ length: 50 }, (_, i) => ({
         id: 'change-' + i,
