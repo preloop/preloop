@@ -436,6 +436,36 @@ export function consoleHref(href: string): string {
   return href;
 }
 
+/** Canonicalize directory bookmarks after the frame and route gates resolve. */
+export function directoryAliasTarget(
+  path: string,
+  search: string,
+  hash: string
+): string | undefined {
+  if (
+    !isNewConsole() ||
+    (path !== '/console/tools' &&
+      !/^\/console\/settings\/(users|teams|roles|invitations|access-grants|ci-identities)\/?$/.test(
+        path
+      ))
+  )
+    return;
+  const params = new URLSearchParams(search);
+  if (params.get('classic') === '1') return;
+  if (
+    path === '/console/tools' &&
+    (consolePanel(path, params) !== 'clients' ||
+      params.has('setup') ||
+      params.has('editor'))
+  )
+    return;
+  if (path.endsWith('/users') && params.has('user')) return;
+  if (path.endsWith('/invitations') && params.has('tab')) return;
+  const href = path + search + hash;
+  const target = consoleHref(href);
+  return target === href ? undefined : target;
+}
+
 /** New paths that only redirect, keeping the query and the hash. */
 function redirectAliases(): Route[] {
   return [

@@ -170,6 +170,40 @@ describe('members-view', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('keeps console state and sort controls operable on phones', async () => {
+    await setViewport({ width: 390, height: 844 });
+    localStorage.setItem('accessToken', 'local');
+    session();
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => Response.json(page()));
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const filters = root.querySelector<HTMLElement>('.filters .toggle')!;
+    expect(filters.getAttribute('aria-expanded')).to.equal('false');
+    filters.click();
+    await el.updateComplete;
+    expect(filters.getAttribute('aria-expanded')).to.equal('true');
+    const selects = root.querySelectorAll('.filters sl-select');
+    expect(selects.length).to.equal(2);
+    for (const [index, value] of ['inactive', 'true'].entries()) {
+      Object.assign(selects[index], { value });
+      selects[index].dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+    }
+    await waitUntil(
+      () =>
+        fetch
+          .getCalls()
+          .filter(
+            (c) =>
+              String(c.args[0]).includes('state=inactive') &&
+              String(c.args[0]).includes('descending=true')
+          ).length === 2
+    );
+    expect(root.querySelector('.filters select')).to.equal(null);
+    localStorage.removeItem('accessToken');
+  });
   it('shows members and invitations in one table with one primary', async () => {
     localStorage.setItem('accessToken', 't');
     session();
@@ -433,7 +467,7 @@ describe('members-view', () => {
       .callsFake(async () => new Response(JSON.stringify(page())));
     const el = await mount();
     const search = el.shadowRoot!.querySelector<HTMLInputElement>(
-      'input[type="search"]'
+      'sl-input[type="search"]'
     )!;
     expect(search.getBoundingClientRect().height).to.be.at.least(44);
     localStorage.removeItem('accessToken');

@@ -54,7 +54,7 @@ const narrowRows = css`
     grid-template-rows: auto auto;
   }
   .sort {
-    display: block;
+    display: var(--console-narrow-sort, block);
   }
   .action {
     grid-area: 1/3/3/4;

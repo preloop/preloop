@@ -78,6 +78,35 @@ describe('roles-view', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('discards a delayed role catalogue on access loss', async () => {
+    localStorage.setItem('accessToken', 'local');
+    session(['view_users', 'assign_roles']);
+    let finish!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input) =>
+        String(input).includes('/features')
+          ? Response.json({ features: { rbac: true } })
+          : pending
+      );
+    const el = await fixture<RolesView>(html`<roles-view></roles-view>`);
+    await waitUntil(() => fetch.calledWithMatch(sinon.match(/roles$/)));
+    setConsoleSession(null);
+    finish(
+      Response.json({
+        roles: [{ id: 'one', name: 'private_role', permissions: [] }],
+        total: 1,
+      })
+    );
+    await waitUntil(() => text(el).includes('You cannot assign roles here.'));
+    expect(el.shadowRoot!.querySelector('console-windowed-list')).to.equal(
+      null
+    );
+    expect(el.shadowRoot!.querySelector('role-assign-dialog')).to.equal(null);
+  });
   it('lists every role of the account and explains the labels', async () => {
     localStorage.setItem('accessToken', 't');
     session(['view_users', 'assign_roles']);

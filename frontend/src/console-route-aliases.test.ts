@@ -8,6 +8,7 @@ import { Router, flattenRoutes, type Route } from './router';
 import {
   CONSOLE_ROUTE_ALIASES,
   legacyConsolePath,
+  directoryAliasTarget,
   withConsoleAliases,
 } from './console-route-aliases';
 import { consoleChildRoutes } from './components/lit-app';
@@ -64,6 +65,39 @@ describe('console route aliases', () => {
     };
   }
 
+  it('canonicalizes only opted-in directory bookmarks with query and fragment intact', () => {
+    try {
+      for (const [old, current] of [
+        ['settings/users', 'people'],
+        ['settings/teams', 'people/teams'],
+        ['settings/roles', 'people/roles'],
+        ['settings/access-grants', 'people/access'],
+        ['settings/invitations', 'people/invitations'],
+        ['settings/ci-identities', 'agents/connections/ci'],
+        ['tools', 'agents/connections'],
+      ]) {
+        const path = '/console/' + old;
+        const query = old === 'tools' ? '?tab=clients&q=local' : '?q=local';
+        setNewConsoleForTest(false);
+        expect(directoryAliasTarget(path, query, '#row')).to.equal(undefined);
+        setNewConsoleForTest(true);
+        expect(directoryAliasTarget(path, query, '#row')).to.equal(
+          '/console/' + current + query + '#row'
+        );
+        expect(
+          directoryAliasTarget('/console/' + current, query, '#row')
+        ).to.equal(undefined);
+      }
+      expect(
+        directoryAliasTarget('/console/settings/users', '?classic=1', '')
+      ).to.equal(undefined);
+      expect(
+        directoryAliasTarget('/console/tools', '?tab=clients&setup=mcp', '')
+      ).to.equal(undefined);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
   it('lists every moved page once, new paths unique', () => {
     const paths = CONSOLE_ROUTE_ALIASES.map((alias) => alias.path);
     expect(new Set(paths).size).to.equal(paths.length);

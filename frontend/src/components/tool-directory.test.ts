@@ -594,6 +594,15 @@ describe('Console server inventory', () => {
   });
 
   it('keeps the Connections alias out of the tools inventory and the classic remembered tab', async () => {
+    session = {
+      ...session,
+      permissions: [
+        ...(session.permissions ?? []),
+        'manage_policies',
+        'view_policies',
+      ],
+    };
+    setConsoleSession(session);
     localStorage.setItem('preloop.tools.tab', 'native');
     try {
       history.replaceState(null, '', '/console/agents/connections');

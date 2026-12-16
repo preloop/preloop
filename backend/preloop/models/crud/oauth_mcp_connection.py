@@ -152,13 +152,14 @@ def connection_query(
             .subquery()
         )
         query = query.add_columns(
+            user.is_active.label("member_active"),
             select(live.c.user_id)
             .where(
                 live.c.user_id == grants.c.user_id,
                 live.c.client_id == grants.c.client_id,
             )
             .exists()
-            .label("usable")
+            .label("usable"),
         )
     return query
 

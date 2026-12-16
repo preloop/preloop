@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    ColumnElement,
     DateTime,
     String,
     Uuid,
@@ -435,7 +436,11 @@ def connections(
             apps.first_use,
             apps.last_use,
             apps.tool_calls,
-            case((apps.usable, "active"), else_="revoked").label("state"),
+            case(
+                (apps.usable, "active"),
+                (~apps.member_active, "inactive"),
+                else_="revoked",
+            ).label("state"),
         )
     ]
     if admin or user_holds_permission(db, actor, "manage_own_agents"):
@@ -489,8 +494,6 @@ def connections(
         )
     if kind:
         filters.append(c.kind == kind)
-    if state:
-        filters.append(c.state == state)
     if identify:
         filters.append(c.id == identify)
     if agent:
@@ -503,27 +506,41 @@ def connections(
             )
         )
     _seen(filters, c.last_use, seen)
-    page = _page(
-        db,
-        source,
-        filters,
-        {
-            "state": c.state,
-            "kind": c.kind,
-            "subject": c.subject,
-            "seen": c.last_use,
-        }.get(sort.lstrip("-"), c.name),
-        sort,
-        count,
-        cursor,
-        limit,
-    )
     if count:
-        page.update(
+        # State options share the search, kind, agent and time predicates. Keep
+        # the unfiltered total independent of both those filters and pagination.
+        totals = db.execute(
+            select(c.state, func.count().filter(*filters), func.count())
+            .select_from(source)
+            .group_by(c.state)
+        ).all()
+        states = {name: n for name, n, _ in totals if n}
+        return dict(
+            matched=sum(states.values())
+            if state in ("", "all")
+            else states.get(state, 0),
+            total=sum(n for _, _, n in totals),
+            states=states,
             ci=caps.available and caps.can_view,
             can_manage=tool_sets.can_manage(db, actor),
         )
-        return page
+    order: ColumnElement[Any] = {
+        "state": c.state,
+        "kind": c.kind,
+        "subject": c.subject,
+        "seen": c.last_use,
+    }.get(sort.lstrip("-"), c.name)
+    if state == "all":
+        # Include the group in the cursor key so either sort direction keeps
+        # working connections first and revocations last across page boundaries.
+        first, last = ("2", "0") if sort.startswith("-") else ("0", "2")
+        rank = case(
+            (c.state == "active", first), (c.state == "revoked", last), else_="1"
+        )
+        order = func.concat(rank, "/", cast(order, String))
+    elif state:
+        filters.append(c.state == state)
+    page = _page(db, source, filters, order, sort, False, cursor, limit)
     rows = page["items"]
     members = tool_sets.member_assignment_sources(
         db, account, {r["user_id"] for r in rows if r["user_id"]}
@@ -777,11 +794,48 @@ def agents(
     }
     if by_id and (admin or caller_can_manage):
         k = _keys(db, actor, admin).c
-        for match in db.execute(
-            select(k.agent_id, k.id, k.name, k.last_used_at, k.state)
+        # Keep the payload bounded even after years of credential rotation.
+        # Rank after applying the viewer's key and agent visibility predicates.
+        states = ("active", "expired", "revoked")
+        ranked = (
+            select(
+                k.agent_id,
+                k.id,
+                k.name,
+                k.last_used_at,
+                k.state,
+                func.row_number()
+                .over(
+                    partition_by=k.agent_id,
+                    order_by=(
+                        case(
+                            (k.state == "active", 0), (k.state == "expired", 1), else_=2
+                        ),
+                        k.last_used_at.desc().nullslast(),
+                        k.id,
+                    ),
+                )
+                .label("position"),
+                *(
+                    func.count()
+                    .filter(k.state == name)
+                    .over(partition_by=k.agent_id)
+                    .label(name)
+                    for name in states
+                ),
+            )
             .where(k.agent_id.in_(by_id))
-            .order_by(k.last_used_at.desc().nullslast(), k.id)
+            .subquery()
+        )
+        for match in db.execute(
+            select(ranked).where(ranked.c.position <= 2).order_by(ranked.c.position)
         ):
+            if match.position == 1:
+                by_id[match.agent_id]["connection_counts"] = {
+                    name: match._mapping[name]
+                    for name in states
+                    if match._mapping[name]
+                }
             by_id[match.agent_id]["connections"].append(
                 dict(
                     id=match.id,
