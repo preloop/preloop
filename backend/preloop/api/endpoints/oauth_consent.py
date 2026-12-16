@@ -305,7 +305,7 @@ def preview_consent(
 
 
 @router.post("/api/v1/auth/oauth-consent/allow")
-async def allow_consent(
+def allow_consent(
     payload: OAuthConsentRequest,
     request: Request,
     response: Response,
@@ -336,11 +336,11 @@ async def allow_consent(
                 payload.redirect_uri, error="access_denied", state=payload.state or None
             ),
         }
-    return await api_oauth_authorize(payload, request, current_user)
+    return api_oauth_authorize(payload, request, current_user)
 
 
 @router.post("/api/v1/auth/oauth-consent")
-async def api_oauth_authorize(
+def api_oauth_authorize(
     payload: OAuthConsentRequest,
     request: Request,
     current_user=Depends(get_current_active_user),

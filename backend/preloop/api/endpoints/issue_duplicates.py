@@ -1469,12 +1469,14 @@ class ReviewedResolution(BaseModel):
 
 @work_router.post("/work/resolve")
 @require_permission("edit_issues")
-async def resolve_reviewed_pair(
+def resolve_reviewed_pair(
     body: ReviewedResolution,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
     """Check both sides and the stored pair before any external write."""
+    from preloop.tools.utils import run_async
+
     ensure_permission_in_oss(db, current_user, "edit_issues")
     first, second = body.first, body.second
     if first.id == second.id or body.survivor not in (first.id, second.id):
@@ -1495,21 +1497,29 @@ async def resolve_reviewed_pair(
         raise HTTPException(409, "The issue changed. Review again.")
     states = {}
     if body.action != "dismiss":
-        client = await checked_client(db, current_user, keep)
-        await checked_client(db, current_user, other)
+        client = run_async(checked_client(db, current_user, keep))
+        run_async(checked_client(db, current_user, other))
         if body.action in {"merge", "deconflict"}:
-            states[keep.key] = await verified_update(
-                db, client, keep, title=first.title, description=first.description
+            states[keep.key] = run_async(
+                verified_update(
+                    db, client, keep, title=first.title, description=first.description
+                )
             )
         else:
             states[keep.key] = keep.status
         if body.action == "deconflict":
-            states[other.key] = await verified_update(
-                db, client, other, title=second.title, description=second.description
+            states[other.key] = run_async(
+                verified_update(
+                    db,
+                    client,
+                    other,
+                    title=second.title,
+                    description=second.description,
+                )
             )
         else:
-            states[other.key] = await verified_update(
-                db, client, other, status="closed"
+            states[other.key] = run_async(
+                verified_update(db, client, other, status="closed")
             )
     crud_issue_duplicate.update_resolution(
         db,

@@ -83,7 +83,13 @@ def record_delivery(
 def record_task_delivery(db: Session, task: dict[str, object]) -> None:
     """Resolve the repository from an authenticated, accepted webhook task."""
     payload = task.get("payload")
-    if not isinstance(payload, dict) or not task.get("tracker_id"):
+    if (
+        not isinstance(payload, dict)
+        or not payload
+        or not task.get("tracker_id")
+        or not task.get("event_type")
+        or not task.get("delivery_id")
+    ):
         return
     from .tracker import CRUDTracker
 

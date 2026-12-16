@@ -2060,7 +2060,7 @@ def tracker_inventory(
 
 @router.post("/work/trackers/{tracker_id}/hooks/{project_id}")
 @require_permission("edit_trackers")
-async def check_project_hook(
+def check_project_hook(
     tracker_id: UUID,
     project_id: UUID,
     db: Session = Depends(get_db_session),
@@ -2068,14 +2068,12 @@ async def check_project_hook(
 ) -> dict[str, str]:
     """Reconcile a single visible target. Registration never proves delivery."""
 
-    def scope() -> models.Project:
-        ensure_permission_in_oss(db, current_user, "edit_trackers")
-        project = visible_project(db, current_user.account_id, tracker_id, project_id)
-        if not project:
-            raise HTTPException(404, "Project unavailable.")
-        return project
+    from preloop.tools.utils import run_async
 
-    project = await run_db_off_loop(scope)
+    ensure_permission_in_oss(db, current_user, "edit_trackers")
+    project = visible_project(db, current_user.account_id, tracker_id, project_id)
+    if not project:
+        raise HTTPException(404, "Project unavailable.")
     provider = project.organization.tracker.tracker_type
     if provider in {"bitbucket_dc", "azure_devops"}:
         from .azure_devops_webhooks import (
@@ -2111,11 +2109,11 @@ async def check_project_hook(
             record_subscription(db, tracker_id, project_id, status)
             return status
 
-        return {"subscription": await run_db_off_loop(register)}
-    client = await get_tracker_client(
-        project.organization_id, project.id, db, current_user
+        return {"subscription": register()}
+    client = run_async(
+        get_tracker_client(project.organization_id, project.id, db, current_user)
     )
-    return {"subscription": await reconcile_project(db, client, project)}
+    return {"subscription": run_async(reconcile_project(db, client, project))}
 
 
 @router.get(
@@ -2123,23 +2121,23 @@ async def check_project_hook(
     response_model=list[ProjectIdentifier],
 )
 @require_permission("manage_trackers")
-async def installation_projects(
+def installation_projects(
     installation_id: int,
     db: Session = Depends(get_db_session),
     current_user: AuthUserResponse = Depends(get_current_active_user),
 ) -> list[ProjectIdentifier]:
     """Preview repositories for the selected, account-bound GitHub installation."""
+    from anyio import from_thread
+
     from preloop.sync.exceptions import TrackerError
     from preloop.sync.trackers.github import GitHubTracker
 
-    await _limit_connection_tests(current_user)
-    installation = await run_db_off_loop(
-        lambda: crud_oauth_app_installation.get_by_provider_and_external_id(
-            db,
-            provider="github",
-            external_id=installation_id,
-            account_id=current_user.account_id,
-        )
+    from_thread.run(_limit_connection_tests, current_user)
+    installation = crud_oauth_app_installation.get_by_provider_and_external_id(
+        db,
+        provider="github",
+        external_id=installation_id,
+        account_id=current_user.account_id,
     )
     if not installation or installation.is_suspended:
         raise HTTPException(404, "Installation unavailable.")
@@ -2151,7 +2149,7 @@ async def installation_projects(
         github_installation_id=installation.external_id,
     )
     try:
-        projects = await client.get_projects(str(installation.target_id))
+        projects = from_thread.run(client.get_projects, str(installation.target_id))
     except TrackerError as exc:
         raise HTTPException(502, "Check this installation and retry.") from exc
     return [

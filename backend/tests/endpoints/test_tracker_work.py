@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from starlette.concurrency import run_in_threadpool
 from preloop.api.endpoints import issue_compliance, issues, webhooks
 from preloop.api.endpoints import issue_dependencies as links
 from preloop.api.endpoints import issue_duplicates as pairs
@@ -323,7 +324,9 @@ async def test_pair_direction(
         action=action,
         survivor=keep.id,
     )
-    result = await pairs.resolve_reviewed_pair(body, scope.db, scope.user)
+    result = await run_in_threadpool(
+        pairs.resolve_reviewed_pair, body, scope.db, scope.user
+    )
     if action == "dismiss":
         client.update_issue.assert_not_awaited()
         assert scope.pair.resolution == "not_a_duplicate"
@@ -334,7 +337,7 @@ async def test_pair_direction(
         assert result["statuses"][other.key] == "closed"
         assert keep.status == "open" and other.status == "closed"
     with pytest.raises(HTTPException):
-        await pairs.resolve_reviewed_pair(body, scope.db, scope.user)
+        await run_in_threadpool(pairs.resolve_reviewed_pair, body, scope.db, scope.user)
 
 
 @pytest.mark.asyncio
@@ -351,13 +354,17 @@ async def test_declined_and_stale_changes(
         description="Example",
     )
     with pytest.raises(HTTPException) as exc:
-        await issue_compliance.apply_wording(issue.id, body, scope.db, scope.user)
+        await run_in_threadpool(
+            issue_compliance.apply_wording, issue.id, body, scope.db, scope.user
+        )
     assert exc.value.status_code == 409
     client.update_issue.assert_not_awaited()
     body.revision = issue.updated_at
     client.update_issue.side_effect = None
     with pytest.raises(HTTPException) as exc:
-        await issue_compliance.apply_wording(issue.id, body, scope.db, scope.user)
+        await run_in_threadpool(
+            issue_compliance.apply_wording, issue.id, body, scope.db, scope.user
+        )
     assert exc.value.status_code == 409 and issue.title != "Improved"
 
 
@@ -528,10 +535,14 @@ async def test_installation_bound_to_account(
     monkeypatch.setattr(GitHubTracker, "get_projects", listing)
     for _ in range(2):
         with pytest.raises(HTTPException) as exc:
-            await trackers.installation_projects(91, scope.db, scope.user)
+            await run_in_threadpool(
+                trackers.installation_projects, 91, scope.db, scope.user
+            )
         assert exc.value.status_code == 404
     listing.assert_not_called()
-    projects = await trackers.installation_projects(91, scope.db, scope.user)
+    projects = await run_in_threadpool(
+        trackers.installation_projects, 91, scope.db, scope.user
+    )
     lookup.assert_called_with(
         scope.db, provider="github", external_id=91, account_id=scope.user.account_id
     )
@@ -566,12 +577,20 @@ async def test_selected_repository_only(
     monkeypatch.setattr(azure_devops_webhooks, "register_azure_devops_webhook", azure)
     monkeypatch.setattr(bitbucket_dc_webhooks, "register_bitbucket_dc_webhook", dc)
     with pytest.raises(HTTPException) as exc:
-        await trackers.check_project_hook(
-            scope.tracker.id, scope.private.project_id, scope.db, scope.user
+        await run_in_threadpool(
+            trackers.check_project_hook,
+            scope.tracker.id,
+            scope.private.project_id,
+            scope.db,
+            scope.user,
         )
     assert exc.value.status_code == 404
-    result = await trackers.check_project_hook(
-        scope.tracker.id, scope.project.id, scope.db, scope.user
+    result = await run_in_threadpool(
+        trackers.check_project_hook,
+        scope.tracker.id,
+        scope.project.id,
+        scope.db,
+        scope.user,
     )
     assert result == {"subscription": "registered"}
     if kind in {"azure_devops", "bitbucket_dc"}:

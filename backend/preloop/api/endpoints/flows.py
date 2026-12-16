@@ -6103,7 +6103,7 @@ def read_run_repair(
 
 @router.post("/flows/executions/{execution_id}/repair")
 @require_permission("execute_flows")
-async def apply_run_repair(
+def apply_run_repair(
     *,
     db: Session = Depends(get_db),
     execution_id: uuid.UUID,
@@ -6137,10 +6137,9 @@ async def apply_run_repair(
     from preloop.api.auth.permissions import has_permission
     from preloop.models.crud import run_repair
     from preloop.services.flow_trigger_service import FlowTriggerService
+    from preloop.tools.utils import run_async
 
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "execute_flows")
-    )
+    ensure_permission_in_oss(db, current_user, "execute_flows")
     changes = body.changes.sent()
     previous = run_repair.get(
         db, current_user.account_id, current_user.id, body.request_id
@@ -6248,18 +6247,20 @@ async def apply_run_repair(
             save_audit_id=save_audit_id,
         )
 
-    trigger_service = FlowTriggerService(db)
+    trigger_service = FlowTriggerService(db, dispatch_from_worker=True)
     error: Optional[str] = None
     try:
-        result = await trigger_service.trigger_flow(
-            flow_id=flow.id,
-            test_mode=False,
-            trigger_event_data=trigger,
-            retry_of_execution_id=original.id,
-            triggered_by=_display_name(current_user),
-            authorization_context=AuthorizationContext(
-                account_id=current_user.account_id, db=db, user=current_user
-            ),
+        result = run_async(
+            trigger_service.trigger_flow(
+                flow_id=flow.id,
+                test_mode=False,
+                trigger_event_data=trigger,
+                retry_of_execution_id=original.id,
+                triggered_by=_display_name(current_user),
+                authorization_context=AuthorizationContext(
+                    account_id=current_user.account_id, db=db, user=current_user
+                ),
+            )
         )
     except PermissionError as exc:
         error = str(exc)

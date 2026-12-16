@@ -642,7 +642,14 @@ class FlowTriggerService:
     initiates the corresponding Flow Executions if needed.
     """
 
-    def __init__(self, db: Session, session_factory: sessionmaker | None = None):
+    def __init__(
+        self,
+        db: Session,
+        session_factory: sessionmaker | None = None,
+        *,
+        dispatch_from_worker: bool = False,
+    ) -> None:
+        self._dispatch_from_worker = dispatch_from_worker
         self.db = db
         self._session_factory = session_factory
         self._db_thread = threading.get_ident()
@@ -2057,19 +2064,29 @@ class FlowTriggerService:
                     return
                 await asyncio.sleep(ACCOUNT_CAP_NAK_DELAY_SECONDS)
 
-        if flow_execution_worker_enabled():
-            await dispatch_execute(execution_id)
-        else:
-            local_task = asyncio.create_task(_local_run())
-            _LOCAL_RUN_TASKS.add(local_task)
-            local_task.add_done_callback(
-                functools.partial(
-                    _supervise_local_run,
-                    execution_id=execution_id,
-                    session_factory=self._create_orchestrator_session,
+        async def dispatch() -> None:
+            """Publish or start the local task on the application loop."""
+            if flow_execution_worker_enabled():
+                await dispatch_execute(execution_id)
+            else:
+                local_task = asyncio.create_task(_local_run())
+                _LOCAL_RUN_TASKS.add(local_task)
+                local_task.add_done_callback(
+                    functools.partial(
+                        _supervise_local_run,
+                        execution_id=execution_id,
+                        session_factory=self._create_orchestrator_session,
+                    )
                 )
-            )
 
+        if self._dispatch_from_worker:
+            # A sync HTTP handler owns the session in a worker. Its temporary
+            # loop cannot run a background task or publish on the app connection.
+            from anyio import from_thread
+
+            from_thread.run(dispatch)
+        else:
+            await dispatch()
         return execution
 
     def _labels_to_match(
