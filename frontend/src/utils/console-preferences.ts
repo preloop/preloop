@@ -1,16 +1,20 @@
 /**
  * The person's console frame choice and navigation reveals.
  *
- * A minimal local-storage version: the frame reads it through these four
+ * A minimal local-storage version: the frame reads it through these
  * exports only, so the server-backed version can replace this file without
  * touching the frame. Unset means the old frame (phase 1 default).
  */
 
 const FRAME_KEY = 'preloop.console.frame';
+const SHOW_ALL_KEY = 'preloop.console.show-everything';
 const REVEALS_KEY = 'preloop.console.reveals';
 
-/** What the navigation shows beyond its permanent entries. */
+/** Local profile gates stand in for the scoped navigation read. */
 export interface ConsoleNavigation {
+  scope: string;
+  children: Record<string, string[]>;
+  exists: Record<string, boolean>;
   /** Entry ids revealed so far (by existence, visit or pin). */
   revealed: string[];
   /** Show everything: every permitted entry, reversible. */
@@ -55,10 +59,7 @@ export function setNewConsole(enabled: boolean): void {
   notify();
 }
 
-/**
- * The navigation state. Phase 1 shows the full permitted tree, so
- * `showAll` defaults to true until the growth rule ships.
- */
+/** Read the local choice until the authorized projection is available. */
 export function getNavigation(): ConsoleNavigation {
   let revealed: string[] = [];
   try {
@@ -69,15 +70,71 @@ export function getNavigation(): ConsoleNavigation {
   } catch {
     revealed = [];
   }
-  return { revealed, showAll: true };
+  return {
+    scope: 'local',
+    // The local stand-in leaves access checks to the profile gates.
+    children: {
+      home: ['briefing'],
+      inbox: ['attention'],
+      agents: ['agents'],
+      people: ['members', 'teams', 'invitations', 'grants'],
+      devices: ['devices'],
+      tools: ['tools'],
+      models: ['models'],
+      rules: ['rules'],
+      flows: ['flows', 'runners', 'trackers'],
+      runs: ['runs'],
+      sessions: ['sessions'],
+      audit: ['events', 'records', 'artifacts'],
+      spend: ['spend'],
+      reports: ['delivery', 'weekly', 'compliance'],
+      settings: ['account', 'personal'],
+      invite: ['invite'],
+      emergency: ['emergency'],
+    },
+    exists: {},
+    revealed,
+    showAll: read(SHOW_ALL_KEY) === 'true',
+  };
 }
 
-/** Remember that an entry has been revealed (a successful visit). */
-export function revealEntry(id: string): void {
-  const { revealed } = getNavigation();
-  if (revealed.includes(id)) return;
-  write(REVEALS_KEY, JSON.stringify([...revealed, id]));
+export async function loadNavigation(): Promise<ConsoleNavigation> {
+  return getNavigation();
+}
+
+export function getConsolePreferences(): {
+  scope: string;
+  revealed: string[];
+  show_everything: boolean;
+} {
+  const { scope, revealed, showAll } = getNavigation();
+  return { scope, revealed, show_everything: showAll };
+}
+
+export async function setShowEverything(on: boolean): Promise<void> {
+  write(SHOW_ALL_KEY, String(on));
+  if (getNavigation().showAll !== on) throw new Error('Sidebar unavailable.');
   notify();
+}
+
+export async function revealEntries(ids: readonly string[]): Promise<void> {
+  const { revealed } = getNavigation();
+  const next = new Set([...revealed, ...ids]);
+  if (next.size === revealed.length) return;
+  write(REVEALS_KEY, JSON.stringify([...next]));
+  const saved = getNavigation();
+  if (!ids.every((id) => saved.revealed.includes(id)))
+    throw new Error('Sidebar unavailable.');
+  notify();
+}
+
+export async function revealEntry(id: string): Promise<boolean> {
+  try {
+    await revealEntries([id]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Subscribe to changes; returns the unsubscribe function. */
@@ -91,7 +148,7 @@ window.addEventListener('storage', (event) => {
   if (event.key === FRAME_KEY) {
     frameOverride = null;
     notify();
-  } else if (event.key === REVEALS_KEY) {
+  } else if (event.key === REVEALS_KEY || event.key === SHOW_ALL_KEY) {
     notify();
   }
 });
@@ -102,6 +159,7 @@ export function resetConsolePreferencesForTest(): void {
   try {
     window.localStorage.removeItem(FRAME_KEY);
     window.localStorage.removeItem(REVEALS_KEY);
+    window.localStorage.removeItem(SHOW_ALL_KEY);
   } catch {
     // Nothing stored.
   }
