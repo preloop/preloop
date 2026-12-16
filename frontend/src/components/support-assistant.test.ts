@@ -95,6 +95,19 @@ describe('Cloud support widget', () => {
       (item) => item.textContent!.trim() === label
     )!;
   }
+  it('offers Find a live target only after configuration succeeds', async () => {
+    const ready = await view();
+    expect(ready.available).to.equal(true);
+    ready.remove();
+    expect(ready.available).to.equal(false);
+    stub.resolves(json({}, 503));
+    const failed = await fixture<SupportAssistant>(
+      html`<support-assistant></support-assistant>`
+    );
+    await failed.updateComplete;
+    expect(failed.available).to.equal(false);
+  });
+
   it('reserves the phone navigation area on console pages only in the new frame', async () => {
     const original = location.href;
     try {

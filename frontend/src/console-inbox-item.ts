@@ -8,6 +8,7 @@ import {
   consoleSessionReady,
   consoleSessionResolving,
 } from './console-session';
+import type { ConsoleReadCache } from './console-read-cache';
 import type { ConsoleScope } from './console-read-cache';
 import { sameScope } from './console-read-cache';
 import type { CursorSource } from './console-paging';
@@ -70,7 +71,7 @@ export const INBOX_KINDS: ReadonlyArray<readonly [InboxKind, string]> = [
   ['questions', 'Questions'],
   ['access', 'Access requests'],
   ['discoveries', 'New discoveries'],
-  ['failures', 'Failures'],
+  ['failures', 'Failures and setup'],
   ['limits', 'Limits and prices'],
   ['assignments', 'Assignments'],
 ];
@@ -101,6 +102,8 @@ export interface InboxCounts {
   waiting: number;
   decided: number;
   mine: number;
+  mine_by_kind?: Partial<Record<InboxKind, number>>;
+  tools?: string[];
   by_kind: Partial<Record<InboxKind, number>>;
 }
 
@@ -112,11 +115,21 @@ export interface DismissedRow extends InboxRow {
 }
 
 /** Filters live in the URL so a link, Back and a pinned view restore them. */
+export const INBOX_STATUSES = [
+  ['pending', 'Pending'],
+  ['approved', 'Approved'],
+  ['declined', 'Denied'],
+  ['expired', 'Timed out'],
+  ['cancelled', 'Cancelled'],
+] as const;
+
 export interface InboxFilters {
   state: InboxState;
   kind: InboxKind | null;
   q: string;
   range: InboxRange;
+  status?: string;
+  tool?: string;
 }
 
 const INBOX = REST_API_PREFIX + '/console/inbox';
@@ -128,11 +141,22 @@ export function inboxFilters(pathname: string, search: string): InboxFilters {
   const kind = params.get('kind');
   const range = params.get('range') as InboxRange | null;
   const approvalsPath = /\/console\/(inbox\/)?approvals\/?$/.test(pathname);
+  const tab = params.get('state') ?? params.get('tab');
+  const rawStatus = params.get('status')?.trim().toLowerCase();
+  const status = rawStatus === 'denied' ? 'declined' : rawStatus;
+  const tool = params.get('tool');
+  const decided =
+    tab === 'decided' ||
+    (!tab &&
+      approvalsPath &&
+      status !== 'pending' &&
+      (status === 'all' || INBOX_STATUSES.some(([value]) => value === status)));
   return {
-    state:
-      (params.get('state') ?? params.get('tab')) === 'decided'
-        ? 'decided'
-        : 'waiting',
+    state: decided ? 'decided' : 'waiting',
+    ...(decided &&
+      status &&
+      INBOX_STATUSES.some(([value]) => value === status) && { status }),
+    ...(decided && tool && tool.length <= 255 && { tool }),
     kind:
       kind && KIND_KEYS.has(kind)
         ? (kind as InboxKind)
@@ -150,6 +174,10 @@ export function inboxHref(filters: Partial<InboxFilters>): string {
   if (filters.state === 'decided') params.set('state', 'decided');
   if (filters.kind && filters.kind !== 'approvals')
     params.set('kind', filters.kind);
+  if (filters.state === 'decided') {
+    if (filters.status) params.set('status', filters.status);
+    if (filters.tool) params.set('tool', filters.tool);
+  }
   if (filters.q) params.set('q', filters.q);
   if (filters.range && filters.range !== '30d')
     params.set('range', filters.range);
@@ -168,18 +196,34 @@ function query(
   const params = new URLSearchParams(extra);
   if (filters.state) params.set('state', filters.state);
   if (filters.kind) params.set('kind', filters.kind);
+  if (filters.state === 'decided') {
+    if (filters.status) params.set('status', filters.status);
+    if (filters.tool) params.set('tool', filters.tool);
+  }
   if (filters.q) params.set('q', filters.q);
   if (filters.range) params.set('range', filters.range);
   return params.toString();
 }
 
 async function readJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const cache = currentConsoleSession()?.cache;
   const response = await fetchWithAuth(url, { signal, passive: true });
   if (!response.ok)
     throw Object.assign(new Error('Could not load the Inbox.'), {
       status: response.status,
     });
-  return (await response.json()) as T;
+  const data = await response.json();
+  signal?.throwIfAborted();
+  if (
+    cache &&
+    (cache.disposed ||
+      (data.scope !== undefined &&
+        data.scope !== cache.scope.scope.replace(/:as$/, '')))
+  )
+    throw Object.assign(new Error('The active account changed.'), {
+      status: 403,
+    });
+  return data as T;
 }
 
 /** One page of routed rows in tab order. */
@@ -194,20 +238,47 @@ export function readInboxPage(
   return readJson(`${INBOX}?${query(filters, extra)}`, signal);
 }
 
+function inboxCountKey(filters: Partial<InboxFilters>) {
+  const { q = '', range = '30d' } = filters;
+  const history =
+    filters.state === 'decided'
+      ? {
+          state: filters.state,
+          kind: filters.kind,
+          status: filters.status,
+          tool: filters.tool,
+        }
+      : {};
+  const params = query({
+    ...history,
+    q,
+    range: range === '30d' ? undefined : range,
+  });
+  return { resource: 'console.inbox.count', filters: { params }, range };
+}
+
+/** Paint the scoped totals with a cached page, without publishing an old badge. */
+export function cachedInboxCounts(
+  filters: InboxFilters,
+  cache: ConsoleReadCache
+): InboxCounts | undefined {
+  return cache.peek<InboxCounts>(inboxCountKey(filters))?.value;
+}
+
 /** Share the aggregate across filters, the pager, Home and the frame.
  * Only an unfiltered waiting count can update the navigation badge. */
 export function readInboxCounts(
-  filters: Partial<Pick<InboxFilters, 'q' | 'range'>> = {},
+  filters: Partial<InboxFilters> = {},
   signal?: AbortSignal,
   cache = currentConsoleSession()?.cache
 ): Promise<InboxCounts> {
-  const { q = '', range = '30d' } = filters;
-  const params = query({ q, range: range === '30d' ? undefined : range });
+  const key = inboxCountKey(filters);
+  const { params } = key.filters;
   const url = `${INBOX}/count${params ? '?' + params : ''}`;
   if (!cache) return readJson(url, signal);
   const scope = bindCount();
   return cache.read(
-    { resource: 'console.inbox.count', filters: { q }, range },
+    key,
     async (request) => {
       const counts = await readJson<InboxCounts>(url, request);
       request.throwIfAborted();
@@ -219,15 +290,12 @@ export function readInboxCounts(
       )
         throw new Error('Inbox count is unavailable for this account.');
       if (
-        !q &&
-        range === '30d' &&
+        !params &&
         scope === generation &&
         cache === boundCache &&
         currentConsoleSession()?.enabled
-      ) {
-        breakdownSource = counts;
-        publish(counts.waiting, !!counts.partial);
-      }
+      )
+        publish(counts);
       return counts;
     },
     signal
@@ -249,7 +317,11 @@ export function matchedCount(
   filters: InboxFilters
 ): number {
   if (filters.state === 'decided') return counts.decided;
-  if (filters.kind) return counts.by_kind[filters.kind] ?? 0;
+  if (filters.kind)
+    return (
+      (counts.by_kind[filters.kind] ?? 0) +
+      (counts.mine_by_kind?.[filters.kind] ?? 0)
+    );
   return counts.waiting + counts.mine;
 }
 
@@ -277,9 +349,11 @@ export class InboxCountEvent extends CustomEvent<number> {
   }
 }
 
-let published: number | undefined;
-let breakdownSource: InboxCounts | undefined;
-let partial = false;
+type BadgeSnapshot = Pick<
+  InboxCounts,
+  'waiting' | 'partial' | 'count' | 'scope' | 'next_expiry'
+>;
+let published: BadgeSnapshot | undefined;
 let pendingDelta = 0;
 
 /** Drop counts, unfinished reads and optimistic deltas with the old membership. */
@@ -290,9 +364,7 @@ function resetInboxCount(): void {
   release = undefined;
   const clear = published !== undefined;
   published = undefined;
-  breakdownSource = undefined;
   pendingDelta = 0;
-  partial = false;
   if (clear) window.dispatchEvent(new InboxCountEvent(0, false));
 }
 
@@ -306,12 +378,12 @@ function bindCount(): number {
   return generation;
 }
 
-function publish(count: number, incomplete = partial): void {
-  if (!Number.isSafeInteger(count) || count < 0) return;
-  published = count;
-  partial = incomplete;
+function publish(snapshot: BadgeSnapshot): void {
+  const { waiting, count, scope, partial, next_expiry } = snapshot;
+  if (!Number.isSafeInteger(waiting) || waiting < 0) return;
+  published = { waiting, count, scope, partial, next_expiry };
   window.dispatchEvent(
-    new InboxCountEvent(Math.max(0, count + pendingDelta), partial)
+    new InboxCountEvent(Math.max(0, waiting + pendingDelta), !!partial)
   );
 }
 
@@ -319,36 +391,38 @@ function publish(count: number, incomplete = partial): void {
 export function inboxWaiting(): number | undefined {
   return published === undefined
     ? undefined
-    : Math.max(0, published + pendingDelta);
+    : Math.max(0, published.waiting + pendingDelta);
 }
 
 /** Keep late Home rows aligned with the latest scoped badge, including pending decisions. */
 export function inboxBadge(
   cache: typeof boundCache
-): Pick<InboxCounts, 'waiting' | 'partial'> | undefined {
+): BadgeSnapshot | undefined {
   const waiting = inboxWaiting();
-  return cache && cache === boundCache && waiting !== undefined
-    ? { waiting, partial }
-    : undefined;
+  if (!cache || cache !== boundCache || !published || waiting === undefined)
+    return;
+  // A local optimistic change has no trustworthy decision subtotal.
+  return {
+    ...published,
+    waiting,
+    count: pendingDelta ? undefined : published.count,
+  };
 }
 
 /** Only split a complete badge from the same unfiltered, scoped read. */
 export function inboxBreakdown(
-  cache: typeof boundCache
+  cache: typeof boundCache,
+  standalone?: BadgeSnapshot
 ): { decisions: number; others: number } | undefined {
-  const badge = inboxBadge(cache);
-  const counts = breakdownSource;
+  const badge = cache ? inboxBadge(cache) : standalone;
   if (
-    !currentConsoleSession()?.enabled ||
-    !badge ||
+    (cache && !currentConsoleSession()?.enabled) ||
+    !badge?.scope ||
     badge.partial ||
-    pendingDelta ||
-    !counts?.scope ||
-    counts.waiting !== badge.waiting ||
-    (counts.next_expiry && !(Date.parse(counts.next_expiry) > Date.now()))
+    (badge.next_expiry && !(Date.parse(badge.next_expiry) > Date.now()))
   )
     return;
-  const decisions = counts.count;
+  const decisions = badge.count;
   if (
     decisions === undefined ||
     !Number.isSafeInteger(decisions) ||
@@ -365,7 +439,7 @@ export async function refreshInboxCount(): Promise<number | undefined> {
   try {
     const counts = await readInboxCounts();
     if (scope !== generation) return undefined;
-    if (!boundCache) publish(counts.waiting, !!counts.partial);
+    if (!boundCache) publish(counts);
     return counts.waiting;
   } catch {
     return undefined;
@@ -388,7 +462,12 @@ export function pendingDecision(): (refused: boolean) => void {
     if (refused) {
       if (published !== undefined) publish(published);
     } else {
-      breakdownSource = undefined;
+      if (published)
+        published = {
+          ...published,
+          count: undefined,
+          waiting: Math.max(0, published.waiting - 1),
+        };
       boundCache?.invalidate(
         'console.inbox',
         'console.inbox.count',
@@ -422,7 +501,7 @@ export function inboxRoutes(): Route[] {
   return INBOX_PATHS.map((path) => ({
     path,
     component: 'inbox-view',
-    // `classic=1` keeps the full lists of today reachable from the new frame.
+    // Keep explicit classic bookmarks and report links on their original hosts.
     matchesSearch: (params: URLSearchParams) =>
       isNewConsole() && params.get('classic') !== '1' && !isReportLink(params),
   }));

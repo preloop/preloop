@@ -175,6 +175,7 @@ describe('ApprovalView in the new console', () => {
   it('reads the held call as a case with one chip, the chain and Approve as primary', async () => {
     stubFetch(request(), caseOf());
     const { view, frame } = await mount();
+    expect(document.title).to.match(/^Approval case/);
     expect(frame.heading).to.equal('Example agent asked to run create_refund');
     expect(frame.chip).to.equal('Held');
     expect(frame.facts).to.include('cost not metered');

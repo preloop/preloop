@@ -99,6 +99,48 @@ describe('Needs you and the Inbox badge', () => {
     expect(label(el)).to.equal('3 of 5 waiting');
   });
 
+  it('shows setup and the repair command on Home, without an unbound dismissal', async () => {
+    const agent = {
+      ...row(1),
+      title: 'Monitor',
+      detail: 'Setup incomplete',
+      id: 'agent:one',
+      fingerprint: 'incomplete',
+      evidence: {
+        source: 'agent',
+        agent_id: 'one',
+        agent_kind: 'codex',
+        onboarding_state: 'incomplete',
+        can_manage: true,
+      },
+    };
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).endsWith('/inbox/count')
+          ? {
+              scope: 'one',
+              waiting: 1,
+              count: 0,
+              decided: 0,
+              mine: 0,
+              by_kind: { failures: 1 },
+            }
+          : { scope: 'one', items: [agent], next_cursor: null }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('inbox-notice'));
+    const body = el.shadowRoot!.querySelector('inbox-notice')!.shadowRoot!;
+    expect(body.textContent).to.contain("preloop agents onboard 'Monitor'");
+    expect(body.textContent).not.to.contain('Snooze');
+    expect(body.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/agents/one'
+    );
+    expect(badge).to.equal(1);
+  });
+
   it('retains the partial count and pending adjustment on refresh', async () => {
     const el = await fixture<InboxNeedsYou>(
       html`<inbox-needs-you></inbox-needs-you>`

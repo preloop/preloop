@@ -5,7 +5,7 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from preloop.api.endpoints.console_inbox import Kind, Range
+from preloop.api.endpoints.console_inbox import HistoryStatus, Kind, Range
 from preloop.models.crud.console_inbox import InboxAccess
 
 Destination = Literal[
@@ -79,12 +79,14 @@ SORTS = {
 
 
 class ViewFilters(BaseModel):
-    """Finite filters only. No user-authored strings or identifiers."""
+    """Structured selections only. Never persist search text, cursors or rows."""
 
     model_config = ConfigDict(extra="forbid")
     state: str | None = Field(default=None, max_length=24)
     kind: Kind | None = None
     range: Range = "30d"
+    status: HistoryStatus | None = None
+    tool: str | None = Field(default=None, min_length=1, max_length=255)
 
 
 class PinnedView(BaseModel):
@@ -102,6 +104,12 @@ class PinnedView(BaseModel):
         """Reject unknown combinations in full, including obsolete stored filters."""
         if self.list == "inbox" and self.filters.state is None:
             self.filters.state = "waiting"
+        if (self.filters.status is not None or self.filters.tool is not None) and (
+            self.list != "inbox"
+            or self.filters.state != "decided"
+            or self.filters.kind not in (None, "approvals", "questions")
+        ):
+            raise ValueError("These filters require approval or question history.")
         if self.tab is None and self.list in ("audit", "reports", "people"):
             self.tab = {"audit": "events", "reports": "delivery", "people": "members"}[
                 self.list
@@ -130,6 +138,8 @@ class PinnedView(BaseModel):
         if self.list == "inbox":
             if "inbox" not in children:
                 return False
+            if self.filters.tool is not None or self.filters.status is not None:
+                return "approvals" in children["inbox"] and access.view_approvals
             return {
                 None: True,
                 "approvals": "approvals" in children["inbox"] and access.view_approvals,
@@ -137,7 +147,11 @@ class PinnedView(BaseModel):
                 "access": self.filters.state in children.get("access", []),
                 "discoveries": access.manage_agents,
                 "assignments": True,
-                "failures": (access.view_flows and "runs" in children)
+                "failures": (
+                    access.view_agents
+                    and (access.manage_agents or access.manage_own_agents)
+                )
+                or (access.view_flows and "runs" in children)
                 or (access.view_cost and "spend" in children)
                 or access.view_policies,
                 "limits": access.view_cost and "spend" in children,

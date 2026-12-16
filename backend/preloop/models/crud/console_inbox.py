@@ -9,6 +9,7 @@ sources (discoveries, failures, limits) are bounded and merged in memory.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -26,6 +27,7 @@ from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.crud.console_inbox_notices import (
     InboxCoverage,
+    agent_entries,
     bounded,
     notice_entries,
 )
@@ -132,6 +134,9 @@ class InboxAccess:
     view_approvals: bool = False
     decide_approvals: bool = False
     manage_agents: bool = False
+    view_agents: bool = False
+    manage_own_agents: bool = False
+    view_sessions: bool = False
     view_flows: bool = False
     view_projects: bool = False
     view_cost: bool = False
@@ -354,6 +359,32 @@ def waiting_recipient(db: Session, user: models.User, access: InboxAccess) -> An
     return and_(visible, routed, _desktop_approvable(user))
 
 
+def _decision_time(expired: Any) -> Any:
+    """Use one effective timestamp for the range, ordering and cursor."""
+    model = models.ApprovalRequest
+    return func.coalesce(
+        model.resolved_at,
+        case((expired, model.expires_at)),
+        model.requested_at,
+    )
+
+
+def _history_filter(
+    query: Query[models.ApprovalRequest],
+    status: str | None,
+    tool: str | None,
+    expired: Any,
+) -> Query[models.ApprovalRequest]:
+    """Filter only an already routed history, including incomplete quorum votes."""
+    model = models.ApprovalRequest
+    if tool:
+        query = query.filter(model.tool_name == tool)
+    if status:
+        effective = case((expired, "expired"), else_=cast(model.status, Text))
+        query = query.filter(effective == status)
+    return query
+
+
 def _approvals_query(
     db: Session,
     user: models.User,
@@ -364,14 +395,17 @@ def _approvals_query(
     search: str | None,
     since: datetime | None,
     now: datetime,
-) -> tuple[Query[models.ApprovalRequest], Any] | None:
-    """Authorized and routed approval rows for one tab, unordered."""
+    history_status: str | None = None,
+    tool: str | None = None,
+) -> tuple[Query[models.ApprovalRequest], Any, Any] | None:
+    """Return authorized rows with the requester and effective expiry predicates."""
     if not (access.view_approvals or access.view_owner_consent) or not user.is_active:
         return None
     model = models.ApprovalRequest
     status = "pending" if state == WAITING else None
     cutoff = crud_approval_request.stale_pending_cutoff(db, account_id=user.account_id)
     visible, routed, requester = _approval_access(db, user, access)
+    expired = crud_approval_request._stale_pending(_naive(now), cutoff)
     query = crud_approval_request._account_query(
         db,
         visibility=visible,
@@ -391,18 +425,17 @@ def _approvals_query(
     else:
         decided = or_(
             model.status.in_(DECIDED_STATES),
-            crud_approval_request._stale_pending(_naive(now), cutoff),
+            expired,
         )
         query = query.filter(or_(and_(decided, or_(routed, requester)), _voted(user)))
         if since is not None:
-            query = query.filter(
-                func.coalesce(model.resolved_at, model.requested_at) >= _naive(since)
-            )
+            query = query.filter(_decision_time(expired) >= _naive(since))
+        query = _history_filter(query, history_status, tool, expired)
     if kind == "approvals":
         query = query.filter(~_is_question())
     elif kind == "questions":
         query = query.filter(_is_question())
-    return query, mine
+    return query, mine, expired
 
 
 def _approval_vote(vote: dict[str, Any]) -> bool | None:
@@ -419,6 +452,7 @@ def _approval_entry(
     *,
     own: bool,
     can_approve: bool,
+    expired: bool,
     state: str,
     now: datetime,
 ) -> InboxEntry:
@@ -432,7 +466,6 @@ def _approval_entry(
     question = bool(row.item_kind) or row.tool_name == "ask_user"
     kind = "questions" if question else "approvals"
     expires = _aware(row.expires_at)
-    expired = row.status == "pending" and expires is not None and expires <= now
     status = "expired" if expired else row.status
     agent = row.managed_agent_name or "An agent"
     summary = row.summary or f"{agent} asks to run {row.tool_name}"
@@ -517,20 +550,21 @@ def _approval_entry(
 def _approval_rows(
     query: Query[models.ApprovalRequest],
     mine: Any,
+    expired: Any,
     user: models.User,
     *,
     state: str,
     after: tuple[Any, ...] | None,
     limit: int,
-) -> list[tuple[models.ApprovalRequest, bool, bool]]:
+) -> list[tuple[models.ApprovalRequest, bool, bool, bool]]:
     """Page by the same composite key used to merge all the Inbox sources."""
     model = models.ApprovalRequest
     identifier = func.concat("approval:", cast(model.id, Text))
     order: tuple[Any, ...]
     if state == DECIDED:
-        query = _approval_after(query, state, after)
+        query = _approval_after(query, state, after, expired)
         order = (
-            func.coalesce(model.resolved_at, model.requested_at).desc(),
+            _decision_time(expired).desc(),
             identifier,
         )
     else:
@@ -556,12 +590,17 @@ def _approval_rows(
                 )
             )
     rows = (
-        query.add_columns(mine.label("mine"), _desktop_approvable(user))
+        query.add_columns(
+            mine.label("mine"), _desktop_approvable(user), expired.label("expired")
+        )
         .order_by(*order)
         .limit(limit)
         .all()
     )
-    return [(row, bool(own), bool(approve)) for row, own, approve in rows]
+    return [
+        (row, bool(own), bool(approve), bool(stale))
+        for row, own, approve, stale in rows
+    ]
 
 
 # --------------------------------------------------------------------------
@@ -713,12 +752,28 @@ def _failure_entries(
     """Failed runs of the last week grouped by flow and cause."""
     if not access.view_flows:
         return []
+    from preloop.plugins import account_hooks
     from preloop.services.flow_failure_category import FAILURE_STATUSES
+    from preloop.services.member_scope import own_work_user_id
 
     run, flow = models.FlowExecution, models.Flow
     since = (now - FAILURE_WINDOW).replace(tzinfo=None)
     cause: Any = func.coalesce(run.failure_category, "unknown")
     started: Any = run.start_time
+    owner = own_work_user_id(db, user)
+    allowed = [flow.account_id == user.account_id]
+    if owner is not None:
+        allowed.append(flow.created_by_user_id == owner)
+    if account_hooks.get_authorizer() is not None:
+        from preloop.models.crud import crud_flow
+
+        candidates = crud_flow.get_multi(
+            db, account_id=str(user.account_id), limit=None, lightweight=True
+        )
+        visible = account_hooks.filter_viewable(
+            db, user, account_hooks.VISIBLE_FLOW, candidates
+        )
+        allowed.append(flow.id.in_([item.id for item in visible]))
     rows = db.execute(
         select(
             run.flow_id,
@@ -730,7 +785,7 @@ def _failure_entries(
         )
         .join(flow, flow.id == run.flow_id)
         .where(
-            flow.account_id == user.account_id,
+            *allowed,
             run.status.in_(FAILURE_STATUSES),
             started >= since,
         )
@@ -1124,6 +1179,8 @@ def _grouped(
     for name, read in sources.items():
         if kind is None or kind == name:
             entries.extend(read(db, user, access, now, coverage))
+    if kind in (None, "failures"):
+        entries.extend(agent_entries(db, user, access, now, coverage))
     if kind in (None, "assignments"):
         entries.extend(_report_entries(db, user, access, now))
     if kind in (None, "limits"):
@@ -1313,6 +1370,10 @@ def read_page(
     kind: str | None = None,
     search: str | None = None,
     since: datetime | None = None,
+    status: str | None = None,
+    tool: str | None = None,
+    cursor_scope: str = "",
+    period: str = "",
     cursor: str | None = None,
     limit: int = 50,
     now: datetime | None = None,
@@ -1327,6 +1388,10 @@ def read_page(
         kind: Optional kind filter from ``KINDS``.
         search: Optional plain-text search.
         since: Lower bound for decided rows.
+        status: Effective approval status on Decided.
+        tool: Exact tool name on Decided.
+        cursor_scope: Membership and operator identity.
+        period: Relative range, independent of the current clock.
         cursor: Opaque cursor from a previous page.
         limit: Page size.
         now: Clock for tests.
@@ -1342,7 +1407,29 @@ def read_page(
     if kind is not None and kind not in KINDS:
         raise ValueError("Unknown kind")
     moment = now or datetime.now(UTC)
+    binding = hashlib.sha256(
+        json.dumps(
+            [
+                str(user.account_id),
+                str(user.id),
+                cursor_scope,
+                vars(access),
+                state,
+                kind,
+                search,
+                period,
+                status,
+                tool,
+            ],
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()[:24]
+    if cursor:
+        prefix, _, cursor = cursor.partition(".")
+        if prefix != binding or not cursor:
+            raise ValueError("Invalid cursor")
     after = decode_cursor(cursor, state)
+    history_filter = state == DECIDED and bool(status or tool)
     candidates: list[InboxEntry] = []
     if kind in (None, "approvals", "questions"):
         query = _approvals_query(
@@ -1354,9 +1441,11 @@ def read_page(
             search=search,
             since=since,
             now=moment,
+            history_status=status,
+            tool=tool,
         )
         if query is not None:
-            for row, own, can_approve in _approval_rows(
+            for row, own, can_approve, expired in _approval_rows(
                 *query, user, state=state, after=after, limit=limit + 1
             ):
                 candidates.append(
@@ -1365,11 +1454,12 @@ def read_page(
                         user,
                         own=own,
                         can_approve=can_approve,
+                        expired=expired,
                         state=state,
                         now=moment,
                     )
                 )
-    if kind in (None, "access"):
+    if not history_filter and kind in (None, "access"):
         access_query = _access_query(db, user, access, state, search, since)
         if access_query is not None:
             candidates.extend(_access_rows(access_query, state, after, limit + 1))
@@ -1382,7 +1472,9 @@ def read_page(
         candidates = [e for e in candidates if tuple(e.key(state)) > tuple(after)]
     page = candidates[:limit]
     more = len(candidates) > limit
-    next_cursor = encode_cursor(page[-1].key(state)) if more and page else None
+    next_cursor = (
+        binding + "." + encode_cursor(page[-1].key(state)) if more and page else None
+    )
     return [entry.to_dict() for entry in page], next_cursor
 
 
@@ -1390,12 +1482,13 @@ def _approval_after(
     query: Query[models.ApprovalRequest],
     state: str,
     after: tuple[Any, ...] | None,
+    expired: Any,
 ) -> Query[models.ApprovalRequest]:
     """Apply the decided tab's reverse chronological keyset."""
     if after is None or state != DECIDED:
         return query
     model = models.ApprovalRequest
-    stamp = func.coalesce(model.resolved_at, model.requested_at)
+    stamp = _decision_time(expired)
     boundary = _naive(_from_epoch(-int(after[0])))
     request_id = str(after[1])
     return query.filter(
@@ -1416,6 +1509,10 @@ def read_counts(
     *,
     search: str | None = None,
     since: datetime | None = None,
+    kind: str | None = None,
+    status: str | None = None,
+    tool: str | None = None,
+    history: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Count routed items independently of paging.
@@ -1439,9 +1536,11 @@ def read_counts(
     mine = 0
     next_expiry = None
     preview_count = 0
+    tools: list[str] = []
+    mine_by_kind: dict[str, int] = {}
     if waiting_query is not None:
         model = models.ApprovalRequest
-        approvals, mine_flag = waiting_query
+        approvals, mine_flag, _ = waiting_query
         rows = (
             approvals.with_entities(
                 _is_question().label("question"),
@@ -1456,6 +1555,7 @@ def read_counts(
         for is_question, own, expiry, preview, count in rows:
             if own:
                 mine += int(count)
+                mine_by_kind["questions" if is_question else "approvals"] = int(count)
             else:
                 # Refusal-only desktop controls stay in Inbox, outside quick approval.
                 preview_count += int(preview)
@@ -1468,25 +1568,30 @@ def read_counts(
             user,
             access,
             state=DECIDED,
-            kind=None,
+            kind=kind,
             search=search,
             since=since,
             now=moment,
         )
-        if decided_query is not None:
-            decided = int(
-                decided_query[0]
-                .with_entities(func.count(models.ApprovalRequest.id))
-                .order_by(None)
-                .scalar()
-                or 0
-            )
+        if decided_query is not None and kind in (None, "approvals", "questions"):
+            authorized, _, expired = decided_query
+            if history:
+                tools = [
+                    name
+                    for (name,) in authorized.with_entities(model.tool_name)
+                    .distinct()
+                    .order_by(model.tool_name)
+                ]
+            authorized = _history_filter(authorized, status, tool, expired)
+            decided = int(authorized.with_entities(func.count(model.id)).scalar() or 0)
     coverage = InboxCoverage()
     for entry in _grouped(
         db, user, access, kind=None, search=search, now=moment, coverage=coverage
     ):
         by_kind[entry.kind] += 1
     for tab in (WAITING, DECIDED):
+        if tab == DECIDED and (kind not in (None, "access") or status or tool):
+            continue
         queue = _access_query(db, user, access, tab, search, since)
         if queue is not None:
             count = int(
@@ -1504,6 +1609,8 @@ def read_counts(
         "partial": coverage.partial,
         "decided": decided,
         "mine": mine,
+        "mine_by_kind": mine_by_kind,
+        "tools": tools,
         "by_kind": by_kind,
     }
 
@@ -1513,14 +1620,21 @@ def read_dismissed(
 ) -> list[dict[str, Any]]:
     """Advisory rows hidden by a dismissal that still matches, for Restore."""
     moment = now or datetime.now(UTC)
+    dismissals = crud_attention_dismissal.get_active_for_account(
+        db, account_id=user.account_id, now=moment
+    )
+    if not dismissals:
+        return []
     entries: list[InboxEntry] = []
+    if access.manage_agents and any(
+        row.item_id.startswith("agent:") for row in dismissals
+    ):
+        entries.extend(agent_entries(db, user, access, moment))
     for read in (_failure_entries, _limit_entries, _governor_entries, notice_entries):
         entries.extend(read(db, user, access, moment))
     by_id = {entry.id: entry for entry in entries}
     hidden = []
-    for row in crud_attention_dismissal.get_active_for_account(
-        db, account_id=user.account_id, now=moment
-    ):
+    for row in dismissals:
         entry = by_id.get(row.item_id)
         if entry is None or not _hidden(entry, row):
             continue

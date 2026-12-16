@@ -7,6 +7,9 @@
  * contract so a future restyle cannot silently drop keyboard access.
  */
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { setConsoleSession } from '../console-session';
+import { ConsoleReadCache } from '../console-read-cache';
+import { readInboxCounts, pendingDecision } from '../console-inbox-item';
 import sinon from 'sinon';
 import {
   ConnectionState,
@@ -309,6 +312,121 @@ describe('console-header in the new frame', () => {
     await waitUntil(() => !el['loadingPendingApprovals']);
     expect(root.querySelector('sl-dialog')).to.be.null;
     expect(el['_pendingApprovals']).to.be.empty;
+  });
+
+  it('reports the other routed items and restores the menu trigger', async () => {
+    const original = window.fetch;
+    window.fetch = async (input, init) =>
+      String(input).endsWith('/console/inbox/count')
+        ? Response.json({ scope: 'current', count: 0, waiting: 8 })
+        : original(input, init);
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header new-frame .inboxScope=${'current'}></console-header>`
+    );
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+    await waitUntil(() => root.querySelector('sl-dialog[open] .no-items'));
+    expect(root.querySelector('.no-items')!.textContent).to.contain(
+      'No approvals to decide. 8 other items waiting.'
+    );
+    await root.querySelector('sl-dialog')!.hide();
+    await waitUntil(
+      () => root.activeElement === root.querySelector('.user-menu-trigger')
+    );
+  });
+
+  it('uses the scoped count without approval access and returns Alt+I focus', async () => {
+    const original = window.fetch;
+    window.fetch = async (input, init) =>
+      String(input).endsWith('/console/inbox/count')
+        ? Response.json({
+            scope: 'current',
+            count: 0,
+            waiting: 1,
+            partial: true,
+          })
+        : original(input, init);
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header new-frame .countScope=${'current'}></console-header>`
+    );
+    const button = await fixture<HTMLButtonElement>(
+      html`<button>Open</button>`
+    );
+    button.focus();
+    button.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        altKey: true,
+        key: 'i',
+        bubbles: true,
+        composed: true,
+      })
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('sl-dialog[open] .no-items'));
+    expect(
+      root.querySelector('.no-items')!.textContent!.replace(/\s+/g, ' ')
+    ).to.contain('At least 1 item waiting.');
+    await root.querySelector('sl-dialog')!.hide();
+    await waitUntil(() => document.activeElement === button);
+  });
+
+  it('keeps waiting and decisions together across a short preview, pending change and refresh', async () => {
+    const original = window.fetch;
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    let counts = { scope: 'current', count: 12, waiting: 13 };
+    window.fetch = async (input, init) =>
+      String(input).endsWith('/console/inbox/count')
+        ? Response.json(counts)
+        : String(input).includes('/approval-requests?')
+          ? Response.json(
+              Array.from({ length: 10 }, (_, i) => ({
+                id: String(i),
+                tool_name: 'check',
+                requested_at: new Date().toISOString(),
+                status: 'pending',
+              }))
+            )
+          : original(input, init);
+    try {
+      const header = await fixture<ConsoleHeader>(
+        html`<console-header
+          new-frame
+          .inboxScope=${'current'}
+        ></console-header>`
+      );
+      const root = header.shadowRoot!;
+      root.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+      const summary = () =>
+        root.querySelector('sl-dialog[open] .no-items')?.textContent;
+      await waitUntil(() =>
+        summary()?.includes(
+          '12 approvals waiting in Inbox. 1 other item waiting.'
+        )
+      );
+      const undo = pendingDecision();
+      await header.updateComplete;
+      expect(summary()).not.to.contain('other item');
+      undo(true);
+      counts = { scope: 'current', count: 11, waiting: 16 };
+      await readInboxCounts();
+      await waitUntil(() =>
+        summary()?.includes(
+          '11 approvals waiting in Inbox. 5 other items waiting.'
+        )
+      );
+      header.inboxRevision = 'changed';
+      await header.updateComplete;
+      expect(summary()).not.to.exist;
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   it('reviews waiting decisions on demand in place and refreshes the total after a vote', async () => {

@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.schemas.session_reader import SessionQuery
 
+from .console_search import matches_word, normalize_query, normalized
 from .runtime_session import CRUDRuntimeSession, _exclude_internal_usage_condition
 from .runtime_session_activity import prompt_boundary
 
@@ -514,6 +515,16 @@ def _filtered_sessions(
             holders = holders.where(artifact.kind == filters.has_artifacts)
         query = query.where(target.in_(holders))
     text = request.query.strip()
+    if request.find_scope is not None and text:
+        # Keep transcript hits out of Find, including before the page limit.
+        labels = (normalized(s.title), normalized(s.name), normalized(s.tab))
+        query = query.where(
+            *(
+                or_(*(matches_word(label, word) for label in labels))
+                for word in normalize_query(text).split()
+            )
+        )
+        return query, sessions, target
     if text:
         if filters.source == "preloop_agent":
             message = models.FlowConversationMessage
@@ -642,6 +653,14 @@ def collection(
     rank = (
         case((s.state == "live", 1), else_=0) if filters.sort == "live" else literal(0)
     )
+    if request.find_scope is not None and request.query.strip():
+        text = normalize_query(request.query)
+        rank = case(
+            (normalized(s.title) == text, 3),
+            (normalized(s.tab) == text, 2),
+            (normalized(s.name) == text, 1),
+            else_=0,
+        )
     key: Any = func.extract("epoch", s.activity)
     if filters.sort == "live" and filters.can_continue:
         key = func.extract("epoch", func.coalesce(exchange, s.activity))

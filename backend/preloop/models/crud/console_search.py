@@ -1,10 +1,11 @@
 """Names and short, non-sensitive facts for the console's Find dialog."""
 
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, literal_column, or_, select
 from sqlalchemy.orm import Session, lazyload, load_only
 
 from preloop.models import models
@@ -24,6 +25,29 @@ class NameMatch:
     detail: str
 
 
+def normalize_query(query: str) -> str:
+    """Fold compatibility characters, case and whitespace before matching."""
+    return " ".join(unicodedata.normalize("NFKC", query).lower().split())
+
+
+def normalized(name: Any) -> Any:
+    """Use the same compatibility and whitespace normalization as Find."""
+    return func.lower(
+        func.btrim(
+            func.regexp_replace(
+                func.normalize(name, literal_column("NFKC")), r"\s+", " ", "g"
+            )
+        )
+    )
+
+
+def matches_word(label: Any, word: str) -> Any:
+    """A short alphanumeric query must start a word, as in the dialog."""
+    if len(word) <= 3 and word.isalnum():
+        return label.op("~")(r"(^|[^[:alnum:]])" + word)
+    return label.contains(word, autoescape=True)
+
+
 def find_names(
     db: Session,
     user: models.User,
@@ -41,14 +65,14 @@ def find_names(
     Returns:
         Up to eight visible results per kind, with exact matches first.
     """
-    text = " ".join(query.split())
+    text = normalize_query(query)
     if not text:
         return []
     matches: list[NameMatch] = []
 
     def order(name: Any) -> Any:
         return case(
-            (func.lower(name) == text.lower(), 0),
+            (name == text, 0),
             (name.istartswith(text, autoescape=True), 1),
             else_=2,
         )
@@ -58,15 +82,16 @@ def find_names(
     ) -> None:
         if kind not in kinds:
             return
+        label = normalized(name)
         statement = (
             select(model)
             .options(lazyload("*"), load_only(model.id, model.account_id, name, fact))
             .where(
                 model.account_id == user.account_id,
-                *(name.icontains(word, autoescape=True) for word in text.split()),
+                *(matches_word(label, word) for word in text.split()),
                 *where,
             )
-            .order_by(order(name), name, model.id)
+            .order_by(order(label), label, model.id)
         )
         # Resource rules are evaluated on candidates, before the visible limit.
         # Read another batch only when the authorizer removed rows.
@@ -101,6 +126,8 @@ def find_names(
         flow.is_enabled,
         account_hooks.VISIBLE_FLOW,
         flow.is_preset.is_(False),
+        flow.builtin_agent.is_(False),
+        flow.retired_at.is_(None),
     )
     server = models.MCPServer
     resources(
@@ -127,13 +154,13 @@ def find_names(
                 person.identity_status != "quarantined",
                 *(
                     or_(
-                        label.icontains(word, autoescape=True),
-                        person.username.icontains(word, autoescape=True),
+                        matches_word(normalized(label), word),
+                        matches_word(normalized(person.username), word),
                     )
                     for word in text.split()
                 ),
             )
-            .order_by(order(label), label, member.id)
+            .order_by(order(normalized(label)), label, member.id)
             .limit(PER_KIND)
         )
         for member_id, display, username in db.execute(people):

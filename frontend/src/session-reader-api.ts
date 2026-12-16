@@ -69,6 +69,7 @@ export interface SessionQuery {
   filters?: SessionViewFilters;
   cursor?: string | null;
   count_only?: boolean;
+  find_scope?: string;
   include_snippet_text?: boolean;
 }
 

@@ -1,3 +1,4 @@
+import { currentConsoleSession } from '../console-session';
 import { randomUuid } from '../utils/random-uuid';
 import { getBrandConfig } from '../brand-config';
 import { releaseBlogUrl } from '../release-blog';
@@ -49,8 +50,13 @@ import {
 } from '../utils/attention-summary';
 import { debugLog } from '../utils/debug';
 import { isNewConsole } from '../utils/console-preferences';
-import { readInboxCounts } from '../console-inbox-item';
-import { currentConsoleSession } from '../console-session';
+import {
+  readInboxCounts,
+  INBOX_COUNT_EVENT,
+  inboxBadge,
+  inboxBreakdown,
+  type InboxCounts,
+} from '../console-inbox-item';
 import { showToast } from './confirm-dialog';
 
 /** The sentence for a failed bell decision: the server's words when it sent any. */
@@ -123,14 +129,16 @@ export class ConsoleHeader extends LitElement {
   @property({ attribute: false }) inboxScope = '';
   @property({ attribute: false }) countScope = '';
   @property({ attribute: false }) inboxRevision = '';
-  /** Independent, scoped counts. The preview only loads ten decisions. */
-  @property({ attribute: false }) inboxAdvisories?: number;
-  @property({ attribute: false }) inboxDecisions?: number;
   @property({ attribute: false }) canDecide = false;
   @property({ attribute: false }) canViewRuns = false;
   @state() private reviewing = false;
   private reviewOpener?: HTMLElement;
   private previewVersion = 0;
+  @state() private reviewCounts?: InboxCounts;
+  @state() private countCheck: BellCheck = 'checking';
+  private badgeChanged = (): void => {
+    if (this.reviewing) this.requestUpdate();
+  };
   private countRequest?: AbortController;
   private countTimer?: ReturnType<typeof setTimeout>;
 
@@ -154,9 +162,13 @@ export class ConsoleHeader extends LitElement {
         !Number.isSafeInteger(result.count) ||
         result.count < 0
       ) {
+        this.countCheck = 'failed';
+        this.reviewCounts = undefined;
         this.publishWaiting(undefined);
         return;
       }
+      this.reviewCounts = result;
+      this.countCheck = 'ready';
       this.publishWaiting(this.inboxScope ? result.count : undefined);
       const expiry = result.next_expiry && Date.parse(result.next_expiry);
       if (expiry && Number.isFinite(expiry)) {
@@ -166,7 +178,11 @@ export class ConsoleHeader extends LitElement {
         );
       }
     } catch {
-      if (!signal.aborted) this.publishWaiting(undefined);
+      if (!signal.aborted) {
+        this.reviewCounts = undefined;
+        this.countCheck = 'failed';
+        this.publishWaiting(undefined);
+      }
     }
   }
 
@@ -221,6 +237,7 @@ export class ConsoleHeader extends LitElement {
   private handleIdentityChange = (event: Event): void => {
     if (!api.isTokenRefresh(event)) {
       this.cancelCount();
+      this.reviewCounts = undefined;
       this.closeReview();
       this.previewVersion++;
       this._pendingApprovals = [];
@@ -658,6 +675,10 @@ export class ConsoleHeader extends LitElement {
       align-items: center;
       min-height: 32px;
     }
+    sl-dialog > .no-items {
+      margin-bottom: 0;
+    }
+
     @media (max-width: 767px) {
       sl-dialog::part(panel) {
         width: 100vw;
@@ -802,7 +823,8 @@ export class ConsoleHeader extends LitElement {
   private get offersReview(): boolean {
     return (
       this.newFrame &&
-      (!!this.inboxScope ||
+      (!!this.countScope ||
+        !!this.inboxScope ||
         this.canViewRuns ||
         this._userNotifications.length > 0)
     );
@@ -812,6 +834,7 @@ export class ConsoleHeader extends LitElement {
   private openReview(opener?: HTMLElement): void {
     if (!this.offersReview || this.reviewing) return;
     this.reviewOpener = opener;
+    this.countCheck = this.countScope || this.inboxScope ? 'checking' : 'ready';
     this.reviewing = true;
     this.approvalsCheck = this.inboxScope ? 'checking' : 'ready';
     this.runsCheck = this.canViewRuns ? 'checking' : 'ready';
@@ -836,8 +859,8 @@ export class ConsoleHeader extends LitElement {
 
   /** Only a dialog dismissal should move focus. Navigation and revocation
    * close the preview without pulling focus back to the previous page. */
-  private dismissReview(): void {
-    if (!this.reviewing) return;
+  private dismissReview(event: Event): void {
+    if (event.target !== event.currentTarget || !this.reviewing) return;
     const opener = this.reviewOpener;
     this.closeReview();
     const trigger =
@@ -879,6 +902,7 @@ export class ConsoleHeader extends LitElement {
 
   private retryChecks(): void {
     if (this.approvalsCheck === 'failed') void this.loadPendingApprovals();
+    else if (this.countCheck === 'failed') void this.refreshCount();
     if (this.runsCheck === 'failed') void this.loadRunningExecutions();
     if (this.noticesCheck === 'failed') {
       if (this.runnerNoticesEnabled) void this.refreshRunnerNotices();
@@ -896,6 +920,7 @@ export class ConsoleHeader extends LitElement {
     window.addEventListener('focus', this.refreshLiveCounts);
     window.addEventListener(LOCATION_CHANGED, this.closeReview);
     window.addEventListener('keydown', this.reviewShortcut);
+    window.addEventListener(INBOX_COUNT_EVENT, this.badgeChanged);
     window.addEventListener(api.APPROVAL_DECIDED, this.onDecision);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.pruneAndScheduleApprovalExpiry();
@@ -933,6 +958,7 @@ export class ConsoleHeader extends LitElement {
     window.removeEventListener('focus', this.refreshLiveCounts);
     window.removeEventListener(LOCATION_CHANGED, this.closeReview);
     window.removeEventListener('keydown', this.reviewShortcut);
+    window.removeEventListener(INBOX_COUNT_EVENT, this.badgeChanged);
     window.removeEventListener(api.APPROVAL_DECIDED, this.onDecision);
     this.previewVersion++;
     document.removeEventListener(
@@ -956,6 +982,7 @@ export class ConsoleHeader extends LitElement {
       (changed.has('inboxScope') && changed.get('inboxScope') !== undefined)
     ) {
       this.cancelCount();
+      this.reviewCounts = undefined;
       this.closeReview();
       this.previewVersion++;
       this._pendingApprovals = [];
@@ -1756,24 +1783,44 @@ export class ConsoleHeader extends LitElement {
     `;
   }
 
-  private reviewSummary(pending: number): string {
-    const other = this.inboxAdvisories ?? 0;
-    const decisions = this.inboxDecisions ?? 0;
-    const parts: string[] = [];
-    if (this.inboxScope && decisions > pending) {
-      parts.push(
-        `${decisions} ${decisions === 1 ? 'approval' : 'approvals'} waiting in Inbox.`
-      );
-    } else if (this.inboxScope && !pending) {
-      parts.push(
-        this.inboxDecisions === 0
-          ? 'No approvals to decide.'
-          : 'Open Inbox to check all waiting items.'
-      );
-    }
-    if (other)
-      parts.push(`${other} other ${other === 1 ? 'item' : 'items'} waiting.`);
-    return parts.join(' ');
+  private reviewSummary(shown: number): unknown {
+    const cache = currentConsoleSession()?.cache;
+    const totals = cache ? inboxBadge(cache) : this.reviewCounts;
+    const unknown = html`<p class="no-items">
+      Open Inbox to check all waiting items.
+    </p>`;
+    if (
+      !totals ||
+      totals.scope !== (this.countScope || this.inboxScope) ||
+      !Number.isSafeInteger(totals.waiting) ||
+      totals.waiting < 0
+    )
+      return unknown;
+    const { waiting, partial, next_expiry } = totals;
+    if (next_expiry && !(Date.parse(next_expiry) > Date.now())) return unknown;
+    if (partial)
+      return waiting
+        ? html`<p class="no-items">
+            At least ${waiting.toLocaleString()} item${waiting === 1 ? '' : 's'}
+            waiting. Open Inbox to check all items.
+          </p>`
+        : unknown;
+    const split = inboxBreakdown(cache, this.reviewCounts);
+    if (!split || split.decisions < shown) return unknown;
+    const { decisions: count, others: other } = split;
+    const decisions =
+      count === 0
+        ? 'No approvals to decide.'
+        : count > shown
+          ? `${count.toLocaleString()} approval${count === 1 ? '' : 's'} waiting in Inbox.`
+          : '';
+    const rest = other
+      ? `${other.toLocaleString()} other item${other === 1 ? '' : 's'} waiting.`
+      : '';
+    if (!decisions && !rest) return nothing;
+    return html`<p class="no-items">
+      ${[decisions, rest].filter(Boolean).join(' ')}
+    </p>`;
   }
 
   private renderApprovalsSection() {
@@ -2138,6 +2185,8 @@ export class ConsoleHeader extends LitElement {
       .filter(Boolean)
       .join(', ');
     const checks = {
+      ...(this.newFrame &&
+        this.reviewing && { 'Inbox count': this.countCheck }),
       approvals: this.approvalsCheck,
       'active runs': this.runsCheck,
       [this.runnerNoticesEnabled
@@ -2152,11 +2201,6 @@ export class ConsoleHeader extends LitElement {
       this._runningExecutions.length > 0 ||
       pending > 0 ||
       this._userNotifications.length > 0;
-    const summary =
-      this.reviewing && !checking && !failed.length
-        ? this.reviewSummary(pending) ||
-          (!hasContent ? 'No recent updates.' : '')
-        : '';
 
     return html`
       <div class="header-container">
@@ -2345,7 +2389,7 @@ export class ConsoleHeader extends LitElement {
               ${this.renderApprovalsSection()}
               ${this.renderNotificationsSection()}
               ${this.renderExecutionsSection()}
-              ${summary ? html`<p class="no-items">${summary}</p>` : nothing}
+              ${!checking && !failed.length ? this.reviewSummary(pending) : nothing}
               <a slot="footer" class="section-link" href="/console/inbox"
                 >Open Inbox →</a
               >

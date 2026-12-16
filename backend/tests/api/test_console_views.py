@@ -68,6 +68,33 @@ def test_views(
     assert _save(client, pins=[])["pins"] == []
 
 
+def test_decided_filters_follow_approval_visibility(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Save distinct structured history views and hide them after access loss."""
+    _save(client, new_console=True)
+    filters = {"state": "decided", "status": "declined", "tool": "read_report"}
+    pins = [
+        {"list": "inbox", "filters": filters},
+        {"list": "inbox", "filters": {**filters, "status": "pending"}},
+    ]
+    _save(client, pins=pins)
+    stored = client.get(ME).json()["pins"]
+    assert [pin["filters"]["status"] for pin in stored] == ["declined", "pending"]
+    assert all(pin["filters"]["tool"] == "read_report" for pin in stored)
+    monkeypatch.setattr(
+        console_preferences, "permitted_children", lambda *_: {"inbox": ["attention"]}
+    )
+    hidden = client.get(ME).json()
+    assert hidden["pins"] == []
+    assert (
+        client.patch(
+            ME, json={"revision": hidden["revision"], "pins": pins}
+        ).status_code
+        == 403
+    )
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -75,6 +102,13 @@ def test_views(
         {"name": "free text"},
         {"list": "other"},
         {"filters": {"q": "search"}},
+        {"filters": {"state": "decided", "status": "unknown"}},
+        {"filters": {"state": "decided", "tool": ""}},
+        {"filters": {"state": "decided", "tool": "a" * 256}},
+        {"filters": {"state": "decided", "tool": "read_report", "q": "query"}},
+        {"filters": {"state": "waiting", "tool": "read_report"}},
+        {"filters": {"state": "decided", "kind": "limits", "status": "approved"}},
+        {"list": "flows", "filters": {"state": "enabled", "tool": "read_report"}},
         {"filters": {"selected": ["rows"]}},
         {"filters": {"cursor": "x"}},
         {"filters": {"kind": "unknown"}},
@@ -161,6 +195,10 @@ def test_live_kind_grants(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(account_hooks, "_authorizer", grant)
     assert client.get(ME).json()["pins"] == saved["pins"][2:]
     revoked.add("view_policies")
+    assert client.get(ME).json()["pins"] == saved["pins"][2:]
+    revoked.add("manage_agents")
+    assert client.get(ME).json()["pins"] == saved["pins"][2:]
+    revoked.add("manage_own_agents")
     assert client.get(ME).json()["pins"] == saved["pins"][3:]
     assert (
         client.patch(

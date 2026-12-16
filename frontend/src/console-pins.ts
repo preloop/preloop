@@ -10,6 +10,7 @@
  */
 import {
   INBOX_KINDS,
+  INBOX_STATUSES,
   inboxHref,
   type InboxFilters,
 } from './console-inbox-item';
@@ -60,7 +61,24 @@ function cleanFilters(
   const kind = filters.kind ?? null;
   if (!STATES.has(state) || !RANGES.has(range)) return null;
   if (kind !== null && !KINDS.has(kind)) return null;
-  return { state, kind, range } as Omit<InboxFilters, 'q'>;
+  const { status, tool } = filters;
+  if (
+    status !== undefined &&
+    !INBOX_STATUSES.some(([value]) => status === value)
+  )
+    return null;
+  if (
+    tool !== undefined &&
+    (typeof tool !== 'string' || !tool || tool.length > 255)
+  )
+    return null;
+  return {
+    state,
+    kind,
+    range,
+    ...(state === 'decided' && status && { status }),
+    ...(state === 'decided' && tool && { tool }),
+  };
 }
 
 /** The identity of a filtered list, so equivalent selections deduplicate. */
@@ -69,9 +87,11 @@ export function pinId(
   filters: Partial<InboxFilters>
 ): string {
   const clean = cleanFilters(filters);
-  return clean
-    ? `${list}:${clean.state}:${clean.kind ?? 'all'}:${clean.range}`
-    : '';
+  if (!clean) return '';
+  const parts = [list, clean.state, clean.kind ?? 'all', clean.range];
+  if (clean.status || clean.tool)
+    parts.push(clean.status ?? '', encodeURIComponent(clean.tool ?? ''));
+  return parts.join(':');
 }
 
 /** Validate a stored descriptor; anything unknown is dropped, never widened. */
@@ -150,7 +170,14 @@ export function unpinView(id: string): void {
 export function pinSummary(pin: PinnedView): string {
   const parts = [pin.filters.state === 'decided' ? 'Decided' : 'Waiting'];
   const kind = INBOX_KINDS.find(([key]) => key === pin.filters.kind)?.[1];
-  parts.push(kind ?? 'All kinds');
+  parts.push(
+    pin.filters.kind === 'failures' ? 'Failures' : (kind ?? 'All kinds')
+  );
+  const status = INBOX_STATUSES.find(
+    ([key]) => key === pin.filters.status
+  )?.[1];
+  if (status) parts.push(status);
+  if (pin.filters.tool) parts.push(pin.filters.tool);
   parts.push(pin.filters.range);
   return parts.join(' · ');
 }

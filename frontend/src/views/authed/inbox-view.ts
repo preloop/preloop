@@ -36,10 +36,12 @@ import {
   INBOX_CHANGED_EVENT,
   INBOX_KINDS,
   INBOX_RANGES,
+  INBOX_STATUSES,
   inboxFilters,
   inboxHref,
   matchedCount,
   readDismissed,
+  cachedInboxCounts,
   readInboxCounts,
   readInboxPage,
   refreshInboxCount,
@@ -64,6 +66,10 @@ import {
   type CursorSource,
 } from '../../console-paging';
 import { ConsoleReadCache } from '../../console-read-cache';
+import { pageTitle } from '../../utils/page-title';
+import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
+import '@shoelace-style/shoelace/dist/components/menu/menu.js';
+import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { hasPermission, type UserPermissions } from '../../permissions';
@@ -114,11 +120,23 @@ export function registerInboxPinCheck(
   pinCheck = check;
 }
 
+const returnRows = new WeakMap<
+  ConsoleReadCache,
+  { href: string; id: string; marker: string }
+>();
+
 /** A readable name for a filtered Inbox, for Pin view. */
 export function inboxViewName(filters: InboxFilters): string {
   const kind = INBOX_KINDS.find(([key]) => key === filters.kind)?.[1];
   const parts = [filters.state === 'decided' ? 'Decided' : 'Waiting'];
-  if (kind) parts.push(kind.toLowerCase());
+  if (kind)
+    parts.push(filters.kind === 'failures' ? 'failures' : kind.toLowerCase());
+  if (filters.status)
+    parts.push(
+      INBOX_STATUSES.find(([status]) => status === filters.status)?.[1] ??
+        filters.status
+    );
+  if (filters.tool) parts.push(filters.tool);
   if (filters.range !== '30d') parts.push(filters.range);
   return `Inbox: ${parts.join(', ')}`;
 }
@@ -209,6 +227,109 @@ export class InboxView extends LitElement {
   private openedFor = '';
   private transitioned = false;
   private markedFresh = false;
+  private returning = false;
+  private dismissedRead?: AbortController;
+  @state() private firstVisible = 0;
+  @state() private lastVisible = 18;
+  private frame = 0;
+  private observer = new ResizeObserver(() => this.scheduleWindow());
+  private heights = new Map<string, number>();
+  private scroller?: HTMLElement;
+  private estimate = 56;
+
+  private scrolled = false;
+  private onScroll = (): void => {
+    this.scrolled = true;
+    this.scheduleWindow();
+  };
+
+  /** Continue a scroll without shifting its anchor or replacing a focused form. */
+  private async extendWindow(
+    pager: ConsolePager<InboxRow>,
+    first: number
+  ): Promise<void> {
+    if (pager.loading || pager.pageFailed || !pager.ready) return;
+    const start = this.windowStart;
+    const end = start + 2 * CONSOLE_PAGE_SIZE;
+    if (pager.rows.length <= end && pager.hasMore) await pager.loadMore();
+    if (
+      this.pager !== pager ||
+      this.windowStart !== start ||
+      pager.rows.length <= end ||
+      first < CONSOLE_PAGE_SIZE
+    )
+      return;
+    const active = this.shadowRoot?.activeElement?.closest('article');
+    const leaving = pager.rows.slice(start, start + CONSOLE_PAGE_SIZE);
+    if (active && leaving.some((row) => row.id === active.dataset.id)) return;
+    const anchor = this.renderRoot.querySelector<HTMLElement>(
+      `article[data-id="${CSS.escape(pager.rows[start + first]?.id ?? '')}"]`
+    );
+    if (!anchor) return;
+    const top = anchor.getBoundingClientRect().top;
+    this.windowStart += CONSOLE_PAGE_SIZE;
+    this.includeRow(first - CONSOLE_PAGE_SIZE);
+    await this.updateComplete;
+    if (anchor.isConnected)
+      (this.scroller ?? window).scrollBy(
+        0,
+        anchor.getBoundingClientRect().top - top
+      );
+  }
+
+  /** On a cold route the parent may slot this view after connectedCallback. */
+  private bindViewport(): void {
+    const port =
+      this.assignedSlot?.closest<HTMLElement>('.main-content') ?? undefined;
+    if (port === this.scroller) return;
+    (this.scroller ?? window).removeEventListener('scroll', this.onScroll);
+    if (this.scroller) this.observer.unobserve(this.scroller);
+    this.scroller = port;
+    if (port) this.observer.observe(port);
+    (port ?? window).addEventListener('scroll', this.onScroll, {
+      passive: true,
+    });
+  }
+
+  private scheduleWindow = (): void => {
+    if (this.frame || !this.isConnected) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      const list = this.renderRoot.querySelector<HTMLElement>('.list');
+      if (!list || !this.pager) return;
+      this.bindViewport();
+      const viewport = this.scroller?.getBoundingClientRect();
+      const top = (viewport?.top ?? 0) - list.getBoundingClientRect().top;
+      const bottom = top + (viewport?.height ?? window.innerHeight);
+      for (const row of list.querySelectorAll<HTMLElement>('article')) {
+        const height = row.offsetHeight;
+        if (!height || !row.dataset.id) continue;
+        this.heights.set(row.dataset.id, height);
+        if (!this.expanded.has(row.dataset.id)) this.estimate = height;
+      }
+      const rows = this.pager.rows.slice(
+        this.windowStart,
+        this.windowStart + 2 * CONSOLE_PAGE_SIZE
+      );
+      let offset = 0,
+        first = 0,
+        last = 0;
+      for (const row of rows) {
+        if (offset < bottom) last++;
+        offset += this.heights.get(row.id) ?? this.estimate;
+        if (offset < top) first++;
+      }
+      this.firstVisible = Math.max(0, first - 4);
+      this.lastVisible = last + 4;
+      if (this.scrolled && first > 0 && last + 3 >= rows.length)
+        void this.extendWindow(this.pager, first);
+      this.scrolled = false;
+    });
+  };
+
+  protected updated(): void {
+    this.scheduleWindow();
+  }
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -245,11 +366,15 @@ export class InboxView extends LitElement {
         min-height: 1.5em;
         min-inline-size: min(21ch, 100%);
       }
-      .heading-facts {
+      .header-actions {
+        min-height: 40px;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        column-gap: var(--sl-spacing-medium);
+        gap: var(--sl-spacing-medium);
+      }
+      .header-actions sl-dropdown {
+        display: none;
       }
       header a {
         display: inline-flex;
@@ -291,8 +416,13 @@ export class InboxView extends LitElement {
         gap: var(--sl-spacing-small);
         margin: var(--sl-spacing-medium) 0;
       }
+      .filters select {
+        max-inline-size: min(100%, 16rem);
+        min-inline-size: 0;
+        text-overflow: ellipsis;
+      }
       .filters input[type='search'] {
-        flex: 1 1 280px;
+        flex: 1 1 12rem;
         min-width: 0;
       }
       .filters input,
@@ -504,10 +634,29 @@ export class InboxView extends LitElement {
         .page {
           padding: 0 0 var(--sl-spacing-x-large);
         }
-        /* Keep the link on its own line before Review next arrives. */
-        .heading-facts {
+        header {
           flex-direction: column;
-          align-items: flex-start;
+          gap: var(--sl-spacing-small);
+        }
+        .header-actions {
+          gap: var(--sl-spacing-small);
+        }
+        .header-actions sl-dropdown {
+          display: inline-block;
+        }
+        .header-actions .approvals-link {
+          display: none;
+        }
+        .header-actions sl-button::part(base) {
+          min-height: 44px;
+          align-items: center;
+        }
+        nav.tabs {
+          margin-top: var(--sl-spacing-small);
+        }
+        .filters select {
+          flex: 1 1 40%;
+          max-inline-size: 100%;
         }
         .filters input[type='search'] {
           flex-basis: 100%;
@@ -545,6 +694,8 @@ export class InboxView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    document.title = pageTitle('Inbox');
+
     const session = currentConsoleSession();
     if (session?.cache && !session.cache.disposed) {
       this.cache = session.cache;
@@ -560,9 +711,16 @@ export class InboxView extends LitElement {
       });
       this.ownCache = true;
     }
+    const saved = returnRows.get(this.cache);
+    this.returning = !!saved && saved.marker === history.state?.inboxReturn;
     this.cleanup.push(
       this.cache.onDispose(() => {
         this.countAbort?.abort();
+        this.dismissedRead?.abort();
+        this.accessLaunch = undefined;
+        this.spendAlerts = false;
+        this.notice = this.bulkResult = '';
+        resetInboxStats();
         this.counts = undefined;
         this.dismissed = [];
         this.selected = new Map();
@@ -572,6 +730,15 @@ export class InboxView extends LitElement {
         this.tick++;
       })
     );
+    window.addEventListener('scroll', this.onScroll, { passive: true });
+    this.observer.observe(this);
+    this.cleanup.push(() => {
+      (this.scroller ?? window).removeEventListener('scroll', this.onScroll);
+      this.scroller = undefined;
+      this.observer.disconnect();
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    });
     this.readPermissions(session?.permissions);
     window.addEventListener(LOCATION_CHANGED, this.onPopState);
     this.cleanup.push(() =>
@@ -603,6 +770,7 @@ export class InboxView extends LitElement {
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
     this.pager = undefined;
+    this.dismissedRead?.abort();
     this.countAbort?.abort();
     clearTimeout(this.liveTimer);
     clearTimeout(this.searchTimer);
@@ -617,9 +785,10 @@ export class InboxView extends LitElement {
       this.transitioned = true;
       this.cleanup.push(enterConsolePage(page));
     }
-    this.renderRoot
-      .querySelector<HTMLElement>('h1')
-      ?.focus({ preventScroll: true });
+    if (!this.shadowRoot?.activeElement)
+      this.renderRoot
+        .querySelector<HTMLElement>('h1')
+        ?.focus({ preventScroll: true });
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {
@@ -805,19 +974,27 @@ export class InboxView extends LitElement {
   private async openSpendAlertsWhenAllowed(): Promise<void> {
     if (this.permissions === undefined) {
       const profile = await getUserProfile().catch(() => null);
-      if (!this.isConnected) return;
+      if (!this.isConnected || this.cache?.disposed || !profile) return;
       if (this.permissions === undefined)
-        this.permissions = profile?.permissions ?? null;
+        this.permissions = profile.permissions ?? null;
     }
     if (this.canManageBudgets) this.spendAlerts = true;
   }
 
   /** Switch filters: restart paging and the independent count. */
   private apply(next: InboxFilters, push: boolean): void {
+    if (
+      next.state !== 'decided' ||
+      (next.kind && !['approvals', 'questions'].includes(next.kind))
+    ) {
+      next = { ...next, status: undefined, tool: undefined };
+    }
     const same =
       this.pager &&
       next.state === this.filters.state &&
       next.kind === this.filters.kind &&
+      next.status === this.filters.status &&
+      next.tool === this.filters.tool &&
       next.q === this.filters.q &&
       next.range === this.filters.range;
     this.filters = next;
@@ -827,14 +1004,18 @@ export class InboxView extends LitElement {
       if (href !== window.location.pathname + window.location.search)
         history.pushState(history.state, '', href);
     }
-    if (same) return;
+    if (same || this.cache?.disposed) return;
     this.pager?.disconnect();
-    this.counts = undefined;
+    this.dismissedRead?.abort();
+    this.counts = cachedInboxCounts(next, this.cache!);
     this.countFailed = false;
     this.expanded = new Set();
     this.selected = new Map();
     this.bulkResult = '';
     this.windowStart = 0;
+    this.heights.clear();
+    this.firstVisible = 0;
+    this.lastVisible = 18;
     this.openedFor = '';
     this.pager = new ConsolePager(
       this.cache!,
@@ -844,6 +1025,8 @@ export class InboxView extends LitElement {
           state: next.state,
           kind: next.kind ?? '',
           q: next.q,
+          status: next.status ?? '',
+          tool: next.tool ?? '',
         },
         range: next.range,
         sort: next.state === 'decided' ? 'decided_at.desc' : 'urgency',
@@ -851,9 +1034,39 @@ export class InboxView extends LitElement {
       rowSource(next, this.cache!),
       () => this.onPage()
     );
-    void this.pager.refresh();
+    void this.pager.refresh(this.returning);
     void this.loadCounts();
     if (next.state === 'waiting') void this.loadDismissed();
+  }
+
+  private rememberCase(event: MouseEvent): void {
+    if (
+      !this.cache ||
+      this.cache.disposed ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.button !== 0
+    )
+      return;
+    const path = event.composedPath();
+    if (
+      !path.some(
+        (el) => el instanceof HTMLAnchorElement && el.hasAttribute('data-case')
+      )
+    )
+      return;
+    const article = path.find(
+      (el) => el instanceof HTMLElement && el.tagName === 'ARTICLE'
+    ) as HTMLElement | undefined;
+    const id = article?.dataset.id;
+    if (id) {
+      // Popstate may mount the cached page before the shell sees the traversal.
+      // Keep the row identity in memory and only an opaque marker in history.
+      const marker = randomUuid();
+      history.replaceState({ ...history.state, inboxReturn: marker }, '');
+      returnRows.set(this.cache, { href: inboxHref(this.filters), id, marker });
+    }
   }
 
   private onPage(): void {
@@ -865,13 +1078,33 @@ export class InboxView extends LitElement {
     const key = `${this.filters.state}|${this.filters.kind}|${this.filters.q}`;
     if (pager.ready && this.openedFor !== key && pager.rows.length) {
       this.openedFor = key;
-      const linked = this.linkedItem();
+      const saved =
+        this.returning && this.cache ? returnRows.get(this.cache) : undefined;
+      const back =
+        saved?.href === inboxHref(this.filters) ? saved.id : undefined;
+      this.returning = false;
+      const linked = back ?? this.linkedItem();
       const target =
         pager.rows.find((row) => row.id === linked) ??
         pager.rows.find(
           (row) => row.eligible || this.filters.state === 'decided'
         );
       if (target) this.expanded = new Set([target.id]);
+      if (target && target.id === linked) {
+        this.windowStart =
+          Math.floor(pager.rows.indexOf(target) / CONSOLE_PAGE_SIZE) *
+          CONSOLE_PAGE_SIZE;
+        this.includeRow(pager.rows.indexOf(target) - this.windowStart);
+        requestAnimationFrame(() => {
+          if (!this.isConnected || this.pager !== pager || this.cache?.disposed)
+            return;
+          const control = this.renderRoot.querySelector<HTMLElement>(
+            `article[data-id="${CSS.escape(target.id)}"] .row`
+          );
+          control?.focus({ preventScroll: true });
+          control?.scrollIntoView({ block: 'nearest' });
+        });
+      }
     }
     if (pager.ready && !this.markedFresh && this.filters.state === 'waiting') {
       this.markedFresh = true;
@@ -909,13 +1142,14 @@ export class InboxView extends LitElement {
   }
 
   private async loadDismissed(): Promise<void> {
+    this.dismissedRead?.abort();
+    const { signal } = (this.dismissedRead = new AbortController());
     try {
-      const cache = this.cache;
-      const dismissed = await readDismissed();
-      if (cache === this.cache && !cache?.disposed && this.isConnected)
+      const dismissed = await readDismissed(signal);
+      if (!signal.aborted && !this.cache?.disposed && this.isConnected)
         this.dismissed = dismissed;
     } catch {
-      this.dismissed = [];
+      if (!signal.aborted) this.dismissed = [];
     }
   }
 
@@ -934,13 +1168,20 @@ export class InboxView extends LitElement {
     void this.pager?.refresh();
     this.setFinding(this.findingId, true);
     void this.loadCounts();
-    if (this.filters.q) void refreshInboxCount();
+    if (this.filters.state === 'waiting') void this.loadDismissed();
+    if (
+      this.filters.q ||
+      this.filters.state === 'decided' ||
+      this.filters.range !== '30d'
+    )
+      void refreshInboxCount();
   }
 
   private toggle(row: InboxRow): void {
     const next = new Set(this.expanded);
     if (next.has(row.id)) next.delete(row.id);
     else next.add(row.id);
+    this.heights.delete(row.id);
     this.expanded = next;
   }
 
@@ -953,6 +1194,7 @@ export class InboxView extends LitElement {
         : rows.find((row) => row.eligible);
     if (!target) return;
     this.windowStart = 0;
+    this.includeRow(rows.indexOf(target));
     this.expanded = new Set([...this.expanded, target.id]);
     await this.updateComplete;
     const article = this.renderRoot.querySelector<HTMLElement>(
@@ -984,15 +1226,23 @@ export class InboxView extends LitElement {
     row: InboxRow,
     reason: 'expected' | 'snoozed' | 'fixed'
   ): Promise<void> {
-    if (!row.fingerprint) return;
+    if (
+      !row.fingerprint ||
+      this.cache?.disposed ||
+      !this.isConnected ||
+      this.permissions === undefined ||
+      !hasPermission(this.permissions, 'manage_agents')
+    )
+      return;
     try {
       await dismissAttentionItem(row.id, {
         fingerprint: row.fingerprint,
         reason,
         ...(reason === 'snoozed' ? { snooze_days: 7 } : {}),
       });
-      this.onChanged();
-      void this.loadDismissed();
+      if (this.cache?.disposed || !this.isConnected) return;
+      this.cache?.invalidate('console.home.inbox');
+      window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
     } catch {
       this.notice =
         'Could not update this item. Check its state and try again.';
@@ -1000,10 +1250,18 @@ export class InboxView extends LitElement {
   }
 
   private async restore(row: DismissedRow): Promise<void> {
+    if (
+      this.cache?.disposed ||
+      !this.isConnected ||
+      this.permissions === undefined ||
+      !hasPermission(this.permissions, 'manage_agents')
+    )
+      return;
     try {
       await restoreAttentionItem(row.id);
-      this.onChanged();
-      void this.loadDismissed();
+      if (this.cache?.disposed || !this.isConnected) return;
+      this.cache?.invalidate('console.home.inbox');
+      window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
     } catch {
       this.notice = 'Could not restore this item. Try again.';
     }
@@ -1027,15 +1285,35 @@ export class InboxView extends LitElement {
     }
     if (!['j', 'k', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
     if (!target.classList?.contains('row')) return;
-    const rows = Array.from(
-      this.renderRoot.querySelectorAll<HTMLElement>('.row')
-    );
-    const index = rows.indexOf(target);
+    const id = target.closest('article')?.dataset.id;
+    const rows = this.pager?.rows ?? [];
+    const index = rows.findIndex((row) => row.id === id);
     const step = event.key === 'j' || event.key === 'ArrowDown' ? 1 : -1;
     const next = rows[index + step];
     if (next) {
       event.preventDefault();
-      next.focus();
+      const mounted = this.renderRoot.querySelector<HTMLElement>(
+        `article[data-id="${CSS.escape(next.id)}"] .row`
+      );
+      if (mounted) {
+        mounted.focus();
+        return;
+      }
+      const position = index + step;
+      if (
+        position < this.windowStart ||
+        position >= this.windowStart + 2 * CONSOLE_PAGE_SIZE
+      )
+        this.windowStart =
+          Math.floor(position / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
+      this.includeRow(position - this.windowStart);
+      void this.updateComplete.then(() =>
+        this.renderRoot
+          .querySelector<HTMLElement>(
+            `article[data-id="${CSS.escape(next.id)}"] .row`
+          )
+          ?.focus()
+      );
     }
   }
 
@@ -1158,33 +1436,45 @@ export class InboxView extends LitElement {
     const actionable = decided
       ? rows.length > 0
       : rows.some((row) => row.eligible);
+    const approvals =
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'view_approvals');
+    const href = inboxHref({ ...this.filters, kind: 'approvals' });
     return html`<header>
       <div>
         <h1 tabindex="-1">Inbox</h1>
-        <div class="heading-facts">
-          <div class="state" role="status">${this.sentence()}</div>
-          ${
-            this.permissions !== undefined &&
-            hasPermission(this.permissions, 'view_approvals')
-              ? html`<a
-                  href="/console/inbox/approvals"
+        <div class="state" role="status">${this.sentence()}</div>
+      </div>
+      <div class="header-actions">
+        ${
+          actionable
+            ? html`<sl-button
+                variant="primary"
+                size="medium"
+                @click=${() => this.reviewNext()}
+                >${decided ? 'Open latest' : 'Review next'}</sl-button
+              >`
+            : nothing
+        }
+        ${
+          approvals
+            ? html` <a
+                  class="approvals-link"
+                  href=${href}
                   aria-current=${this.filters.kind === 'approvals' ? 'page' : 'false'}
                   >All approvals</a
-                >`
-              : nothing
-          }
-        </div>
+                >
+                <sl-dropdown placement="bottom-end" hoist>
+                  <sl-button slot="trigger" caret>More</sl-button>
+                  <sl-menu @sl-select=${() => this.set('kind', 'approvals')}
+                    ><sl-menu-item value="approvals"
+                      >All approvals</sl-menu-item
+                    ></sl-menu
+                  >
+                </sl-dropdown>`
+            : nothing
+        }
       </div>
-      ${
-        actionable
-          ? html`<sl-button
-              variant="primary"
-              size="medium"
-              @click=${() => this.reviewNext()}
-              >${decided ? 'Open latest' : 'Review next'}</sl-button
-            >`
-          : nothing
-      }
     </header>`;
   }
 
@@ -1275,6 +1565,12 @@ export class InboxView extends LitElement {
     const hold =
       this.filters.q.startsWith('governor-hold:') &&
       this.filters.q === this.linkedItem();
+    const tools = new Set(this.counts?.tools ?? []);
+    if (this.filters.tool) tools.add(this.filters.tool);
+    const history =
+      this.filters.state === 'decided' &&
+      (!this.filters.kind ||
+        ['questions', 'approvals'].includes(this.filters.kind));
     return html`<div class="filters">
       ${
         hold
@@ -1314,6 +1610,28 @@ export class InboxView extends LitElement {
             </option>`
         )}
       </select>
+      ${
+        history
+          ? html` <select
+                aria-label="Status"
+                @change=${(event: Event) => this.set('status', (event.target as HTMLSelectElement).value || undefined)}
+              >
+                <option value="" ?selected=${!this.filters.status}>
+                  All statuses
+                </option>
+                ${INBOX_STATUSES.map(([value, label]) => html`<option value=${value} ?selected=${this.filters.status === value}>${label}</option>`)}
+              </select>
+              <select
+                aria-label="Tool"
+                @change=${(event: Event) => this.set('tool', (event.target as HTMLSelectElement).value || undefined)}
+              >
+                <option value="" ?selected=${!this.filters.tool}>
+                  All tools
+                </option>
+                ${[...tools].map((name) => html`<option value=${name} ?selected=${this.filters.tool === name}>${name}</option>`)}
+              </select>`
+          : nothing
+      }
       <select
         aria-label="Range"
         @change=${(event: Event) =>
@@ -1401,13 +1719,31 @@ export class InboxView extends LitElement {
     }
   }
 
-  private renderRow(row: InboxRow): unknown {
+  private includeRow(index: number): void {
+    this.firstVisible = Math.max(0, index - 4);
+    this.lastVisible = index + 14;
+  }
+
+  private renderRow(row: InboxRow, index: number): unknown {
     const open = this.expanded.has(row.id);
+    // Keep active controls and in-progress forms mounted while scrolling.
+    if (
+      (index < this.firstVisible || index >= this.lastVisible) &&
+      !open &&
+      this.shadowRoot?.activeElement?.closest('article')?.dataset.id !== row.id
+    ) {
+      return html`<div
+        aria-hidden="true"
+        style=${'height:' + (this.heights.get(row.id) ?? this.estimate) + 'px'}
+      ></div>`;
+    }
     const bodyId = `body-${row.id}`;
     const pick = bulkKind(row);
     const picked = this.selected.has(row.id);
     return html`<article
       data-id=${row.id}
+      aria-posinset=${this.windowStart + index + 1}
+      aria-setsize=${this.pager?.count?.matched ?? -1}
       id=${`item-${row.id}`}
       class=${picked ? 'picked' : ''}
     >
@@ -1476,7 +1812,7 @@ export class InboxView extends LitElement {
     </div>`;
   }
 
-  /** Keep two pages mounted, preserving expanded controls by row identity. */
+  /** Move between two-page windows, mounting the destination before focus. */
   private async moveWindow(direction: 1 | -1): Promise<void> {
     const pager = this.pager;
     if (!pager || pager.loading) return;
@@ -1492,11 +1828,14 @@ export class InboxView extends LitElement {
       0,
       target - (direction === 1 ? CONSOLE_PAGE_SIZE : 0)
     );
+    this.includeRow(target - this.windowStart);
     await this.updateComplete;
-    const row =
-      this.renderRoot.querySelectorAll<HTMLElement>('.row')[
-        target - this.windowStart
-      ];
+    const id = pager.rows[target]?.id;
+    const row = id
+      ? this.renderRoot.querySelector<HTMLElement>(
+          `article[data-id="${CSS.escape(id)}"] .row`
+        )
+      : null;
     row?.focus({ preventScroll: true });
     row?.scrollIntoView({ block: 'nearest' });
   }
@@ -1514,7 +1853,11 @@ export class InboxView extends LitElement {
       if (this.counts?.partial && this.filters.state === 'waiting')
         return html`<p class="empty">No matches in the available items.</p>`;
       const filtered = Boolean(
-        this.filters.kind || this.filters.q || this.filters.range !== '30d'
+        this.filters.kind ||
+        this.filters.status ||
+        this.filters.tool ||
+        this.filters.q ||
+        this.filters.range !== '30d'
       );
       return filtered
         ? html`<div class="empty">
@@ -1560,6 +1903,7 @@ export class InboxView extends LitElement {
       ${this.renderBulkBar(rows)}
       <div
         class="list"
+        @click=${this.rememberCase}
         @keydown=${this.onKeydown}
         @inbox-decided=${() => this.onDecided()}
         @inbox-notice-dismiss=${this.onNoticeDismiss}
@@ -1568,13 +1912,14 @@ export class InboxView extends LitElement {
         ${repeat(
           rows,
           (row) => row.id,
-          (row) => this.renderRow(row)
+          (row, index) => this.renderRow(row, index)
         )}
       </div>
       ${
         pager.pageFailed
           ? html`<div role="alert">
               Could not load more of the Inbox.
+              ${pager.staleSince ? html`Showing items from ${formatRelativeTime(new Date(pager.staleSince).toISOString())}.` : nothing}
               <sl-button size="small" @click=${() => pager.retry()}
                 >Retry</sl-button
               >
@@ -1599,7 +1944,12 @@ export class InboxView extends LitElement {
   }
 
   private renderDismissed(): unknown {
-    if (this.filters.state !== 'waiting' || !this.dismissed.length)
+    if (
+      this.filters.state !== 'waiting' ||
+      !this.dismissed.length ||
+      this.permissions === undefined ||
+      !hasPermission(this.permissions, 'manage_agents')
+    )
       return nothing;
     return html`<details class="dismissed">
       <summary>Dismissed (${this.dismissed.length})</summary>
@@ -1647,6 +1997,16 @@ export class InboxView extends LitElement {
           : html`<inbox-summary mode="decided"></inbox-summary>`
       }
       ${this.renderFinding()} ${this.renderFilters()}
+      ${
+        this.countFailed
+          ? html`<div role="alert">
+              Could not refresh the count.
+              <sl-button size="small" @click=${() => this.loadCounts()}
+                >Retry</sl-button
+              >
+            </div>`
+          : nothing
+      }
       ${this.notice ? html`<div role="alert">${this.notice}</div>` : nothing}
       ${this.renderDismissed()} ${this.renderList()}
       <spend-outlier-settings-dialog

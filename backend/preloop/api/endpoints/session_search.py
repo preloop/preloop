@@ -37,7 +37,7 @@ from __future__ import annotations
 from typing import Annotated, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -247,10 +247,19 @@ def find_runtime_sessions(
 @require_permission("view_runtime_sessions")
 def query_sessions(
     payload: SessionQuery,
+    request: Request,
+    response: Response,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> SessionPage:
     """Page or count the current reader's sessions, keeping words out of URLs."""
+    if payload.find_scope is not None:
+        from preloop.api.endpoints.console_navigation import operator_id
+        from preloop.models.crud import console_preference
+
+        operator = operator_id(request, response, current_user)
+        if payload.find_scope != console_preference.scope_key(current_user, operator):
+            raise HTTPException(403, "The active account changed.")
     return session_reader.read_page(db, current_user, payload)
 
 

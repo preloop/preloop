@@ -1623,22 +1623,26 @@ describe('console frame in the shell', () => {
       ...find.shadowRoot!.querySelectorAll<HTMLElement>('[data-kind="object"]'),
     ];
     await waitUntil(() => links().length === 2);
-    expect(links()[1].textContent).to.contain('Tab · Build');
-    expect(links()[1].textContent).to.contain('Session · Checks · ');
-    expect(links()[1].textContent).to.contain(' · Idle');
-    // A hosted thread opens its case under the canonical thread alias, and
-    // gets the same Open in window action as a runtime session.
+    expect(links()[0].textContent).to.contain('Tab · Build');
+    expect(links()[0].textContent).to.contain('Session · Checks · ');
+    expect(links()[0].textContent).to.contain(' · Idle');
     expect(links().map((row) => row.dataset.href)).to.eql([
-      '/console/sessions/thread-2?mode=live',
       '/console/sessions/runtime-1?mode=live',
+      '/console/sessions/thread-2?mode=live',
     ]);
-    const hostedWindow =
-      find.shadowRoot!.querySelector<HTMLAnchorElement>('.session-window');
-    expect(new URL(hostedWindow!.href).pathname).to.equal(
+    const sessionWindow = () =>
+      find.shadowRoot!.querySelector<HTMLAnchorElement>('.session-window')!;
+    expect(new URL(sessionWindow().href).pathname).to.equal(
+      '/console/sessions/runtime-1'
+    );
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    await find.updateComplete;
+    expect(new URL(sessionWindow().href).pathname).to.equal(
       '/console/sessions/thread-2'
     );
     expect(JSON.parse(sessions.firstCall.args[1].body)).to.include({
       query: 'build',
+      find_scope: 'synthetic-scope',
       limit: 8,
       include_snippet_text: false,
     });

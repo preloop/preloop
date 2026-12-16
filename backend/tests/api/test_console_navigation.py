@@ -593,3 +593,32 @@ def test_find_exact_and_authorized_page(
         "Example",
         *(f"Example {index}" for index in range(10, 17)),
     ]
+
+
+def test_find_normalized_full_name_before_limit(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+) -> None:
+    """Compatibility characters and spacing do not demote an exact label."""
+    for index in range(12):
+        _seed(db_session, test_user, "flow").name = f"Review release notes {index}"
+    exact = _seed(db_session, test_user, "flow")
+    exact.name = "Review  Ｒelease Notes"
+    db_session.flush()
+    scope = client.get(NAV).json()["scope"]
+    data = client.post(
+        "/api/v1/console/search",
+        json={"scope": scope, "query": "review release notes", "kinds": ["flow"]},
+    ).json()
+    assert data[0]["id"] == str(exact.id)
+    _seed(db_session, test_user, "flow").name = "Processor review"
+    target = _seed(db_session, test_user, "flow")
+    target.name = "Review-SSO"
+    db_session.flush()
+    results = client.post(
+        "/api/v1/console/search",
+        json={"scope": scope, "query": "sso", "kinds": ["flow"]},
+    ).json()
+    assert [row["id"] for row in results] == [str(target.id)]
