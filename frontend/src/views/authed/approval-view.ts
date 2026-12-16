@@ -2333,6 +2333,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     if (!force && key === this.caseKey) return;
     if (this.caseKey && key !== this.caseKey) invalidateCase('approval');
     this.caseKey = key;
+    this.caseError = false;
     this.caseAbort?.abort();
     const controller = (this.caseAbort = new AbortController());
     const id = request.id;
@@ -2693,6 +2694,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       .steps=${this.caseSteps(request, data, parts.countdown)}
       .links=${data?.links ?? []}
       .record=${data?.record}
+      ?recordFailed=${this.caseError}
       ?loading=${!data && !this.caseError}
       error=${
         this.caseError

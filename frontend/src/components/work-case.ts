@@ -82,6 +82,8 @@ export class WorkCase extends LitElement {
   @property({ attribute: false }) steps: CaseStep[] = [];
   @property({ attribute: false }) links: CaseLink[] = [];
   @property({ attribute: false }) record?: CaseRecord;
+  /** The case record read failed, so the record line can say why. */
+  @property({ type: Boolean }) recordFailed = false;
   @property({ attribute: false }) tabs: CaseTab[] = [];
   @property() tab = '';
   @property({ type: Boolean }) loading = false;
@@ -438,7 +440,7 @@ export class WorkCase extends LitElement {
 
   private renderRecordLine(record: CaseRecord | undefined): TemplateResult {
     if (!record && this.loading) return this.stroke();
-    return html`${retentionText(record)}${
+    return html`${retentionText(record, this.recordFailed)}${
       record?.can_open && record.href
         ? html` ·
             <a href=${record.href} data-testid="record-link"

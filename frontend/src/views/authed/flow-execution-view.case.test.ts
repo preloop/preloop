@@ -535,6 +535,8 @@ describe('FlowExecutionView in the new console', () => {
     stubFetch(execution(), 500);
     const { frame } = await mount();
     expect(frame.error).to.equal('Could not load run evidence.');
+    expect(text(frame.shadowRoot)).to.include('the case record did not load');
+    expect(text(frame.shadowRoot)).not.to.include('Checking how long');
     expect(frame.heading).to.include('PR reviewer');
   });
 });

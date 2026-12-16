@@ -382,6 +382,8 @@ describe('ApprovalView in the new console', () => {
     stubFetch(request(), 500);
     const { frame } = await mount();
     expect(frame.error).to.equal('The latest decision is unavailable.');
+    expect(text(frame.shadowRoot)).to.include('the case record did not load');
+    expect(text(frame.shadowRoot)).not.to.include('Checking how long');
     expect(frame.heading).to.equal('Example agent asked to run create_refund');
   });
 

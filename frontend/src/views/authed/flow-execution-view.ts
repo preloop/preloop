@@ -5441,6 +5441,7 @@ ${execution.resolved_input_prompt}</pre>
     if (!force && key === this.runCaseKey) return;
     if (this.runCaseKey && key !== this.runCaseKey) invalidateCase('run');
     this.runCaseKey = key;
+    this.runCaseError = false;
     this.runCaseAbort?.abort();
     const controller = (this.runCaseAbort = new AbortController());
     const id = execution.id;
@@ -5814,6 +5815,7 @@ ${execution.resolved_input_prompt}</pre>
         .steps=${this.runCaseSteps(execution, data, errorLine, stopLine)}
         .links=${links}
         .record=${data?.record}
+        ?recordFailed=${this.runCaseError}
         .tabs=${tabs}
         tab=${activeTab}
         ?loading=${!data && !this.runCaseError}

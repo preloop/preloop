@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import Mock, patch
@@ -9,6 +10,7 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import literal
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -472,6 +474,45 @@ def test_frozen_selection(
     assert changed["total"] == 3 and changed["requests"] == 2
     assert changed["key"] != data["key"]
     assert cost_client.post(url, json={"sources": []}).status_code == 422
+    no_dispatch.assert_not_called()
+
+
+def test_scope_names_the_range_fault_and_the_size_limit(
+    cost_client: "TestClient",
+    db_session: "Session",
+    runtime_session: "models.RuntimeSession",
+    no_dispatch: "Mock",
+) -> None:
+    """A refused range says why, and a large one says how far it may reach."""
+    url = jobs_url(runtime_session.id).removesuffix("/jobs") + "/scope"
+    for _ in range(5):
+        record_call(db_session, runtime_session, "user")
+    whole = cost_client.post(url, json={}).json()
+    assert whole["total"] == 5 and whole["too_large"] is False
+    assert whole["fits_through"] is None
+    past = cost_client.post(url, json={"first": 1, "through": 9})
+    assert past.status_code == 422
+    assert past.json()["detail"] == "This session has 5 turns."
+    reversed_range = cost_client.post(url, json={"first": 4, "through": 2})
+    assert reversed_range.status_code == 422
+    assert reversed_range.json()["detail"] == "From must not be after Through."
+    # Give each request a fixed weight, independent of other sessions or
+    # metadata backfills, while exercising the actual running sum in SQL.
+    crud_module = sys.modules[type(crud_runtime_session_activity).__module__]
+    with patch.object(
+        crud_runtime_session_activity,
+        "metadata_size_expression",
+        return_value=literal(100),
+    ):
+        with patch.object(crud_module, "MAX_ANALYSIS_BYTES", 200):
+            large = cost_client.post(url, json={"first": 2}).json()
+            assert large["too_large"] is True
+            assert large["fits_through"] == 3
+            fits = cost_client.post(url, json={"first": 2, "through": 3}).json()
+            assert fits["too_large"] is False
+        with patch.object(crud_module, "MAX_ANALYSIS_BYTES", 50):
+            alone = cost_client.post(url, json={"first": 2}).json()
+            assert alone["too_large"] is True and alone["fits_through"] == 1
     no_dispatch.assert_not_called()
 
 

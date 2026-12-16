@@ -493,6 +493,7 @@ def optimization_scope(
         turns=window["turns"],
         requests=window["requests"],
         too_large=window["too_large"],
+        fits_through=window["fits_through"],
         models=[model_choice(m) for m in choices],
         can_generate=has_permission(current_user, "run_session_optimizations", db),
         active_job=active.id if active else None,

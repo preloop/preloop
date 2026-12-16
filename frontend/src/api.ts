@@ -4149,6 +4149,8 @@ export interface AnalysisScope {
   turns: number;
   requests: number;
   too_large: boolean;
+  /** The furthest Through from First that fits the size limit. */
+  fits_through?: number | null;
   can_generate: boolean;
   models: {
     id: string;
