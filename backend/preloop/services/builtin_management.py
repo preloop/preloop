@@ -1,5 +1,6 @@
 """Supply the management bridge with one immutable, owner-authorized effect."""
 
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
@@ -135,6 +136,7 @@ def admission(
     *,
     human_release: UUID | None = None,
     session: str | None = None,
+    reviewing: bool = False,
 ) -> Admission | None:
     """Bind the authenticated runtime key to its server-held owner's current turn."""
     if (
@@ -173,7 +175,8 @@ def admission(
     try:
         user = agent.live_owner(db, row, attempt_id=attempt)
     except HTTPException:
-        cancel_owner(db, account, row.owner_user_id)
+        if not reviewing:
+            cancel_owner(db, account, row.owner_user_id)
         return None
     state = agent.eligibility(db, user)
     if not state["available"] or not state["effective_tools"]:
@@ -206,15 +209,9 @@ async def admit(caller: UserContext) -> Admission | None:
     return await run_db_async(lambda db: admission(db, caller))
 
 
-def release(
-    bridge: Any, hold: models.AgentHold, proof: str, db: Session
-) -> dict[str, Any]:
-    """Recheck the original live credential and the fresh human session independently."""
-    from copy import copy
-
-    from anyio import from_thread
+def runtime_caller(db: Session, hold: models.AgentHold) -> UserContext:
+    """Resolve the original credential for both review and release."""
     from preloop.models.crud import crud_api_key, tool_sets
-    from preloop.services.agent_holds import Decisions
 
     key = crud_api_key.get(
         db, id=hold.payload["runtime_key_id"], account_id=str(hold.account_id)
@@ -244,8 +241,27 @@ def release(
     caller.tool_surface = tool_sets.resolve(
         db, hold.account_id, key.tool_set_id, caller.tool_set_slug, user_id=hold.user_id
     )
+    return caller
+
+
+def release(
+    bridge: Any,
+    hold: models.AgentHold,
+    proof: str,
+    db: Session,
+    verify_review: Callable[[Session, models.User, models.AgentHold], None],
+) -> dict[str, Any]:
+    """Recheck the original live credential and the fresh human session independently."""
+    from copy import copy
+
+    from anyio import from_thread
+    from preloop.services.agent_holds import Decisions
+
+    caller = runtime_caller(db, hold)
     request_id = hold.request_id
-    decision = Decisions(hold.digest, hold.user_id, frozenset(), hold.expires_at)
+    decision = Decisions(
+        hold.digest, hold.user_id, frozenset(), hold.expires_at, verify_review
+    )
 
     async def verify(context: UserContext) -> Admission | None:
         """Only this local dispatcher can supply the fresh owner proof."""

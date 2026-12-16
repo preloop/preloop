@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -113,3 +113,41 @@ def conversation_decisions(
             .limit(limit)
         )
     )
+
+
+def committed_receipts(db: Session, hold: models.AgentHold) -> list[dict[str, str]]:
+    """Match every committed object to its exact scoped, successful audit receipt."""
+    db.refresh(hold)
+    changes = hold.payload["changes"]
+    if hold.status != "committed" or not changes or len(changes) != len(hold.receipts):
+        raise ValueError("Incomplete change receipt")
+    log = models.AuditLog
+    events = {
+        str(event.id): event
+        for event in db.scalars(
+            select(log).where(
+                log.account_id == hold.account_id,
+                log.user_id == hold.user_id,
+                log.acting_agent_id == hold.payload["agent_id"],
+                log.conversation_id == UUID(hold.payload["conversation_id"]),
+                log.action == "management_change",
+                log.status == "success",
+                log.id.in_([UUID(r["audit_id"]) for r in hold.receipts]),
+            )
+        )
+    }
+    for change, receipt in zip(changes, hold.receipts, strict=True):
+        event = events.get(receipt["audit_id"])
+        if (
+            not event
+            or event.change_id != uuid5(hold.id, change["id"])
+            or event.resource_id != change["id"]
+            or receipt["object_id"] != change["id"]
+            or not event.details
+            or event.details.get("decision_digest") != hold.digest
+            or event.details.get("request_id") != str(hold.request_id)
+            or event.details.get("operation_id") != hold.payload["operation_id"]
+            or event.details.get("change") != change
+        ):
+            raise ValueError("Unverified change receipt")
+    return hold.receipts

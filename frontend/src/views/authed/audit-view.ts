@@ -3,6 +3,10 @@ import {
   consoleSessionResolving,
   currentConsoleSession,
 } from '../../console-session';
+import {
+  applyReviewedUndo,
+  VERIFY_LATER,
+} from '../../components/agent-receipt';
 import { type ExportEvidence } from '../../components/export-evidence';
 import '../../components/export-evidence';
 import { type ConsoleRow } from '../../components/console-windowed-list';
@@ -575,7 +579,9 @@ export class AuditView extends AuthedElement {
         description: string;
         revision: string;
       }>(path + '/preview', undefined, {});
-      if (cache.disposed || !preview.description || !preview.revision) return;
+      if (cache.disposed || !this.isConnected) return;
+      if (!preview.description || !/^[a-f0-9]{64}$/.test(preview.revision))
+        throw Error(VERIFY_LATER);
       const ok = await confirmDialog({
         title: 'Undo',
         message: preview.description,
@@ -583,19 +589,21 @@ export class AuditView extends AuthedElement {
         confirmLabel: 'Undo',
         variant: 'danger',
       });
-      if (!ok || cache.disposed) return;
-      const result = await recordRead<{ audit_id: string }>(path, undefined, {
-        revision: preview.revision,
-      });
+      if (!ok || cache.disposed || !this.isConnected) return;
+      const auditId = await applyReviewedUndo(
+        row.change_id,
+        row.id,
+        row.conversation_id ?? null,
+        preview.revision
+      );
       if (cache.disposed) return;
-      if (!result.audit_id) throw Error('Could not verify yet. Check again.');
       cache.invalidate(
         'audit.events',
         'audit.events.count',
         'audit.group',
         'home'
       );
-      this.openGroup(result.audit_id);
+      if (this.isConnected) this.openGroup(auditId);
     } catch (e) {
       if (!cache.disposed)
         showToast(
@@ -665,33 +673,37 @@ export class AuditView extends AuthedElement {
     // The canonical session alias works before a runtime id exists. Open in
     // window follows the same session without taking control.
     return html`${
-        thread
-          ? html`<a href=${sessionCaseHref(thread)}>Conversation</a>
-              <a
-                class="open-window"
-                href=${sessionCaseHref(thread, { popup: true })}
-                @click=${(event: MouseEvent) => {
-                  const outcome = openSessionWindow(
-                    event,
-                    session.cache.scope.account,
-                    thread
-                  );
-                  if (outcome === 'narrow' || outcome === 'link') {
-                    event.preventDefault();
-                    Router.go(sessionCaseHref(thread));
-                  }
-                }}
-                >Open in window</a
-              >`
-          : nothing
-      }
-      <button
-        ?disabled=${!!row.undo_reason || !!this.undoPending}
-        @click=${() => this.undo(row)}
-      >
-        ${this.undoPending === row.id ? 'Checking…' : 'Undo'}
-      </button>
-      ${row.undo_reason ? html`<span>${row.undo_reason}</span>` : nothing}`;
+      thread
+        ? html`<a href=${sessionCaseHref(thread)}>Conversation</a>
+            <a
+              class="open-window"
+              href=${sessionCaseHref(thread, { popup: true })}
+              @click=${(event: MouseEvent) => {
+                const outcome = openSessionWindow(
+                  event,
+                  session.cache.scope.account,
+                  thread
+                );
+                if (outcome === 'narrow' || outcome === 'link') {
+                  event.preventDefault();
+                  Router.go(sessionCaseHref(thread));
+                }
+              }}
+              >Open in window</a
+            >`
+        : nothing
+    }
+    ${
+      row.undo_reason === 'This change was already undone.'
+        ? nothing
+        : html`<button
+            ?disabled=${!!row.undo_reason || !!this.undoPending}
+            @click=${() => this.undo(row)}
+          >
+            ${this.undoPending === row.id ? 'Checking…' : 'Undo'}
+          </button>`
+    }
+    ${row.undo_reason ? html`<span>${row.undo_reason}</span>` : nothing}`;
   }
 
   private eventRow(row: AuditEvent): ConsoleRow {

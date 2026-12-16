@@ -21,6 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
+from preloop.models.crud.action_receipt import undo_id
 
 Log = models.AuditLog
 Approval = models.ApprovalRequest
@@ -449,6 +450,33 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
             .where(Log.account_id == account_id, Log.id.in_(ids))
         )
     }
+    # An Undo can be outside the filters, date range or page of its change.
+    # Look up only the indexed receipt ids for this page, in a single batch.
+    originals = {
+        undo_id(log.change_id): log
+        for log, _ in logs.values()
+        if log.change_id and log.action == "management_change" and log.acting_agent_id
+    }
+    undone = set()
+    if originals:
+        for reversal in db.scalars(
+            select(Log).where(
+                Log.account_id == account_id,
+                Log.change_id.in_(originals.keys()),
+                Log.action == "management_undo",
+                Log.status == "success",
+            )
+        ):
+            if reversal.change_id is None:
+                continue
+            original = originals[reversal.change_id]
+            if (
+                reversal.user_id == original.user_id
+                and reversal.conversation_id == original.conversation_id
+                and (reversal.details or {}).get("undo_of") == str(original.change_id)
+                and (reversal.details or {}).get("undo_of_audit_id") == str(original.id)
+            ):
+                undone.add(original.id)
     aids = {r.id for r in page if r.approval}
     correlations = set()
     for log, _ in logs.values():
@@ -486,7 +514,7 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
         )
         approval, decider = decisions.get(str(lookup), (None, None))
         if row or approval:
-            result.append((r, row, name, approval, decider))
+            result.append((r, row, name, approval, decider, r.id in undone))
     return result
 
 
