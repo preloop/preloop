@@ -14,6 +14,7 @@ import {
   decisionLabel,
   inventory,
   route,
+  sameIdentity,
   keyOf,
   pins,
   preflight,
@@ -35,6 +36,12 @@ type Outcome = Key & {
   reason?: string;
 };
 const approvals = '/agents/extension-approvals';
+function sameHashes(expected: string[], received?: string[]): boolean {
+  const unique = new Set(expected);
+  return (
+    received?.length === unique.size && received.every((h) => unique.delete(h))
+  );
+}
 function needsOwnReview(r: Review): boolean {
   return (
     r.hashes.length !== 1 ||
@@ -332,21 +339,26 @@ export class ExtensionBulkReview extends LitElement {
     };
   }
   private confirmed(r: Review, result?: Approval): boolean {
+    const sent = this.payload(r);
     if (
       !result ||
+      !sameIdentity(r, result) ||
       result.revision !== r.revision + 1 ||
-      result.approval_state !== this.payload(r).approval_state
+      result.approval_state !== sent.approval_state ||
+      result.content_scope !== (sent.content_scope ?? null) ||
+      result.version_constraint !== sent.version_constraint ||
+      result.note !== sent.note ||
+      !sameHashes(pins(r), result.previous_hashes)
     )
       return false;
-    if (result.approval_state !== 'approved') return true;
-    const expected = new Set([
-      ...this.hashes(r),
-      ...(this.retain ? pins(r) : []),
-    ]);
-    return (
-      result.content_scope === this.payload(r).content_scope &&
-      result.pins?.length === expected.size &&
-      result.pins.every((p) => expected.has(p.content_hash))
+    // Deny and reset keep earlier pins dormant on the approval record.
+    const expected =
+      result.approval_state === 'approved'
+        ? [...sent.hashes, ...(sent.keep_existing_pins ? pins(r) : [])]
+        : pins(r);
+    return sameHashes(
+      expected,
+      result.pins?.map((p) => p.content_hash)
     );
   }
   private async save(): Promise<void> {
@@ -381,7 +393,7 @@ export class ExtensionBulkReview extends LitElement {
         results.length !== items.length ||
         results.some(
           (r, i) =>
-            route(r) !== route(items[i]) ||
+            !sameIdentity(r, items[i]) ||
             (r.status === 'saved'
               ? !this.confirmed(eligible[i], r.result)
               : !['skipped', 'conflicted'].includes(r.status))
