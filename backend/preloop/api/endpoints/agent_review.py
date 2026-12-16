@@ -121,7 +121,7 @@ def review(
             or hold.revision != grant.revision
         ):
             raise HTTPException(409, CHANGED)
-        allowed = bridge.http.allowed(db, caller, grant, bridge.manifest)
+        grant, allowed = bridge.http.authorize(db, caller, grant, bridge.manifest)
         op, args = payload["operation_id"], payload["arguments"]
         plan = grant.plans.get(intent_key(op, args))
         if not plan or op not in allowed or plan.read_operation_id not in allowed:

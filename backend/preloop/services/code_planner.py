@@ -170,7 +170,7 @@ def rule(
         if caller.flow_execution_id
         else None,
         subject_context={
-            "api_key_id": caller.api_key_id,
+            "api_key_id": grant.runtime_id(caller),
             "flow_id": caller.flow_id,
             "runtime_session_id": caller.runtime_session_id,
         },
@@ -376,7 +376,7 @@ async def preview(
         **grant.scope(),
         "id": str(plan_id),
         "turn": grant.turn,
-        "runtime_key_id": caller.api_key_id,
+        "runtime_key_id": grant.runtime_id(caller),
         "tool_set": caller.tool_set_slug,
         "manifest": service.manifest.version,
         "created_at": now.isoformat(),

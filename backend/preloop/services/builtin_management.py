@@ -20,7 +20,7 @@ from preloop.services.agent_guard import Change, Effect
 from preloop.services.agent_holds import Projection, WritePlan, digest
 from preloop.services.db_executor import run_db_async
 from preloop.services.dynamic_mcp_server import UserContext
-from preloop.services.management_auth import Admission
+from preloop.services.management_auth import Admission, parse_runtime_key_id
 from preloop.services.management_tools import intent_key
 from preloop.services.operation_classifier import CORE_ROUTES
 from sqlalchemy.orm import Session
@@ -239,10 +239,9 @@ def runtime_caller(
     """Resolve the original credential for both review and release."""
     from preloop.models.crud import crud_api_key, tool_sets
 
-    key = crud_api_key.get(
-        db, id=hold.payload["runtime_key_id"], account_id=str(hold.account_id)
-    )
-    if not key or not key.is_valid() or key.user_id != hold.user_id:
+    key_id = parse_runtime_key_id(hold.payload.get("runtime_key_id"))
+    key = crud_api_key.get(db, id=key_id, account_id=str(hold.account_id))
+    if not key or key.id != key_id or not key.is_valid() or key.user_id != hold.user_id:
         raise ToolError("The runtime has ended.")
     ctx = key.context_data or {}
     if (

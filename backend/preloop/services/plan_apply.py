@@ -72,7 +72,7 @@ def live(
         or any(data.get(k) != v for k, v in grant.scope().items())
     ):
         raise ToolError(planner.REFUSED)
-    allowed = service.http.allowed(db, caller, grant, service.manifest)
+    grant, allowed = service.http.authorize(db, caller, grant, service.manifest)
     if any(call["operation_id"] not in allowed for call in data["calls"]):
         raise ToolError(planner.REFUSED)
     if (

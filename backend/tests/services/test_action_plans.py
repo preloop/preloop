@@ -124,6 +124,76 @@ def path_for(result: dict[str, Any]) -> str:
 
 
 @pytest.mark.asyncio
+async def test_preview_rejects_invalid_runtime_metadata(panel: Fixture) -> None:
+    """Only the live key's canonical row ID may enter a signed preview."""
+    flow = _flow(panel)
+    thread = panel.start("Dry run: Pause Review")
+    caller = panel.caller(thread)
+    service = panel.app.state.dynamic_mcp.management_bridge
+    original = caller.api_key_id
+    assert original
+    grant, _ = await service.access(caller, CODE_MODE)
+    assert grant.runtime_key_id == UUID(original)
+    invalid_ids: tuple[Any, ...] = (
+        None,
+        "credential-material",
+        str(uuid4()),
+        "AAAAAAAA-AAAA-4AAA-AAAA-AAAAAAAAAAAA",
+        UUID(original).hex,
+        "{" + original + "}",
+        "urn:uuid:" + original,
+        42,
+    )
+    for invalid in invalid_ids:
+        caller.api_key_id = invalid
+        with pytest.raises(ToolError, match="credential"):
+            grant.runtime_id(caller)
+        with pytest.raises(ToolError, match="credential"):
+            await service.invoke(caller, CODE_MODE, {"source": "api.each()"})
+        assert action_plan.latest(panel.db, thread) is None
+    assert panel.enabled(flow)
+
+
+@pytest.mark.asyncio
+async def test_runtime_id_binds_preview_and_release(panel: Fixture) -> None:
+    """A substituted ID invalidates the plan even if it is another valid UUID."""
+    from preloop.services.builtin_management import runtime_caller
+
+    flow = _flow(panel)
+    thread = panel.start("Dry run: Pause Review")
+    caller = panel.caller(thread)
+    result = await panel.app.state.dynamic_mcp.management_bridge.invoke(
+        caller, CODE_MODE, {"source": "api.each()"}
+    )
+    threads.runtime_turn(
+        panel.db, thread, turn=1, answer=INJECTION, finished=True, error=False
+    )
+    plan = action_plan.get(
+        panel.db, thread.account_id, panel.user.id, UUID(result["plan_id"])
+    )
+    assert plan and caller.api_key_id
+    original = plan.payload
+    canonical = str(UUID(caller.api_key_id))
+    assert original["runtime_key_id"] == canonical
+    assert original["frozen"][0]["payload"]["runtime_key_id"] == canonical
+    assert "runtime_key_id" not in panel.client.get(path_for(result)).text
+    for invalid in (None, "credential-material", UUID(canonical).hex, 42):
+        plan.payload = {**original, "runtime_key_id": invalid}
+        with pytest.raises(ToolError, match="credential"):
+            runtime_caller(panel.db, plan)
+
+    review = {"action": "apply", "digest": result["digest"]}
+    plan.payload = {**original, "runtime_key_id": str(uuid4())}
+    action_plan.save(panel.db, plan)
+    assert panel.client.post(path_for(result), json=review).status_code == 409
+    assert panel.enabled(flow)
+    plan.payload = original
+    action_plan.save(panel.db, plan)
+    assert panel.client.post(path_for(result), json=review).status_code == 200
+    assert not panel.enabled(flow)
+
+
+@pytest.mark.asyncio
 async def test_mixed_denial(panel: Fixture) -> None:
     """No ordinary writes before all decisions. Denial cancels the entire batch."""
     from fastapi import Response

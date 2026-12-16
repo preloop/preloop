@@ -47,7 +47,11 @@ from preloop.services.dynamic_fastmcp import (
 )
 from preloop.services.dynamic_fastmcp_http import get_current_user_context
 from preloop.services.dynamic_mcp_server import UserContext
-from preloop.services.management_auth import Admission, ManagementHTTP
+from preloop.services.management_auth import (
+    Admission,
+    ManagementHTTP,
+    parse_runtime_key_id,
+)
 from preloop.services.operation_classifier import OperationClass as Kind
 from preloop.services.operation_classifier import (
     Operation,
@@ -231,11 +235,17 @@ def request_scope(
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
     """Bind preview and dispatch to the same runtime, operation and inputs."""
+    builtin = caller.builtin_agent is True
+    principal_id = None
+    if builtin or grant.runtime_key_id is not None:
+        principal_id = grant.runtime_id(caller)
+    elif caller.api_key_id is not None:
+        principal_id = str(parse_runtime_key_id(caller.api_key_id))
     scope: dict[str, Any] = {
         **grant.scope(),
         "caller": digest(
             [
-                caller.api_key_id,
+                principal_id,
                 caller.oauth_client_id,
                 caller.flow_execution_id,
                 caller.runtime_session_id,
@@ -250,10 +260,10 @@ def request_scope(
         "arguments": arguments,
     }
 
-    if getattr(caller, "builtin_agent", False) is True:
+    if builtin:
         # A public key identifier, never the secret. The human dispatcher
         # re-resolves its validity, binding and current surface before use.
-        scope["runtime_key_id"] = caller.api_key_id
+        scope["runtime_key_id"] = principal_id
         scope["tool_set"] = caller.tool_set_slug
     return scope
 
@@ -280,10 +290,9 @@ class ManagementBridge:
         grant = await self.admit(caller)
         if not grant or not grant.enabled(caller, name):
             raise ToolError("The Preloop agent is disabled or unavailable.")
-        allowed = await run_db_async(
-            lambda db: self.http.allowed(db, caller, grant, self.manifest)
+        return await run_db_async(
+            lambda db: self.http.authorize(db, caller, grant, self.manifest)
         )
-        return grant, allowed
 
     def _find(
         self, grant: Admission, allowed: frozenset[str], args: dict[str, Any]
@@ -533,6 +542,7 @@ class ManagementBridge:
         live_plan = live.plans.get(intent_key(operation_id, arguments))
         if (
             live.scope() != grant.scope()
+            or live.runtime_key_id != grant.runtime_key_id
             or operation_id not in current
             or read.operation_id not in current
             or live.reserved != grant.reserved
