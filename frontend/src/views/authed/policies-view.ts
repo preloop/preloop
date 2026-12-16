@@ -1,4 +1,11 @@
 import '../../components/rule-directory';
+import './rule-panels';
+import {
+  hasFileDraft,
+  discardFileDraft,
+  confirmDiscardYaml,
+  staysInRules,
+} from './rule-file-draft';
 import {
   consoleSessionReady,
   consoleSessionResolving,
@@ -850,29 +857,31 @@ export class PoliciesView extends LitElement {
    * same discard question the flow form asks.
    */
   async onBeforeLeave(next: RouterLocation, commands: RouterCommands) {
-    if (!this._yamlDirty) return;
-    if (
-      isNewConsole() &&
-      next.route?.reuseAcrossAliases &&
-      next.route.component === this.localName
-    )
-      return;
+    const cache = this.rulesSession?.cache ?? currentConsoleSession()?.cache;
+    if (!this._yamlDirty && !hasFileDraft(cache)) return;
+    if (this._yamlDirty) {
+      if (
+        isNewConsole() &&
+        next.route?.reuseAcrossAliases &&
+        next.route.component === this.localName
+      )
+        return;
+    } else if (staysInRules(next)) return;
     if (!(await this._confirmDiscardYaml())) return commands.prevent();
+    discardFileDraft(cache);
     this._yamlDirty = false;
   }
 
   private _confirmDiscardYaml(): Promise<boolean> {
-    return confirmDialog({
-      title: 'Discard unsaved changes?',
-      message: 'Your policy YAML has unsaved changes.',
-      detail: 'Leave without saving these changes?',
-      confirmLabel: 'Discard changes',
-      variant: 'danger',
-    });
+    return confirmDiscardYaml();
   }
 
   private _beforeUnload = (event: BeforeUnloadEvent): void => {
-    if (!this._yamlDirty) return;
+    if (
+      !this._yamlDirty &&
+      !hasFileDraft(this.rulesSession?.cache ?? currentConsoleSession()?.cache)
+    )
+      return;
     event.preventDefault();
     event.returnValue = '';
   };
@@ -887,6 +896,19 @@ export class PoliciesView extends LitElement {
   @state() private resolvingRules = false;
   private routeRules(params: URLSearchParams): boolean {
     const session = currentConsoleSession();
+    const panel = this._linkedPanel(params);
+    if (
+      session?.enabled &&
+      isNewConsole() &&
+      panel !== 'rules' &&
+      !this._yamlDirty
+    ) {
+      this._activeTab = panel;
+      this.rulesAddress = location.href;
+      this.rulesSession = session;
+      this._loading = false;
+      return true;
+    }
     if (
       session?.enabled &&
       isNewConsole() &&
@@ -903,6 +925,7 @@ export class PoliciesView extends LitElement {
         Router.go('/console/rules/edit?' + params.toString() + location.hash);
         return true;
       }
+      this._activeTab = 'rules';
       this.rulesAddress = location.href;
       this.rulesSession = session;
       this._loading = false;
@@ -3773,6 +3796,12 @@ defaults:
   render() {
     if (this.resolvingRules)
       return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    if (this.rulesSession && this._activeTab !== 'rules')
+      return html`<rule-panels
+        .session=${this.rulesSession}
+        .address=${this.rulesAddress}
+        .panel=${this._activeTab}
+      ></rule-panels>`;
     if (this.rulesSession)
       return html`<rule-directory
         .session=${this.rulesSession}

@@ -1260,12 +1260,20 @@
   person_api_v1_person_access__member_id__get
 - R GET /api/v1/person-access/{member_id}/activity
   activity_api_v1_person_access__member_id__activity_get
+- R GET /api/v1/policies/access-directory
+  access_directory_api_v1_policies_access_directory_get
+- R POST /api/v1/policies/access-preview
+  preview_access_rule_api_v1_policies_access_preview_post
+- P POST /api/v1/policies/apply-reviewed
+  apply_reviewed_api_v1_policies_apply_reviewed_post
 - P POST /api/v1/policies/classifiers/{name}/test
   test_policy_classifier_api_v1_policies_classifiers__name__test_post
 - P POST /api/v1/policies/classifiers/eval/report
   classifier_eval_report_api_v1_policies_classifiers_eval_report_post
 - R GET /api/v1/policies/classifiers/status
   get_classifier_status_api_v1_policies_classifiers_status_get
+- R GET /api/v1/policies/current
+  current_file_api_v1_policies_current_get
 - R POST /api/v1/policies/diff
   diff_policy_api_v1_policies_diff_post
 - R POST /api/v1/policies/evaluate
@@ -1276,6 +1284,8 @@
   generate_policy_api_v1_policies_generate_post
 - P POST /api/v1/policies/generate-from-audit
   generate_policy_from_audit_api_v1_policies_generate_from_audit_post
+- R GET /api/v1/policies/history
+  history_directory_api_v1_policies_history_get
 - R GET /api/v1/policies/model-io-rules
   list_model_io_rules_api_v1_policies_model_io_rules_get
 - P POST /api/v1/policies/model-io-rules
@@ -1296,10 +1306,16 @@
   apply_api_v1_policies_proposals__pid__apply_post
 - H POST /api/v1/policies/proposals/{pid}/decline
   decline_api_v1_policies_proposals__pid__decline_post
+- P POST /api/v1/policies/prune-plan
+  preview_pruning_api_v1_policies_prune_plan_post
+- R POST /api/v1/policies/review
+  review_policy_api_v1_policies_review_post
 - R GET /api/v1/policies/schema
   get_policy_schema_api_v1_policies_schema_get
 - P POST /api/v1/policies/sensitive-data/apply-to-stored
   sensitive_data_apply_to_stored_api_v1_policies_sensitive_data_apply_to_stored_post
+- R GET /api/v1/policies/sensitive-data/directory
+  data_directory_api_v1_policies_sensitive_data_directory_get
 - R POST /api/v1/policies/sensitive-data/hash-check
   sensitive_data_hash_check_api_v1_policies_sensitive_data_hash_check_post
 - R POST /api/v1/policies/sensitive-data/test
@@ -1660,6 +1676,8 @@
   list_recent_tool_calls_api_v1_tools_recent_calls_get
 - R GET /api/v1/tools/registry
   list_registry_api_v1_tools_registry_get
+- R GET /api/v1/tools/registry/directory
+  registry_directory_api_v1_tools_registry_directory_get
 - H POST /api/v1/tools/registry/{entry_id}/decision
   decide_registry_api_v1_tools_registry__entry_id__decision_post
 - R GET /api/v1/tools/rules

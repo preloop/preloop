@@ -116,7 +116,13 @@ import { consoleDialogStyles } from '../../styles/console-dialog';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import { ruleActionLabel } from '../../utils/rule-actions';
 import { CODE_RULE_GUIDANCE } from '../../utils/rule-words';
-import { Router } from '../../router';
+import { Router, type RouterLocation, type RouterCommands } from '../../router';
+import {
+  hasFileDraft,
+  discardFileDraft,
+  confirmDiscardYaml,
+  staysInRules,
+} from './rule-file-draft';
 import '../../components/view-header';
 import {
   TOOL_SORTS,
@@ -614,6 +620,7 @@ export class ToolsView extends LitElement {
       queueMicrotask(this.routeTools);
     });
     window.addEventListener('popstate', this.routeTools);
+    window.addEventListener('beforeunload', this.beforeUnload);
     if (consoleSessionResolving()) {
       this.resolving = true;
       void consoleSessionReady().then(this.routeTools);
@@ -824,9 +831,29 @@ export class ToolsView extends LitElement {
     this.loadData();
   }
 
+  async onBeforeLeave(next: RouterLocation, commands: RouterCommands) {
+    const cache =
+      this.directorySession?.cache ?? currentConsoleSession()?.cache;
+    if (!hasFileDraft(cache) || staysInRules(next)) return;
+    if (!(await confirmDiscardYaml())) return commands.prevent();
+    discardFileDraft(cache);
+  }
+
+  private beforeUnload = (event: BeforeUnloadEvent): void => {
+    if (
+      !hasFileDraft(
+        this.directorySession?.cache ?? currentConsoleSession()?.cache
+      )
+    )
+      return;
+    event.preventDefault();
+    event.returnValue = '';
+  };
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener('popstate', this.routeTools);
+    window.removeEventListener('beforeunload', this.beforeUnload);
     this.unsubscribeScope?.();
     this.unsubscribeFrame?.();
     window.removeEventListener('keydown', this._onSlashKey);
