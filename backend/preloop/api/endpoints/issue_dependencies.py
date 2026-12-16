@@ -749,14 +749,16 @@ async def verify_link(db: Session, user: User, body: ReviewedLink) -> str:
 
 @work_router.post("/work/link")
 @require_permission("edit_issues")
-async def commit_reviewed_link(
+def commit_reviewed_link(
     body: ReviewedLink,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ) -> dict[str, str]:
     """One response per pair lets a batch retry only missing links."""
+    from preloop.tools.utils import run_async
+
     ensure_permission_in_oss(db, current_user, "edit_issues")
     try:
-        return {"status": await verify_link(db, current_user, body)}
+        return {"status": run_async(verify_link(db, current_user, body))}
     except (TrackerError, ValueError, KeyError, NotImplementedError) as exc:
         raise HTTPException(502, "Could not confirm the update. Refresh.") from exc

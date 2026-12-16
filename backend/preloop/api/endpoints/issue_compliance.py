@@ -505,18 +505,22 @@ class ReviewedWording(BaseModel):
 
 @work_router.patch("/work/compliance/{issue_id}")
 @require_permission("edit_issues")
-async def apply_wording(
+def apply_wording(
     issue_id: UUID,
     body: ReviewedWording,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ) -> dict[str, str]:
     """Invalidate evidence only after reading back the requested wording."""
+    from preloop.tools.utils import run_async
+
     ensure_permission_in_oss(db, current_user, "edit_issues")
     issue = reviewed_issue(db, current_user, issue_id, body.revision)
-    client = await checked_client(db, current_user, issue)
-    status = await verified_update(
-        db, client, issue, title=body.title, description=body.description
+    client = run_async(checked_client(db, current_user, issue))
+    status = run_async(
+        verified_update(
+            db, client, issue, title=body.title, description=body.description
+        )
     )
     crud_issue_duplicate.remove_by_issue_id(db, issue_id=str(issue_id))
     return {"status": status}

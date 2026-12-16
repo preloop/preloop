@@ -134,7 +134,7 @@ def test_scanner_client_for_managed_grant_without_plugin_is_inert() -> None:
 @patch("preloop.sync.scanner.core.crud_organization")
 @patch("os.getenv")
 async def test_scanner_registers_hooks_per_repository(
-    mock_getenv, mock_crud_org
+    mock_getenv: MagicMock, mock_crud_org: MagicMock
 ) -> None:
     mock_getenv.return_value = "https://preloop.test"
     first = SimpleNamespace(id="p-1", identifier="r-1", slug="ws/one")
@@ -146,7 +146,9 @@ async def test_scanner_registers_hooks_per_repository(
     org.last_polled = None
 
     client = AsyncMock(spec=TrackerClient)
-    client.tracker_type = "bitbucket"
+    client.tracker = _tracker()
+    client.tracker.meta_data = {}
+    client.tracker_type = client.tracker.tracker_type
     client.client = AsyncMock()
     client.scan_projects.return_value = [first, second]
     client.scan_issues.return_value = ([], 0)

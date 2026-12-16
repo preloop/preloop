@@ -857,16 +857,14 @@ def _impact(
 
 @router.post("/mcp-servers/check")
 @require_permission("create_mcp_servers")
-async def check_server(
+def check_server(
     proposal: MCPServerCreate,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Probe a public resource before requesting credentials. Never forward secrets."""
-    impact = await run_db_off_loop(
-        lambda: _impact(db, current_user, proposal.name, proposal.tool_prefix)
-    )
-    return await _check_sign_in(proposal.url, impact)
+    impact = _impact(db, current_user, proposal.name, proposal.tool_prefix)
+    return from_thread.run(_check_sign_in, proposal.url, impact)
 
 
 async def _check_sign_in(url: str, impact: dict[str, Any]) -> dict[str, Any]:
@@ -890,19 +888,15 @@ async def _check_sign_in(url: str, impact: dict[str, Any]) -> dict[str, Any]:
 
 @router.post("/mcp-servers/{server_id}/impact")
 @require_permission("edit_mcp_servers")
-async def preview_server_change(
+def preview_server_change(
     server_id: UUID,
     proposal: MCPServerCreate,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Preview a prefix or sign-in change without reading stored credentials."""
-    impact = await run_db_off_loop(
-        lambda: _impact(
-            db, current_user, proposal.name, proposal.tool_prefix, server_id
-        )
-    )
-    return await _check_sign_in(proposal.url, impact)
+    impact = _impact(db, current_user, proposal.name, proposal.tool_prefix, server_id)
+    return from_thread.run(_check_sign_in, proposal.url, impact)
 
 
 @router.get("/mcp-servers", response_model=List[SharedResourceRead | MCPServerResponse])

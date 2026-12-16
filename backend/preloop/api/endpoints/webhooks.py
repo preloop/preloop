@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.api.loop_safety import run_db_off_loop
@@ -358,10 +359,31 @@ async def receive_webhook(
     if plan.db_processed:
 
         def update_timestamp() -> None:
+            # A project receipt can fail after the broker has acknowledged
+            # the event. Keep that transaction separate from the organization
+            # timestamp so a failed insert cannot suppress the acknowledgement.
+            for name, _, task in plan.tasks:
+                if name != "process_webhook_event":
+                    continue
+                try:
+                    record_task_delivery(db, task)
+                except (
+                    SQLAlchemyError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    AttributeError,
+                ) as exc:
+                    logger.error(
+                        "Webhook project receipt unavailable",
+                        extra={
+                            "tracker_id": str(plan.tracker_id),
+                            "error_type": type(exc).__name__,
+                        },
+                    )
+                finally:
+                    _safe_close_db_session(db)
             try:
-                for name, _, task in plan.tasks:
-                    if name == "process_webhook_event":
-                        record_task_delivery(db, task)
                 for received_id in plan.received_organization_ids or [
                     plan.organization_id
                 ]:
