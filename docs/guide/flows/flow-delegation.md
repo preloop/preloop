@@ -49,7 +49,9 @@ use `{{trigger_event.payload.shared_artifact_ids}}` to discover the IDs.
 Only the server-recorded delegation grants access. A payload alone grants
 nothing. Each `get_artifact` call still requires that tool, passes normal
 policy and availability checks, and verifies the direct parent execution
-against the producing session. No sibling, grandchild or later run inherits
+against the producing session. If the parent parked before delegating,
+the grant can also select evidence from its earlier runs linked by the
+server's park and resume records. No sibling, grandchild or later run inherits
 the grant. Search scope is unchanged. Keep screenshots within 1 MiB for
 inline viewing. Treat missing evidence as incomplete coverage.
 

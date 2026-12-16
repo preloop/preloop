@@ -1126,12 +1126,13 @@ SEARCH_ARTIFACTS_TOOL: Dict[str, Any] = {
 GET_ARTIFACT_TOOL: Dict[str, Any] = {
     "name": "get_artifact",
     "description": (
-        "Read one artifact found with search_artifacts. Text kinds come back "
+        "Read one artifact by ID. Text kinds come back "
         "as an embedded resource with the first max_bytes (default 64 KiB; "
         "_meta['preloop.dev/artifact'].truncated says when it was cut); "
-        "binaries up to 1 MiB inline, larger ones as a resource_link. Same "
-        "scope as search_artifacts: an artifact outside it is "
-        "artifact_not_found."
+        "binaries up to 1 MiB inline, larger ones as a resource_link. "
+        "In addition to search_artifacts scope, a direct parent may share "
+        "screenshots or documents via run_flow shared_artifact_ids. This "
+        "grant does not make them searchable. Other IDs return artifact_not_found."
     ),
     "source": "builtin",
     "default_enabled": False,

@@ -795,7 +795,13 @@ async def test_only_direct_child_can_read_selected_parent_evidence(
     selected = evidence(parent_execution, image=True)
     hidden = evidence(parent_execution)
     older = evidence(_execution(db_session, parent_flow))
-    ids = [str(selected.id), str(older.id)]
+    parked = _execution(db_session, parent_flow, status="RESUMING")
+    middle = _execution(db_session, parent_flow, status="RESUMING")
+    parked.resume_execution_id = middle.id
+    middle.resume_execution_id = parent_execution.id
+    before_park = evidence(parked)
+    hidden_before_park = evidence(parked)
+    ids = [str(selected.id), str(older.id), str(before_park.id)]
     nats, dispatch = _patch_dispatch()
     with nats, dispatch:
         record = await delegate_flow(
@@ -820,6 +826,8 @@ async def test_only_direct_child_can_read_selected_parent_evidence(
         )
 
     assert read(child_id, selected).blocks[0]["type"] == "image"
+    assert not read(child_id, before_park).is_error
+    assert read(child_id, hidden_before_park).is_error
     assert read(child_id, hidden).is_error
     assert read(child_id, older).is_error
     sibling = _execution(db_session, child_flow, parent=parent_execution, depth=1)
