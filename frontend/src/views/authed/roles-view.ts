@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -338,6 +339,7 @@ export class RolesView extends LitElement {
             .value=${this.search}
             @input=${(e: Event) => (this.search = (e.target as HTMLInputElement).value)}
           />
+          ${pinControl('roles', {})}
         </div>
         ${
           this.error

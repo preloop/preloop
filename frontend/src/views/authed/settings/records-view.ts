@@ -1,3 +1,4 @@
+import { pinControl, readPinOptions } from '../../../components/pin-view';
 import {
   consoleSessionReady,
   consoleSessionResolving,
@@ -342,7 +343,7 @@ export class RecordsView extends LitElement {
   private detach?: () => void;
   @state() private panel = '';
   @state() private query = '';
-  @state() private stateFilter = '';
+  @state() private stateFilter = readPinOptions('records').state || '';
   @state() private holdPage = 0;
   @state() private holdTotal?: number;
   @state() private activeTotal?: number;
@@ -683,6 +684,7 @@ export class RecordsView extends LitElement {
                 <option value="">Any state</option>
                 ${['Active', 'Protected', 'Verified', 'Unsigned', 'Unchecked'].map((s) => html`<option>${s}</option>`)}
               </select>
+              ${pinControl('records', { state: this.stateFilter })}
               <span class="record-count" role="status" data-skeleton-count
                 >${!loading && rows.length ? visible.length + ' of ' + rows.length + ' results' : loading ? html`<span class="pending-count"></span>` : ''}</span
               >

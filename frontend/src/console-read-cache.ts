@@ -111,6 +111,16 @@ export class ConsoleReadCache {
     }
   }
 
+  /** A direct shortcut starts with new pages and counts in this resource family. */
+  invalidateList(resource: string): void {
+    const matching = new Set(
+      [...this.entries.values()]
+        .map((entry) => entry.resource)
+        .filter((id) => id === resource || id.startsWith(resource + '.'))
+    );
+    if (matching.size) this.invalidate(...matching);
+  }
+
   /** Invalidate the affected list, count, detail and Home resources together. */
   invalidate(...resources: string[]): void {
     for (const [key, entry] of this.entries) {

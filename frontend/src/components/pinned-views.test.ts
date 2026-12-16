@@ -1,194 +1,356 @@
-import { expect, fixture, html } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
+import { readCriteria } from '../views/authed/session-criteria';
+import { filtersFromUrl } from '../console-map-api';
+import { readPinOptions } from './pin-view';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { ConsoleReadCache, type ConsoleScope } from '../console-read-cache';
+import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
-import { isPinned, pinSummary, pinView, readPins } from '../console-pins';
+import {
+  inboxPin,
+  listPin,
+  readPins,
+  savePin,
+  openPin,
+  parsePin,
+  type PinPage,
+  type PinDescriptor,
+} from '../console-pins';
+import choices from '../console-pin-options';
+import {
+  resetConsolePreferencesForTest,
+  setConsoleFramesAvailable,
+  updateConsolePreferences,
+  getConsolePreferences,
+  refreshPersonalViews,
+} from '../utils/console-preferences';
+import { Router } from '../router';
 import './pinned-views';
+import './pin-view';
 import type { PinnedViews } from './pinned-views';
 
-const SCOPE: ConsoleScope = {
-  scope: 'one',
-  person: 'p1',
-  effectivePerson: 'p1',
-  account: 'a1',
-  accessRevision: '1',
-};
-
-function enter(scope: Partial<ConsoleScope> = {}): ConsoleReadCache {
-  const cache = new ConsoleReadCache({ ...SCOPE, ...scope });
+function enter(scope = 'one'): ConsoleReadCache {
+  const cache = new ConsoleReadCache({
+    scope,
+    person: 'p',
+    effectivePerson: 'p',
+    account: 'a',
+    accessRevision: '1',
+  });
   setConsoleSession({ enabled: true, permissions: [], cache });
   return cache;
 }
 
 describe('Personal pinned views', () => {
-  beforeEach(() => {
+  const failure = inboxPin({ kind: 'failures', q: 'transient' })!;
+  const session = listPin('sessions', {
+    state: 'live',
+    sort: 'last_activity',
+    relative_minutes: 1440,
+  })!;
+  let pins: PinDescriptor[],
+    writes: Record<string, unknown>[],
+    cache: ConsoleReadCache;
+  let revision: number, refuse: number, scope: string;
+  const snapshot = () => ({
+    scope: 'one',
+    new_console: true,
+    impersonating: false,
+    pin_scope: scope,
+    pins,
+    revision: String(revision).repeat(64),
+    sections: {},
+    revealed: [],
+  });
+  beforeEach(async () => {
     localStorage.clear();
-    enter();
+    localStorage.setItem('accessToken', 'test-only');
+    cache = enter();
+    scope = 'personal';
+    pins = [failure.descriptor, session.descriptor];
+    revision = 1;
+    refuse = 0;
+    writes = [];
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      expect(String(input)).to.match(/console\/me$/);
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        if (refuse) return Response.json({}, { status: refuse });
+        expect(body.revision).to.equal(snapshot().revision);
+        if (body.pins) pins = body.pins;
+        revision++;
+        return Response.json({ ...snapshot(), usage_unit: body.usage_unit });
+      }
+      return Response.json(snapshot());
+    });
+    await setConsoleFramesAvailable(true);
   });
   afterEach(() => {
     setConsoleSession(null);
+    resetConsolePreferencesForTest();
     localStorage.clear();
     sinon.restore();
   });
-
-  it('saves filters and range but never search text', () => {
-    const pin = pinView({
-      list: 'inbox',
-      name: 'Inbox: Waiting, failures, 7d',
-      filters: { state: 'waiting', kind: 'failures', q: 'secret', range: '7d' },
-    })!;
-    expect(pin.filters).to.deep.equal({
-      state: 'waiting',
-      kind: 'failures',
-      range: '7d',
-    });
-    expect(pin.href).to.equal('/console/inbox?kind=failures&range=7d');
-    expect(JSON.stringify(localStorage)).not.to.contain('secret');
-    expect(pinSummary(pin)).to.equal('Waiting · Failures · 7d');
+  it('derives only safe names, canonical routes and matching descriptors for every list', () => {
+    for (const page of Object.keys(choices) as PinPage[]) {
+      const id = '00000000-0000-4000-8000-000000000001';
+      const selection =
+        page === 'objects'
+          ? { tab: 'agents', sort: 'last-active', direction: 'desc' }
+          : page === 'projects'
+            ? { tracker: id }
+            : page === 'issues' || page === 'pulls'
+              ? { tracker: id, project: id }
+              : ['similar', 'dependencies', 'requirements'].includes(page)
+                ? {
+                    projects: id,
+                    prompt: page === 'requirements' ? 'basic' : undefined,
+                  }
+                : {};
+      const pin = listPin(page, selection)!;
+      expect(parsePin(pin.descriptor)).to.deep.equal(pin);
+      expect(pin.href).to.match(/^\/console[/?]/);
+      for (const key of [
+        'query',
+        'cursor',
+        'selected',
+        'credentials',
+        'results',
+        'q',
+        'token',
+        'search',
+      ]) {
+        expect(listPin(page, { [key]: 'private' })).to.equal(null);
+      }
+    }
+    expect(listPin('sessions', { state: 'live' })).to.deep.equal(
+      listPin('sessions', { state: 'live', sort: 'live' })
+    );
+    expect(listPin('invitations', { state: 'all' })!.href).to.equal(
+      '/console/people/invitations?state='
+    );
+    expect(session.href).to.equal(
+      '/console/sessions?relative_minutes=1440&sort=last_activity&state=live'
+    );
+    expect(listPin('sessions', { workspace_id: 'file:///private' })).to.equal(
+      null
+    );
+    expect(listPin('sessions', { state: 'missing' })).to.equal(null);
+    expect(listPin('map', { person: 'wrong' })).to.equal(null);
+    expect(
+      listPin('map', { view: 'table', window: '7d', idle: '0' })!.href
+    ).to.equal('/console/map?idle=0&view=table&window=7d');
+    expect(
+      listPin('runs', {
+        status: ['failed', 'waiting', 'failed'],
+        sort: ['-started', 'flow'],
+      })
+    ).to.deep.equal(
+      listPin('runs', { sort: '-started,flow', status: 'waiting,failed' })
+    );
+    expect(listPin('audit', { outcome: ['deny', 'allow'] })!.href).to.equal(
+      '/console/audit?outcome=allow&outcome=deny&range=24h'
+    );
+    expect(
+      parsePin({
+        ...failure.descriptor,
+        filters: {
+          ...failure.descriptor.filters,
+          options: { cursor: 'private' },
+        },
+      })
+    ).to.equal(null);
   });
-
-  it('restores independent Decided tools and statuses in this scope only', () => {
-    const filters = {
+  it('ignores search, matches Inbox aliases, and keeps independent Decided filters', async () => {
+    expect(
+      inboxPin({ range: '30d', state: 'waiting', kind: 'failures' })
+    ).to.deep.equal(failure);
+    const pin = inboxPin({
+      kind: 'approvals',
       state: 'decided',
       status: 'declined',
-      tool: 'deploy:check',
+      tool: 'report:check',
       q: 'transient',
-    } as const;
-    const pin = pinView({ list: 'inbox', name: 'Checks', filters })!;
-    pinView({
-      list: 'inbox',
-      name: 'Other checks',
-      filters: { ...filters, status: 'approved' },
-    });
-    pinView({
-      list: 'inbox',
-      name: 'Other tool',
-      filters: { ...filters, tool: 'export' },
-    });
-    expect(readPins()).to.have.length(3);
+    })!;
     expect(pin.href).to.equal(
-      '/console/inbox?state=decided&status=declined&tool=deploy%3Acheck'
+      '/console/inbox/approvals?state=decided&status=declined&tool=report%3Acheck'
     );
-    expect(JSON.stringify(localStorage)).not.to.contain('transient');
-    expect(pinSummary(pin)).to.equal(
-      'Decided · All kinds · Denied · deploy:check · 30d'
-    );
-    enter({ scope: 'two' });
+    await savePin(pin, false);
+    expect(readPins()).to.have.length(3);
+    expect(JSON.stringify(writes)).not.to.include('transient');
+    expect(JSON.stringify(localStorage)).not.to.include('report:check');
+    expect(JSON.stringify(writes)).not.to.include('href');
+    enter('two');
     expect(readPins()).to.be.empty;
   });
-
-  it('deduplicates equivalent filters, whatever the search text', () => {
-    const filters = { state: 'waiting', kind: 'access', range: '30d' } as const;
-    pinView({ list: 'inbox', name: 'A', filters: { ...filters, q: 'x' } });
-    pinView({ list: 'inbox', name: 'A', filters: { ...filters, q: 'y' } });
-    expect(readPins()).to.have.length(1);
-    expect(isPinned('inbox', { ...filters, q: 'z' })).to.equal(true);
+  it('provides phone-sized disclosure, open and remove targets', async () => {
+    const initial = { width: innerWidth, height: innerHeight };
+    await setViewport({ width: 390, height: 844 });
+    try {
+      const view = await fixture<PinnedViews>(
+        html`<pinned-views></pinned-views>`
+      );
+      const root = view.shadowRoot!;
+      root.querySelector<HTMLButtonElement>('h2 button')!.click();
+      await view.updateComplete;
+      const buttons = root.querySelectorAll('button');
+      expect(buttons.length).to.equal(5);
+      for (const button of buttons) {
+        const { width, height } = button.getBoundingClientRect();
+        expect(width).to.be.at.least(44);
+        expect(height).to.be.at.least(44);
+      }
+    } finally {
+      await setViewport(initial);
+    }
   });
-
-  it('keeps pins per person, account and scope', () => {
-    pinView({ list: 'inbox', name: 'A', filters: { state: 'decided' } });
-    enter({ scope: 'two' });
-    expect(readPins()).to.deep.equal([]);
-    enter({ account: 'a2' });
-    expect(readPins()).to.deep.equal([]);
-    enter({ effectivePerson: 'p2' });
-    expect(readPins()).to.deep.equal([]);
-    enter();
-    expect(readPins()).to.have.length(1);
-  });
-
-  it('drops invalid stored pins instead of broadening them', () => {
-    localStorage.setItem(
-      'preloop.console.pins:p1:a1:one',
-      JSON.stringify([
-        { list: 'inbox', name: 'Bad kind', filters: { kind: 'nope' } },
-        { list: 'other', name: 'Bad list', filters: {} },
-        { list: 'inbox', name: 'Good', filters: { state: 'decided' } },
-      ])
+  it('keeps one shared toggle and removes only that shortcut', async () => {
+    const view = await fixture<PinnedViews>(
+      html`<pinned-views></pinned-views>`
     );
-    expect(readPins().map((pin) => pin.name)).to.deep.equal(['Good']);
+    const root = view.shadowRoot!;
+    expect(root.querySelector('#pins')!.hasAttribute('hidden')).to.be.true;
+    root.querySelector<HTMLButtonElement>('h2 button')!.click();
+    await view.updateComplete;
+    const remove = root.querySelector<HTMLButtonElement>('.remove')!;
+    remove.focus();
+    remove.click();
+    await waitUntil(() => root.querySelectorAll('li').length === 1);
+    expect(root.activeElement).to.equal(root.querySelector('.open'));
+    expect(writes[0].pins).to.deep.equal([session.descriptor]);
+    await updateConsolePreferences({ usage_unit: 'tokens' });
+    expect(getConsolePreferences().usage_unit).to.equal('tokens');
+    expect(writes[1]).not.to.have.property('pins');
+    pins = [];
+    window.dispatchEvent(new Event('focus'));
+    await waitUntil(() => view.hidden);
+    expect(root.querySelector('section')).not.to.exist;
+    expect(writes).to.have.length(2);
   });
-
-  it('lists saved views with a summary and unpins only that shortcut', async () => {
-    pinView({
-      list: 'inbox',
-      name: 'Inbox: Decided',
-      filters: { state: 'decided' },
+  for (const status of [403, 409, 503]) {
+    it('does not rebase refused edits with status ' + status, async () => {
+      refuse = status;
+      pins = [session.descriptor];
+      revision++;
+      const message = await savePin(failure, true).catch((e) => e.message);
+      expect(message).to.contain('Could not confirm');
+      expect(writes).to.have.length(1);
+      expect(readPins()).to.deep.equal([session]);
     });
-    pinView({
-      list: 'inbox',
-      name: 'Inbox: Waiting, access',
-      filters: { kind: 'access' },
-    });
-    const el = await fixture<PinnedViews>(
-      html`<pinned-views beside></pinned-views>`
+  }
+  it('opens a scoped Home section without changing a disclosure or unit', async () => {
+    const go = sinon.stub(Router, 'go').returns(true);
+    const pin = listPin('activity', {
+      kind: 'run',
+      filter: 'errors',
+      range: '7d',
+    })!;
+    pins = [pin.descriptor];
+    expect(await openPin(pin, new AbortController().signal)).to.be.true;
+    expect(go.firstCall.args[0]).to.equal(
+      '/console?filter=errors&kind=run&range=7d&section=activity'
     );
-    const root = el.shadowRoot!;
-    expect(root.querySelector('h2')!.textContent).to.equal('Pinned views');
-    expect(root.querySelector('h2 button')).to.equal(null);
-    expect(root.querySelector('.count')!.textContent).to.equal('2 saved');
-    const links = Array.from(root.querySelectorAll('li a'));
-    expect(links.map((a) => a.getAttribute('href'))).to.deep.equal([
-      '/console/inbox?state=decided',
-      '/console/inbox?kind=access',
-    ]);
-    (root.querySelector('li button') as HTMLButtonElement).click();
-    await el.updateComplete;
-    expect(root.querySelectorAll('li')).to.have.length(1);
-    expect(readPins().map((pin) => pin.name)).to.deep.equal([
-      'Inbox: Waiting, access',
-    ]);
+    expect(listPin('delivery', { kind: 'review', outcome_id: 'other' })).to.be
+      .null;
+    expect(listPin('objects', { tab: 'agents' })).to.be.null;
+    expect(writes).to.be.empty;
   });
-
-  it('renders nothing and takes no space when nothing is saved', async () => {
-    const el = await fixture<PinnedViews>(html`<pinned-views></pinned-views>`);
-    expect(el.hidden).to.equal(true);
-    expect(el.offsetHeight).to.equal(0);
-    expect(el.shadowRoot!.querySelector('section')).to.equal(null);
-    expect(el.shadowRoot!.textContent!.trim()).to.equal('');
-  });
-
-  it('hides itself again after the last Unpin', async () => {
-    pinView({
-      list: 'inbox',
-      name: 'Inbox: Decided',
-      filters: { state: 'decided' },
-    });
-    const el = await fixture<PinnedViews>(
-      html`<pinned-views beside></pinned-views>`
+  it('round trips the structured parts of aliases through the list readers', () => {
+    const alias = readCriteria(
+      '?status=active&view=continue&range=last-7&q=temporary'
     );
-    expect(el.hidden).to.equal(false);
-    expect(el.offsetHeight).to.be.greaterThan(0);
-    (el.shadowRoot!.querySelector('li button') as HTMLButtonElement).click();
-    await el.updateComplete;
-    expect(el.hidden).to.equal(true);
-    expect(el.offsetHeight).to.equal(0);
-  });
-
-  it('is one closed disclosure row below the sections', async () => {
-    pinView({
-      list: 'inbox',
-      name: 'Inbox: Decided',
-      filters: { state: 'decided' },
+    const { version, ...filters } = alias.filters;
+    const saved = listPin('sessions', filters)!;
+    const url = new URL(saved.href, location.href);
+    expect(readCriteria(url.search)).to.deep.equal({
+      query: '',
+      filters: { ...filters, version, sort: 'live' },
     });
-    pinView({
-      list: 'inbox',
-      name: 'Inbox: Waiting, access',
-      filters: { kind: 'access' },
-    });
-    const el = await fixture<PinnedViews>(html`<pinned-views></pinned-views>`);
-    const root = el.shadowRoot!;
-    const toggle = root.querySelector<HTMLButtonElement>('h2 button')!;
-    expect(toggle.getAttribute('aria-expanded')).to.equal('false');
-    expect(toggle.textContent).to.contain('2 saved');
-    expect(root.querySelector<HTMLElement>('ul')!.offsetHeight).to.equal(0);
-    toggle.focus();
-    toggle.click();
-    await el.updateComplete;
-    expect(toggle.getAttribute('aria-expanded')).to.equal('true');
+    const map = listPin('map', {
+      window: '7d',
+      view: 'table',
+      idle: '0',
+      kind: 'device',
+    })!;
     expect(
-      root.querySelector<HTMLElement>('ul')!.offsetHeight
-    ).to.be.greaterThan(0);
-    expect(root.querySelectorAll('li a')).to.have.length(2);
+      filtersFromUrl(new URL(map.href, location.href).search)
+    ).to.deep.include({ idle: false, kind: 'device', window: '7d' });
+    const original = location.href;
+    try {
+      history.replaceState(
+        history.state,
+        '',
+        '?state=Needs+review&cursor=next&q=temporary'
+      );
+      expect(readPinOptions('map')).to.deep.equal({});
+      history.replaceState(
+        history.state,
+        '',
+        '?state=live&sort=live&cursor=next&q=temporary'
+      );
+      expect(readPinOptions('sessions')).to.deep.equal({
+        state: 'live',
+        sort: 'live',
+      });
+    } finally {
+      history.replaceState(history.state, '', original);
+    }
+  });
+  it('does not retry a unit change in a different pin scope', async () => {
+    scope = 'other';
+    refuse = 409;
+    await updateConsolePreferences({ usage_unit: 'tokens' }).catch(
+      () => undefined
+    );
+    expect(writes).to.have.length(1);
+    expect(writes[0]).not.to.have.property('pins');
+  });
+  it('does not overwrite a newer local or cross-tab selection', async () => {
+    const changes = await Promise.allSettled([
+      savePin(session, true),
+      savePin(failure, true),
+    ]);
+    expect(changes.map((r) => r.status)).to.deep.equal([
+      'fulfilled',
+      'rejected',
+    ]);
+    expect(writes).to.have.length(1);
+    expect(readPins()).to.deep.equal([failure]);
+  });
+  it('revalidates before opening and invalidates only the chosen list', async () => {
+    const go = sinon.stub(Router, 'go').returns(true);
+    const invalidate = sinon.spy(cache, 'invalidateList');
+    const signal = new AbortController().signal;
+    pins = [session.descriptor];
+    expect(await openPin(failure, signal)).to.be.false;
+    expect(go.called).to.be.false;
+    expect(await openPin(session, signal)).to.be.true;
+    expect(go.calledOnceWithExactly(session.href)).to.be.true;
+    expect(invalidate.calledOnceWithExactly('sessions')).to.be.true;
+    scope = 'other';
+    expect(await openPin(session, signal)).to.be.false;
+    expect(go.calledOnce).to.be.true;
+    expect(writes).to.be.empty;
+  });
+  it('discards late reads, failed refreshes and opens from an old membership', async () => {
+    const go = sinon.stub(Router, 'go');
+    let release!: (r: Response) => void;
+    const pending = new Promise<Response>((resolve) => (release = resolve));
+    const stub = window.fetch as sinon.SinonStub;
+    stub.onCall(1).returns(pending);
+    const read = openPin(session, new AbortController().signal);
+    const old = snapshot();
+    pins = [];
+    await refreshPersonalViews(new AbortController().signal);
+    release(Response.json(old));
+    expect(await read).to.be.false;
+    expect(readPins()).to.be.empty;
+    stub.resolves(Response.json({}, { status: 503 }));
+    expect(await openPin(failure, new AbortController().signal)).to.be.false;
+    expect(readPins()).to.be.empty;
+    enter('other');
+    expect(await openPin(failure, new AbortController().signal)).to.be.false;
+    expect(go.called).to.be.false;
   });
 });

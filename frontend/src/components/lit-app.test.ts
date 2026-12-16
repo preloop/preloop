@@ -635,6 +635,8 @@ describe('LitApp routing', () => {
           await pending;
           return Response.json({
             scope: 'one',
+            pin_scope: 'personal',
+            pins: [{ list: 'inbox', filters: { kind: 'failures' } }],
             revision: '1',
             new_console: true,
             revealed: [],
@@ -660,6 +662,42 @@ describe('LitApp routing', () => {
       }
     );
     return { calls, release };
+  }
+
+  for (const [path, leaf] of [
+    ['', 'briefing-view'],
+    ['/start', 'start-view'],
+    ['/plan', 'rollout-plan'],
+    ['/inbox', 'inbox-view'],
+  ]) {
+    it('resolves the frame before mounting ' + leaf, async () => {
+      const { calls, release } = holdChoice();
+      const target = '/console' + path + '?range=30d#selected';
+      history.replaceState({}, '', target);
+      const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+      const main = el.shadowRoot!.querySelector('main')!;
+      await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
+      try {
+        expect(main.querySelector('console-shell')).not.to.exist;
+      } finally {
+        release();
+      }
+      await waitUntil(() => main.querySelector('console-shell > ' + leaf));
+      if (!path) {
+        await waitUntil(() =>
+          main
+            .querySelector(leaf)
+            ?.shadowRoot?.querySelector('pinned-views')
+            ?.shadowRoot?.querySelector('li .open')
+        );
+      }
+      expect(location.pathname + location.search + location.hash).to.equal(
+        target
+      );
+      expect(calls.filter((url) => url.endsWith('/console/me'))).to.have.length(
+        1
+      );
+    });
   }
 
   it('resolves a cold Sessions link once, after the frame and identity', async () => {

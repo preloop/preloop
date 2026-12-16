@@ -1,3 +1,4 @@
+import { readPinOptions, pinControl } from '../../../components/pin-view';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -224,6 +225,7 @@ export class WebhooksView extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    this.failedOnly = readPinOptions('webhooks').failed === '1';
     void this.load();
   }
 
@@ -921,6 +923,7 @@ export class WebhooksView extends LitElement {
           />
           Failed only</label
         >
+        ${pinControl('webhooks', { failed: this.failedOnly ? '1' : '' })}
         <sl-button size="small" @click=${() => this.changed()}
           >Refresh</sl-button
         >

@@ -65122,6 +65122,11 @@ components:
             $ref: '#/components/schemas/PinnedView'
           type: array
           title: Pins
+        pin_scope:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pin Scope
       type: object
       required:
       - scope
@@ -65134,6 +65139,7 @@ components:
       - home_tab
       - usage_unit
       - pins
+      - pin_scope
       title: ConsolePreferences
       description: Nullable choice preserves the difference between unset and explicit
         old.
@@ -87414,7 +87420,9 @@ components:
         list:
           type: string
           enum:
+          - briefing
           - inbox
+          - map
           - agents
           - flows
           - runs
@@ -87430,6 +87438,13 @@ components:
           - runners
           - trackers
           - extensions
+          - proposals
+          - roles
+          - chat
+          - subscriptions
+          - keys
+          - webhooks
+          - workers
           title: List
         filters:
           $ref: '#/components/schemas/ViewFilters'
@@ -107639,14 +107654,38 @@ components:
           - type: 'null'
           title: Kind
         range:
-          type: string
-          enum:
-          - 24h
-          - 7d
-          - 30d
-          - 1y
+          anyOf:
+          - type: string
+            enum:
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+          - type: 'null'
           title: Range
-          default: 30d
+        status:
+          anyOf:
+          - type: string
+            enum:
+            - pending
+            - approved
+            - declined
+            - expired
+            - cancelled
+          - type: 'null'
+          title: Status
+        tool:
+          anyOf:
+          - type: string
+            pattern: ^[a-zA-Z0-9_.:-]{1,255}$
+          - type: 'null'
+          title: Tool
+        options:
+          additionalProperties:
+            type: string
+          type: object
+          maxProperties: 16
+          title: Options
       additionalProperties: false
       type: object
       title: ViewFilters

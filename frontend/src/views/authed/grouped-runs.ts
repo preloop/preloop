@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 /**
  * Runs, grouped by flow, outcome or cause, for people on the new console.
  *
@@ -1844,6 +1845,7 @@ export class ConsoleRunsPage extends LitElement {
         >
           ${filterIcon()} Filters
         </button>
+        ${pinControl('runs', { group: state.by, flow_id: state.flow, runner_id: state.runner, tracker_id: state.tracker, status: state.outcomes, exact_status: state.exact === 'all' ? '' : state.exact, cause: state.cause, after: state.after, before: state.before, range: state.range, sort: state.sort, skipped: state.skipped ? '' : 'hidden' })}
         <button
           class="btn icon refresh"
           aria-label="Refresh runs"

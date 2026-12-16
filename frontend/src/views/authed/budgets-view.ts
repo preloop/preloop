@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import {
   LitElement,
   css,
@@ -1290,6 +1291,7 @@ export class BudgetsView extends LitElement {
             ${this.pick('State', this.filters.state ?? '', { '': 'Any state', Active: 'Active', Warning: 'Warning', Refused: 'Refused', Unchecked: 'Unchecked', 'At limit': 'At limit', Inactive: 'Inactive' }, (v) => this.filter({ state: v }))}
             ${this.subjectType ? nothing : this.pick('Scope', this.filters.subject_type ?? '', { '': 'Any scope', ...scopes }, (v) => this.filter({ subject_type: v, subject_id: '' }))}
             ${this.pick('Period', this.filters.period ?? '', { '': 'Any period', ...periods }, (v) => this.filter({ period: v }))}
+            ${pinControl('budgets', { ...this.filters, q: undefined, state: this.filters.state?.replace(' ', '_'), sort: this.filters.sort || 'scope' })}
             <small
               role="status"
               slot="count"

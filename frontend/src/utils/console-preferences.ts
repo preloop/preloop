@@ -14,6 +14,7 @@ import {
   patchConsolePreferences,
 } from '../console-preferences-api';
 import type { Membership } from '../hierarchy-api';
+import type { PinDescriptor } from '../console-pins';
 import { LOCATION_CHANGED, router } from '../router';
 
 export const revealableEntries = [
@@ -50,11 +51,12 @@ export interface ConsolePreferences {
   show_everything: boolean;
   sections: Partial<Record<ConsoleSection, boolean>>;
   home_tab: 'briefing' | 'map' | null;
-  /** Home's Usage unit for this person, account and scope; null when unset. */
+  pins?: PinDescriptor[];
+  pin_scope?: string | null;
   usage_unit?: 'dollars' | 'tokens' | null;
 }
 export type ConsolePreferenceUpdate = Partial<
-  Omit<ConsolePreferences, 'scope' | 'revision' | 'impersonating'>
+  Omit<ConsolePreferences, 'scope' | 'revision' | 'impersonating' | 'pin_scope'>
 >;
 export interface ConsoleNavigation {
   outcomes?: readonly string[];
@@ -88,6 +90,8 @@ let projecting: Promise<ConsoleNavigation | null> | undefined;
 let initialMask: Promise<ConsoleNavigation | null> | undefined;
 let writes = Promise.resolve();
 let version = 0;
+let initialViews: string | undefined;
+let checkingViews = 0;
 let stale = false;
 let pending = false;
 let returnTo: { from: string; to: string } | undefined;
@@ -136,6 +140,7 @@ function reset(): void {
   identity.abort();
   identity = new AbortController();
   preferences = defaults;
+  initialViews = undefined;
   optimistic.clear();
   navigation = null;
   reading = projecting = initialMask = returnTo = undefined;
@@ -254,10 +259,13 @@ export function loadConsolePreferences(): Promise<void> {
         notify();
         return;
       }
+      if (!preferences.scope)
+        initialViews = location.pathname + location.search;
       if (!data.impersonating || preferences.scope !== data.scope)
         preferences = data;
       if (!isNewConsole()) navigation = null;
       stale = false;
+      version++;
     })
     .catch((error: unknown) => {
       if (
@@ -319,19 +327,85 @@ function merge(
   };
 }
 
+/** Consume the shell's authenticated boot once, only on that same route. */
+export function takeInitialViews(): boolean {
+  const match = !stale && initialViews === location.pathname + location.search;
+  initialViews = undefined;
+  return match;
+}
+
+/** A shortcut is never an authority. Verify the exact selection before opening.
+ * Keep a failed read distinct from a successful empty collection.
+ */
+export async function refreshPersonalViews(
+  signal: AbortSignal
+): Promise<boolean> {
+  const { scope } = preferences;
+  const start = version;
+  const lifetime = identity.signal;
+  if (!scope || !isNewConsole() || preferences.impersonating || pending)
+    return false;
+  const attempt = ++checkingViews;
+  const data = await fetchConsolePreferences(signal).catch(() => null);
+  if (
+    attempt !== checkingViews ||
+    lifetime.aborted ||
+    signal.aborted ||
+    start !== version ||
+    pending
+  )
+    return false;
+  if (
+    !data ||
+    data.scope !== scope ||
+    data.impersonating ||
+    !data.new_console ||
+    !data.revision ||
+    !Array.isArray(data.pins)
+  ) {
+    if (
+      data &&
+      (data.scope !== scope || !data.new_console || data.impersonating)
+    )
+      stale = true;
+    preferences = { ...preferences, pins: undefined, pin_scope: null };
+    notify();
+    return false;
+  }
+  preferences = data;
+  stale = false;
+  version++;
+  notify();
+  return true;
+}
+
 /** Serialize this tab's intents. Rebase once on a concurrent tab's revision. */
 export function updateConsolePreferences(
   patch: ConsolePreferenceUpdate
 ): Promise<void> {
   const { signal } = identity;
-  // Pins and the reversible overlay respond immediately. Frame changes
+  // Sidebar reveals and the reversible overlay respond immediately. Frame changes
   // wait for confirmation because they may replace the surrounding chrome.
+  const before = preferences;
   const preview = patch.revealed || patch.show_everything !== undefined;
   if (preview) optimistic.add(patch);
   const save = async (): Promise<void> => {
     signal.throwIfAborted();
     const { scope, impersonating } = preferences;
     if (!scope) throw new Error('Console preferences unavailable.');
+    // A replacement is based on the exact order the person saw. Never
+    // rebase it on a concurrent permission change, another edit or a switch.
+    if (
+      patch.pins &&
+      (impersonating ||
+        !isNewConsole() ||
+        pending ||
+        stale ||
+        before.revision !== preferences.revision ||
+        !preferences.pins)
+    ) {
+      throw new Error('Refresh your pinned views.');
+    }
     let saved: ConsolePreferences | null;
     if (impersonating) {
       saved = merge(preferences, patch);
@@ -341,10 +415,17 @@ export function updateConsolePreferences(
       try {
         saved = await send(preferences.revision);
       } catch (error) {
-        if (!(error instanceof ApiError) || error.status !== 409) throw error;
+        if (!(error instanceof ApiError) || error.status !== 409 || patch.pins)
+          throw error;
         const latest = await fetchConsolePreferences(signal);
         signal.throwIfAborted();
-        if (latest?.scope !== scope || latest.impersonating) throw error;
+        if (
+          latest?.scope !== scope ||
+          latest.impersonating ||
+          (patch.usage_unit !== undefined &&
+            (!latest.new_console || latest.pin_scope !== before.pin_scope))
+        )
+          throw error;
         saved = await send(latest.revision);
       }
     }
@@ -352,14 +433,17 @@ export function updateConsolePreferences(
     if (!saved || saved.scope !== scope)
       throw new Error('Console preferences unavailable.');
     version++;
-    // A pin can conflict with another tab's choice. Keep this frame until
-    // the next safe navigation, even after rebasing the pin.
+    // Keep this frame until the next safe navigation after a remote switch.
     if (
       !('new_console' in patch) &&
       saved.new_console !== preferences.new_console
     ) {
       stale = true;
-      saved = { ...saved, new_console: preferences.new_console };
+      saved = {
+        ...saved,
+        new_console: preferences.new_console,
+        pins: undefined,
+      };
     }
     preferences = saved;
     if (!isNewConsole()) navigation = null;

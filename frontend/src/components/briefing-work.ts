@@ -1,3 +1,4 @@
+import { pinControl } from './pin-view';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -212,6 +213,7 @@ abstract class WorkFeed<
   T extends ActivityRead | DeliveryRead,
 > extends LitElement {
   @property({ attribute: false }) data?: T;
+  @property({ attribute: false }) selection?: Record<string, string>;
   @property({ type: String }) range: BriefingRange = '30d';
   @state() protected cap = visibleRows(window.innerWidth);
   @state() protected current?: T;
@@ -530,6 +532,13 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
 
   connectedCallback(): void {
     super.connectedCallback();
+    if (this.selection) {
+      const { kind, filter, agent_id } = this.selection;
+      this.kind = kind ?? '';
+      this.agent = agent_id ?? '';
+      this.filter = filter === 'errors' || filter === 'work' ? filter : 'all';
+      if (this.agent) this.agents.set(this.agent, 'Selected agent');
+    }
     if (!this.cache || !/^\/console\/?$/.test(location.pathname)) return;
     // The shell clears its traversal flag before an asynchronously mounted
     // section connects. Put only a random visit reference in history.
@@ -805,6 +814,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
               </select>`
             : nothing
         }
+        ${this.filtering ? pinControl('activity', { ...this.filters, range: this.range }) : nothing}
         ${this.loadingAgents ? html`<span role="status">Loading agents…</span>` : this.agentError ? html`<button class="link" @click=${() => this.browseAgents([])}>Retry agents</button>` : nothing}
         <span class="meta">
           ${
@@ -919,6 +929,13 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
       ? { outcome_id: this.kind.slice(8) }
       : { kind: this.kind };
   }
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (this.selection) {
+      const { kind, outcome_id } = this.selection;
+      this.kind = outcome_id ? 'outcome:' + outcome_id : (kind ?? '');
+    }
+  }
   /** Manage delivery: only for people who may edit the schedule. */
   @property({ type: String }) manageHref: string | null = null;
   @state() private kind = '';
@@ -957,7 +974,7 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
       : read.items.slice(this.offset, this.offset + this.cap);
     return html`<div class="bar">
         ${
-          counts.length > 1 || outcomes.length
+          this.kind || counts.length > 1 || outcomes.length
             ? html`<select
                 aria-label="Output"
                 .value=${this.kind}
@@ -967,6 +984,15 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
                 }}
               >
                 <option value="" ?selected=${!this.kind}>All outputs</option>
+                ${
+                  this.kind &&
+                  !counts.some(([k]) => k === this.kind) &&
+                  !outcomes.some(([id]) => 'outcome:' + id === this.kind)
+                    ? html`<option value=${this.kind} selected>
+                        ${OUTPUT_WORDS[this.kind]?.[1] ?? 'Selected outcome'}
+                      </option>`
+                    : nothing
+                }
                 ${counts.map(
                   ([kind]) =>
                     html`<option value=${kind} ?selected=${kind === this.kind}>
@@ -977,6 +1003,7 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
               </select>`
             : nothing
         }
+        ${this.filtering ? pinControl('delivery', { ...this.filters, range: this.range }) : nothing}
         <span class="meta"
           >${RANGE_LABEL[read.range]}${delta ? ' · ' + delta : ''}${
             read.coverage.floor ? ' · At least, capped at 2,000 per source' : ''

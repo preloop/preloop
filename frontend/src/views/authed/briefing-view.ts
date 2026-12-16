@@ -1,3 +1,4 @@
+import { readPins, type PinnedView } from '../../console-pins';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { getAccountDetails } from '../../api';
@@ -101,6 +102,7 @@ export class BriefingView extends LitElement {
     updatedAt: null,
     fleetMap: null,
   };
+  @state() private pinned?: PinnedView;
   /** One range for every section, even with Usage closed. */
   @state() private range: BriefingRange = storedRange();
   @state() private briefing: BriefingUpdate = {
@@ -304,7 +306,9 @@ export class BriefingView extends LitElement {
       .empty a {
         color: var(--console-link-color);
       }
-      .lower.beside:has(> pinned-views:not([hidden])) {
+      .lower.beside:has(> briefing-sections:not([hidden])):has(
+          > pinned-views:not([hidden])
+        ) {
         grid-template-columns: minmax(0, 1fr) 18rem;
       }
     `,
@@ -379,6 +383,18 @@ export class BriefingView extends LitElement {
 
   /** Query-only moves reuse this Home, including history traversal. */
   onAfterEnter(route: Pick<RouterLocation, 'searchParams'>): void {
+    // Only restore the exact selection the server still authorizes. Opening
+    // a saved section is local to this visit, including the range override.
+    const pin = route.searchParams.has('section')
+      ? readPins().find(
+          (p) =>
+            p.descriptor.list === 'briefing' &&
+            p.href === '/console?' + route.searchParams
+        )
+      : undefined;
+    if (pin) this.range = normalizeRange(pin.descriptor.filters.options?.range);
+    else if (this.pinned) this.range = storedRange();
+    this.pinned = pin;
     this.activeOutcome = route.searchParams.get('outcome');
     if (route.searchParams.get('dialog') === 'connect') void this.openSetup();
     else {
@@ -707,10 +723,14 @@ export class BriefingView extends LitElement {
             : nothing
         }
         <div class="lower ${this.beside ? 'beside' : ''}">
-          <briefing-sections
-            .range=${this.range}
-            @briefing-updated=${this.onBriefing}
-          ></briefing-sections>
+          ${keyed(
+            this.pinned,
+            html`<briefing-sections
+              .pinned=${this.pinned?.descriptor}
+              .range=${this.range}
+              @briefing-updated=${this.onBriefing}
+            ></briefing-sections>`
+          )}
           <pinned-views ?beside=${this.beside}></pinned-views>
         </div>
         ${

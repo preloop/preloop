@@ -1,3 +1,4 @@
+import { pinControl } from '../../../components/pin-view';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -829,6 +830,7 @@ export class SubscriptionsView extends LitElement {
             void this.load();
           }}
         />
+        ${pinControl('subscriptions', {})}
         ${
           this.search
             ? html`<sl-button

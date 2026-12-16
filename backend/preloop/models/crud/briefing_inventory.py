@@ -161,14 +161,15 @@ def _base(read: Read, tab: str) -> Any:
     ).where(device.account_id == read.account)
 
 
-def _sorts(read: Read, tab: str) -> list[str]:
+def allowed_sorts(rights: set[str], tab: str) -> list[str]:
+    """Apply identical column permissions to live and saved inventory views."""
     return [
         s
         for s in (*SORTS[tab], "name")
-        if (s not in ("spend", "requests") or "cost" in read.rights)
-        and (tab != "people" or s != "spend" or "agents" in read.rights)
-        and (tab != "tools" or s == "name" or "audit" in read.rights)
-        and (s != "agents" or "agents" in read.rights)
+        if (s not in ("spend", "requests") or "cost" in rights)
+        and (tab != "people" or s != "spend" or "agents" in rights)
+        and (tab != "tools" or s == "name" or "audit" in rights)
+        and (s != "agents" or "agents" in rights)
     ]
 
 
@@ -194,7 +195,7 @@ def counts(read: Read) -> Result:
     result.details = {
         "counts": totals,
         "first": first,
-        "sorts": {t: _sorts(read, t) for t in totals},
+        "sorts": {t: allowed_sorts(read.rights, t) for t in totals},
     }
     if first:
         result.visible = True
@@ -399,7 +400,7 @@ def page(read: Read, tab: str, sort: str | None, direction: str | None) -> Resul
     """Page by metric and immutable id, with missing measurements last."""
     if tab not in read.rights:
         raise PermissionError
-    allowed = _sorts(read, tab)
+    allowed = allowed_sorts(read.rights, tab)
     sort = sort or allowed[0]
     if sort not in allowed:
         raise ValueError("Unavailable sort.")

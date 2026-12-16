@@ -1,3 +1,6 @@
+import '../../components/pin-view';
+import { inboxPin } from '../../console-pins';
+import '../../components/policy-proposals';
 import '../../components/access-request-dialog';
 import type { AccessLaunch } from '../../components/access-request-dialog';
 import {
@@ -97,49 +100,10 @@ const LIVE_TOPICS = [
   'budget_health',
 ];
 
-/** A pinned-view writer registered by the Home slice. */
-export type InboxPinHandler = (view: {
-  name: string;
-  href: string;
-  filters: InboxFilters;
-}) => Promise<void> | void;
-let pinHandler: InboxPinHandler | null = null;
-/** Let the pinned-views owner offer Pin view here without a hard import. */
-export function registerInboxPinHandler(handler: InboxPinHandler | null): void {
-  pinHandler = handler;
-}
-
-let pinCheck: ((filters: InboxFilters) => boolean) | null = null;
-/**
- * Let the pinned-views owner say whether the current selection is pinned, so
- * the same control reads Unpin view. The handler toggles in that case.
- */
-export function registerInboxPinCheck(
-  check: ((filters: InboxFilters) => boolean) | null
-): void {
-  pinCheck = check;
-}
-
 const returnRows = new WeakMap<
   ConsoleReadCache,
   { href: string; id: string; marker: string }
 >();
-
-/** A readable name for a filtered Inbox, for Pin view. */
-export function inboxViewName(filters: InboxFilters): string {
-  const kind = INBOX_KINDS.find(([key]) => key === filters.kind)?.[1];
-  const parts = [filters.state === 'decided' ? 'Decided' : 'Waiting'];
-  if (kind)
-    parts.push(filters.kind === 'failures' ? 'failures' : kind.toLowerCase());
-  if (filters.status)
-    parts.push(
-      INBOX_STATUSES.find(([status]) => status === filters.status)?.[1] ??
-        filters.status
-    );
-  if (filters.tool) parts.push(filters.tool);
-  if (filters.range !== '30d') parts.push(filters.range);
-  return `Inbox: ${parts.join(', ')}`;
-}
 
 function rowSource(
   filters: InboxFilters,
@@ -1656,22 +1620,7 @@ export class InboxView extends LitElement {
             >`
           : nothing
       }
-      ${
-        pinHandler
-          ? html`<sl-button
-              size="small"
-              @click=${async () => {
-                await pinHandler?.({
-                  name: inboxViewName(this.filters),
-                  href: inboxHref({ ...this.filters, q: '' }),
-                  filters: this.filters,
-                });
-                this.requestUpdate();
-              }}
-              >${pinCheck?.(this.filters) ? 'Unpin view' : 'Pin view'}</sl-button
-            >`
-          : nothing
-      }
+      <pin-view .pin=${inboxPin(this.filters)}></pin-view>
       <span class="count" data-skeleton-count role="status" aria-live="polite"
         >${
           matched === undefined
