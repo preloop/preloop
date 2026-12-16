@@ -900,12 +900,14 @@ class PolicyApplier:
         resolve_env: bool = False,
         skip_missing_servers: bool = False,
         prune: bool = False,
+        commit: bool = True,
     ) -> PolicyImportResult:
         """Apply a policy document to the database.
 
         Args:
             policy: The policy document to apply.
             dry_run: If True, validate only without making changes.
+            commit: Leave the transaction to the caller when False.
             resolve_env: Accepted for compatibility; references remain literal.
             skip_missing_servers: If True, skip tools that reference missing
                 MCP servers instead of failing. Skipped tools are reported
@@ -1035,7 +1037,7 @@ class PolicyApplier:
                     policy.resource_shares,
                 )
 
-            if not dry_run:
+            if not dry_run and commit:
                 self.db.commit()
 
             self._result.success = True

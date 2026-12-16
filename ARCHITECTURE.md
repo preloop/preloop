@@ -123,6 +123,12 @@ are audited. See [discovery architecture](docs/architecture/discovery.md) for
 inventory reconciliation, approval pins and content storage, and the
 [content contract](docs/guide/agent-discovery-reporting.md#extension-content).
 It also covers collector versions and coverage gaps; [session identity](docs/architecture/gateway.md#runtime-session-identity) covers subagent lineage.
+[Management tools](docs/guide/tools/management.md) use the governed MCP dispatcher.
+Proposal diffs and replay evidence live separately from executable tool approvals.
+Only the console decision routes can commit a reviewed change. They lock the
+account policy, compare the export fingerprint, repeat validation and commit the
+policy, status and audit entry together. Delivery links carry no decision token.
+
 Unmatched MCP tool calls read account policy defaults. With approve-once enabled,
 the account-owned `tool_registry_entry` records a decision per proxy server UUID
 or direct-hook server label and exposed tool name. CRUD serializes first sightings

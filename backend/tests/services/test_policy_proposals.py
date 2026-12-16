@@ -1,0 +1,406 @@
+"""Management tools propose immutable changes. Only console sessions decide."""
+
+from contextlib import nullcontext
+from typing import Any
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from fastmcp.exceptions import ToolError
+from sqlalchemy.orm import Session
+
+from preloop.models import models, schemas
+from preloop.models.crud import crud_audit_log, crud_tool_configuration, tool_sets
+from preloop.schemas.management_tools import MANAGEMENT_NAMES, AuditSearch
+from preloop.services import management_tools as mcp
+from preloop.services.dynamic_mcp_server import UserContext
+from preloop.services.policy import export_current_policy
+
+NAMES = {
+    "propose_policy_change",
+    "simulate_policy",
+    "get_policy_proposal",
+    "list_policy_proposals",
+}
+ROOT = "/api/v1/policies/proposals"
+ADD: dict[str, Any] = {
+    "op": "add",
+    "tool": "search_audit_log",
+    "rule": {"expression": "true", "action": "deny"},
+}
+
+
+@pytest.fixture
+def caller(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> UserContext:
+    """Enable each tool independently for an administrator's API key."""
+    monkeypatch.setattr(
+        "preloop.services.policy_proposal_delivery.notify", lambda *_: None
+    )
+    context = UserContext(
+        str(test_user.id), str(test_user.account_id), "member", api_key_id=str(uuid4())
+    )
+    monkeypatch.setattr(mcp, "get_current_user_context", lambda: context)
+    monkeypatch.setattr(
+        mcp, "get_session_factory", lambda: lambda: nullcontext(db_session)
+    )
+    monkeypatch.setattr(mcp, "require_approval", AsyncMock(return_value=(True, None)))
+    monkeypatch.setattr(tool_sets, "can_manage", lambda *_: True)
+    for name in MANAGEMENT_NAMES:
+        crud_tool_configuration.create(
+            db_session,
+            config_in=schemas.ToolConfigurationCreate.model_validate(
+                dict(account_id=context.account_id, tool_name=name, is_enabled=True)
+            ),
+        )
+    return context
+
+
+@pytest.mark.asyncio
+async def test_scoped(caller: UserContext) -> None:
+    """Unselected management tools remain inaccessible even when enabled."""
+    assert NAMES <= MANAGEMENT_NAMES
+    caller.tool_surface = tool_sets.ToolSurface(True, False, frozenset())
+    for name in NAMES:
+        with pytest.raises(ToolError, match="tool set"):
+            await mcp._read(name, None, None)
+
+
+@pytest.mark.asyncio
+async def test_audit(caller: UserContext, db_session: Session) -> None:
+    """Filter before pagination and redact even legacy raw arguments."""
+    for rule in ("chosen", "other"):
+        crud_audit_log.log_action(
+            db_session,
+            account_id=caller.account_id,
+            action="policy_deny",
+            status="deny",
+            resource_type="policy",
+            resource_id="read",
+            details={
+                "rule_description": rule,
+                "tool_args": {"nested": {"password": "private-value"}, "limit": 8},
+            },
+        )
+    rows = await mcp._read(
+        "search_audit_log",
+        AuditSearch(tool="read", matched_rule="chosen", decision="deny", limit=1),
+        None,
+    )
+    assert rows and rows[0]["details"]["rule_description"] == "chosen"
+    assert "private-value" not in str(rows)
+    assert rows[0]["details"]["tool_args"]["limit"] == 8
+
+
+@pytest.mark.asyncio
+async def test_review(
+    caller: UserContext, client: TestClient, test_user: models.User, db_session: Session
+) -> None:
+    """Propose, isolate by credential, deny machine decisions, then apply once."""
+    crud_audit_log.log_action(
+        db_session,
+        account_id=caller.account_id,
+        action="tool_call",
+        resource_type="tool",
+        resource_id=ADD["tool"],
+        status="success",
+        details={"policy_decision": "allow", "tool_args": {"filters": {}}},
+    )
+    proposal = await mcp._read("propose_policy_change", {"operations": [ADD]}, None)
+    assert proposal["status"] == "pending" and proposal["diff"]["has_changes"]
+    assert proposal["simulation"]["changes"][0]["after"] == "deny"
+    assert proposal["summary"] == dict(added=1, changed=0, removed=0, loosens=False)
+    assert proposal["checks"]["schema"] == "passed"
+    assert not any(
+        t.conditions
+        for t in export_current_policy(
+            db_session, account_id=test_user.account_id
+        ).tools
+        or []
+    )
+    pid = proposal["id"]
+    key = caller.api_key_id
+    caller.api_key_id = str(uuid4())
+    assert await mcp._read("list_policy_proposals", {}, None) == []
+    with pytest.raises(ToolError, match="unavailable"):
+        await mcp._read("get_policy_proposal", {"proposal_id": pid}, None)
+    caller.api_key_id = key
+    url = f"{ROOT}/{pid}"
+    for field in (
+        "_auth_api_key",
+        "_auth_cli_session",
+        "_auth_bound_channel_action",
+        "_auth_oauth_client_id",
+        "_auth_managed_agent_id",
+    ):
+        vars(test_user)["_auth_session_digest"] = "session"
+        vars(test_user)[field] = True
+        for action in ("apply", "decline"):
+            assert client.post(f"{url}/{action}").status_code == 403
+        del vars(test_user)[field]
+    response = client.post(f"{url}/apply")
+    assert response.status_code == 200, response.text
+    assert client.post(f"{url}/decline").status_code == 409
+    assert any(
+        t.conditions
+        for t in export_current_policy(
+            db_session, account_id=test_user.account_id
+        ).tools
+        or []
+    )
+    status = await mcp._read("get_policy_proposal", {"proposal_id": pid}, None)
+    assert status["status"] == "applied"
+    assert status["decided_by"] == str(test_user.id)
+
+
+@pytest.mark.asyncio
+async def test_stale(
+    caller: UserContext, client: TestClient, test_user: models.User
+) -> None:
+    """A second proposal cannot overwrite a more recent human edit."""
+    a, b = [
+        await mcp._read("propose_policy_change", {"operations": [ADD]}, None)
+        for _ in range(2)
+    ]
+    vars(test_user)["_auth_session_digest"] = "session"
+    assert client.post(f"{ROOT}/{a['id']}/apply").status_code == 200
+    conflict = client.post(f"{ROOT}/{b['id']}/apply")
+    assert conflict.status_code == 409 and "changed" in conflict.text
+
+
+@pytest.mark.asyncio
+async def test_invalid(caller: UserContext) -> None:
+    """Reject ambiguous or invalid inputs without queuing a partial change."""
+    for args in (
+        {"yaml": "version: invalid"},
+        {"operations": [dict(ADD, op="remove", index=3)]},
+        {"operations": [dict(ADD, rule={"action": "typo", "expression": "true"})]},
+        {"yaml": "{}", "operations": [ADD]},
+    ):
+        with pytest.raises(ToolError):
+            await mcp._read("propose_policy_change", args, None)
+    assert await mcp._read("list_policy_proposals", {}, None) == []
+
+
+@pytest.mark.parametrize(
+    ("prior", "after", "loosens"),
+    [
+        ("deny", "allow", True),
+        ("require_approval", "allow", True),
+        ("allow", "deny", False),
+        ("deny", "require_approval", True),
+    ],
+)
+def test_decision_direction(prior: str, after: str, loosens: bool) -> None:
+    """Only tighter action changes avoid the access warning."""
+    from preloop.services.policy_changes import summarize
+
+    summary = summarize(
+        [
+            {
+                "path": "$.tools[name=read,source=builtin]",
+                "old_value": {"conditions": [{"action": prior}]},
+                "new_value": {"conditions": [{"action": after}]},
+            }
+        ]
+    )
+    assert summary == dict(added=0, changed=1, removed=0, loosens=loosens)
+
+
+@pytest.mark.asyncio
+async def test_server_and_set(
+    caller: UserContext, db_session: Session, test_user: models.User, client: TestClient
+) -> None:
+    """Expand a server against its schemas and apply each set decision by identity."""
+    from preloop.models.crud import crud_mcp_server, crud_mcp_tool
+
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in=dict(
+            name="Records",
+            url="https://example.com/mcp",
+            account_id=test_user.account_id,
+        ),
+    )
+    crud_mcp_tool.replace_inventory(
+        db_session,
+        server_id=server.id,
+        tools=[
+            dict(
+                name=name,
+                discovered_at="2026-01-01T00:00:00Z",
+                input_schema={
+                    "type": "object",
+                    "properties": {"count": {"type": "integer"}},
+                },
+            )
+            for name in ("update", "insert")
+        ],
+    )
+    tool_sets.save(
+        db_session,
+        test_user.account_id,
+        test_user.id,
+        None,
+        name="Reports",
+        slug="reports",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        members={(server.id, None)},
+    )
+    operation = {
+        "op": "add",
+        "server": "Records",
+        "rule": {"expression": "args.missing > 1", "action": "deny"},
+    }
+    with pytest.raises(ToolError, match="missing"):
+        await mcp._read("propose_policy_change", {"operations": [operation]}, None)
+    operation["rule"] = {"expression": "args.count > 10", "action": "deny"}
+    set_rule = {
+        "op": "add",
+        "tool_set": "reports",
+        "server": "Records",
+        "tool": "update",
+        "rule": {"decision": "deny"},
+    }
+    first = await mcp._read(
+        "propose_policy_change", {"operations": [operation, set_rule]}, None
+    )
+    assert first["summary"]["added"] == 3
+    vars(test_user)["_auth_session_digest"] = "session"
+    result = client.post(f"{ROOT}/{first['id']}/apply")
+    assert result.status_code == 200, result.text
+    wider = dict(
+        operation,
+        op="replace",
+        index=0,
+        rule={"action": "deny", "expression": "args.count > 20"},
+    )
+    remove = {
+        "op": "remove",
+        "server": "Records",
+        "tool_set": "reports",
+        "tool": "update",
+    }
+    next_change = await mcp._read(
+        "propose_policy_change", {"operations": [wider, remove]}, None
+    )
+    assert next_change["summary"] == dict(changed=2, removed=1, added=0, loosens=True)
+    assert client.post(f"{ROOT}/{next_change['id']}/decline").status_code == 200
+    assert client.post(f"{ROOT}/{next_change['id']}/apply").status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_yaml_expiration(
+    caller: UserContext,
+    test_user: models.User,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The expiry boundary is enforced on direct decisions and status reads."""
+    from datetime import UTC, datetime, timedelta
+    from preloop.services import policy_proposals
+
+    class Yesterday:
+        @staticmethod
+        def now(tz: Any = None) -> datetime:
+            return datetime.now(UTC) - timedelta(days=2)
+
+    monkeypatch.setattr(policy_proposals, "datetime", Yesterday)
+    result = await mcp._read(
+        "propose_policy_change",
+        {"yaml": "metadata: {name: Example}\ndefaults: {unknown_tools: deny}"},
+        None,
+    )
+    vars(test_user)["_auth_session_digest"] = "session"
+    response = client.post(f"{ROOT}/{result['id']}/apply")
+    assert response.status_code == 409 and "expired" in response.text
+    assert (await mcp._read("list_policy_proposals", {}, None))[0][
+        "status"
+    ] == "expired"
+
+
+@pytest.mark.asyncio
+async def test_replay_correlated(caller: UserContext, db_session: Session) -> None:
+    """Use the original policy decision even when the final outcome is success."""
+    cid = str(uuid4())
+    for resource, action, details in (
+        ("tool", "tool_call", {"tool_args": {"filters": {}}}),
+        ("policy", "policy_deny", {"decision": "deny"}),
+    ):
+        crud_audit_log.log_action(
+            db_session,
+            account_id=caller.account_id,
+            resource_type=resource,
+            resource_id=ADD["tool"],
+            action=action,
+            status="success",
+            details=dict(details, correlation_id=cid),
+        )
+    result = await mcp._read("simulate_policy", {}, None)
+    assert result["changed"] == 1 and result["changes"][0]["before"] == "deny"
+    proposal = await mcp._read("propose_policy_change", {"operations": [ADD]}, None)
+    assert proposal["simulation"] == await mcp._read(
+        "simulate_policy", {"proposal_id": proposal["id"]}, None
+    )
+    assert "tool_args" not in str(result)
+
+
+def test_card() -> None:
+    """Review prompts state the risk and the exact edit counts."""
+    from preloop.services.policy_proposal_delivery import message
+
+    title, text = message(dict(added=1, changed=2, removed=3, loosens=True))
+    assert title.startswith("May loosen access")
+    assert text == "1 rule added, 2 changed, 3 removed"
+
+
+def test_delivery(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use review-only email and chat links and audit delivery without the patch."""
+    from unittest.mock import Mock
+    from datetime import UTC, datetime, timedelta
+    from preloop.models.crud import policy_proposal
+    from preloop.services import policy_proposal_delivery as delivery
+
+    row = policy_proposal.create(
+        db_session,
+        account_id=test_user.account_id,
+        proposer={"user_id": str(test_user.id)},
+        author="example",
+        base_digest="example",
+        patch={"private": "not-for-delivery"},
+        review={"summary": dict(added=1, changed=0, removed=1, loosens=True)},
+        expires_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    mail = Mock()
+    enqueue = Mock()
+    monkeypatch.setattr(delivery, "send_email", mail)
+    monkeypatch.setattr(delivery, "policy_owners", lambda *_: [test_user])
+    monkeypatch.setattr(
+        delivery.notification_preferences, "get_by_user", lambda *_: None
+    )
+    monkeypatch.setattr(
+        delivery.crud_approval_workflow, "get_default", lambda *a, **kw: object()
+    )
+    monkeypatch.setattr(
+        delivery, "resolve_webhook_target", lambda *_: ("slack", "https://example.com")
+    )
+    monkeypatch.setattr(delivery, "sync_shim_endpoint", lambda *_: object())
+    monkeypatch.setattr(delivery.outbox, "enqueue_raw_delivery", enqueue)
+    url = f"https://example.com/console/policies?proposal={row.id}"
+    delivery.notify(db_session, row, url)
+    for payload in (str(mail.call_args.args), str(enqueue.call_args.kwargs["payload"])):
+        assert "May loosen access" in payload and url in payload
+        assert "not-for-delivery" not in payload and "/apply" not in payload
+    events = crud_audit_log.get_by_account(
+        db_session, account_id=test_user.account_id, resource_id=str(row.id)
+    )
+    assert {e.action for e in events} == {
+        "policy_proposal_proposed",
+        "policy_proposal_notification_requested",
+    }

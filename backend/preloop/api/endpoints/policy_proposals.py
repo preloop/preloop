@@ -1,0 +1,144 @@
+"""Human review of management-tool policy proposals."""
+
+from datetime import UTC, datetime
+from typing import Annotated, Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy.orm import Session
+
+from preloop.api.auth import get_current_active_user
+from preloop.api.endpoints.policies import _record_applied_version
+from preloop.models import models
+from preloop.models.crud import policy_proposal as queue
+from preloop.models.db.session import get_db_session
+from preloop.schemas.management_tools import Change
+from preloop.services.policy import PolicyApplier, export_current_policy
+from preloop.services.policy_changes import base_digest, canonical, prepare
+from preloop.services.policy_proposals import display
+from preloop.utils.permissions import (
+    ensure_permission_in_oss,
+    require_permission,
+    user_holds_permission,
+)
+
+router = APIRouter(prefix="/policies/proposals")
+Db = Annotated[Session, Depends(get_db_session)]
+
+
+def human(
+    request: Request, db: Db, user: models.User = Depends(get_current_active_user)
+) -> models.User:
+    """Require positive console sign-in proof regardless of account role."""
+    flags = vars(user)
+    if (
+        not flags.get("_auth_session_digest")
+        or flags.get("_auth_api_key") is not None
+        or any(
+            flags.get(key)
+            for key in (
+                "_auth_cli_session",
+                "_auth_bound_channel_action",
+                "_auth_oauth_client_id",
+                "_auth_managed_agent_id",
+            )
+        )
+    ):
+        if pid := request.path_params.get("pid"):
+            try:
+                proposal_id = UUID(str(pid))
+            except ValueError:
+                pass
+            else:
+                queue.record_attempt(db, user.account_id, user.id, proposal_id)
+        raise HTTPException(403, "A signed-in human console session is required")
+    return user
+
+
+Human = Annotated[models.User, Depends(human)]
+
+
+@router.get("")
+@require_permission("manage_policies")
+def pending(
+    db: Db,
+    current_user: Human,
+    offset: int = Query(0, ge=0),
+    proposal: UUID | None = None,
+) -> list[dict[str, Any]]:
+    """List pending reviews or follow a notification to the exact decision."""
+    ensure_permission_in_oss(db, current_user, "manage_policies")
+    if proposal:
+        queue.expire(db, current_user.account_id)
+        row = queue.fetch(db, current_user.account_id, proposal)
+        return [display(row)] if row else []
+    return [
+        display(row) for row in queue.page(db, current_user.account_id, offset=offset)
+    ]
+
+
+def locked(db: Session, user: models.User, pid: UUID) -> models.PolicyProposal:
+    """Only one reviewer may transition a pending proposal."""
+    ensure_permission_in_oss(db, user, "manage_policies")
+    row = queue.fetch(db, user.account_id, pid, lock=True)
+    if not row:
+        raise HTTPException(404, "Proposal unavailable")
+    if row.status == "pending" and row.expires_at <= datetime.now(UTC):
+        queue.finish(db, row, "expired", None)
+    if row.status != "pending":
+        raise HTTPException(409, f"Proposal already {row.status}")
+    return row
+
+
+@router.post("/{pid}/decline")
+@require_permission("manage_policies")
+def decline(pid: UUID, db: Db, current_user: Human) -> dict[str, Any]:
+    """Decline without touching any policy objects."""
+    row = locked(db, current_user, pid)
+    queue.finish(db, row, "declined", current_user.id)
+    return display(row)
+
+
+@router.post("/{pid}/apply")
+@require_permission("manage_policies")
+def apply(pid: UUID, db: Db, current_user: Human) -> dict[str, Any]:
+    """Revalidate the exact reviewed change under lock and commit once."""
+    row = locked(db, current_user, pid)
+    account = current_user.account_id
+    actor = current_user.id
+    queue.lock_policy(db, account)
+    live = export_current_policy(db, account_id=account, include_credentials=False)
+    if base_digest(live) != row.base_digest:
+        queue.finish(db, row, "conflict", actor)
+        raise HTTPException(
+            409, "Policy changed since this proposal. Request a fresh diff."
+        )
+    try:
+        _, patch, review = prepare(
+            db, account, actor, live, Change(yaml=canonical(row.patch), operations=None)
+        )
+    except ValueError as exc:
+        queue.finish(db, row, "conflict", actor)
+        raise HTTPException(409, f"Revalidation failed. {exc}") from exc
+    if sorted(map(canonical, review["diff"]["changes"])) != sorted(
+        map(canonical, row.review["diff"]["changes"])
+    ):
+        queue.finish(db, row, "conflict", actor)
+        raise HTTPException(409, "The reviewed diff changed. Request a fresh proposal.")
+    if patch.approval_workflows:
+        if not current_user.is_superuser and not user_holds_permission(
+            db, current_user, "manage_approval_workflows"
+        ):
+            raise HTTPException(403, "Permission to manage approval workflows required")
+    if row.expires_at <= datetime.now(UTC):
+        queue.finish(db, row, "expired", None)
+        raise HTTPException(409, "Proposal expired")
+    result = PolicyApplier(db, account_id=account, actor_id=actor).apply(
+        patch, commit=False
+    )
+    if not result.success:
+        queue.fail_import(db, row, actor)
+        raise HTTPException(422, "Policy import failed. Review the current policy.")
+    queue.finish(db, row, "applied", actor)
+    _record_applied_version(db, str(account), actor, patch.metadata.name, result)
+    return display(row)

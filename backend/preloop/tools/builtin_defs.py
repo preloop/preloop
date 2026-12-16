@@ -1192,6 +1192,18 @@ BUILTIN_TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
     "search_audit_log": _annotations(
         "Search audit log", read_only=True, open_world=False
     ),
+    "propose_policy_change": _annotations(
+        "Propose policy change", read_only=False, open_world=True
+    ),
+    "simulate_policy": _annotations(
+        "Simulate policy", read_only=True, open_world=False
+    ),
+    "get_policy_proposal": _annotations(
+        "Get policy proposal", read_only=True, open_world=False
+    ),
+    "list_policy_proposals": _annotations(
+        "List policy proposals", read_only=True, open_world=False
+    ),
     "export_policy": _annotations("Export policy", read_only=True, open_world=False),
     # Issue trackers (external systems).
     "get_issue": _annotations("Get issue", read_only=True, open_world=True),
