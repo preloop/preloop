@@ -1074,14 +1074,14 @@ actions:
   inputs:
     type: object
     properties:
-      tracker: {type: string, format: uuid}
-      repositories:
-        type: array
-        items: {type: string, format: uuid}
-      model: {type: string, format: uuid}
-      trigger: {type: string, enum: [opened, updated]}
-      posting_proof: {type: string, minLength: 1}
-    required: [tracker, repositories, model, trigger, posting_proof]
+      tracker_id: {type: string, format: uuid}
+      project_id: {type: string, format: uuid}
+      ai_model_id: {type: string, format: uuid}
+      trigger: {type: string, enum: [opened, updates]}
+      request_id: {type: string, format: uuid}
+      rights_confirmed: {const: true}
+      plan_digest: {type: string, minLength: 64, maxLength: 64}
+    required: [tracker_id, project_id, ai_model_id, request_id, rights_confirmed, plan_digest]
     additionalProperties: false
   preview:
     sentence: '{reviewer} will read and comment on new pull requests in {repositories}
@@ -1091,11 +1091,80 @@ actions:
   addable: true
   apply: POST /api/v1/flows
   status: existing
-  operation_id: create_flow_api_v1_flows_post
-  body_fields: [name, prompt_template, agent_config, git_clone_config, trigger_project_ids,
-    ai_model_id]
+  operation_id: enable_review_api_v1_flows_review_setup_enable_post
+  body_fields: [tracker_id, project_id, ai_model_id, trigger, request_id, rights_confirmed, plan_digest]
+  related:
+  - apply: GET /api/v1/flows/review-setup/coverage
+    status: existing
+    operation_id: read_review_coverage_api_v1_flows_review_setup_coverage_get
+    requires: [view_flows, create_flows, view_trackers, view_organizations, view_projects, view_ai_models]
+    query_fields: [tracker_id, project_id, trigger, ai_model_id]
   undo:
   - {target: flow.pause, seconds: 600, condition: per new flow}
+
+- id: review.check
+  title: Check review status
+  phrases: [check review status, check the first review]
+  permission: view_flows
+  requires: [view_flows]
+  sources: [set-up-review, flows]
+  inputs:
+    type: object
+    properties:
+      flow_id: {type: string, format: uuid}
+    required: [flow_id]
+    additionalProperties: false
+  preview:
+    sentence: Check the first and latest review attempts for {flow}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flows/review-setup/receipts
+  query_fields: [flow_id]
+  status: existing
+  operation_id: read_review_receipts_api_v1_flows_review_setup_receipts_get
+
+- id: run.repair
+  title: Fix and run again
+  phrases: [fix and run again, repair a failed run]
+  permission: execute_flows and edit_flows for saved changes
+  requires: [execute_flows]
+  sources: [run-case]
+  inputs:
+    type: object
+    properties:
+      execution_id: {type: string, format: uuid}
+      check: {type: string, enum: [signin, rule, prompt, external]}
+      changes:
+        type: object
+        properties:
+          prompt_template: {type: string, minLength: 1, maxLength: 200000}
+          ai_model_id: {type: string, format: uuid}
+        additionalProperties: false
+      revision: {type: integer, minimum: 0}
+      plan_digest: {type: string, minLength: 64, maxLength: 64}
+      request_id: {type: string, format: uuid}
+    required: [execution_id, changes, revision, plan_digest, request_id]
+    additionalProperties: false
+  preview:
+    sentence: Review changes to {flow} before starting a new attempt of {run}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flows/executions/{execution_id}/repair
+  status: existing
+  operation_id: apply_run_repair_api_v1_flows_executions__execution_id__repair_post
+  body_fields: [changes, revision, plan_digest, request_id, check]
+  related:
+  - apply: POST /api/v1/flows/executions/{execution_id}/repair-preview
+    status: existing
+    operation_id: preview_run_repair_api_v1_flows_executions__execution_id__repair_preview_post
+    requires: [execute_flows]
+    body_fields: [changes, check]
+  - apply: GET /api/v1/flows/executions/{execution_id}/repairs/{request_id}
+    status: existing
+    operation_id: read_run_repair_api_v1_flows_executions__execution_id__repairs__request_id__get
+    requires: [view_flows]
 
 - id: tracker.connect
   title: Connect a tracker

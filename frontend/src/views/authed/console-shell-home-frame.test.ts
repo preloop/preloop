@@ -68,4 +68,14 @@ describe('console-shell frame flip on Home', () => {
     element._handlePreferencesChanged();
     expect(render.called).to.equal(false);
   });
+
+  it('leaves the heading visible when the page animates its own contents', () => {
+    const element = shell('/console/flows/new', 'flow-view');
+    element._newFrame = true;
+    const page = element.firstElementChild;
+    const animate = sinon.spy(page, 'animate');
+    Object.defineProperty(page, 'handlesConsoleEntry', { value: true });
+    element.outletTransitionHook('/console/flows/new');
+    expect(animate.called).to.equal(false);
+  });
 });

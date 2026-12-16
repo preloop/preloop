@@ -7,6 +7,7 @@ fixtures; no provider is called.
 """
 
 import uuid
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -20,6 +21,7 @@ from preloop.models.crud import (
     crud_project,
     crud_review_publication_receipt,
     crud_tracker,
+    crud_tracker_scope_rule,
     review_scope,
 )
 from preloop.models.schemas.flow import FlowCreate
@@ -65,6 +67,15 @@ def _project(db_session, tracker, name="api"):
             "is_active": True,
         },
     )
+    crud_tracker_scope_rule.create(
+        db_session,
+        obj_in={
+            "tracker_id": tracker.id,
+            "scope_type": "ORGANIZATION",
+            "identifier": org.identifier,
+            "rule_type": "INCLUDE",
+        },
+    )
     project = crud_project.create(
         db_session,
         obj_in={
@@ -87,6 +98,9 @@ def model(db_session, test_user):
             "name": "Reviewer model",
             "provider_name": "openai",
             "model_identifier": "synthetic-reviewer",
+            "meta_data": {
+                "pricing": {"input_price_per_1k": 0.001, "output_price_per_1k": 0.002}
+            },
             "account_id": test_user.account_id,
         },
     )
@@ -104,6 +118,10 @@ def preset(db_session, test_user):
             agent_type="codex",
             agent_config={},
             is_preset=True,
+            allowed_mcp_tools=[
+                {"server_name": "preloop-mcp", "tool_name": name}
+                for name in ("get_pull_request", "update_pull_request")
+            ],
         ),
         account_id=test_user.account_id,
     )
@@ -121,6 +139,19 @@ def _enable(client, tracker, project, model, **extra):
         "rights_confirmed": True,
         **extra,
     }
+    if "plan_digest" not in body:
+        preview = client.get(
+            "/api/v1/flows/review-setup/coverage",
+            params={
+                k: body[k]
+                for k in ("tracker_id", "project_id", "ai_model_id", "trigger")
+            },
+        )
+        body["plan_digest"] = (
+            preview.json()["repositories"][0].get("plan_digest")
+            if preview.is_success
+            else None
+        ) or "0" * 64
     return client.post("/api/v1/flows/review-setup/enable", json=body)
 
 
@@ -328,21 +359,54 @@ def test_only_a_matching_provider_receipt_counts_as_posted(
     db_session.flush()
     assert client.get(url).json()["first_posted"] is None
 
-    crud_review_publication_receipt.record(
+    proof = crud_review_publication_receipt.record(
         db_session,
         account_id=test_user.account_id,
         execution_id=run.id,
         provider="github",
-        repository="example/api",
+        repository=project.slug,
         pull_request=7,
         review_action="comment",
         provider_review_id=12,
     )
     db_session.flush()
-    posted = client.get(url).json()["first_posted"]
+    assert client.get(url).json()["first_posted"] is None
+    run.result = {
+        "review_publication": {"status": "published", "receipt_id": str(proof.id)}
+    }
+    for path, number, sha in (
+        ("other/api", 7, "a"),
+        (project.slug, 8, "a"),
+        (project.slug, 7, "b"),
+        (project.slug, 7, "a"),
+    ):
+        proof.head_sha = "a" * 40
+        run.trigger_event_details = {
+            "source": "github",
+            "tracker_id": str(tracker.id),
+            "project_id": str(project.id),
+            "payload": {
+                "repository": {"full_name": path},
+                "pull_request": {"number": number, "head": {"sha": sha * 40}},
+            },
+        }
+        db_session.flush()
+        posted = client.get(url).json()["first_posted"]
+        if path != project.slug or number != 7 or sha != "a":
+            assert posted is None
+    assert posted["review_url"].endswith("/pull/7#pullrequestreview-12")
     assert posted["provider_review_id"] == "12"
     assert posted["execution_id"] == str(run.id)
     assert skipped.id != run.id
+    proof.provider_review_id = "opaque"
+    db_session.flush()
+    assert client.get(url).json()["first_posted"]["review_url"] is None
+    for field in ("tracker_id", "project_id", "source"):
+        previous = run.trigger_event_details
+        run.trigger_event_details = {**previous, field: "different"}
+        db_session.flush()
+        assert client.get(url).json()["first_posted"] is None
+        run.trigger_event_details = previous
 
 
 def _usage(db_session, test_user, execution, cost, source="catalog"):
@@ -438,3 +502,212 @@ def test_unpriced_attempts_make_the_subtotal_partial(
     assert body["complete"] is False
     assert body["per_review"] is None
     assert body["cost"] == pytest.approx(0.04)
+
+
+def test_setup_prices_complete_runs_and_binds_the_preview(
+    client: Any,
+    db_session: Any,
+    test_user: models.User,
+    model: models.AIModel,
+    preset: models.Flow,
+) -> None:
+    """Only comparable complete review attempts enter the model estimate."""
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    earlier = _project(db_session, tracker, "web")
+    flow_id = _enable(client, tracker, earlier, model).json()["flow_id"]
+    for size in (1000, 3000):
+        run = _attempt(db_session, flow_id)
+        db_session.add(
+            models.ApiUsage(
+                account_id=test_user.account_id,
+                flow_execution_id=run.id,
+                endpoint="/v1/responses",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+                action_type="model_gateway",
+                prompt_tokens=size,
+                completion_tokens=1000,
+                ai_model_id=model.id,
+            )
+        )
+    _attempt(db_session, flow_id)
+    db_session.flush()
+    params = {
+        "tracker_id": str(tracker.id),
+        "project_id": str(project.id),
+        "ai_model_id": str(model.id),
+    }
+    data = client.get("/api/v1/flows/review-setup/coverage", params=params).json()
+    assert data["estimate"]["samples"] == 2
+    assert data["estimate"]["attempts"] == 3
+    assert data["estimate"]["low"] == pytest.approx(0.003)
+    assert data["estimate"]["high"] == pytest.approx(0.005)
+    row = data["repositories"][0]
+    assert len(row["samples"]) == 3
+    assert row["samples"][1]["preview"]["outcome"] != "allowed"
+    model.meta_data = {"pricing": {"price_per_1k": 0.3}}
+    db_session.flush()
+    assert (
+        _enable(
+            client, tracker, project, model, plan_digest=row["plan_digest"]
+        ).status_code
+        == 409
+    )
+
+
+def test_setup_uses_gateway_denial_and_rechecks_role(
+    client: Any,
+    db_session: Any,
+    test_user: models.User,
+    model: models.AIModel,
+    preset: models.Flow,
+) -> None:
+    """A later deny and a revoked project permission both stop a reviewed enable."""
+    from preloop.models import schemas
+    from preloop.models.crud import crud_tool_configuration, crud_tool_access_rule
+
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    params = {
+        "tracker_id": str(tracker.id),
+        "project_id": str(project.id),
+        "ai_model_id": str(model.id),
+    }
+    path = "/api/v1/flows/review-setup/coverage"
+    plan = client.get(path, params=params).json()["repositories"][0]
+    with patch(
+        "preloop.api.auth.permissions.has_permission",
+        side_effect=lambda user, key, db: key != "view_projects",
+    ):
+        assert client.get(path, params=params).status_code == 403
+        assert (
+            _enable(
+                client, tracker, project, model, plan_digest=plan["plan_digest"]
+            ).status_code
+            == 403
+        )
+    config = crud_tool_configuration.create(
+        db_session,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=str(test_user.account_id),
+            tool_name="update_pull_request",
+            tool_source="builtin",
+        ),
+    )
+    crud_tool_access_rule.create(
+        db_session,
+        obj_in={
+            "tool_configuration_id": config.id,
+            "account_id": test_user.account_id,
+            "action": "deny",
+            "condition_type": "cel",
+            "condition_expression": 'args.review_action == "comment"',
+            "description": "Comments restricted",
+        },
+    )
+    db_session.flush()
+    checked = client.get(path, params=params).json()["repositories"][0]
+    assert checked["samples"][1]["preview"]["outcome"] == "blocked"
+    assert (
+        checked["samples"][1]["preview"]["controlling"]["detail"]
+        == "Comments restricted"
+    )
+    assert (
+        _enable(
+            client, tracker, project, model, plan_digest=plan["plan_digest"]
+        ).status_code
+        == 409
+    )
+    assert not review_scope.for_projects(
+        db_session, test_user.account_id, tracker.id, [project.id]
+    )
+
+
+def test_hook_and_price_evidence(
+    client: Any,
+    db_session: Any,
+    test_user: models.User,
+    model: models.AIModel,
+    preset: models.Flow,
+) -> None:
+    """A failed hook is actionable and an unmatched delivery never proves posting."""
+    from preloop.models.crud import tracker_hook_receipt
+
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    tracker_hook_receipt.record_subscription(
+        db_session, tracker.id, project.id, "denied"
+    )
+    assert _enable(client, tracker, project, model).status_code == 409
+    tracker_hook_receipt.record_subscription(
+        db_session, tracker.id, project.id, "registered"
+    )
+    flow_id = _enable(client, tracker, project, model).json()["flow_id"]
+    tracker_hook_receipt.record_delivery(
+        db_session, tracker, project.identifier, "pull_request_opened", "delivery"
+    )
+    response = client.get(
+        "/api/v1/flows/review-setup/receipts", params={"flow_id": flow_id}
+    )
+    assert response.json()["delayed"]
+    assert response.json()["first_posted"] is None
+    model.meta_data = {}
+    db_session.flush()
+    other = _project(db_session, tracker, "web")
+    assert _enable(client, tracker, other, model).status_code == 422
+
+
+def test_first_and_latest_publications_are_separately_verified(
+    client: Any,
+    db_session: Any,
+    test_user: models.User,
+    model: models.AIModel,
+    preset: models.Flow,
+) -> None:
+    """A later post needs its own matching proof and independent cost."""
+    from datetime import datetime, timedelta, timezone
+
+    start = datetime.now(timezone.utc) - timedelta(minutes=5)
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow_id = _enable(client, tracker, project, model).json()["flow_id"]
+    for number in [1, 2]:
+        run = _attempt(db_session, flow_id)
+        run.trigger_event_details = {
+            "source": "github",
+            "tracker_id": str(tracker.id),
+            "project_id": str(project.id),
+            "payload": {
+                "repository": {"full_name": project.slug},
+                "pull_request": {"number": number, "head": {"sha": "a" * 40}},
+            },
+        }
+        receipt = crud_review_publication_receipt.record(
+            db_session,
+            account_id=test_user.account_id,
+            execution_id=run.id,
+            provider="github",
+            repository=project.slug,
+            pull_request=number,
+            review_action="comment",
+            provider_review_id=number + 10,
+        )
+        run.start_time = start + timedelta(minutes=number)
+        receipt.created_at = start + timedelta(minutes=number, seconds=10)
+        run.result = {
+            "review_publication": {"status": "published", "receipt_id": str(receipt.id)}
+        }
+        _usage(db_session, test_user, run, 0.01 * number)
+        db_session.flush()
+    path = "/api/v1/flows/review-setup/receipts"
+    result = client.get(path, params={"flow_id": flow_id}).json()
+    assert result["first_posted"]["pull_request"] == "1"
+    assert result["latest_posted"]["pull_request"] == "2"
+    assert result["latest_attempt"]["estimated_cost"] == pytest.approx(0.02)
+    receipt.provider_review_id = " "
+    db_session.flush()
+    result = client.get(path, params={"flow_id": flow_id}).json()
+    assert result["latest_posted"] is None
+    assert result["first_posted"]["pull_request"] == "1"

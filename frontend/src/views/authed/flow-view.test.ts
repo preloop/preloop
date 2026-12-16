@@ -2624,6 +2624,7 @@ describe('Review setup route', () => {
     ] as const) {
       setNewConsoleForTest(on);
       view.onBeforeEnter({ params: { flowId }, search });
+      expect(view.handlesConsoleEntry).to.equal(setup);
       const rendered = view.render() as { strings?: readonly string[] };
       expect(
         (rendered.strings ?? []).join('').includes('<review-setup>'),

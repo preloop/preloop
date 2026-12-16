@@ -40,6 +40,23 @@ describe('Hosted review setup', () => {
     provider_name: 'openai',
     executor_eligibility: { hosted: { eligible: true } },
   };
+  const samples = ['read', 'write', 'outside'].map((reason) => ({
+    tool_id:
+      'builtin/' +
+      (reason === 'read' ? 'get_pull_request' : 'update_pull_request'),
+    tool_name: reason === 'read' ? 'get_pull_request' : 'update_pull_request',
+    label: reason === 'read' ? 'Read the diff' : 'Post a review',
+    reason,
+    server_name: 'tracker',
+    preview: {
+      outcome: reason === 'outside' ? 'blocked' : 'indeterminate',
+      stages: [],
+      assignments: [],
+      unknowns: [],
+      credential: { upstream: { mode: 'shared', auth_type: 'tracker' } },
+      controlling: null,
+    },
+  }));
   let data: Record<string, unknown>;
   let status: Record<string, number>;
   let requests: string[];
@@ -60,6 +77,17 @@ describe('Hosted review setup', () => {
       'flows/presets/summary': [preset],
       'flows/presets/preset': preset,
       trackers: [tracker],
+      'work/trackers': {
+        matched: 2,
+        nextCursor: null,
+        items: ['api', 'web'].map((name, i) => ({
+          id: i ? 'web' : 'repo',
+          name,
+          tracker_id: 'tracker',
+          organization: 'example',
+          state: 'pending',
+        })),
+      },
       organizations: {
         items: [{ id: 'org', tracker_id: 'tracker', name: 'example' }],
       },
@@ -72,7 +100,14 @@ describe('Hosted review setup', () => {
       'flows/review-setup/coverage': {
         events: ['pull_request_opened'],
         preset_id: 'preset',
-        repositories: [{ project_id: 'repo', state: 'uncovered' }],
+        repositories: [
+          {
+            project_id: 'repo',
+            state: 'uncovered',
+            plan_digest: 'a'.repeat(64),
+            samples,
+          },
+        ],
         estimate: { per_review: 0.04, samples: 9, basis: 'Average of 9.' },
       },
       'flows/review-setup/receipts': {
@@ -94,7 +129,11 @@ describe('Hosted review setup', () => {
         path === 'flows/review-setup/enable'
           ? (data[path] ?? { state: 'created', flow_id: 'review' })
           : (data[path] ?? []);
-      return new Response(JSON.stringify(body), {
+      const result =
+        typeof body === 'function'
+          ? await body(new URL(String(input), location.origin).searchParams)
+          : body;
+      return new Response(JSON.stringify(result), {
         status: status[path] ?? 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -126,8 +165,11 @@ describe('Hosted review setup', () => {
     target.click();
     await (root.host as ReviewSetup).updateComplete;
   }
+  function projects(root: ShadowRoot) {
+    return root.querySelector('console-windowed-list')!.shadowRoot!;
+  }
   async function pick(root: ShadowRoot, label: string) {
-    const box = Array.from(root.querySelectorAll('li label'))
+    const box = Array.from(projects(root).querySelectorAll('label'))
       .find((l) => l.textContent?.includes(label))!
       .querySelector('input')!;
     box.checked = true;
@@ -138,7 +180,9 @@ describe('Hosted review setup', () => {
     await pick(root, 'example/api');
     await click(root, 'Continue');
     await click(root, 'Check coverage');
-    await waitUntil(() => root.textContent!.includes('What this allows'));
+    await waitUntil(
+      () => !!root.querySelector('[aria-label="What this allows"]')
+    );
   }
   async function confirm(root: ShadowRoot) {
     const box = root.querySelector('sl-checkbox') as HTMLInputElement;
@@ -146,6 +190,16 @@ describe('Hosted review setup', () => {
     box.dispatchEvent(new Event('sl-change'));
     await (root.host as ReviewSetup).updateComplete;
   }
+
+  it('keeps the title outside the shared entry motion', async () => {
+    const animate = sinon.spy(HTMLElement.prototype, 'animate');
+    const root = await setup();
+    const body = root.querySelector('.inside');
+    expect(body!.contains(root.querySelector('#review-title'))).to.be.false;
+    expect(animate.calledOn(body)).to.equal(
+      !matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  });
 
   it('shows four steps, starts without an agent and keeps one primary', async () => {
     const root = await setup();
@@ -188,7 +242,9 @@ describe('Hosted review setup', () => {
     await confirm(root);
     await click(root, 'Back');
     await click(root, 'Check coverage');
-    await waitUntil(() => root.textContent!.includes('What this allows'));
+    await waitUntil(
+      () => !!root.querySelector('[aria-label="What this allows"]')
+    );
     expect(
       (root.querySelector('sl-checkbox') as HTMLInputElement).checked
     ).to.equal(false);
@@ -269,8 +325,18 @@ describe('Hosted review setup', () => {
       events: ['pull_request_opened'],
       preset_id: 'preset',
       repositories: [
-        { project_id: 'repo', state: 'uncovered' },
-        { project_id: 'web', state: 'uncovered' },
+        {
+          project_id: 'repo',
+          state: 'uncovered',
+          plan_digest: 'a'.repeat(64),
+          samples,
+        },
+        {
+          project_id: 'web',
+          state: 'uncovered',
+          plan_digest: 'a'.repeat(64),
+          samples,
+        },
       ],
       estimate: { per_review: 0.04, samples: 3, basis: 'Average of 3.' },
     };
@@ -332,6 +398,211 @@ describe('Hosted review setup', () => {
     await click(root, 'Enable reviews');
     await waitUntil(() => root.textContent!.includes('exhausted'));
     expect(enables).to.be.empty;
+  });
+
+  it('accepts a returned reviewer model only from eligible choices and restores no consent', async () => {
+    const before = location.href;
+    try {
+      data['ai-models'] = [
+        model,
+        { ...model, id: 'chosen', name: 'New choice' },
+      ];
+      sessionStorage.setItem(
+        'review-setup:account:member',
+        JSON.stringify({
+          tracker: 'tracker',
+          projects: ['repo'],
+          model: 'model',
+          step: 2,
+          confirmed: true,
+        })
+      );
+      history.replaceState(
+        {},
+        '',
+        '/console/flows/new?setup=reviews&ai_model_id=chosen'
+      );
+      const root = await setup();
+      expect(root.querySelector('select')?.value).to.equal('chosen');
+      expect(root.querySelector('a[href*="/chosen?tab=usage"]')).to.exist;
+      expect(location.search).to.equal('?setup=reviews');
+      await click(root, 'Check coverage');
+      await waitUntil(() => !!root.querySelector('sl-checkbox'));
+      expect(
+        (root.querySelector('sl-checkbox') as HTMLInputElement).checked
+      ).to.equal(false);
+      expect(enables).to.have.length(0);
+    } finally {
+      history.replaceState({}, '', before);
+    }
+  });
+
+  it('shows the scoped estimate range, coverage and evaluated catalogue preview', async () => {
+    Object.assign(data['flows/review-setup/coverage']!, {
+      preview: {
+        sentence: '{reviewer} uses {model} in {repositories}.',
+        what_this_allows: true,
+      },
+      estimate: {
+        per_review: 0.003,
+        low: 0.001,
+        high: 0.005,
+        samples: 2,
+        basis: '2 of 3 recent reviews.',
+      },
+    });
+    const root = await setup();
+    await toConfirm(root);
+    expect(root.textContent).to.include('Range $0.001 – $0.005');
+    expect(root.textContent).to.include('2 of 3 recent reviews.');
+    expect(root.textContent).to.include('The hosted reviewer uses Model');
+    const access = root.querySelector('what-this-allows')!;
+    await access.updateComplete;
+    expect(access.shadowRoot!.textContent).to.include('Cannot tell yet');
+    expect(access.shadowRoot!.textContent).to.include('Refused');
+    expect(root.activeElement?.id).to.equal('review-title');
+  });
+
+  for (const project of ['web', 'outside']) {
+    it(
+      'validates the tracker return and keeps the originating route for ' +
+        project,
+      async () => {
+        const before = location.href;
+        try {
+          history.replaceState(
+            {},
+            '',
+            '/console/flows/new?setup=reviews&source=plan&trackerId=tracker&project=' +
+              project +
+              '#start'
+          );
+          const root = await setup();
+          expect(
+            requests.some((p) => p.includes('preferred=' + project))
+          ).to.equal(true);
+          expect(location.search + location.hash).to.equal(
+            '?setup=reviews&source=plan#start'
+          );
+          const chosen = projects(root).querySelectorAll('input:checked');
+          expect(chosen.length).to.equal(project === 'web' ? 1 : 0);
+          if (project === 'web')
+            expect(chosen[0]!.parentElement!.textContent).to.include(
+              'example/web'
+            );
+          else expect(root.textContent).to.include('outside this tracker');
+          expect(enables).to.be.empty;
+        } finally {
+          history.replaceState({}, '', before);
+        }
+      }
+    );
+  }
+
+  it('pages and selects all matches by scoped count without rendering all pages', async () => {
+    const rows = Array.from({ length: 52 }, (_, i) => ({
+      id: String(i),
+      name: 'api-' + i,
+      tracker_id: 'tracker',
+      organization: 'example',
+    }));
+    data['work/trackers'] = (params: URLSearchParams) => {
+      if (params.get('count')) return { matched: rows.length, total: 70 };
+      const index = Number(params.get('cursor'));
+      return {
+        items: rows.slice(index, index + 50),
+        nextCursor: index ? null : '50',
+      };
+    };
+    const root = await setup();
+    const list = projects(root);
+    expect(list.querySelectorAll('input').length).to.be.lessThan(50);
+    list.querySelector<HTMLButtonElement>('.more')!.click();
+    await waitUntil(() => list.textContent!.includes('example/api-51'));
+    await click(root, 'Select all 52');
+    await waitUntil(() => root.textContent!.includes('52 selected'));
+    expect(list.querySelectorAll('input:checked').length).to.equal(
+      list.querySelectorAll('input').length
+    );
+    expect(requests.some((p) => p.includes('count=true'))).to.be.true;
+    expect(requests.some((p) => p.includes('cursor=50&limit=50'))).to.be.true;
+  });
+
+  it('drops consent and the reviewed plan on a stale or revoked enable', async () => {
+    const root = await setup();
+    await toConfirm(root);
+    await confirm(root);
+    const path = 'flows/review-setup/enable';
+    data[path] = { detail: 'Access changed. Check coverage again.' };
+    status[path] = 409;
+    await click(root, 'Enable reviews');
+    await waitUntil(() => !!button(root, 'Check coverage'));
+    expect(root.querySelector('sl-checkbox')).to.be.null;
+    await click(root, 'Check coverage');
+    await waitUntil(() => !!root.querySelector('sl-checkbox'));
+    expect((root.querySelector('sl-checkbox') as HTMLInputElement).checked).to
+      .be.false;
+    await confirm(root);
+    status[path] = 403;
+    await click(root, 'Enable reviews');
+    await waitUntil(() =>
+      root.textContent!.includes('You cannot create flows')
+    );
+    expect(root.querySelector('what-this-allows, sl-checkbox')).to.be.null;
+    expect(enables).to.have.length(2);
+  });
+
+  it('keeps the newest scoped receipt, including a real hold and a missing post link', async () => {
+    const path = 'flows/review-setup/receipts';
+    const initial = { ...(data[path] as object), delayed: true };
+    data[path] = initial;
+    const root = await setup();
+    await toConfirm(root);
+    await confirm(root);
+    await click(root, 'Enable reviews');
+    await waitUntil(() => root.textContent!.includes('Event received'));
+    let release!: () => void;
+    data[path] = () =>
+      new Promise((resolve) => {
+        release = () => resolve(initial);
+      });
+    await click(root, 'Check for review');
+    await waitUntil(() => !!release);
+    data[path] = {
+      ...initial,
+      first_attempt: { id: 'one', status: 'SUCCEEDED' },
+      latest_attempt: { id: 'two', status: 'WAITING_FOR_HUMAN' },
+      first_posted: {
+        execution_id: 'one',
+        repository: 'example/api',
+        pull_request: '7',
+        provider_review_id: 'opaque',
+      },
+    };
+    await click(root, 'Check for review');
+    await waitUntil(() => root.textContent!.includes('No direct review link'));
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(root.textContent).to.include('Waiting for a response');
+    expect(root.querySelector('a[href="/console/runs/two"]')).to.exist;
+    expect(button(root, 'Open review')).to.be.undefined;
+    data[path] = {
+      ...(data[path] as object),
+      latest_attempt: { id: 'two', status: 'SUCCEEDED', estimated_cost: 0.035 },
+      latest_posted: {
+        execution_id: 'two',
+        review_url: 'https://example.com/example/api/pull/8',
+      },
+    };
+    await click(root, 'Check for review');
+    await waitUntil(() => root.textContent!.includes('Open latest review'));
+    expect(root.textContent).to.include('Latest attempt · Posted');
+    expect(root.textContent).to.include('$0.035');
+    expect(root.textContent).not.to.include('unconfirmed');
+    status[path] = 403;
+    await click(root, 'Check for review');
+    await waitUntil(() => root.textContent!.includes('outside your access'));
+    expect(root.textContent).not.to.include('example/api');
   });
 
   it('hands off to Connect a tracker with a return to this setup', async () => {

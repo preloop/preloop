@@ -162,6 +162,9 @@ def test_save_and_retry_links_both_attempts_and_audits(
         db_session, id=uuid.UUID(receipt["child_execution_id"])
     )
     assert child.retry_of_execution_id == execution.id
+    condition = starter.calls[0]["expected_revision"]
+    assert condition.matches(receipt["revision_after"])
+    assert not condition.matches(receipt["revision_before"])
     assert starter.calls[0]["triggered_by"]
     assert starter.calls[0]["trigger_event_data"]["payload"] == {"number": 7}
     db_session.refresh(flow)
@@ -372,3 +375,262 @@ def test_the_simple_retry_keeps_its_guards(client, db_session, flow, starter):
     response = client.post(f"/api/v1/flows/executions/{execution.id}/retry")
     assert response.status_code == 409
     assert starter.calls == []
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "head",
+        "repository",
+        "branch",
+        "closed",
+        "offline",
+        "after_save",
+        "rule",
+        "signin",
+    ],
+)
+def test_repair_rechecks_remote_target_before_saving(
+    client: Any,
+    db_session: Any,
+    flow: Any,
+    starter: Any,
+    test_user: Any,
+    drift: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A different provider target invalidates even a confirmed prompt edit."""
+    from unittest.mock import AsyncMock
+    from tests.endpoints.test_review_setup import _tracker, _project
+
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow.trigger_event_source = str(tracker.id)
+    flow.trigger_project_ids = [str(project.id)]
+    flow.trigger_event_types = ["pull_request_opened"]
+    flow.allowed_mcp_tools = ["get_pull_request", "update_pull_request"]
+    url = f"https://example.com/{project.slug}/pull/7"
+    details = {
+        "tracker_id": str(tracker.id),
+        "project_id": str(project.id),
+        "source": "github",
+        "type": "pull_request_opened",
+        "payload": {
+            "repository": {"full_name": project.slug},
+            "pull_request": {
+                "number": 7,
+                "html_url": url,
+                "head": {"sha": "a" * 40},
+                "base": {"ref": "main"},
+            },
+        },
+    }
+    run = _execution(db_session, flow, details=details)
+    live = {
+        "url": url,
+        "number": 7,
+        "head_sha": "a" * 40,
+        "state": "open",
+        "target_branch": "main",
+    }
+    adapter = AsyncMock()
+    adapter.get_pull_request.return_value = live
+    monkeypatch.setattr(
+        "preloop.api.common.get_tracker_client", AsyncMock(return_value=adapter)
+    )
+    changes = {"prompt_template": "updated"}
+    plan = _preview(client, run, changes)
+    assert plan["can_retry"], plan["blockers"]
+    assert plan["target"]["head"] == "a" * 40
+    assert [sample["reason"] for sample in plan["samples"]] == [
+        "read",
+        "write",
+        "outside",
+    ]
+    assert plan["samples"][-1]["preview"]["outcome"] == "blocked"
+    if drift == "after_save":
+        adapter.get_pull_request.side_effect = [live, {**live, "head_sha": "b" * 40}]
+        receipt = _apply(client, run, plan, changes).json()
+        assert receipt["state"] == "retry_failed"
+        assert receipt["save_audit_id"] and "head changed" in receipt["error"]
+        assert not receipt["child_execution_id"] and not starter.calls
+        return
+    if drift == "signin":
+        path = f"/api/v1/flows/executions/{run.id}/repair-preview"
+        checked = client.post(path, json={"check": "signin"}).json()
+        assert checked["can_retry"]
+        adapter.get_pull_request.assert_awaited_with("7", metadata_only=True)
+        assert _apply(client, run, checked).status_code == 409
+        assert not starter.calls
+        return
+    if drift == "rule":
+        from preloop.models import schemas
+        from preloop.models.crud import crud_tool_configuration, crud_tool_access_rule
+
+        config = crud_tool_configuration.create(
+            db_session,
+            config_in=schemas.ToolConfigurationCreate(
+                account_id=str(test_user.account_id),
+                tool_name="update_pull_request",
+                tool_source="builtin",
+            ),
+        )
+        crud_tool_access_rule.create(
+            db_session,
+            obj_in={
+                "tool_configuration_id": config.id,
+                "account_id": test_user.account_id,
+                "action": "deny",
+                "condition_type": "cel",
+                "condition_expression": f'args.pull_request == "{url}"',
+                "description": "Review restricted",
+            },
+        )
+        path = f"/api/v1/flows/executions/{run.id}/repair-preview"
+        checked = client.post(path, json={"check": "rule"}).json()
+        assert checked["samples"][1]["preview"]["outcome"] == "blocked"
+        assert not checked["can_retry"]
+        assert _apply(client, run, plan, changes).status_code == 409
+        assert not starter.calls
+        return
+    if drift == "offline":
+        adapter.get_pull_request.side_effect = TimeoutError()
+    else:
+        live.update(
+            {
+                "head": {"head_sha": "b" * 40},
+                "repository": {"url": "https://example.com/other/api/pull/7"},
+                "branch": {"target_branch": "other"},
+                "closed": {"state": "closed"},
+            }[drift]
+        )
+    assert _apply(client, run, plan, changes).status_code == 409
+    blocked = _preview(client, run)
+    assert not blocked["can_retry"]
+    assert not starter.calls and flow.prompt_template != "updated"
+    assert adapter.get_pull_request.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind", ["github", "gitlab", "bitbucket", "bitbucket_dc", "azure_devops"]
+)
+async def test_provider_revision_shapes(kind: str) -> None:
+    """Exercise provider-specific fields through read-only adapters."""
+    from unittest.mock import AsyncMock
+    from preloop.services.review_checks import _metadata
+
+    client = AsyncMock()
+    sha = "a" * 40
+    repo = "example/api"
+    if kind in {"github", "gitlab"}:
+        suffix = "pull" if kind == "github" else "-/merge_requests"
+        client.get_merge_request.return_value = client.get_pull_request.return_value = {
+            "url": f"https://example.com/{repo}/{suffix}/7",
+            "head_sha": sha,
+            "target_branch": "main",
+            "state": "open",
+        }
+    elif kind == "azure_devops":
+        client.organization = "org"
+        repo = "org/example/api"
+        client.get_pull_request.return_value = {
+            "pullRequestId": 7,
+            "repository": {"project": {"name": "example"}, "name": "api"},
+            "lastMergeSourceCommit": {"commitId": sha},
+            "targetRefName": "refs/heads/main",
+            "status": "active",
+        }
+    elif kind == "bitbucket_dc":
+        client.get_pull_request.return_value = {
+            "id": 7,
+            "fromRef": {"latestCommit": sha},
+            "toRef": {
+                "displayId": "main",
+                "repository": {"project": {"key": "EXAMPLE"}, "slug": "api"},
+            },
+            "state": "OPEN",
+        }
+    else:
+        client.get_pull_request.return_value = {
+            "id": 7,
+            "source": {"commit": {"hash": sha}},
+            "destination": {
+                "branch": {"name": "main"},
+                "repository": {"full_name": repo},
+            },
+            "state": "OPEN",
+        }
+    row = await _metadata(client, kind, repo, "7")
+    assert (row["repository"], row["number"], row["head"], row["branch"]) == (
+        repo,
+        "7",
+        sha,
+        "main",
+    )
+    client.update_pull_request.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_metadata_only_adapters_read_no_comments_or_diff() -> None:
+    """Exercise the real tracker methods with synthetic HTTP and SDK calls."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from preloop.sync.trackers.github import GitHubTracker
+    from preloop.sync.trackers.gitlab import GitLabTracker
+
+    sha = "a" * 40
+    github = SimpleNamespace(
+        connection_details={"owner": "example", "repo": "api"},
+        _request=AsyncMock(
+            return_value={
+                "html_url": "https://example.com/example/api/pull/7",
+                "state": "open",
+                "head": {"sha": sha},
+                "base": {"ref": "main"},
+            }
+        ),
+    )
+    row = await GitHubTracker.get_pull_request(github, "7", metadata_only=True)
+    assert row["head_sha"] == sha and row["target_branch"] == "main"
+    github._request.assert_awaited_once_with("GET", "/repos/example/api/pulls/7")
+
+    gitlab = MagicMock()
+    gitlab.connection_details = {"project_id": "42"}
+    project = MagicMock()
+    gitlab._make_request = AsyncMock(
+        side_effect=[
+            project,
+            SimpleNamespace(
+                web_url="https://example.com/example/api/-/merge_requests/7",
+                state="opened",
+                sha=sha,
+                target_branch="main",
+            ),
+        ]
+    )
+    row = await GitLabTracker.get_merge_request(gitlab, "7", metadata_only=True)
+    assert row["head_sha"] == sha and row["target_branch"] == "main"
+    assert gitlab._make_request.await_count == 2
+    gitlab._make_request.assert_awaited_with(project.mergerequests.get, "7")
+
+
+def test_halt_or_denied_edit_after_claim_never_starts(
+    client: Any, db_session: Any, flow: Any, starter: Any
+) -> None:
+    """Neither a later stop nor lost edit rights may admit a confirmed repair."""
+    execution = _execution(db_session, flow)
+    changes = {"prompt_template": "updated"}
+    plan = _preview(client, execution, changes)
+    with patch("preloop.services.kill_switch.flows_halted", return_value=True):
+        assert _apply(client, execution, plan, changes).status_code == 409
+    with patch(
+        "preloop.api.auth.permissions.has_permission",
+        side_effect=lambda user, key, db: (
+            key != "edit_flows"
+            or not run_repair.for_execution(db, user.account_id, execution.id)
+        ),
+    ):
+        assert _apply(client, execution, plan, changes).status_code == 403
+    assert not starter.calls and flow.prompt_template != "updated"
