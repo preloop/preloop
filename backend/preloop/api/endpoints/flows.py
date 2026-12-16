@@ -6096,7 +6096,9 @@ def preview_run_repair(
         current_user: Caller.
 
     Returns:
-        The plan, its blockers and earlier repairs of this run.
+        HTTP 200 with the plan, its blockers and earlier repairs of this run.
+        A blocked plan has ``can_retry=false``. Applying it while still blocked
+        returns HTTP 409 without saving or starting a run.
 
     Raises:
         HTTPException: 404 when the run or flow is outside the caller's scope.
@@ -6235,7 +6237,12 @@ def read_run_repair(
     return _repair_receipt(row)
 
 
-@router.post("/flows/executions/{execution_id}/repair")
+@router.post(
+    "/flows/executions/{execution_id}/repair",
+    responses={
+        409: {"description": "Blocked retry, changed plan or reused request id."}
+    },
+)
 @require_permission("execute_flows")
 def apply_run_repair(
     *,
@@ -6443,12 +6450,16 @@ def apply_run_repair(
         error = REPAIR_STALE
     except PermissionError as exc:
         error = str(exc)
-    except (TriageControllerError, ReadOnlyHumanTriggerError) as exc:
+    except ReadOnlyHumanTriggerError:
+        error = review_checks.REPAIR_READ_ONLY
+    except RunnerCapabilityError:
+        error = review_checks.REPAIR_RUNNER_UNAVAILABLE
+    except TriageControllerError as exc:
         error = str(exc)
     except ModelCredentialsRejectedError as exc:
         detail = exc.to_detail()
         error = str(detail.get("message") if isinstance(detail, dict) else detail)
-    except (ModelRoutingError, RunnerCapabilityError) as exc:
+    except ModelRoutingError as exc:
         error = str(exc)
     except FlowHaltActiveError:
         error = "Runs are halted for this account."

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -19,6 +20,8 @@ from preloop.models.crud import crud_flow, crud_flow_execution, run_repair
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.services.issue_triage_controller import TriageControllerError
+from preloop.services.read_only_review import ReadOnlyHumanTriggerError
+from preloop.services.runner_service import RunnerCapabilityError
 from tests.bound_session import bound_session_factory
 
 pytestmark = pytest.mark.usefixtures("telemetry_off")
@@ -308,6 +311,77 @@ def test_preview_without_edit_access_keeps_run_again_only(client, db_session, fl
     assert bare["can_save"] is False and bare["can_retry"] is True
     assert edit["can_retry"] is False
     assert "flow edit access" in edit["blockers"][0]
+
+
+@pytest.mark.parametrize(
+    ("check", "refusal", "message"),
+    [
+        (
+            "preloop.services.runner_service.validate_runner_capabilities",
+            RunnerCapabilityError,
+            "The selected runner pool cannot run this flow. Check its capabilities.",
+        ),
+        (
+            "preloop.services.read_only_review.reject_human_read_only_trigger",
+            ReadOnlyHumanTriggerError,
+            "Start this read-only review through its configured CI or pull request event.",
+        ),
+    ],
+)
+@pytest.mark.parametrize("stage", ["preview", "start"])
+def test_repair_keeps_refusal_details_private(
+    client: TestClient,
+    db_session: Session,
+    flow: models.Flow,
+    starter: _Starter,
+    caplog: pytest.LogCaptureFixture,
+    check: str,
+    refusal: type[ValueError],
+    message: str,
+    stage: str,
+) -> None:
+    """Keep admission errors out of plans, responses, logs and replayed receipts."""
+    marker = "private-exception-detail"
+    execution = _execution(db_session, flow)
+    changes = {"prompt_template": "updated"}
+    request_id = uuid.uuid4()
+    if stage == "preview":
+        with patch(check, side_effect=refusal(marker)):
+            plan = _preview(client, execution, changes)
+            response = _apply(client, execution, plan, changes, request_id)
+        assert not plan["can_retry"]
+        assert plan["blockers"] == [message]
+        assert response.status_code == 409
+        assert response.json()["detail"] == message
+        assert marker not in str(plan) + response.text
+        assert not starter.calls
+        assert not run_repair.for_execution(
+            db_session, uuid.UUID(str(flow.account_id)), execution.id
+        )
+        db_session.refresh(flow)
+        assert flow.prompt_template != "updated"
+    else:
+        plan = _preview(client, execution, changes)
+        assert plan["can_retry"]
+        starter.error = refusal(marker)
+        response = _apply(client, execution, plan, changes, request_id)
+        assert response.status_code == 200
+        receipt = response.json()
+        assert receipt["state"] == "retry_failed"
+        assert receipt["error"] == f"Change saved. Run did not start. {message}"
+        assert receipt["save_audit_id"] and not receipt["child_execution_id"]
+        read = client.get(
+            f"/api/v1/flows/executions/{execution.id}/repairs/{request_id}"
+        )
+        assert read.status_code == 200
+        assert read.json() == receipt
+        assert _apply(client, execution, plan, changes, request_id).json() == receipt
+        assert _preview(client, execution)["previous"] == [receipt]
+        assert marker not in response.text
+        assert len(starter.calls) == 1
+        db_session.refresh(flow)
+        assert flow.prompt_template == "updated"
+    assert marker not in caplog.text
 
 
 def test_a_blocked_start_after_a_save_reports_retry_only(

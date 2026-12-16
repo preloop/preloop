@@ -24,6 +24,14 @@ from preloop.services.review_publication import (
 )
 from preloop.sync.exceptions import TrackerError
 
+# Public reasons shared by the preview, apply refusal and saved retry receipt.
+REPAIR_RUNNER_UNAVAILABLE = (
+    "The selected runner pool cannot run this flow. Check its capabilities."
+)
+REPAIR_READ_ONLY = (
+    "Start this read-only review through its configured CI or pull request event."
+)
+
 
 def digest(*values: Any) -> str:
     """Bind reviewed inputs without sending credentials or raw policy facts."""
@@ -290,8 +298,10 @@ async def repair_check(
     try:
         reject_human_read_only_trigger(flow)
         validate_runner_capabilities(db, flow, {"trigger_event_data": event})
-    except (RunnerCapabilityError, ReadOnlyHumanTriggerError) as exc:
-        blockers.append(str(exc))
+    except RunnerCapabilityError:
+        blockers.append(REPAIR_RUNNER_UNAVAILABLE)
+    except ReadOnlyHumanTriggerError:
+        blockers.append(REPAIR_READ_ONLY)
     kind = str(event.get("source") or "").lower()
     event_type = event.get("type") or event.get("event_type") or ""
     payload = event.get("payload") or {}
