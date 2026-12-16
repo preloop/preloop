@@ -15,7 +15,13 @@ import {
 } from '../../utils/console-preferences';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import type { InboxView } from './inbox-view';
-import { inboxViewName, registerInboxPinHandler } from './inbox-view';
+import {
+  inboxViewName,
+  registerInboxPinCheck,
+  registerInboxPinHandler,
+} from './inbox-view';
+import { connectInboxPins } from '../../components/inbox-pins';
+import { readPins } from '../../console-pins';
 import './inbox-view';
 import './attention-view';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -125,6 +131,7 @@ describe('Inbox, the routed queue', () => {
     localStorage.clear();
     invalidateApiCaches();
     registerInboxPinHandler(null);
+    registerInboxPinCheck(null);
     resetConsolePreferencesForTest();
   });
 
@@ -567,6 +574,38 @@ describe('Inbox, the routed queue', () => {
     expect(
       inboxViewName({ state: 'decided', kind: null, q: '', range: '7d' })
     ).to.equal('Inbox: Decided, 7d');
+  });
+
+  it('pins the filtered view to the person and toggles to Unpin view', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: [], cache });
+    try {
+      connectInboxPins();
+      const view = await mount('/console/inbox', '?kind=failures&q=refund');
+      await ready(view);
+      const control = () =>
+        Array.from(root(view).querySelectorAll('.filters sl-button')).find(
+          (b) => /Pin view|Unpin view/.test(b.textContent!)
+        ) as HTMLElement;
+      expect(control().textContent!.trim()).to.equal('Pin view');
+      control().click();
+      await waitUntil(() => control().textContent!.trim() === 'Unpin view');
+      const [pin] = readPins();
+      expect(pin.name).to.equal('Inbox: Waiting, failures');
+      expect(pin.href).to.equal('/console/inbox?kind=failures');
+      expect(JSON.stringify(pin)).not.to.contain('refund');
+      control().click();
+      await waitUntil(() => control().textContent!.trim() === 'Pin view');
+      expect(readPins()).to.deep.equal([]);
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   for (const width of [390, 820, 1280, 1440]) {

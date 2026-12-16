@@ -5,6 +5,7 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import {
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
+  publishInboxCount,
   readInboxCounts,
   readInboxPage,
   type InboxRow,
@@ -198,7 +199,11 @@ export class InboxNeedsYou extends LitElement {
         controller.signal
       );
       if (result?.hit) show(result.hit.value);
-      show(await (result?.refresh ?? read(controller.signal)));
+      const fresh = await (result?.refresh ?? read(controller.signal));
+      show(fresh);
+      // The badge follows the fresh read, pending decisions included.
+      if (!controller.signal.aborted && !cache?.disposed)
+        publishInboxCount(fresh.waiting);
     } catch (error) {
       if (controller.signal.aborted) return;
       this.failed = true;

@@ -81,5 +81,6 @@ export const consoleRouteLoaders = {
   'agent-detail-view': () => import('../views/authed/agent-detail-view'),
   'agent-talk-view': () => import('../views/authed/agent-talk-view'),
   'attention-view': () => import('../views/authed/attention-view'),
-  'inbox-view': () => import('../views/authed/inbox-view'),
+  // Pin view on the Inbox is connected with the page itself.
+  'inbox-view': () => import('./inbox-pins'),
 };
