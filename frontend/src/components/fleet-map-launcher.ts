@@ -62,6 +62,9 @@ export class FleetMapLauncher extends LitElement {
   /** Instance administrators see account-wide realtime events as they come. */
   @property({ type: Boolean, attribute: 'instance-admin' })
   instanceAdmin = false;
+  /** The new frame names the activity view separately from Home > Map. */
+  @property({ type: Boolean }) activity = false;
+  @property({ type: Boolean }) standalone = false;
   @state() private open = false;
   @state() private graph: FleetMapGraph | null = null;
   @state() private error = '';
@@ -77,6 +80,24 @@ export class FleetMapLauncher extends LitElement {
     css`
       :host {
         display: inline-flex;
+      }
+      dialog {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        max-width: none;
+        max-height: none;
+        padding: 0;
+        border: 0;
+        background: var(--console-page);
+        color: inherit;
+      }
+      .close-empty {
+        position: fixed;
+        z-index: 1000;
+        bottom: var(--sl-spacing-medium);
+        right: var(--sl-spacing-large);
       }
       .cover {
         position: fixed;
@@ -121,6 +142,11 @@ export class FleetMapLauncher extends LitElement {
     this.previousOverflow ??= document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', this.onKey);
+    if (this.activity) {
+      await this.updateComplete;
+      if (!this.isConnected || !this.open) return;
+      this.renderRoot.querySelector('dialog')?.showModal();
+    }
     await this.load();
   }
 
@@ -128,6 +154,7 @@ export class FleetMapLauncher extends LitElement {
   close(): void {
     if (!this.open) return;
     this.controller?.abort();
+    this.renderRoot.querySelector('dialog')?.close();
     this.open = false;
     this.graph = null;
     this.error = '';
@@ -135,6 +162,7 @@ export class FleetMapLauncher extends LitElement {
     void this.updateComplete.then(() => {
       // After the map has unmounted and put back what it had locked.
       this.releaseScroll();
+      if (this.standalone) this.dispatchEvent(new Event('activity-closed'));
       this.renderRoot
         .querySelector<HTMLElement & { focus(): void }>(
           '[data-testid="fleet-map-open"]'
@@ -178,9 +206,13 @@ export class FleetMapLauncher extends LitElement {
     }
   }
 
-  private renderMap() {
+  private renderMap(): unknown {
     if (this.error)
-      return html`<div class="cover" role="alertdialog" aria-label="Fleet map">
+      return html`<div
+        class="cover"
+        role="alertdialog"
+        aria-label=${this.activity ? 'Work activity map' : 'Fleet map'}
+      >
         <p>${this.error}</p>
         <div>
           <sl-button size="small" @click=${() => void this.load()}
@@ -239,14 +271,34 @@ export class FleetMapLauncher extends LitElement {
     ></fleet-map>`;
   }
 
-  render() {
-    return html`<sl-button
-        size="small"
-        data-testid="fleet-map-open"
-        aria-haspopup="dialog"
-        @click=${() => void this.show()}
-        ><sl-icon slot="prefix" name="diagram-3"></sl-icon>Fleet map</sl-button
-      >${this.open ? this.renderMap() : nothing}`;
+  private renderOverlay(): unknown {
+    if (!this.open) return nothing;
+    if (!this.activity) return this.renderMap();
+    return html`<dialog
+      aria-label="Work activity map"
+      @cancel=${() => this.close()}
+    >
+      ${this.renderMap()}
+      ${
+        this.graph?.nodes.length === 0 && !this.error
+          ? html`<sl-button class="close-empty" @click=${() => this.close()}
+              >Close</sl-button
+            >`
+          : nothing
+      }
+    </dialog>`;
+  }
+
+  render(): unknown {
+    const button = html`<sl-button
+      size="small"
+      data-testid="fleet-map-open"
+      aria-haspopup="dialog"
+      @click=${() => void this.show()}
+      ><sl-icon slot="prefix" name="diagram-3"></sl-icon
+      >${this.activity ? 'Work activity map' : 'Fleet map'}</sl-button
+    >`;
+    return html`${this.standalone ? nothing : button}${this.renderOverlay()}`;
   }
 }
 

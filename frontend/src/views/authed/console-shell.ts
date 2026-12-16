@@ -83,6 +83,7 @@ import '../../components/console-navigation';
 import {
   actionResults,
   addActionsFor,
+  WORK_ACTIVITY,
   catalogueActions,
   roleActions,
   clearFindCache,
@@ -309,7 +310,16 @@ export class ConsoleShell extends LitElement {
   private _accessRevision = '';
   private _membership = '';
   private _cancelOutletMotion?: () => void;
+  private readonly _phoneMap = window.matchMedia('(max-width: 640px)');
+  @state() private _operatorHome = false;
+  @state() private _activityOpen = false;
   private _onResize = () => this._publishMainOffset();
+  private _mapWidthChanged = (): void => {
+    if (!this._newFrame) return;
+    this.requestUpdate();
+    if (this.renderRoot.querySelector('console-find-dialog')?.isOpen)
+      void this._checkActivityHome();
+  };
 
   private _mediaQuery?: MediaQueryList;
   private _mediaQueryHandler?: (e: MediaQueryListEvent) => void;
@@ -818,6 +828,7 @@ export class ConsoleShell extends LitElement {
     this._mediaQuery.addEventListener('change', this._mediaQueryHandler);
     window.addEventListener('popstate', this._handleLocationChanged);
     window.addEventListener('resize', this._onResize);
+    this._phoneMap.addEventListener('change', this._mapWidthChanged);
     this._unsubscribePreferences = subscribeConsolePreferences(
       this._handlePreferencesChanged
     );
@@ -1124,6 +1135,7 @@ export class ConsoleShell extends LitElement {
     this._form?.abort();
     this._form = undefined;
     this._findTarget = undefined;
+    this._operatorHome = this._activityOpen = false;
     this._actions.clear();
     this._catalogue = undefined;
     this._findSessions?.clear();
@@ -1187,6 +1199,52 @@ export class ConsoleShell extends LitElement {
     return snapshot?.catalogue;
   }
 
+  /** Match the operator Briefing and intersect each fleet source with the live mask. */
+  private _activityAvailable(): boolean {
+    const children = getNavigation()?.children;
+    const access = this._navAccess();
+    return !!(
+      this._scope &&
+      !this._phoneMap.matches &&
+      children?.home?.includes('briefing') &&
+      children.home.includes('map') &&
+      access.can(['manage_account']) &&
+      ((children.agents?.includes('agents') && access.can(['view_agents'])) ||
+        (children.models?.includes('models') &&
+          access.can(['view_ai_models'])) ||
+        (children.flows?.includes('flows') && access.can(['view_flows'])) ||
+        (children.people?.includes('members') && access.can(['view_users'])) ||
+        (children.devices?.includes('devices') &&
+          access.can(['view_device_fleet'])))
+    );
+  }
+
+  private async _checkActivityHome(): Promise<void> {
+    const cache = this._actionCache;
+    if (!cache || !this._activityAvailable()) return;
+    // Invited editors may still have the personal Home without the overlay.
+    const scope = this._scope;
+    const { refresh } = cache.read(
+      { resource: 'console.activity-available' },
+      async (signal) => {
+        const { fetchOutcomes } = await import('../../console-plan-api');
+        const result = await fetchOutcomes(signal);
+        return (
+          result.can_edit &&
+          (result.landing === 'briefing' || result.landing === 'start')
+        );
+      }
+    );
+    const allowed = await refresh.catch(() => false);
+    if (!cache.disposed && cache === this._actionCache && scope === this._scope)
+      this._operatorHome = allowed;
+  }
+
+  private _refreshFindActions(): void {
+    void this._refreshActions();
+    void this._checkActivityHome();
+  }
+
   private _forms(catalogue?: ActionCatalogue): {
     tree: NavEntry[];
     foot: NavEntry[];
@@ -1211,6 +1269,9 @@ export class ConsoleShell extends LitElement {
         ...findOnlyActions(access, tree, catalogue),
       ]),
       ...roleActions(access, members, catalogue),
+      ...(this._operatorHome && this._activityAvailable()
+        ? [WORK_ACTIVITY]
+        : []),
     ];
     return { tree, foot, actions, findActions };
   }
@@ -1255,6 +1316,7 @@ export class ConsoleShell extends LitElement {
       const [nav, catalogue] = await Promise.all([
         loadNavigation(),
         this._refreshActions(),
+        id === WORK_ACTIVITY.id ? this._checkActivityHome() : undefined,
       ]);
       if (signal.aborted || scope !== this._scope || origin !== location.href)
         return;
@@ -1267,6 +1329,29 @@ export class ConsoleShell extends LitElement {
           'This action is no longer available. Ask an admin about access.',
           'warning'
         );
+        return;
+      }
+      if (id === WORK_ACTIVITY.id) {
+        await import('../../components/fleet-map-launcher');
+        if (
+          signal.aborted ||
+          scope !== this._scope ||
+          origin !== location.href ||
+          !this._operatorHome ||
+          !this._activityAvailable()
+        )
+          return;
+        this._activityOpen = true;
+        await this.updateComplete;
+        const overlay = this.renderRoot.querySelector('fleet-map-launcher');
+        if (!signal.aborted && overlay) {
+          const home =
+            this.querySelector('briefing-view')?.shadowRoot?.querySelector(
+              'fleet-map-launcher'
+            );
+          if (home) overlay.timeRange = home.timeRange;
+          await overlay.show();
+        }
         return;
       }
       const target = new URL(action.href, location.origin);
@@ -1305,7 +1390,12 @@ export class ConsoleShell extends LitElement {
       });
     } catch {
       if (!signal.aborted)
-        showToast('Could not open this form. Try again.', 'warning');
+        showToast(
+          id === WORK_ACTIVITY.id
+            ? 'Could not open the work activity map. Try again.'
+            : 'Could not open this form. Try again.',
+          'warning'
+        );
     }
   };
 
@@ -1928,6 +2018,7 @@ export class ConsoleShell extends LitElement {
   }
 
   private _handleLocationChanged = (event?: Event) => {
+    this._activityOpen = false;
     this._fullBleed = false;
     // A popstate can still be cancelled. Wait for the router to commit it.
     if (!this._newFrame || event?.type !== 'popstate') {
@@ -2210,6 +2301,7 @@ export class ConsoleShell extends LitElement {
     window.removeEventListener(LOCATION_CHANGED, this._handleLocationChanged);
     window.removeEventListener('popstate', this._handleLocationChanged);
     window.removeEventListener('resize', this._onResize);
+    this._phoneMap.removeEventListener('change', this._mapWidthChanged);
     this._identityVersion++;
     this._cancelPermissionCheck();
     window.removeEventListener('auth-change', this._identityChanged);
@@ -2247,6 +2339,19 @@ export class ConsoleShell extends LitElement {
     }
 
     return html`
+      ${
+        this._newFrame && this._activityOpen && this._profile
+          ? html`<fleet-map-launcher
+              activity
+              standalone
+              user-id=${this._profile.id}
+              ?instance-admin=${this._isSuperuser}
+              @activity-closed=${() => {
+                this._activityOpen = false;
+              }}
+            ></fleet-map-launcher>`
+          : nothing
+      }
       <sl-dialog id="upgrade-modal" label="Upgrade Your Plan">
         ${
           this._upgradeFeature
@@ -2990,7 +3095,11 @@ export class ConsoleShell extends LitElement {
         .actions=${findActions}
         .supportEnabled=${!!navigation && access.feature('cloud_support')}
         .warm=${this._warmLink}
-        .scope=${this._scope}
+        .search=${this._findObjects(access)}
+        .launch=${this._launch}
+        ?ask=${this._agentOffered()}
+        @refresh-actions=${this._refreshFindActions}
+        scope=${this._scope}
       ></console-find-dialog>
       <console-add-menu
         slot="add"

@@ -11,6 +11,8 @@ import {
   EVIDENCE_WORDS,
   fetchNode,
   KIND_TITLES,
+  connectionWords,
+  mapName,
   MapReadError,
   SIGN_IN_WORDS,
   type MapEdge,
@@ -54,6 +56,7 @@ export class MapNodeDrawer extends LitElement {
   @state() private load: Load = 'loading';
   @state() private kind: MapKind | '' = '';
   @state() private extra: MapNode[] = [];
+  @state() private extraRelations: MapEdge[] = [];
   @state() private cursor: string | null = null;
   @query('.sheet') private sheet?: HTMLElement;
   private abort?: AbortController;
@@ -62,18 +65,20 @@ export class MapNodeDrawer extends LitElement {
     unsafeCSS(consoleStyles),
     reducedMotionStyles,
     css`
-      :host {
+      dialog {
         position: fixed;
         inset: 0;
-        z-index: 140;
-        display: block;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        width: 100%;
+        height: 100%;
+        max-width: none;
+        max-height: none;
+        background: transparent;
+        color: inherit;
       }
-      :host([hidden]) {
-        display: none;
-      }
-      .scrim {
-        position: absolute;
-        inset: 0;
+      dialog::backdrop {
         background: rgb(0 0 0 / 0.45);
       }
       .sheet {
@@ -105,6 +110,12 @@ export class MapNodeDrawer extends LitElement {
           border-left: 0;
         }
       }
+      @media (max-width: 767px), (pointer: coarse) {
+        .sheet :is(.close, select, .link) {
+          min-width: 44px;
+          min-height: 44px;
+        }
+      }
       header {
         display: flex;
         align-items: center;
@@ -115,6 +126,8 @@ export class MapNodeDrawer extends LitElement {
       h2 {
         flex: 1;
         margin: 0;
+        max-height: 25dvh;
+        overflow: auto;
         font-size: var(--console-text-body, 1rem);
         font-weight: 600;
         overflow-wrap: anywhere;
@@ -136,6 +149,8 @@ export class MapNodeDrawer extends LitElement {
       .body {
         flex: 1;
         overflow: auto;
+        overflow-wrap: anywhere;
+        overscroll-behavior: contain;
         padding: var(--sl-spacing-medium) var(--sl-spacing-large);
       }
       .chip {
@@ -193,6 +208,7 @@ export class MapNodeDrawer extends LitElement {
         color: inherit;
         font: inherit;
         cursor: pointer;
+        overflow-wrap: anywhere;
       }
       .neighbours button:hover {
         background: var(--sl-color-neutral-50);
@@ -262,14 +278,22 @@ export class MapNodeDrawer extends LitElement {
   }
 
   protected willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('node') && this.node) {
+    if (changed.has('node') || changed.has('scope') || changed.has('window')) {
       this.kind = '';
       this.extra = [];
+      this.extraRelations = [];
+      this.details = undefined;
+      this.load = 'loading';
     }
   }
 
   protected updated(changed: Map<string, unknown>): void {
-    if (changed.has('node') && this.node) {
+    if (
+      this.node &&
+      (changed.has('node') || changed.has('scope') || changed.has('window'))
+    ) {
+      const dialog = this.renderRoot.querySelector('dialog');
+      if (this.isConnected && dialog && !dialog.open) dialog.showModal();
       void this.read();
       void this.updateComplete.then(() =>
         this.renderRoot.querySelector<HTMLElement>('h2')?.focus()
@@ -284,6 +308,8 @@ export class MapNodeDrawer extends LitElement {
     if (!cursor) {
       this.load = 'loading';
       this.details = undefined;
+      this.extra = [];
+      this.extraRelations = [];
     }
     try {
       const details = await fetchNode(
@@ -293,14 +319,17 @@ export class MapNodeDrawer extends LitElement {
         abort.signal
       );
       if (abort.signal.aborted) return;
-      if (cursor) this.extra = [...this.extra, ...details.neighbours];
-      else this.details = details;
+      if (cursor) {
+        if (details.revision !== this.details?.revision) return this.read();
+        this.extra = [...this.extra, ...details.neighbours];
+        this.extraRelations = [...this.extraRelations, ...details.relations];
+      } else this.details = details;
       this.cursor = details.next_cursor;
       this.load = 'ready';
     } catch (error) {
       if (abort.signal.aborted) return;
       this.load =
-        error instanceof MapReadError && error.status === 404
+        error instanceof MapReadError && [401, 403, 404].includes(error.status)
           ? 'gone'
           : 'error';
     }
@@ -308,6 +337,7 @@ export class MapNodeDrawer extends LitElement {
 
   private onKey = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
+      event.preventDefault();
       event.stopPropagation();
       this.close();
       return;
@@ -349,13 +379,12 @@ export class MapNodeDrawer extends LitElement {
   }
 
   private sentence(node: MapNode): string {
-    const kind = KIND_TITLES[node.kind];
     if (node.kind === 'expected')
       return 'This device is expected but has not reported.';
     if (node.kind === 'discovered')
       return 'Discovered on a device and not yet governed.';
     if (node.state === 'Held') return 'A call is waiting at this rule.';
-    return `${node.state} · ${kind}`;
+    return connectionWords(node);
   }
 
   /** One line per argument, complete and wrapped, never truncated. */
@@ -399,8 +428,9 @@ export class MapNodeDrawer extends LitElement {
 
   private renderNeighbours(details: MapNodeDetails): unknown {
     const neighbours = [...details.neighbours, ...this.extra];
+    const relations = [...details.relations, ...this.extraRelations];
     const relation = (id: string): MapEdge | undefined =>
-      details.relations.find(
+      relations.find(
         (edge) =>
           (edge.source === id && edge.target === details.node.id) ||
           (edge.target === id && edge.source === details.node.id)
@@ -438,9 +468,9 @@ export class MapNodeDrawer extends LitElement {
                     <button
                       type="button"
                       @click=${() => this.select(n.id)}
-                      aria-label="${n.name}, ${relationWords(relation(n.id))}"
+                      aria-label="${mapName(n)}, ${relationWords(relation(n.id))}"
                     >
-                      ${n.name}
+                      ${mapName(n)}
                       <div class="meta">
                         ${relationWords(relation(n.id))} · ${n.state}
                       </div>
@@ -518,19 +548,26 @@ export class MapNodeDrawer extends LitElement {
     }`;
   }
 
-  render() {
+  render(): unknown {
     if (!this.node) return nothing;
-    const node = this.details?.node ?? this.known;
+    const node =
+      this.load === 'gone' ? undefined : (this.details?.node ?? this.known);
     const href = node?.href;
-    return html`<div class="scrim" @click=${() => this.close()}></div>
-      <section
-        class="sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="title"
-      >
+    return html`<dialog
+      aria-labelledby="title"
+      @cancel=${(event: Event) => {
+        event.preventDefault();
+        this.close();
+      }}
+      @click=${(event: Event) => {
+        if (event.target === event.currentTarget) this.close();
+      }}
+    >
+      <section class="sheet">
         <header>
-          <h2 id="title" tabindex="-1">${node?.name ?? 'Node details'}</h2>
+          <h2 id="title" tabindex="-1" autofocus>
+            ${node ? mapName(node) : 'Node details'}
+          </h2>
           <button
             class="close"
             type="button"
@@ -548,7 +585,8 @@ export class MapNodeDrawer extends LitElement {
               </footer>`
             : nothing
         }
-      </section>`;
+      </section>
+    </dialog>`;
   }
 }
 
