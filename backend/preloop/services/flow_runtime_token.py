@@ -191,7 +191,7 @@ def create_flow_runtime_token(
     attempt_id: Optional[UUID] = None,
     runtime_session_id: Optional[UUID] = None,
     ai_model_id: Any = None,
-    owner_user_id: UUID | None = None,
+    owner_user_id: UUID | str | None = None,
 ) -> tuple[Optional[str], Optional[UUID]]:
     """Mint a runtime (gateway and MCP) token scoped to one flow execution.
 
@@ -211,6 +211,22 @@ def create_flow_runtime_token(
             logger.warning("Account %s not found", account_id)
             return None, None
 
+        builtin = getattr(flow, "builtin_agent", False) is True
+        if builtin:
+            from preloop.models.crud import agent_settings
+            from preloop.services.builtin_conversation import live_owner
+
+            if not owner_user_id or not execution_id or not attempt_id:
+                return None, None
+            thread = agent_settings.by_execution(db, account.id, execution_id)
+            if (
+                not thread
+                or thread.flow_id != flow.id
+                or str(thread.owner_user_id) != str(owner_user_id)
+                or str(ai_model_id or flow.ai_model_id) != str(flow.ai_model_id)
+            ):
+                return None, None
+            live_owner(db, thread, attempt_id=attempt_id)
         principal_user = None
         if owner_user_id is not None:
             principal_user = crud_user.get(db, id=owner_user_id)
@@ -289,6 +305,10 @@ def create_flow_runtime_token(
                 "username": principal_user.username,
             },
         }
+        if builtin:
+            context_data["builtin_agent"] = True
+            context_data["conversation_id"] = str(thread.id)
+            context_data[SUMMARY_OPT_OUT] = True
         if summaries_disabled(trigger_details) or (
             isinstance(config, dict) and config.get(SUMMARY_OPT_OUT) is True
         ):

@@ -1,4 +1,5 @@
-import { SessionsRoute } from './sessions-route';
+import '../../components/builtin-agent-settings';
+import { consoleSessionReady } from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/view-header';
@@ -130,10 +131,13 @@ export class AgentSessionsView extends LitElement {
     `,
   ];
 
-  private readonly route = new SessionsRoute(this, () => void this.load());
-
-  onAfterEnter(): void {
-    this.route.enter();
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (window.location.pathname === '/console/agent') {
+      void consoleSessionReady().then(() => {
+        if (this.isConnected) this.requestUpdate();
+      });
+    } else void this.load();
   }
 
   protected override updated(): void {
@@ -220,9 +224,17 @@ export class AgentSessionsView extends LitElement {
     </li>`;
   }
 
+  private get builtin(): boolean {
+    return isNewConsole() && window.location.pathname === '/console/agent';
+  }
+
   render() {
-    const collection = this.route.render();
-    if (collection !== null) return collection;
+    if (!this.builtin && window.location.pathname === '/console/agent')
+      return html`<a href="/console/sessions">Sessions</a>`;
+    if (this.builtin)
+      return html`<builtin-agent-settings
+        page="conversations"
+      ></builtin-agent-settings>`;
     return html`
       <div class="console-page">
         ${

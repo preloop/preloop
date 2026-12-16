@@ -20,6 +20,7 @@ class ConversationStart(BaseModel):
     """Optional text is substituted for {{conversation.message}} or appended."""
 
     message: str = Field(default="", max_length=65536)
+    input_source: Literal["typed", "voice"] = "typed"
     request_id: UUID
     origin: Literal["console", "slack", "mattermost", "discord", "teams"] = "console"
 
@@ -28,6 +29,7 @@ class ConversationSend(BaseModel):
     """A stable request ID makes retries safe across tabs and mobile clients."""
 
     message: str = Field(min_length=1, max_length=65536)
+    input_source: Literal["typed", "voice"] = "typed"
     request_id: UUID
 
 
@@ -37,6 +39,7 @@ class ConversationMessage(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     turn: int
+    input_source: Literal["typed", "voice"] = "typed"
     text: str
     answer: str
     status: str

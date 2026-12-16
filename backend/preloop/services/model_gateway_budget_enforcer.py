@@ -23,6 +23,7 @@ once the catalog learns the model. A volume backstop for unpriced traffic is
 deliberately not part of this change.
 """
 
+from decimal import Decimal, InvalidOperation, ROUND_UP
 import logging
 import uuid
 from typing import Any, Dict, Optional, List, Set, Tuple
@@ -649,3 +650,107 @@ class ModelGatewayBudgetEnforcer:
 
     def _notify_budget_limit(self, **kwargs: Any) -> None:
         """Extension point for commercial notification delivery."""
+
+
+def maximum_agent_cost(
+    model: Any, payload: dict[str, Any], override: dict[str, Any] | None = None
+) -> Decimal:
+    """Bound a text request using the full context and the larger cache tariff.
+
+    The ordinary gateway's token estimate is insufficient for a hard cap.
+    Unknown, floating and incomplete tariffs fail closed. Only operator rates
+    with both input and output covered qualify for this additional budget.
+    """
+    from preloop.services.model_context_limits import resolve_model_context_limits
+    from preloop.services.model_pricing import _get_configured_pricing
+
+    refusal = "Fix price and token limits before asking the Preloop agent."
+    rates = override or _get_configured_pricing(model) or {}
+    limits = resolve_model_context_limits(
+        model_identifier=model.model_identifier,
+        provider_name=model.provider_name,
+        model_parameters=model.model_parameters,
+    )
+    if (
+        not limits.context_window
+        or not limits.max_output_tokens
+        or payload.get("n", 1) != 1
+        or payload.get("best_of", 1) != 1
+        or payload.get("modalities")
+        or payload.get("audio")
+        or payload.get("web_search_options")
+    ):
+        raise ValueError(refusal)
+
+    def rate(key: str, fallback: Any = None) -> Decimal:
+        """Reject missing, negative and non-finite prices."""
+        try:
+            value = Decimal(str(rates.get(key, fallback)))
+        except InvalidOperation as exc:
+            raise ValueError(refusal) from exc
+        if not value.is_finite() or value < 0:
+            raise ValueError(refusal)
+        return value
+
+    flat = rates.get("price_per_1k")
+    price = rate("input_price_per_1k", flat)
+    highest = max(
+        price,
+        rate("cache_read_input_price_per_1k", price),
+        rate("cache_creation_input_price_per_1k", price),
+    )
+    total = (
+        limits.context_window * highest
+        + limits.max_output_tokens * rate("output_price_per_1k", flat)
+    ) / 1000 + rate("request_price", 0)
+    if not 0 < total < 10**12:
+        raise ValueError(refusal)
+    return total.quantize(Decimal("0.000000000001"), rounding=ROUND_UP)
+
+
+def reserve_agent_request(
+    db: Session, auth: ModelGatewayAuthContext, model: Any, payload: dict[str, Any]
+) -> uuid.UUID | None:
+    """Pin admission to this owner's live, metered attempt across budget plugins."""
+    from fastapi import HTTPException
+    from preloop.models.crud import agent_settings, agent_reservation
+    from preloop.services.builtin_conversation import live_owner
+    from preloop.services.agent_cancellation import cancel_owner
+
+    key = getattr(auth, "api_key", None)
+    ctx = getattr(key, "context_data", None)
+    if not isinstance(ctx, dict) or ctx.get("builtin_agent") is not True:
+        return None
+    try:
+        row = agent_settings.by_execution(
+            db, uuid.UUID(str(auth.account_id)), uuid.UUID(ctx["flow_execution_id"])
+        )
+        if (
+            not row
+            or str(row.owner_user_id) != ctx["conversation_owner_user_id"]
+            or str(row.owner_user_id) != str(auth.user.id)
+            or str(row.id) != ctx["conversation_id"]
+            or str(row.flow_id) != ctx["flow_id"]
+            or str(model.id) != ctx["ai_model_id"]
+            or row.state not in {"starting", "working"}
+        ):
+            raise ValueError("This agent request is no longer authorized.")
+        try:
+            live_owner(db, row, attempt_id=uuid.UUID(ctx["runtime_attempt_id"]))
+        except HTTPException as exc:
+            if "attempt" not in str(exc.detail):
+                cancel_owner(db, row.account_id, row.owner_user_id)
+            raise ValueError("This agent request is no longer authorized.") from exc
+        pricing = ModelGatewayBudgetService(db, auth)._pricing_override_for_request(
+            model, payload
+        )
+        return agent_reservation.reserve(
+            db, row, maximum_agent_cost(model, payload, pricing)
+        )
+    except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
+        message = (
+            str(exc)
+            if isinstance(exc, ValueError)
+            else "Cannot verify the Preloop agent budget."
+        )
+        raise budget_denial_error("openai", None, message) from exc

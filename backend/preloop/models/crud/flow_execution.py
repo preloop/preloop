@@ -686,24 +686,29 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             query = query.populate_existing()
         query = query.join(Flow).filter(ordinary_flow())
         if account_id:
-            query = query.filter(Flow.account_id == account_id)
+            query = query.join(Flow).filter(Flow.account_id == account_id)
+            query = self._private_execution(db, query)
         return query.first()
 
     @staticmethod
-    def _repair_stop_projection() -> Any:
-        """Only controller repairs can supply a reason on lightweight rows."""
-        details = FlowExecution.trigger_event_details
-        return with_expression(
-            FlowExecution.repair_stop_reason,
-            case(
-                (
-                    and_(
-                        details["type"].astext == "implementation_feedback",
-                        details["_resume"]["thread_id"].astext != "",
-                    ),
-                    FlowExecution.result["continuation"]["stop_reason"].astext,
-                )
-            ),
+    def _private_execution(db: Session, query: Any) -> Any:
+        """Filter legacy execution reads using the authenticated subject only."""
+        subject = db.info.get("artifact_reader")
+        if not isinstance(subject, dict):
+            return query
+        thread = models.FlowConversation
+        message = models.FlowConversationMessage
+        owned = (
+            select(message.execution_id)
+            .join(thread, thread.id == message.conversation_id)
+            .where(
+                thread.account_id == subject["account_id"],
+                thread.owner_user_id == subject.get("user_id"),
+                message.execution_id.is_not(None),
+            )
+        )
+        return query.filter(
+            or_(Flow.builtin_agent.is_(False), FlowExecution.id.in_(owned))
         )
 
     @staticmethod
@@ -739,7 +744,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         )
         if refresh:
             query = query.populate_existing()
-        return query.first()
+        return self._private_execution(db, query).first()
 
     def get_flow_id(self, db: Session, id: Any) -> Optional[uuid.UUID]:
         """Read the parent id for callers that authorize the flow separately."""
@@ -3882,7 +3887,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         # Counts, searches and pages must use the same parent scope.
         query = query.join(Flow).filter(ordinary_flow())
         if account_id:
-            query = query.filter(Flow.account_id == account_id)
+            query = query.filter(
+                Flow.account_id == account_id, Flow.builtin_agent.is_(False)
+            )
         if owner_user_id:
             # A run belongs to the member who created its flow.
             query = query.filter(Flow.created_by_user_id == owner_user_id)

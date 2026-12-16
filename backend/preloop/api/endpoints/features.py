@@ -118,11 +118,9 @@ def get_features(db: Session = Depends(get_db_session)) -> Dict[str, Any]:
 
     from preloop.config import settings
 
-    result["features"]["registration_altcha"] = (
-        settings.registration_altcha_enabled
-        and state.registration_open
-        and not state.bootstrap_pending
-    )
+    from preloop.services.builtin_conversation import instance_enabled
+
+    result["features"]["preloop_agent"] = instance_enabled()
     result["features"]["ticket_readiness"] = settings.ticket_readiness_enabled
     result["features"]["bitbucket_dc"] = bitbucket_dc_enabled()
     # Live desktop views (DESKTOP_VIEWS_ENABLED). The console asks for online

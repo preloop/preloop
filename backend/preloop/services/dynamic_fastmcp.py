@@ -3241,6 +3241,12 @@ async def proxied_tool_wrapper({params_str}):
         # and will record the outcome. Running this body again records a
         # second succeeded row for one client request (the timeline shows
         # every MCP call twice, ~10ms apart).
+        caller = self._get_current_user_context()
+        if getattr(caller, "builtin_agent", False) is True and name not in {
+            FIND_OPERATIONS,
+            CALL_OPERATION,
+        }:
+            return _tool_error_result("This tool is unavailable to the Preloop agent.")
         if not run_middleware:
             dispatch_arguments = (
                 self._remap_wrapper_arguments(name, arguments)
@@ -5902,6 +5908,8 @@ def flow_allowed_tool_names(
     agree on ``search`` / ``search_issues``.
     """
     allowed = {str(name) for name in (allowed_flow_tools or [])}
+    if getattr(context, "builtin_agent", False) is True:
+        return allowed.intersection({FIND_OPERATIONS, CALL_OPERATION})
     if (
         context
         and getattr(context, "runtime_principal_type", None) == "flow_execution"
@@ -6117,6 +6125,9 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             f"runtime_principal={runtime_principal_type}:{runtime_principal_id}"
         )
 
+        user_context.builtin_agent = bool(
+            api_key and (api_key.context_data or {}).get("builtin_agent") is True
+        )
         return user_context
     finally:
         db.close()

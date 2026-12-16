@@ -3859,6 +3859,11 @@ class FlowTriggerService:
 
         await self._authorize_flow_run(flow, authorization_context)
 
+        if getattr(flow, "builtin_agent", False) is True and not conversation_id:
+            raise PermissionError(
+                "Start the Preloop agent from its private conversation."
+            )
+
         from preloop.services.read_only_review import reject_human_read_only_trigger
 
         # Only the restricted CI route may start a read-only review; it never
@@ -3981,6 +3986,15 @@ class FlowTriggerService:
             )
             if conversation is None or conversation.flow_id != flow.id:
                 raise ValueError("Conversation does not belong to this flow")
+            if getattr(flow, "builtin_agent", False) is True:
+                if (
+                    not authorization_context
+                    or not authorization_context.user
+                    or authorization_context.user.id != conversation.owner_user_id
+                    or conversation.end_requested
+                    or conversation.state != "starting"
+                ):
+                    raise PermissionError("Conversation owner required.")
             turn = conversations.messages(
                 self.db, conversation.id, after=conversation.turns - 1, limit=1
             )[0]
