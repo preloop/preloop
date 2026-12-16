@@ -557,6 +557,27 @@ def create_flow(
     current_user: User = Depends(get_current_active_user),
 ):
     """Create new flow."""
+    return _create_flow(db, flow_in, current_user)
+
+
+def _create_flow(
+    db: Session,
+    flow_in: schemas.FlowCreate,
+    current_user: User,
+    before_commit: Optional[Any] = None,
+) -> Any:
+    """Validate and store a new flow.
+
+    Args:
+        db: Database session.
+        flow_in: The flow to create.
+        current_user: Creator.
+        before_commit: Optional callable given the flushed flow. It runs in the
+            same transaction, so an exception it raises rolls the flow back.
+
+    Returns:
+        The created flow with its configuration warnings.
+    """
     ensure_permission_in_oss(db, current_user, "create_flows")
     _reject_invalid_tracker_trigger_source(
         db, flow_in.trigger_event_source, current_user.account_id
@@ -761,9 +782,18 @@ def create_flow(
             flow_in=flow_in,
             account_id=current_user.account_id,
             created_by_user_id=getattr(current_user, "id", None),
+            **({} if before_commit is None else {"commit": False}),
         )
     except ResultSchemaError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if before_commit is not None:
+        try:
+            before_commit(flow)
+        except BaseException:
+            db.rollback()
+            raise
+        db.commit()
+        db.refresh(flow)
 
     log_config_change(
         db,
@@ -1447,6 +1477,423 @@ def get_flow_harness_options(
                     )
                 item["owner_name"] = owners[owner_id]
     return HarnessOptionsResponse.model_validate(result)
+
+
+#: Built-in hosted reviewer and its normalized open and update events.
+REVIEW_PRESET_SLUG = "pull-request-reviewer"
+REVIEW_EVENTS: Dict[str, tuple[str, str]] = {
+    "github": ("pull_request_opened", "pull_request_updated"),
+    "gitlab": ("merge_request_opened", "merge_request_updated"),
+    "azure_devops": ("pull_request_opened", "pull_request_updated"),
+    "bitbucket": ("pull_request_opened", "pull_request_updated"),
+    "bitbucket_dc": ("pull_request_opened", "pull_request_updated"),
+}
+REVIEW_COVERAGE_LIMIT = 100
+
+
+def _review_events(tracker_type: str, trigger: str) -> List[str]:
+    """Map a provider and the chosen trigger to normalized event types."""
+    opened, updated = REVIEW_EVENTS[tracker_type]
+    return [opened, updated] if trigger == "updates" else [opened]
+
+
+def _review_tracker(db: Session, current_user: User, tracker_id: uuid.UUID) -> Any:
+    """Load a usable pull request tracker of the caller's account."""
+    from preloop.models.crud import crud_tracker
+
+    tracker = crud_tracker.get(db, id=tracker_id, account_id=current_user.account_id)
+    if tracker is None:
+        raise HTTPException(status_code=404, detail="Tracker not found")
+    kind = getattr(tracker.tracker_type, "value", tracker.tracker_type)
+    if str(kind).lower() not in REVIEW_EVENTS:
+        raise HTTPException(
+            status_code=422, detail="This tracker does not host pull requests."
+        )
+    if not tracker.is_active or not getattr(tracker, "is_valid", True):
+        raise HTTPException(
+            status_code=409, detail="Choose a repository with working hooks."
+        )
+    return tracker
+
+
+def _review_preset(db: Session, current_user: User) -> Any:
+    """Return the built-in reviewer, or refuse when its contract is missing."""
+    presets = crud_flow.get_presets_for_account(
+        db, account_id=current_user.account_id, limit=500
+    )
+    _annotate_presets(presets)
+    for preset in presets:
+        if (
+            getattr(preset, "slug", None) == REVIEW_PRESET_SLUG
+            and preset.account_id is None
+            and ((preset.git_clone_config or {}).get("review_publication") or {}).get(
+                "required"
+            )
+        ):
+            return preset
+    raise HTTPException(
+        status_code=409,
+        detail="The built-in pull request reviewer with delivery verification "
+        "is unavailable.",
+    )
+
+
+def _review_project(db: Session, current_user: User, tracker: Any, project_id: Any):
+    """Load a repository that belongs to the tracker, or None."""
+    project = crud.crud_project.get(db, id=project_id)
+    if project is None:
+        return None
+    organization = crud.crud_organization.get(db, id=project.organization_id)
+    if organization is None or str(organization.tracker_id) != str(tracker.id):
+        return None
+    return project
+
+
+def _review_flow_ref(db: Session, current_user: User, flow: Any) -> Dict[str, Any]:
+    """Describe an existing reviewer, opaque when the caller cannot see it."""
+    if not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
+        return {"id": None, "name": None, "hidden": True}
+    return {
+        "id": str(flow.id),
+        "name": flow.name,
+        "is_enabled": bool(flow.is_enabled),
+        "events": list(flow.trigger_event_types or []),
+        "hidden": False,
+    }
+
+
+class ReviewEnableRequest(BaseModel):
+    """Enable one hosted reviewer on one repository."""
+
+    request_id: uuid.UUID
+    tracker_id: uuid.UUID
+    project_id: uuid.UUID
+    ai_model_id: uuid.UUID
+    trigger: Literal["opened", "updates"] = "opened"
+    rights_confirmed: bool = False
+
+
+@router.get("/flows/review-setup/coverage")
+@require_permission("view_flows")
+def read_review_coverage(
+    *,
+    db: Session = Depends(get_db),
+    tracker_id: uuid.UUID,
+    project_id: List[uuid.UUID] = Query(default_factory=list),
+    trigger: Literal["opened", "updates"] = "opened",
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Read existing reviewer coverage and the price estimate for setup.
+
+    Coverage is guidance: the enable call reserves events atomically and is the
+    only authority. Reviewers the caller cannot see are counted, not named.
+
+    Args:
+        db: Database session.
+        tracker_id: Tracker of the repositories.
+        project_id: Repositories to check, at most 100.
+        trigger: ``opened`` or ``updates`` (opened and later changes).
+        current_user: Caller.
+
+    Returns:
+        ``repositories`` with their coverage and an ``estimate``.
+    """
+    from preloop.models.crud import review_scope
+
+    tracker = _review_tracker(db, current_user, tracker_id)
+    kind = str(getattr(tracker.tracker_type, "value", tracker.tracker_type)).lower()
+    events = _review_events(kind, trigger)
+    preset = _review_preset(db, current_user)
+    rows = []
+    for pid in project_id[:REVIEW_COVERAGE_LIMIT]:
+        project = _review_project(db, current_user, tracker, pid)
+        if project is None:
+            rows.append({"project_id": str(pid), "state": "unavailable"})
+            continue
+        flows_found = review_scope.overlapping_flows(
+            db,
+            account_id=current_user.account_id,
+            tracker_id=tracker.id,
+            organization_id=str(project.organization_id),
+            project_id=project.id,
+            events=events,
+        )
+        refs = [_review_flow_ref(db, current_user, flow) for flow in flows_found]
+        covered = set()
+        for flow in flows_found:
+            covered.update(set(flow.trigger_event_types or []) & set(events))
+        visible = [ref for ref in refs if not ref["hidden"]]
+        if not flows_found:
+            state = "uncovered"
+        elif covered != set(events):
+            state = "partial"
+        elif not any(flow.is_enabled for flow in flows_found):
+            state = "paused"
+        else:
+            state = "covered"
+        rows.append(
+            {
+                "project_id": str(project.id),
+                "state": state,
+                "missing_events": [e for e in events if e not in covered],
+                "reviewers": visible,
+                "hidden_reviewers": len(refs) - len(visible),
+            }
+        )
+    reviewers = review_scope.flows_from_preset(
+        db, account_id=current_user.account_id, preset_id=preset.id
+    )
+    stats = crud_flow_execution.get_execution_stats_for_flows(db, reviewers)
+    samples = sum(int(getattr(row, "total_execs", 0) or 0) for row in stats)
+    total = sum(float(getattr(row, "estimated_cost", 0.0) or 0.0) for row in stats)
+    return {
+        "events": events,
+        "preset_id": str(preset.id),
+        "repositories": rows,
+        "estimate": {
+            "per_review": round(total / samples, 4) if samples and total else None,
+            "samples": samples,
+            "basis": (
+                f"Average metered cost of {samples} earlier reviews in this account."
+                if samples and total
+                else "Estimate unavailable: no metered reviews in this account yet."
+            ),
+        },
+    }
+
+
+@router.post("/flows/review-setup/enable")
+@require_permission("create_flows")
+def enable_review(
+    *,
+    db: Session = Depends(get_db),
+    body: ReviewEnableRequest,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Create one hosted reviewer for one repository and reserve its events.
+
+    The reviewer and its event reservations are written in one transaction.
+    If another reviewer, reserved or created before reservations existed,
+    already handles one of the events on this repository, nothing is written
+    and the conflict names that reviewer when the caller may see it. Sending
+    the same ``request_id`` again returns the reviewer it created.
+
+    Args:
+        db: Database session.
+        body: Repository, model, trigger and rights confirmation.
+        current_user: Caller.
+
+    Returns:
+        ``state`` (``created`` or ``existing``) and ``flow_id``.
+
+    Raises:
+        HTTPException: 409 on overlap, 422 on invalid choices.
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    from preloop.models.crud import review_scope
+    from preloop.services.hosted_spend_guard import hosted_model_selectable
+    from preloop.services.model_executor_eligibility import (
+        model_executor_eligibility,
+    )
+
+    ensure_permission_in_oss(db, current_user, "create_flows")
+    earlier = review_scope.by_request(db, current_user.account_id, body.request_id)
+    if earlier:
+        return {"state": "existing", "flow_id": str(earlier[0].flow_id)}
+    if not body.rights_confirmed:
+        raise HTTPException(
+            status_code=422, detail="Confirm this sign-in can post reviews."
+        )
+    tracker = _review_tracker(db, current_user, body.tracker_id)
+    kind = str(getattr(tracker.tracker_type, "value", tracker.tracker_type)).lower()
+    events = _review_events(kind, body.trigger)
+    project = _review_project(db, current_user, tracker, body.project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    model = crud_ai_model.get(
+        db, id=body.ai_model_id, account_id=current_user.account_id
+    )
+    if (
+        model is None
+        or not hosted_model_selectable(model)
+        or not model_executor_eligibility(db, model, current_user)["hosted"].eligible
+    ):
+        raise HTTPException(
+            status_code=422, detail="Add a model available for hosted review."
+        )
+    account = crud_account.get(db, id=current_user.account_id)
+    minutes = getattr(account, "hosted_minutes_remaining", None)
+    if minutes is not None and minutes <= 0:
+        raise HTTPException(status_code=409, detail="Hosted minutes are exhausted.")
+    preset = _review_preset(db, current_user)
+
+    def conflict(flow: Any) -> HTTPException:
+        return HTTPException(
+            status_code=409,
+            detail={
+                "message": "These events overlap an existing reviewer.",
+                "reviewer": _review_flow_ref(db, current_user, flow),
+            },
+        )
+
+    overlap = review_scope.overlapping_flows(
+        db,
+        account_id=current_user.account_id,
+        tracker_id=tracker.id,
+        organization_id=str(project.organization_id),
+        project_id=project.id,
+        events=events,
+    )
+    if overlap:
+        raise conflict(overlap[0])
+
+    tools = [
+        {
+            "server_name": "preloop-mcp",
+            "tool_name": (tool.get("tool_name") or tool.get("name"))
+            if isinstance(tool, dict)
+            else str(tool),
+        }
+        for tool in (preset.allowed_mcp_tools or [])
+    ]
+    name = f"PR review · {project.name[:100]} · {project.id}"
+    if crud_flow.get_by_name_and_account(
+        db, name=name, account_id=current_user.account_id
+    ):
+        # The reservation below, not the name, decides overlap.
+        name = f"{name} · {str(body.request_id)[:8]}"
+    flow_in = schemas.FlowCreate(
+        name=name,
+        source_preset_id=preset.id,
+        description=preset.description,
+        icon=preset.icon,
+        prompt_template=preset.prompt_template,
+        agent_type=preset.agent_type,
+        agent_config=preset.agent_config,
+        git_clone_config=preset.git_clone_config,
+        timeout_seconds=preset.timeout_seconds,
+        webhook_config={
+            "supersede_on_update": (preset.webhook_config or {}).get(
+                "supersede_on_update"
+            )
+            is True
+        },
+        allowed_mcp_servers=["preloop-mcp"],
+        allowed_mcp_tools=tools,
+        trigger_event_source=str(tracker.id),
+        trigger_organization_id=str(project.organization_id),
+        trigger_project_ids=[str(project.id)],
+        trigger_event_types=events,
+        runner_pool="server",
+        ai_model_id=model.id,
+        is_enabled=True,
+    )
+
+    def reserve(flow: Any) -> None:
+        review_scope.reserve(
+            db,
+            account_id=current_user.account_id,
+            tracker_id=tracker.id,
+            project_id=project.id,
+            events=events,
+            flow_id=flow.id,
+            request_id=body.request_id,
+            user_id=current_user.id,
+        )
+
+    try:
+        flow = _create_flow(db, flow_in, current_user, before_commit=reserve)
+    except IntegrityError:
+        flow = None
+    if flow is not None:
+        return {"state": "created", "flow_id": str(flow.id)}
+    # Lost the reservation race. Answer outside the except block: an error
+    # chained to a database exception is redacted by the app handler.
+    earlier = review_scope.by_request(db, current_user.account_id, body.request_id)
+    if earlier:
+        return {"state": "existing", "flow_id": str(earlier[0].flow_id)}
+    holders = [
+        row
+        for row in review_scope.for_projects(
+            db, current_user.account_id, tracker.id, [project.id]
+        )
+        if row.event in events
+    ]
+    holder = holders and crud_flow.get(
+        db, id=holders[0].flow_id, account_id=current_user.account_id
+    )
+    if holder:
+        raise conflict(holder)
+    raise HTTPException(
+        status_code=409, detail="These events overlap an existing reviewer."
+    )
+
+
+@router.get("/flows/review-setup/receipts")
+@require_permission("view_flows")
+def read_review_receipts(
+    *,
+    db: Session = Depends(get_db),
+    flow_id: uuid.UUID,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Return the first and latest attempts and the first posted review.
+
+    Only a publication receipt from the reviewer's provider that carries the
+    provider's review id counts as posted. A finished run does not.
+
+    Args:
+        db: Database session.
+        flow_id: Reviewer flow.
+        current_user: Caller.
+
+    Returns:
+        ``first_attempt``, ``latest_attempt`` and ``first_posted``, each or None.
+    """
+    from preloop.models.crud import crud_tracker, review_scope
+
+    flow = crud_flow.get(db, id=flow_id, account_id=current_user.account_id)
+    if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
+        raise HTTPException(status_code=404, detail="Flow not found")
+    attempts = crud_flow_execution.first_and_latest_attempts(
+        db, flow_id=flow.id, account_id=current_user.account_id
+    )
+
+    def attempt(row: Any) -> Optional[Dict[str, Any]]:
+        if row is None:
+            return None
+        publication = (row.result or {}).get("review_publication") or {}
+        return {
+            "id": str(row.id),
+            "status": row.status,
+            "publication": publication.get("status"),
+            "start_time": row.start_time.isoformat() if row.start_time else None,
+        }
+
+    provider = None
+    if flow.trigger_event_source and _is_uuid(flow.trigger_event_source):
+        tracker = crud_tracker.get(
+            db,
+            id=uuid.UUID(flow.trigger_event_source),
+            account_id=current_user.account_id,
+        )
+        if tracker is not None:
+            provider = str(getattr(tracker.tracker_type, "value", tracker.tracker_type))
+    posted = (
+        review_scope.first_published(
+            db, account_id=current_user.account_id, flow_id=flow.id, provider=provider
+        )
+        if provider
+        else None
+    )
+    return {
+        "flow_id": str(flow.id),
+        "is_enabled": bool(flow.is_enabled),
+        "first_attempt": attempt(attempts[0]),
+        "latest_attempt": attempt(attempts[1]),
+        "first_posted": posted,
+    }
 
 
 @router.get("/flows/presets", response_model=List[schemas.FlowResponse])
@@ -5183,37 +5630,15 @@ def recover_native_review_execution(
     return result
 
 
-@router.post("/flows/executions/{execution_id}/retry")
-@require_permission("execute_flows")
-async def retry_flow_execution(
-    *,
-    db: Session = Depends(get_db),
-    execution_id: uuid.UUID,
-    current_user: User = Depends(get_current_active_user),
-) -> Dict[str, Any]:
-    """
-    Run a finished flow execution again, including a successful one.
-
-    Creates a new execution with the same trigger event data as the original.
-    The new execution is linked via retry_of_execution_id and may post its
-    results again. Account concurrency and spend limits still apply.
+def _require_terminal(original: Any) -> None:
+    """Refuse a retry of a run that has not finished.
 
     Args:
-        execution_id: The execution to retry
+        original: The execution to run again.
 
-    Returns:
-        New execution details
+    Raises:
+        HTTPException: 400 while the run is still active.
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "execute_flows")
-    )
-    # Get the original execution
-    original = crud_flow_execution.get(
-        db=db, id=execution_id, account_id=current_user.account_id
-    )
-    if not original:
-        raise HTTPException(status_code=404, detail="Execution not found")
-
     # Older execution rows can use COMPLETED or ERROR.
     if original.status not in CRUDFlowExecution.TERMINAL_EXECUTION_STATUSES | {
         "COMPLETED",
@@ -5225,19 +5650,24 @@ async def retry_flow_execution(
             "Wait for it to finish before retrying.",
         )
 
-    # Verify the flow still exists
-    flow = crud_flow.get(db=db, id=original.flow_id, account_id=current_user.account_id)
-    if not flow:
-        raise HTTPException(
-            status_code=404,
-            detail="The flow associated with this execution no longer exists.",
-        )
-    _reject_retired(flow)
 
-    # Trigger a new execution with the same trigger event data
+def _retry_trigger_data(original: Any) -> Dict[str, Any]:
+    """Return the original trigger to replay, refusing parked continuations.
+
+    Continuations owned by a review controller, a conversation or a parked
+    decision are routed to their owner: replaying them alone would copy an
+    approval decision or child result into a fresh run.
+
+    Args:
+        original: The execution to run again.
+
+    Returns:
+        A copy of the original trigger without its routing record.
+
+    Raises:
+        HTTPException: 409 for a continuation that cannot be replayed alone.
+    """
     from preloop.models.models.flow_execution import ROUTING_RECORD_KEY
-    from preloop.models.crud.flow_feedback import RepairRetryConflictError
-    from preloop.services.flow_trigger_service import FlowTriggerService
 
     trigger_data = dict(original.trigger_event_details or {})
     resume = trigger_data.get("_resume")
@@ -5277,6 +5707,54 @@ async def retry_flow_execution(
                 "to run the flow from the start.",
             )
     trigger_data.pop(ROUTING_RECORD_KEY, None)
+    return trigger_data
+
+
+@router.post("/flows/executions/{execution_id}/retry")
+@require_permission("execute_flows")
+async def retry_flow_execution(
+    *,
+    db: Session = Depends(get_db),
+    execution_id: uuid.UUID,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """
+    Run a finished flow execution again, including a successful one.
+
+    Creates a new execution with the same trigger event data as the original.
+    The new execution is linked via retry_of_execution_id and may post its
+    results again. Account concurrency and spend limits still apply.
+
+    Args:
+        execution_id: The execution to retry
+
+    Returns:
+        New execution details
+    """
+    await run_db_off_loop(
+        lambda: ensure_permission_in_oss(db, current_user, "execute_flows")
+    )
+    # Get the original execution
+    original = crud_flow_execution.get(
+        db=db, id=execution_id, account_id=current_user.account_id
+    )
+    if not original:
+        raise HTTPException(status_code=404, detail="Execution not found")
+
+    _require_terminal(original)
+
+    # Verify the flow still exists
+    flow = crud_flow.get(db=db, id=original.flow_id, account_id=current_user.account_id)
+    if not flow:
+        raise HTTPException(
+            status_code=404,
+            detail="The flow associated with this execution no longer exists.",
+        )
+
+    # Trigger a new execution with the same trigger event data
+    from preloop.services.flow_trigger_service import FlowTriggerService
+
+    trigger_data = _retry_trigger_data(original)
 
     trigger_service = FlowTriggerService(db)
     try:
@@ -5318,6 +5796,502 @@ async def retry_flow_execution(
         },
     )
     return result
+
+
+#: Fields Fix and run again may change before retrying. Rules and sign-ins
+#: are repaired in their owning dialogs and come back as "Run again".
+REPAIR_FIELDS: Dict[str, str] = {"prompt_template": "Prompt", "ai_model_id": "Model"}
+REPAIR_EFFECT = (
+    "This change affects future reviews. Running again uses the original event "
+    "and can post another comment."
+)
+REPAIR_STALE = "This changed since you opened it. Compare again."
+
+
+class RepairChanges(BaseModel):
+    """Fields a repair saves to the flow before the new attempt."""
+
+    prompt_template: Optional[str] = Field(default=None, max_length=200_000)
+    ai_model_id: Optional[uuid.UUID] = None
+
+    def sent(self) -> Dict[str, Any]:
+        """Return only the fields the caller set, as JSON-safe values."""
+        data = self.model_dump(exclude_unset=True, exclude_none=True)
+        return {key: str(value) for key, value in data.items()}
+
+
+class RepairPreviewRequest(BaseModel):
+    """Draft of a repair, previewed without writing anything."""
+
+    changes: RepairChanges = Field(default_factory=RepairChanges)
+
+
+class RepairApplyRequest(BaseModel):
+    """A confirmed repair plan, bound to the preview it came from."""
+
+    request_id: uuid.UUID
+    plan_digest: str = Field(min_length=64, max_length=64)
+    revision: int
+    changes: RepairChanges = Field(default_factory=RepairChanges)
+
+
+def _repair_digest(
+    original: Any, flow: Any, changes: Dict[str, Any], trigger: Dict[str, Any]
+) -> str:
+    """Bind a plan to the run, the flow revision, the edit and the target."""
+    import hashlib
+    import json
+
+    payload = {
+        "execution": str(original.id),
+        "flow": str(flow.id),
+        "revision": int(getattr(flow, "config_revision", 0) or 0),
+        "changes": changes,
+        "trigger": trigger,
+        "scope": sorted(str(item) for item in (flow.trigger_project_ids or [])),
+        "source": flow.trigger_event_source,
+    }
+    encoded = json.dumps(payload, sort_keys=True, default=str).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _repair_target_blockers(flow: Any, trigger: Dict[str, Any]) -> List[str]:
+    """Explain why the original event no longer fits the flow, if it does not."""
+    blockers: List[str] = []
+    project = trigger.get("project_id")
+    scope = [str(item) for item in (flow.trigger_project_ids or [])]
+    if project and scope and str(project) not in scope:
+        blockers.append(
+            "The flow no longer covers the repository of the original event. "
+            "Wait for a fresh event."
+        )
+    tracker = trigger.get("tracker_id")
+    source = flow.trigger_event_source
+    if tracker and source and _is_uuid(source) and str(tracker) != str(source):
+        blockers.append(
+            "The flow now listens to a different tracker. Wait for a fresh event."
+        )
+    return blockers
+
+
+def _is_uuid(value: Any) -> bool:
+    """Whether a value parses as a UUID."""
+    try:
+        uuid.UUID(str(value))
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _repair_audit(
+    db: Session, user: User, action: str, new_value: Dict[str, Any]
+) -> uuid.UUID:
+    """Write one configuration audit row with a known id and return the id."""
+    from preloop.models.crud import crud_audit_log
+    from preloop.utils.redaction import redact_dict
+
+    audit_id = uuid.uuid4()
+    crud_audit_log.log_action(
+        db=db,
+        account_id=user.account_id,
+        user_id=user.id,
+        action="configuration_change",
+        resource_type="configuration",
+        resource_id="flow_execution" if action == "retried" else "flow",
+        status="success",
+        details={
+            "config_type": "flow_execution" if action == "retried" else "flow",
+            "action": action,
+            "new_value": redact_dict(new_value),
+            "audit_event_id": str(audit_id),
+        },
+    )
+    return audit_id
+
+
+def _repair_receipt(row: Any) -> Dict[str, Any]:
+    """Serialise a repair receipt for the caller who owns it."""
+    return {
+        "request_id": str(row.request_id),
+        "execution_id": str(row.execution_id),
+        "flow_id": str(row.flow_id),
+        "state": row.state,
+        "revision_before": row.revision_before,
+        "revision_after": row.revision_after,
+        "changed_fields": sorted((row.changes or {}).keys()),
+        "child_execution_id": (
+            str(row.child_execution_id) if row.child_execution_id else None
+        ),
+        "save_audit_id": str(row.save_audit_id) if row.save_audit_id else None,
+        "retry_audit_id": str(row.retry_audit_id) if row.retry_audit_id else None,
+        "error": row.error,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def _repair_context(
+    db: Session, current_user: User, execution_id: uuid.UUID
+) -> tuple[Any, Any]:
+    """Load the original run and its flow inside the caller's scope."""
+    original = crud_flow_execution.get(
+        db=db, id=execution_id, account_id=current_user.account_id
+    )
+    if not original:
+        raise HTTPException(status_code=404, detail="Execution not found")
+    flow = crud_flow.get(db=db, id=original.flow_id, account_id=current_user.account_id)
+    if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
+        raise HTTPException(
+            status_code=404,
+            detail="The flow associated with this execution no longer exists.",
+        )
+    return original, flow
+
+
+def _validate_repair_changes(
+    db: Session, current_user: User, flow: Any, changes: Dict[str, Any]
+) -> None:
+    """Refuse an edit that could not be saved, before anything is written."""
+    if "prompt_template" in changes and not changes["prompt_template"].strip():
+        raise HTTPException(status_code=422, detail="Enter the prompt text.")
+    if "ai_model_id" in changes:
+        model = crud_ai_model.get(
+            db, id=uuid.UUID(changes["ai_model_id"]), account_id=current_user.account_id
+        )
+        if not model:
+            raise HTTPException(
+                status_code=422, detail="Choose a model available on this runner."
+            )
+
+
+@router.post("/flows/executions/{execution_id}/repair-preview")
+@require_permission("execute_flows")
+def preview_run_repair(
+    *,
+    db: Session = Depends(get_db),
+    execution_id: uuid.UUID,
+    body: RepairPreviewRequest,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Preview Fix and run again without writing anything.
+
+    The preview names the failed call, the exact fields that change against
+    the current flow revision, the original trigger and what a new attempt
+    may repeat. Its ``plan_digest`` and ``revision`` bind the later apply:
+    any change to the flow, its scope or the draft makes the apply refuse.
+
+    Args:
+        db: Database session.
+        execution_id: The failed run.
+        body: Draft edit.
+        current_user: Caller.
+
+    Returns:
+        The plan, its blockers and earlier repairs of this run.
+
+    Raises:
+        HTTPException: 404 when the run or flow is outside the caller's scope.
+    """
+    from preloop.api.auth.permissions import has_permission
+    from preloop.models.crud import run_repair
+
+    ensure_permission_in_oss(db, current_user, "execute_flows")
+    original, flow = _repair_context(db, current_user, execution_id)
+    changes = body.changes.sent()
+    blockers: List[str] = []
+    trigger: Dict[str, Any] = {}
+    try:
+        _require_terminal(original)
+        trigger = _retry_trigger_data(original)
+    except HTTPException as exc:
+        blockers.append(str(exc.detail))
+    blockers.extend(_repair_target_blockers(flow, trigger))
+    can_save = has_permission(current_user, "edit_flows", db)
+    if changes and not can_save:
+        blockers.append("Saving this change needs flow edit access.")
+    diff = []
+    for key, value in changes.items():
+        raw = getattr(flow, key, None)
+        before = str(raw) if raw is not None else None
+        if before != value:
+            diff.append(
+                {
+                    "field": key,
+                    "label": REPAIR_FIELDS[key],
+                    "before": before,
+                    "after": value,
+                }
+            )
+    stats = crud_flow_execution.get_execution_stats_for_flows(db, [flow.id])
+    stat = stats[0] if stats else None
+    total = int(getattr(stat, "total_execs", 0) or 0)
+    cost = float(getattr(stat, "estimated_cost", 0.0) or 0.0)
+    details = original.trigger_event_details or {}
+    return {
+        "execution_id": str(original.id),
+        "flow_id": str(flow.id),
+        "flow_name": flow.name,
+        "revision": int(getattr(flow, "config_revision", 0) or 0),
+        "plan_digest": _repair_digest(original, flow, changes, trigger),
+        "cause": {
+            "category": getattr(original, "failure_category", None),
+            "message": getattr(original, "error_message", None),
+        },
+        "changes": diff,
+        "trigger": {
+            "source": details.get("source"),
+            "event_type": details.get("event_type") or details.get("type"),
+            "project_id": details.get("project_id"),
+            "triggered_by": details.get("triggered_by"),
+        },
+        "estimated_cost": round(cost / total, 4) if total and cost else None,
+        "cost_basis": (
+            f"Average of {total} earlier runs of this flow"
+            if total and cost
+            else "Estimate unavailable: no metered runs of this flow yet."
+        ),
+        "effects": [REPAIR_EFFECT],
+        "can_save": can_save,
+        "can_retry": not blockers,
+        "blockers": blockers,
+        "previous": [
+            _repair_receipt(row)
+            for row in run_repair.for_execution(
+                db, current_user.account_id, original.id
+            )
+            if row.user_id == current_user.id
+        ],
+    }
+
+
+@router.get("/flows/executions/{execution_id}/repairs/{request_id}")
+@require_permission("view_flows")
+def read_run_repair(
+    *,
+    db: Session = Depends(get_db),
+    execution_id: uuid.UUID,
+    request_id: uuid.UUID,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Reconcile a repair after a lost response, by the caller's request id.
+
+    Args:
+        db: Database session.
+        execution_id: The original run.
+        request_id: The request id the caller submitted.
+        current_user: Caller. Only the caller's own receipts are visible.
+
+    Returns:
+        The receipt.
+
+    Raises:
+        HTTPException: 404 when this caller never submitted the id for the run.
+    """
+    from preloop.models.crud import run_repair
+
+    row = run_repair.get(db, current_user.account_id, current_user.id, request_id)
+    if row is None or row.execution_id != execution_id:
+        raise HTTPException(status_code=404, detail="Repair not found")
+    return _repair_receipt(row)
+
+
+@router.post("/flows/executions/{execution_id}/repair")
+@require_permission("execute_flows")
+async def apply_run_repair(
+    *,
+    db: Session = Depends(get_db),
+    execution_id: uuid.UUID,
+    body: RepairApplyRequest,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Save a previewed change, then start one new attempt of the run.
+
+    Every check of the preview runs again here, with the caller's current
+    rights: access revoked after the preview refuses the apply. The plan is
+    stored once per caller and ``request_id``. A resubmitted id returns the
+    stored receipt instead of saving or starting another run. The save is
+    conditional on the previewed revision; a failed save never enqueues a run,
+    and a failed start leaves the saved revision in place, reported as
+    ``retry_failed`` so the caller can retry the run alone.
+
+    Args:
+        db: Database session.
+        execution_id: The failed run.
+        body: Confirmed plan.
+        current_user: Caller.
+
+    Returns:
+        The receipt, with ``child_execution_id`` once the attempt started.
+
+    Raises:
+        HTTPException: 403 without the rights at apply time, 404 outside scope,
+            409 for a reused id, a blocked retry or a changed plan, 412 when
+            the flow changed since the preview, 422 for an invalid edit.
+    """
+    from preloop.api.auth.permissions import has_permission
+    from preloop.models.crud import run_repair
+    from preloop.services.flow_trigger_service import FlowTriggerService
+
+    await run_db_off_loop(
+        lambda: ensure_permission_in_oss(db, current_user, "execute_flows")
+    )
+    changes = body.changes.sent()
+    previous = run_repair.get(
+        db, current_user.account_id, current_user.id, body.request_id
+    )
+    if previous is not None:
+        if previous.execution_id != execution_id or (
+            previous.plan_digest != body.plan_digest
+        ):
+            raise HTTPException(
+                status_code=409, detail="This request id belongs to another plan."
+            )
+        return _repair_receipt(previous)
+    if changes and not has_permission(current_user, "edit_flows", db):
+        raise HTTPException(
+            status_code=403, detail="Saving this change needs flow edit access."
+        )
+    original, flow = _repair_context(db, current_user, execution_id)
+    _require_terminal(original)
+    trigger = _retry_trigger_data(original)
+    blockers = _repair_target_blockers(flow, trigger)
+    if blockers:
+        raise HTTPException(status_code=409, detail=blockers[0])
+    revision = int(getattr(flow, "config_revision", 0) or 0)
+    if revision != body.revision:
+        raise HTTPException(status_code=412, detail=REPAIR_STALE)
+    if _repair_digest(original, flow, changes, trigger) != body.plan_digest:
+        raise HTTPException(status_code=409, detail=REPAIR_STALE)
+    _validate_repair_changes(db, current_user, flow, changes)
+
+    row, created = run_repair.claim(
+        db,
+        account_id=current_user.account_id,
+        user_id=current_user.id,
+        request_id=body.request_id,
+        execution_id=original.id,
+        flow_id=flow.id,
+        plan_digest=body.plan_digest,
+        revision_before=revision,
+        changes=changes,
+    )
+    if not created:
+        if row.plan_digest != body.plan_digest or row.execution_id != execution_id:
+            raise HTTPException(
+                status_code=409, detail="This request id belongs to another plan."
+            )
+        return _repair_receipt(row)
+
+    revision_after: Optional[int] = None
+    save_audit_id: Optional[uuid.UUID] = None
+    if changes:
+        locked = crud_flow.get(
+            db=db, id=flow.id, account_id=current_user.account_id, for_update=True
+        )
+        if locked is None or int(locked.config_revision or 0) != revision:
+            db.rollback()
+            run_repair.record(db, row, state="save_failed", error=REPAIR_STALE)
+            raise HTTPException(status_code=412, detail=REPAIR_STALE)
+        try:
+            update = schemas.FlowUpdate(**changes)
+            prepare_flow_update(
+                db=db, flow=locked, flow_in=update, current_user=current_user
+            )
+            locked = crud_flow.update(
+                db=db, db_obj=locked, flow_in=update, account_id=current_user.account_id
+            )
+        except HTTPException as exc:
+            db.rollback()
+            run_repair.record(db, row, state="save_failed", error=str(exc.detail))
+            raise
+        except Exception as exc:  # noqa: BLE001 - recorded, never enqueued
+            db.rollback()
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "Repair save failed for %s", execution_id, exc_info=True
+            )
+            run_repair.record(
+                db, row, state="save_failed", error="Check failed. Correct the change."
+            )
+            raise HTTPException(
+                status_code=422, detail="Check failed. Correct the change."
+            ) from exc
+        revision_after = int(locked.config_revision or 0)
+        save_audit_id = _repair_audit(
+            db,
+            current_user,
+            "updated",
+            {
+                "id": str(flow.id),
+                "name": flow.name,
+                "fields": sorted(changes),
+                "repair_request_id": str(body.request_id),
+                "revision": revision_after,
+            },
+        )
+        row = run_repair.record(
+            db,
+            row,
+            state="saved",
+            revision_after=revision_after,
+            save_audit_id=save_audit_id,
+        )
+
+    trigger_service = FlowTriggerService(db)
+    error: Optional[str] = None
+    try:
+        result = await trigger_service.trigger_flow(
+            flow_id=flow.id,
+            test_mode=False,
+            trigger_event_data=trigger,
+            retry_of_execution_id=original.id,
+            triggered_by=_display_name(current_user),
+            authorization_context=AuthorizationContext(
+                account_id=current_user.account_id, db=db, user=current_user
+            ),
+        )
+    except PermissionError as exc:
+        error = str(exc)
+    except (TriageControllerError, ReadOnlyHumanTriggerError) as exc:
+        error = str(exc)
+    except ModelCredentialsRejectedError as exc:
+        detail = exc.to_detail()
+        error = str(detail.get("message") if isinstance(detail, dict) else detail)
+    except (ModelRoutingError, RunnerCapabilityError) as exc:
+        error = str(exc)
+    except FlowHaltActiveError:
+        error = "Runs are halted for this account."
+    if error is not None:
+        db.rollback()
+        row = run_repair.record(
+            db,
+            row,
+            state="retry_failed",
+            error=error
+            if not changes
+            else f"Change saved. Run did not start. {error}".strip(),
+        )
+        return _repair_receipt(row)
+
+    retry_audit_id = _repair_audit(
+        db,
+        current_user,
+        "retried",
+        {
+            "id": result["id"],
+            "flow_id": str(flow.id),
+            "retry_of_execution_id": str(original.id),
+            "repair_request_id": str(body.request_id),
+        },
+    )
+    row = run_repair.record(
+        db,
+        row,
+        state="started",
+        child_execution_id=uuid.UUID(str(result["id"])),
+        retry_audit_id=retry_audit_id,
+    )
+    return _repair_receipt(row)
 
 
 @router.get(
@@ -5404,6 +6378,66 @@ def _attach_flow_detail_history(db: Session, flow: Any, current_user: User) -> N
             db, account_id=current_user.account_id, flow_id=flow.id
         )
     ]
+
+
+@router.get("/flows/{flow_id}/review-cost")
+@require_permission("view_flows")
+def read_flow_review_cost(
+    *,
+    db: Session = Depends(get_db),
+    flow_id: uuid.UUID,
+    days: int = Query(default=30, ge=1, le=365),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Cost per posted review over a range, with its numerator and denominator.
+
+    ``per_review`` is given only when every attempt request was priced and at
+    least one review was posted; otherwise the subtotal is labelled partial
+    and no exact average is returned.
+
+    Args:
+        db: Database session.
+        flow_id: Reviewer flow.
+        days: Range in days, ending now.
+        current_user: Caller.
+
+    Returns:
+        Range, cost, attempts, posted reviews, unpriced requests, completeness,
+        ``per_review`` and the first and latest posted receipts in range.
+    """
+    from preloop.models.crud import crud_tracker, review_scope
+
+    flow = crud_flow.get(db, id=flow_id, account_id=current_user.account_id)
+    if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
+        raise HTTPException(status_code=404, detail="Flow not found")
+    provider = None
+    if flow.trigger_event_source and _is_uuid(flow.trigger_event_source):
+        tracker = crud_tracker.get(
+            db,
+            id=uuid.UUID(flow.trigger_event_source),
+            account_id=current_user.account_id,
+        )
+        if tracker is not None:
+            provider = str(getattr(tracker.tracker_type, "value", tracker.tracker_type))
+    since = datetime.utcnow() - timedelta(days=days)
+    summary = review_scope.posted_review_cost(
+        db,
+        account_id=current_user.account_id,
+        flow_id=flow.id,
+        provider=provider,
+        since=since,
+    )
+    complete = summary["unpriced_requests"] == 0
+    return {
+        "days": days,
+        **summary,
+        "complete": complete,
+        "per_review": (
+            round(summary["cost"] / summary["posted"], 4)
+            if complete and summary["posted"]
+            else None
+        ),
+    }
 
 
 @router.post(

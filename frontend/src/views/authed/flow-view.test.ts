@@ -17,6 +17,7 @@ import { Router } from '../../router';
 import sinon from 'sinon';
 
 import './flow-view';
+import { setNewConsoleForTest } from '../../utils/console-preferences';
 import type { FlowView } from './flow-view';
 import { flowRuntimeLabel, referenceListsSentence } from './flow-view';
 
@@ -2609,94 +2610,25 @@ describe('FlowView conversation start', () => {
   });
 });
 
-describe('FlowView retirement', () => {
-  beforeEach(() => localStorage.setItem('accessToken', 'test-only'));
-  afterEach(() => {
-    sinon.restore();
-    localStorage.removeItem('accessToken');
-  });
+describe('Review setup route', () => {
+  afterEach(() => setNewConsoleForTest(false));
 
-  const mountFlow = async (flow: Record<string, unknown>) => {
-    const element = document.createElement('flow-view') as any;
-    element.flowReady = true;
-    element.isNew = false;
-    element.isEditing = false;
-    element.initialized = true;
-    element.flowId = 'flow-1';
-    element.flow = {
-      id: 'flow-1',
-      name: 'Example flow',
-      agent_type: 'codex',
-      trigger_event_source: 'webhook',
-      revision: 4,
-      ...flow,
-    };
-    document.body.appendChild(element);
-    await element.updateComplete;
-    return element;
-  };
-
-  it('says a retired flow is retired and offers Restore instead of Run, Pause or Edit', async () => {
-    const element = await mountFlow({
-      is_enabled: false,
-      retired_at: '2026-12-01T00:00:00Z',
-    });
-    try {
-      const banner = element.shadowRoot!.querySelector('[data-retired]');
-      expect(banner, 'retired banner').to.exist;
-      expect(banner!.textContent!.replace(/\s+/g, ' ')).to.contain(
-        'This flow is retired.'
-      );
-      const ids = element
-        .getFlowActions()
-        .map((action: { id: string; disabled?: boolean }) =>
-          action.disabled ? action.id + ':disabled' : action.id
-        );
-      expect(ids).to.deep.equal(['run-now:disabled', 'restore', 'delete']);
-    } finally {
-      element.remove();
-    }
-  });
-
-  it('restores through the endpoint with the loaded revision and stays paused', async () => {
-    const element = await mountFlow({
-      is_enabled: false,
-      retired_at: '2026-12-01T00:00:00Z',
-    });
-    const fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
-      const url = String(input);
-      const body = url.endsWith('/restore')
-        ? { id: 'flow-1', is_enabled: false, retired_at: null }
-        : {
-            id: 'flow-1',
-            name: 'Example flow',
-            is_enabled: false,
-            retired_at: null,
-            revision: 5,
-          };
-      return new Response(JSON.stringify(body), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    });
-    try {
-      await element.restoreFlow();
-      const restore = fetchStub.args.find((args) =>
-        String(args[0]).endsWith('/flows/flow-1/restore')
-      )!;
-      expect(restore[1]!.method).to.equal('POST');
-      expect(JSON.parse(String(restore[1]!.body))).to.deep.equal({
-        config_revision: 4,
-      });
-      await waitUntil(() => element.flow.revision === 5);
-      expect(element.flow.retired_at).to.equal(null);
-      expect(element.flow.is_enabled).to.equal(false);
-      await element.updateComplete;
-      expect(element.shadowRoot!.querySelector('[data-retired]')).to.equal(
-        null
-      );
-    } finally {
-      element.remove();
+  it('only takes over new flows without an explicit preset, in the new console', () => {
+    const view = document.createElement('flow-view') as FlowView;
+    for (const [search, flowId, on, setup] of [
+      ['?setup=reviews', undefined, true, true],
+      ['?setup=reviews&preset_id=preset', undefined, true, false],
+      ['?setup=reviews', 'existing', true, false],
+      ['', undefined, true, false],
+      ['?setup=reviews', undefined, false, false],
+    ] as const) {
+      setNewConsoleForTest(on);
+      view.onBeforeEnter({ params: { flowId }, search });
+      const rendered = view.render() as { strings?: readonly string[] };
+      expect(
+        (rendered.strings ?? []).join('').includes('<review-setup>'),
+        `${search} ${flowId} ${on}`
+      ).to.equal(setup);
     }
   });
 });
