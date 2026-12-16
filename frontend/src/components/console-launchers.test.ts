@@ -136,6 +136,65 @@ describe('plain-text matching', () => {
     expect(rankFindLabel('', 'Agents')).to.equal(NO_MATCH);
   });
 
+  it('offers Map only for a permitted Home with a registered map destination', () => {
+    const a = access();
+    const { tree, foot, pages } = launchers(a);
+    expect(pages.some((row) => row.href === '/console/map')).to.be.false;
+    expect(
+      pageResults(tree, foot, a, false, true).some(
+        (row) => row.href === '/console/map'
+      )
+    ).to.be.true;
+    expect(
+      pageResults([], foot, a, false, true).some(
+        (row) => row.href === '/console/map'
+      )
+    ).to.be.false;
+  });
+
+  it('puts exact object names ahead of partial pages and session aliases', () => {
+    const { pages } = launchers(access());
+    const row: FindResult = {
+      kind: 'object',
+      id: 'flow:1',
+      group: 'Flows',
+      label: 'Flow',
+      detail: 'Flow',
+      icon: 'diagram-3',
+      href: '/console/flows/1',
+    };
+    const session: FindResult = {
+      ...row,
+      id: 'session:1',
+      group: 'Sessions',
+      label: 'A session',
+      aliases: ['flow'],
+    };
+    const results = findGroups('flow', pages, [], [session, row]).flatMap(
+      (g) => g.results
+    );
+    expect(results[0].id).to.equal('flow:1');
+    const combined = findGroups(
+      'Flow',
+      pages,
+      [],
+      [
+        row,
+        { ...row, id: 'flow:2', label: 'Flow template' },
+        { ...session, label: 'Flow' },
+      ]
+    ).flatMap((group) => group.results);
+    expect(combined.slice(0, 2).map((match) => match.id)).to.deep.equal([
+      'flow:1',
+      'session:1',
+    ]);
+    expect(rankFindLabel('sso', 'Processor review')).to.equal(NO_MATCH);
+    expect(findGroups('start', pages, [])[0].results[0].href).to.equal(
+      '/console/start'
+    );
+    expect(findGroups('start', launchers(access([])).pages, [])).to.be.empty;
+  });
+
   it('matches accented text by its own letters', () => {
     expect(rankFindLabel('café', 'Café reports')).to.equal(2);
   });
@@ -458,6 +517,38 @@ describe('console-find-dialog', () => {
     );
   }
 
+  it('only opens a mounted, enabled support assistant and never navigates', async () => {
+    const el = await render();
+    await el.open();
+    await type(el, 'support');
+    expect(options(el)).to.be.empty;
+    el.supportEnabled = true;
+    const host = await fixture(html`<support-assistant></support-assistant>`);
+    await type(el, 'support');
+    expect(options(el)).to.be.empty;
+    Object.defineProperty(host, 'available', { value: true });
+    el.supportEnabled = false;
+    await type(el, 'support');
+    expect(options(el)).to.be.empty;
+    el.supportEnabled = true;
+    const opened = sinon.spy();
+    window.addEventListener('preloop-open-support', opened);
+    try {
+      await el.open();
+      await type(el, 'support');
+      key(el, 'Enter');
+      expect(opened.calledOnce).to.be.true;
+      expect(go.called).to.be.false;
+      await el.open();
+      await type(el, 'support');
+      host.remove();
+      key(el, 'Enter');
+      expect(opened.calledOnce).to.be.true;
+    } finally {
+      window.removeEventListener('preloop-open-support', opened);
+    }
+  });
+
   it('opens from its trigger as a labelled modal with focus in the combobox', async () => {
     const el = await render();
     const trigger = root(el).querySelector(
@@ -641,6 +732,35 @@ describe('console-find-dialog', () => {
       '/console/agents/agent',
     ]);
     expect(seen).to.include('agent');
+  });
+
+  it('selects a late exact name unless the reader moved the selection', async () => {
+    const el = await render(async () => [
+      {
+        kind: 'object',
+        id: 'flow:1',
+        label: 'Flow',
+        group: 'Flows',
+        detail: 'Flow',
+        icon: 'diagram-3',
+        href: '/console/flows/1',
+      },
+    ]);
+    await el.open();
+    await type(el, 'flow');
+    await waitUntil(() => options(el)[0]?.dataset.href === '/console/flows/1');
+    key(el, 'Enter');
+    expect(go.calledWith('/console/flows/1')).to.be.true;
+    clearFindCache();
+    await el.open();
+    await type(el, 'flow');
+    key(el, 'ArrowDown');
+    const chosen = options(el)[1].dataset.href;
+    await waitUntil(() => options(el)[0]?.dataset.href === '/console/flows/1');
+    expect(
+      root(el).querySelector<HTMLElement>('[aria-selected="true"]')?.dataset
+        .href
+    ).to.equal(chosen);
   });
 
   it('waits honestly and keeps the selected action when objects arrive', async () => {

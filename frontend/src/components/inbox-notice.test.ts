@@ -48,6 +48,31 @@ describe('inbox-notice', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('limits custom agent repair, session and dismissal actions to their readers', async () => {
+    const item = row('failures', {
+      source: 'agent',
+      agent_id: 'one',
+      agent_kind: 'custom',
+      session_id: 'first',
+      onboarding_state: 'incomplete',
+      can_manage: true,
+    });
+    const reader = await mount(item, ['view_agents', 'manage_own_agents']);
+    expect(text(reader)).not.to.contain('Snooze');
+    expect(text(reader)).not.to.contain('Remove agent');
+    expect(text(reader)).not.to.contain('Open session');
+    expect(text(reader)).to.contain('Open agent');
+    const manager = await mount(item, [
+      'view_agents',
+      'manage_agents',
+      'view_runtime_sessions',
+    ]);
+    expect(manager.shadowRoot!.querySelector('sl-copy-button')).not.to.exist;
+    expect(text(manager)).to.contain('Open session');
+    expect(text(manager)).to.contain('Remove agent');
+    expect(text(manager)).to.contain('Expected');
+  });
+
   it('opens the assigned step without trusting a supplied URL', async () => {
     const element = await mount(
       row('assignments', {

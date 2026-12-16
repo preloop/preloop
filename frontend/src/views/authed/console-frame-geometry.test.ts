@@ -1375,15 +1375,16 @@ describe('console frame in the shell', () => {
       ...find.shadowRoot!.querySelectorAll<HTMLElement>('[data-kind="object"]'),
     ];
     await waitUntil(() => links().length === 2);
-    expect(links()[1].textContent).to.contain('Tab · Build');
-    expect(links()[1].textContent).to.contain('Session · Checks · ');
-    expect(links()[1].textContent).to.contain(' · Idle');
+    expect(links()[0].textContent).to.contain('Tab · Build');
+    expect(links()[0].textContent).to.contain('Session · Checks · ');
+    expect(links()[0].textContent).to.contain(' · Idle');
     expect(links().map((row) => row.dataset.href)).to.eql([
-      '/console/flow-conversations/2/talk',
       '/console/sessions/runtime-1?mode=live',
+      '/console/flow-conversations/2/talk',
     ]);
     expect(JSON.parse(sessions.firstCall.args[1].body)).to.include({
       query: 'build',
+      find_scope: 'synthetic-scope',
       limit: 8,
       include_snippet_text: false,
     });

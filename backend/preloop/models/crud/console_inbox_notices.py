@@ -14,9 +14,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Sequence, TypeVar
+from uuid import UUID
 
 from sqlalchemy import Text, cast, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload, load_only
 
 from preloop.models import models
 
@@ -338,6 +339,191 @@ def model_failure_entries(
                 # Same fingerprint as the classic page: a newer failure
                 # brings a dismissed model back.
                 fingerprint=f"last:{last or ''}",
+            )
+        )
+    return entries
+
+
+def _latest_sessions(
+    db: Session, user: models.User, agent_ids: list[UUID], now: datetime
+) -> dict[UUID, Any]:
+    """Count requests only on the latest visible session per visible agent."""
+    from preloop.models.crud import session_collection
+    from preloop.models.crud.runtime_session import _exclude_internal_usage_condition
+    from preloop.services.session_reader import reader_scope
+
+    sessions = session_collection._runtime(reader_scope(db, user), now, None).subquery()
+    latest = (
+        select(
+            sessions.c.agent_id,
+            sessions.c.runtime_id,
+            sessions.c.started,
+            sessions.c.activity,
+        )
+        .where(sessions.c.agent_id.in_(agent_ids))
+        .distinct(sessions.c.agent_id)
+        .order_by(
+            sessions.c.agent_id, sessions.c.activity.desc(), sessions.c.runtime_id
+        )
+        .subquery()
+    )
+    usage = models.ApiUsage
+    rows = db.execute(
+        select(
+            latest,
+            func.count(usage.id).label("total"),
+            func.count(usage.id).filter(usage.status_code >= 400).label("failed"),
+        )
+        .outerjoin(
+            usage,
+            (usage.runtime_session_id == latest.c.runtime_id)
+            & (usage.account_id == user.account_id)
+            & _exclude_internal_usage_condition(),
+        )
+        .group_by(*latest.c)
+    )
+    return {row.agent_id: row for row in rows}
+
+
+def agent_entries(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """Route active connection problems using the directory's enrollment checks."""
+    if not (
+        user.is_active
+        and access.view_agents
+        and (access.manage_agents or access.manage_own_agents)
+    ):
+        return []
+    from preloop.models.crud.console_inbox import GROUP_LIMIT, PRIORITY, InboxEntry
+    from preloop.models.crud.managed_agent_enrollment import (
+        crud_managed_agent_enrollment as enrollments,
+    )
+    from preloop.plugins import account_hooks
+    from preloop.services.agent_connection_state import (
+        _managed_agent_live_validation_state,
+        _managed_agent_onboarding_flags,
+    )
+
+    model = models.ManagedAgent
+    query = (
+        select(model)
+        .options(
+            lazyload("*"),
+            load_only(
+                model.id,
+                model.owner_user_id,
+                model.account_id,
+                model.display_name,
+                model.agent_kind,
+                model.session_source_type,
+                model.last_seen_at,
+                model.lifecycle_state,
+            ),
+        )
+        .where(
+            model.account_id == user.account_id,
+            model.lifecycle_state.notin_(("suspended", "decommissioned")),
+        )
+        .order_by(model.id)
+    )
+    if not access.manage_agents:
+        query = query.where(model.owner_user_id == user.id)
+    agents: list[models.ManagedAgent] = []
+    for batch in db.scalars(
+        query.execution_options(yield_per=SOURCE_LIMIT)
+    ).partitions():
+        agents.extend(
+            account_hooks.filter_viewable(
+                db, user, account_hooks.VISIBLE_MANAGED_AGENT, batch
+            )
+        )
+        if len(agents) > GROUP_LIMIT:
+            break
+    if not agents:
+        return []
+    visible = bounded(agents, GROUP_LIMIT, coverage)
+    account = str(user.account_id)
+    picks = enrollments.list_latest_by_agents(
+        db, account_id=account, agent_ids=[str(agent.id) for agent in visible]
+    )
+    latest = {
+        key: group.get("cli_managed_config")
+        or group.get("runtime_plugin_control")
+        or group.get("any")
+        for key, group in picks.items()
+    }
+    verified = enrollments.gateway_verified_enrollments(
+        db,
+        account_id=account,
+        enrollment_ids=[str(row.id) for row in latest.values() if row is not None],
+    )
+    sessions = (
+        _latest_sessions(db, user, [agent.id for agent in visible], now)
+        if access.view_sessions
+        else {}
+    )
+    entries = []
+    for agent in visible:
+        aid = str(agent.id)
+        row = latest.get(aid)
+        summary = enrollments._to_summary(row) if row is not None else None
+        _, _, state = _managed_agent_onboarding_flags(
+            summary,
+            gateway_traffic_verified=row is not None and str(row.id) in verified,
+        )
+        _, _, live, checked = _managed_agent_live_validation_state(summary)
+        session = sessions.get(agent.id)
+        failed = session.failed if session else 0
+        reasons = []
+        if live == "failed":
+            reasons.append("Live check failed")
+        if state == "incomplete":
+            reasons.append("Setup incomplete")
+        if failed:
+            reasons.append(
+                f"{failed} failed request{'s' if failed != 1 else ''} in last session"
+            )
+        if not reasons:
+            continue
+        session_id = str(session.runtime_id) if session else "none"
+        timestamp = checked.isoformat().replace("+00:00", "Z") if checked else ""
+        fingerprint = f"{state}|{live}|{timestamp}|{session_id}:{failed}"
+        evidence: dict[str, Any] = {
+            "source": "agent",
+            "agent_id": aid,
+            "agent_kind": agent.agent_kind or agent.session_source_type,
+            "onboarding_state": state,
+            "live_validation_status": live,
+            "last_validated_at": _iso(checked),
+            "can_manage": access.manage_agents,
+        }
+        if failed and session is not None:
+            evidence.update(
+                session_id=session_id,
+                failed=failed,
+                total=session.total,
+                started_at=_iso(session.started),
+            )
+        entries.append(
+            InboxEntry(
+                id=f"agent:{aid}",
+                kind="failures",
+                priority=PRIORITY["failures"],
+                deadline=None,
+                requested=_aware(
+                    session.activity if session else agent.last_seen_at, now
+                ),
+                revision=fingerprint,
+                eligible=True,
+                title=agent.display_name or aid,
+                detail=" · ".join(reasons),
+                fingerprint=fingerprint,
+                evidence=evidence,
             )
         )
     return entries
