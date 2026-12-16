@@ -58,7 +58,7 @@ from .flow_definition_snapshot import (
     FlowDefinitionSnapshot,
 )
 from .flow_feedback import FlowFeedback, FlowThread
-from .flow_execution import AgentImagePullFailure, FlowExecution
+from .flow_execution import AgentImagePullFailure, FlowExecution, SignedWebhookDelivery
 from .execution_realtime_cursor import ExecutionRealtimeCursor
 from .fleet import FleetFinding, FleetAlertSettings
 from .live_activity import (
@@ -382,6 +382,7 @@ __all__ = [
     "FlowArtifact",
     "AgentImagePullFailure",
     "FlowExecution",
+    "SignedWebhookDelivery",
     "ExecutionResultGrant",
     "ReviewPublicationReceipt",
     "PlatformReviewPublication",

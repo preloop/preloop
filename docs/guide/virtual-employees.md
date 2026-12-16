@@ -88,6 +88,10 @@ window. Observe provider availability and execution status in operations.
 
 ## Connect GlitchTip
 
+This route starts an employee task from a fixed set of event sources. To
+start an ordinary flow from any sender that signs its requests, use a
+[signed webhook trigger](../webhook-triggers.md#signed-deliveries) instead.
+
 Configure a GlitchTip/Sentry-compatible signed webhook to
 `https://preloop.example.com/api/v1/employee-events/FLOW_UUID`. Set its signing
 secret to the Flow's `employee_secret`; requests carry the hex HMAC-SHA256 of the

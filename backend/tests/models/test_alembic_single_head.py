@@ -874,4 +874,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert codex_managed_scope.down_revision == zero_priced.revision
     set_rules = script.get_revision("20270217_tool_set_rules")
     assert set_rules.down_revision == codex_managed_scope.revision
-    assert script.get_heads() == [set_rules.revision]
+    signed_delivery = script.get_revision("20270219_signed_delivery")
+    assert signed_delivery.down_revision == set_rules.revision
+    assert script.get_heads() == [signed_delivery.revision]

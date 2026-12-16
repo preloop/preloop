@@ -62,7 +62,16 @@ FULLY_LOADED_PRESET = {
     "trigger_event_source": None,
     "trigger_event_types": ["push"],
     "trigger_config": {"branch": "main"},
-    "webhook_config": {"webhook_secret": "s3cret-token"},
+    "webhook_config": {
+        "webhook_secret": "s3cret-token",
+        "signature_header": "X-Hub-Signature-256",
+        "signature_algorithm": "sha512",
+        "signature_scheme": "body",
+        "replay_window_seconds": 600,
+        "delivery_id_path": "event.id",
+        "inputs": {"service": {"path": "data.project.slug", "default": "unknown"}},
+        "pass_payload": False,
+    },
     "schedule_config": {"type": "cron", "expr": "0 3 * * *", "timezone": "UTC"},
     "prompt_template": "audit the release",
     "agent_type": "claude-code",
@@ -105,7 +114,7 @@ FIELDS_THE_UPDATE_PATH_DROPPED = [
     ("timeout_seconds", 7200),
     ("runner_pool", "server"),
     ("custom_commands", {"enabled": True, "commands": ["echo hi"]}),
-    ("webhook_config", {"webhook_secret": "s3cret-token"}),
+    ("webhook_config", FULLY_LOADED_PRESET["webhook_config"]),
     ("schedule_config", {"type": "cron", "expr": "0 3 * * *", "timezone": "UTC"}),
 ]
 
