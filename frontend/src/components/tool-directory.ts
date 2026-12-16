@@ -1,5 +1,6 @@
 import { css, html, nothing, unsafeCSS, type LitElement } from 'lit';
 import { customElement } from 'lit/decorators.js';
+import { pressConsoleLink } from '../console-transition';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import {
@@ -499,6 +500,9 @@ export const toolsStyles = [
       padding-block: var(--sl-spacing-x-small);
       font-weight: 500;
     }
+    nav a.pending {
+      background: var(--sl-color-neutral-200);
+    }
     nav a[aria-current='page'] {
       color: inherit;
       border-color: var(--console-action);
@@ -656,6 +660,7 @@ export function tabs(active: string, warm?: () => void): unknown {
       ([label, path]) =>
         html`<a
           href=${'/console/tools' + path}
+          @pointerdown=${pressConsoleLink}
           aria-current=${active === label ? 'page' : 'false'}
           @focus=${label === 'Tool sets' ? (warm ?? nothing) : nothing}
           @pointerenter=${label === 'Tool sets' ? (warm ?? nothing) : nothing}

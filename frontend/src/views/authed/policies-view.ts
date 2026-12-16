@@ -1,3 +1,10 @@
+import '../../components/rule-directory';
+import {
+  consoleSessionReady,
+  consoleSessionResolving,
+  currentConsoleSession,
+  type ConsoleSession,
+} from '../../console-session';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 export {
@@ -890,13 +897,50 @@ export class PoliciesView extends LitElement {
     super.disconnectedCallback();
   }
 
+  @state() private rulesSession?: ConsoleSession;
+  @state() private rulesAddress = '';
+  @state() private resolvingRules = false;
+  private routeRules(params: URLSearchParams): boolean {
+    const session = currentConsoleSession();
+    if (
+      session?.enabled &&
+      isNewConsole() &&
+      this._linkedPanel(params) === 'rules' &&
+      !params.has('defaults') &&
+      params.get('editor') !== 'advanced' &&
+      !this._yamlDirty
+    ) {
+      if (
+        params.has('from_approval') ||
+        params.has('fromCase') ||
+        params.has('rule')
+      ) {
+        Router.go('/console/rules/edit?' + params.toString() + location.hash);
+        return true;
+      }
+      this.rulesAddress = location.href;
+      this.rulesSession = session;
+      this._loading = false;
+      return true;
+    }
+    return false;
+  }
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('beforeunload', this._beforeUnload);
     this._activeTab = this._linkedPanel(
       new URLSearchParams(window.location.search)
     );
-    void this._loadIfPermitted();
+    const start = (): void => {
+      if (!this.isConnected) return;
+      this.resolvingRules = false;
+      if (!this.routeRules(new URLSearchParams(location.search)))
+        void this._loadIfPermitted();
+    };
+    if (consoleSessionResolving()) {
+      this.resolvingRules = true;
+      void consoleSessionReady().then(start);
+    } else start();
   }
 
   /**
@@ -1018,8 +1062,19 @@ export class PoliciesView extends LitElement {
 
   /** A query-only panel change reuses both the view and its tab group. */
   onAfterEnter(location: RouterLocation): void {
-    if (this._permissionDenied) return;
+    if (
+      this._permissionDenied ||
+      this.resolvingRules ||
+      this.routeRules(location.searchParams)
+    )
+      return;
     const panel = this._linkedPanel(location.searchParams);
+    if (this.rulesSession) {
+      this.rulesSession = undefined;
+      this._activeTab = panel;
+      void this._loadIfPermitted();
+      return;
+    }
     if (this._loading) {
       this._activeTab = panel;
       return;
@@ -3793,6 +3848,13 @@ defaults:
   };
 
   render() {
+    if (this.resolvingRules)
+      return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    if (this.rulesSession)
+      return html`<rule-directory
+        .session=${this.rulesSession}
+        .address=${this.rulesAddress}
+      ></rule-directory>`;
     if (this._permissionDenied) {
       return html`<permission-denied
         required-permission="view_policies"

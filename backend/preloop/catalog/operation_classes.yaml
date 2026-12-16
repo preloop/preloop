@@ -1706,7 +1706,55 @@
   change_step_api_v1_console_plan_steps__key__patch
 - R GET /api/v1/console/plan/people
   find_people_api_v1_console_plan_people_get
-- R GET /api/v1/console/plan/targets/{choice}
-  find_targets_api_v1_console_plan_targets__choice__get
 - R POST /api/v1/console/search
   search_names_api_v1_console_search_post
+- R POST /api/v1/ai-models/catalog-price
+  preview_catalog_price_api_v1_ai_models_catalog_price_post
+- R GET /api/v1/ai-models/directory
+  get_model_directory_api_v1_ai_models_directory_get
+- R GET /api/v1/budget/directory
+  budget_directory_api_v1_budget_directory_get
+- R GET /api/v1/runners/default-pool/impact
+  read_default_pool_impact_api_v1_runners_default_pool_impact_get
+- R GET /api/v1/flows/review-setup/coverage
+  read_review_coverage_api_v1_flows_review_setup_coverage_get
+- P POST /api/v1/flows/review-setup/enable
+  enable_review_api_v1_flows_review_setup_enable_post
+- R GET /api/v1/flows/review-setup/receipts
+  read_review_receipts_api_v1_flows_review_setup_receipts_get
+- R POST /api/v1/flows/executions/{execution_id}/repair-preview
+  preview_run_repair_api_v1_flows_executions__execution_id__repair_preview_post
+- R GET /api/v1/flows/executions/{execution_id}/repairs/{request_id}
+  read_run_repair_api_v1_flows_executions__execution_id__repairs__request_id__get
+- P POST /api/v1/flows/executions/{execution_id}/repair
+  apply_run_repair_api_v1_flows_executions__execution_id__repair_post
+- R GET /api/v1/flows/{flow_id}/review-cost
+  read_flow_review_cost_api_v1_flows__flow_id__review_cost_get
+- R GET /api/v1/runtime-sessions/workers/results/counts
+  count_worker_results_api_v1_runtime_sessions_workers_results_counts_get
+- R GET /api/v1/runtime-sessions/workers/spawns/{spawn_id}
+  read_worker_spawn_api_v1_runtime_sessions_workers_spawns__spawn_id__get
+- H GET /api/v1/console/rules/index
+  rule_index_api_v1_console_rules_index_get
+- H GET /api/v1/console/rules/directory
+  rule_directory_api_v1_console_rules_directory_get
+- H GET /api/v1/console/rules/detail
+  rule_detail_api_v1_console_rules_detail_get
+- H GET /api/v1/console/rules/case/{case_id}
+  rule_source_api_v1_console_rules_case__case_id__get
+- H POST /api/v1/console/rules/case/{case_id}/proposal
+  propose_rule_api_v1_console_rules_case__case_id__proposal_post
+- H POST /api/v1/console/rules/proposal/{request_id}/close
+  close_proposal_api_v1_console_rules_proposal__request_id__close_post
+- H POST /api/v1/console/rules/review
+  review_rule_api_v1_console_rules_review_post
+- H POST /api/v1/console/rules/verify
+  verify_rule_api_v1_console_rules_verify_post
+- H POST /api/v1/console/rules/apply
+  apply_rules_api_v1_console_rules_apply_post
+- H POST /api/v1/console/rules/native
+  native_change_api_v1_console_rules_native_post
+- H POST /api/v1/console/rules/workflows/{workflow_id}/remove
+  remove_workflow_api_v1_console_rules_workflows__workflow_id__remove_post
+- H POST /api/v1/console/rules/routing
+  review_routing_api_v1_console_rules_routing_post

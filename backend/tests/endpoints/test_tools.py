@@ -4,6 +4,7 @@ import uuid
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
+from pytest_mock import MockerFixture
 from fastapi import HTTPException, Response, status
 
 from preloop.api.endpoints import tools
@@ -55,8 +56,11 @@ def mock_db():
     return MagicMock()
 
 
-def _patch_approval_reference_validation(mocker):
-    """Skip account-membership checks in mocked approval write tests."""
+def _patch_approval_reference_validation(
+    mocker: MockerFixture, mock_user: User
+) -> MagicMock:
+    """Resolve the active default recipient in mocked workflow writes."""
+    mocker.patch("preloop.models.crud.crud_user.get", return_value=mock_user)
     return mocker.patch(
         "preloop.api.endpoints.tools.crud_approval_workflow.validate_configuration_references"
     )
@@ -924,7 +928,7 @@ class TestApprovalWorkflowEndpoints:
             "preloop.api.endpoints.tools.crud_approval_workflow.get_by_name",
             return_value=None,
         )
-        _patch_approval_reference_validation(mocker)
+        _patch_approval_reference_validation(mocker, mock_user)
 
         # Mock the created policy
         created_policy = MagicMock(spec=ApprovalWorkflow)
@@ -997,7 +1001,7 @@ class TestApprovalWorkflowEndpoints:
             "preloop.api.endpoints.tools.crud_approval_workflow.get_by_name",
             return_value=existing_policy,
         )
-        _patch_approval_reference_validation(mocker)
+        _patch_approval_reference_validation(mocker, mock_user)
 
         with pytest.raises(HTTPException) as exc_info:
             await tools.create_approval_workflow(
@@ -1121,7 +1125,7 @@ class TestApprovalWorkflowEndpoints:
             "preloop.api.endpoints.tools.crud_approval_workflow.update",
             return_value=policy,
         )
-        _patch_approval_reference_validation(mocker)
+        _patch_approval_reference_validation(mocker, mock_user)
 
         update_data = ApprovalWorkflowUpdate(name="New Name")
 
@@ -1245,7 +1249,7 @@ class TestApprovalWorkflowEndpointsErrorHandling:
             "preloop.api.endpoints.tools.crud_approval_workflow.get_by_name",
             return_value=existing_policy,
         )
-        _patch_approval_reference_validation(mocker)
+        _patch_approval_reference_validation(mocker, mock_user)
 
         update_data = ApprovalWorkflowUpdate(name="Conflicting Name")
 
@@ -1327,7 +1331,7 @@ class TestApprovalWorkflowEndpointsErrorHandling:
             "preloop.api.endpoints.tools.crud_approval_workflow.get_by_name",
             return_value=None,
         )
-        _patch_approval_reference_validation(mocker)
+        _patch_approval_reference_validation(mocker, mock_user)
         mocker.patch(
             "preloop.api.endpoints.tools.crud_approval_workflow.create",
             side_effect=Exception("Database error"),

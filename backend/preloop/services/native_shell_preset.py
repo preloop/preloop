@@ -185,13 +185,15 @@ def install_destructive_shell_rules(
         conditions = {
             rule.condition: _codex_condition(rule.condition)
             for rule in DESTRUCTIVE_SHELL_PRESET.rules
-            if tool_name in CODEX_EXEC_TOOLS
+            if tool_name in CODEX_EXEC_TOOLS and rule.condition is not None
         }
         rules: list[dict[str, Any]] = [
             {
                 "description": rule.label,
                 "action": rule.action,
-                "condition_expression": conditions.get(rule.condition, rule.condition),
+                "condition_expression": conditions.get(rule.condition, rule.condition)
+                if rule.condition
+                else rule.condition,
                 "condition_type": "cel",
                 "approval_workflow_id": workflow.id,
                 "is_enabled": True,
@@ -209,3 +211,73 @@ def install_destructive_shell_rules(
         updated += rebound
         existing += len(rules) - added - rebound
     return {"created": created, "updated": updated, "existing": existing}
+
+
+def preview_shell_rules(
+    db: Session, *, account_id: str, workflow_id: UUID
+) -> list[dict[str, Any]]:
+    """Describe exact existing identities and the missing catalog entries."""
+    from preloop.models.crud import crud_tool_configuration
+
+    items = []
+    for tool in SHELL_TOOLS:
+        config = crud_tool_configuration.get_for_scope(
+            db,
+            account_id=account_id,
+            tool_name=tool,
+            tool_source="agent",
+            mcp_server_id=None,
+            managed_agent_id=None,
+        )
+        existing = (
+            crud_tool_access_rule.get_multi_by_config(
+                db, config_id=str(config.id), account_id=account_id
+            )
+            if config
+            else []
+        )
+        for rule in DESTRUCTIVE_SHELL_PRESET.rules:
+            expression = (
+                _codex_condition(rule.condition)
+                if tool in CODEX_EXEC_TOOLS and rule.condition is not None
+                else rule.condition
+            )
+            row = next(
+                (
+                    r
+                    for r in existing
+                    if r.action == rule.action and r.condition_expression == expression
+                ),
+                None,
+            )
+            if row is None and expression != rule.condition:
+                row = next(
+                    (
+                        r
+                        for r in existing
+                        if r.action == rule.action
+                        and r.condition_expression == rule.condition
+                        and r.description == rule.label
+                        and r.condition_type == "cel"
+                    ),
+                    None,
+                )
+            state = (
+                "Add"
+                if row is None
+                else "Unchanged"
+                if row.is_enabled
+                and row.condition_expression == expression
+                and row.approval_workflow_id == workflow_id
+                else "Replace"
+            )
+            items.append(
+                dict(
+                    tool=tool,
+                    label=rule.label,
+                    id=str(row.id) if row else None,
+                    catalog_id=rule.id,
+                    state=state,
+                )
+            )
+    return items

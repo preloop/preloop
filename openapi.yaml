@@ -15946,6 +15946,684 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/console/rules/index:
+    get:
+      tags:
+      - Tools
+      summary: Rule Index
+      description: Read one filtered page or its independent count.
+      operationId: rule_index_api_v1_console_rules_index_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Q
+      - name: source
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Source
+      - name: scope
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Scope
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: State
+      - name: action
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Action
+      - name: workflow
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Workflow
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: name
+          title: Sort
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Rule Index Api V1 Console Rules Index Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/rules/directory:
+    get:
+      tags:
+      - Tools
+      summary: Rule Directory
+      description: Page the destination, native catalog or tool selector without private
+        data.
+      operationId: rule_directory_api_v1_console_rules_directory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: query
+        required: true
+        schema:
+          enum:
+          - workflows
+          - native
+          - tools
+          - agents
+          - members
+          - overrides
+          type: string
+          title: Kind
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Q
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: State
+      - name: scope
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Scope
+      - name: source
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Source
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: name
+          title: Sort
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Rule Directory Api V1 Console Rules Directory Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/rules/detail:
+    get:
+      tags:
+      - Tools
+      summary: Rule Detail
+      description: Resolve a saved rule against its source and show the actual first
+        hold.
+      operationId: rule_detail_api_v1_console_rules_detail_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tool
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Tool
+      - name: rule_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Rule Id
+      - name: source
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Source
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Rule Detail Api V1 Console Rules Detail Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/rules/case/{case_id}:
+    get:
+      tags:
+      - Tools
+      summary: Rule Source
+      description: Return a redacted proposal only. The original decision cannot be
+        replayed.
+      operationId: rule_source_api_v1_console_rules_case__case_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Case Id
+      - name: proposal_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Proposal Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Rule Source Api V1 Console Rules Case  Case Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/rules/case/{case_id}/proposal:
+    post:
+      tags:
+      - Tools
+      summary: Propose Rule
+      description: Deliver an argument-free suggestion through the shared transactional
+        Inbox.
+      operationId: propose_rule_api_v1_console_rules_case__case_id__proposal_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Case Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Propose Rule Api V1 Console Rules Case  Case Id  Proposal
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/rules/proposal/{request_id}/close:
+    post:
+      tags:
+      - Tools
+      summary: Close Proposal
+      description: Withdraw or acknowledge a suggestion. Never change a grant.
+      operationId: close_proposal_api_v1_console_rules_proposal__request_id__close_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: withdraw
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Withdraw
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Close Proposal Api V1 Console Rules Proposal  Request
+                  Id  Close Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/rules/review:
+    post:
+      tags:
+      - Tools
+      summary: Review Rule
+      description: Compare saved and proposed outcomes without dispatch, audit or
+        notices.
+      operationId: review_rule_api_v1_console_rules_review_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Q
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleChange'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Review Rule Api V1 Console Rules Review Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/rules/verify:
+    post:
+      tags:
+      - Tools
+      summary: Verify Rule
+      description: Reread saved outcomes for the selected sample, independent of the
+        draft.
+      operationId: verify_rule_api_v1_console_rules_verify_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleChange'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Verify Rule Api V1 Console Rules Verify Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/rules/apply:
+    post:
+      tags:
+      - Tools
+      summary: Apply Rules
+      description: Apply the exact reviewed targets together or reject the entire
+        change.
+      operationId: apply_rules_api_v1_console_rules_apply_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirm'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Apply Rules Api V1 Console Rules Apply Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/rules/native:
+    post:
+      tags:
+      - Tools
+      summary: Native Change
+      description: Preview inheritance and exact preset changes. Save only after review.
+      operationId: native_change_api_v1_console_rules_native_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NativeChange'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Native Change Api V1 Console Rules Native Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/rules/workflows/{workflow_id}/remove:
+    post:
+      tags:
+      - Tools
+      summary: Remove Workflow
+      description: Recheck dependents and move bindings in the deletion transaction.
+      operationId: remove_workflow_api_v1_console_rules_workflows__workflow_id__remove_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Workflow Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Removal'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Remove Workflow Api V1 Console Rules Workflows  Workflow
+                  Id  Remove Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/rules/routing:
+    post:
+      tags:
+      - Tools
+      summary: Review Routing
+      description: Preview without delivery, then recheck and use the standard workflow
+        APIs.
+      operationId: review_routing_api_v1_console_rules_routing_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoutingChange'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Review Routing Api V1 Console Rules Routing Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/approval-requests/{request_id}/consent-status:
     get:
       tags:
@@ -62484,17 +63162,150 @@ components:
       - revision
       title: ConfigurationSelection
       description: A distinct definition used during one stage of this execution.
-    Confirmation:
+    Confirm:
       properties:
-        authorization_id:
+        action:
           type: string
-          format: uuid
-          title: Authorization Id
+          enum:
+          - allow
+          - deny
+          - require_approval
+          title: Action
+        condition_expression:
+          anyOf:
+          - type: string
+            maxLength: 10000
+          - type: 'null'
+          title: Condition Expression
+        condition_type:
+          type: string
+          enum:
+          - simple
+          - cel
+          - auto
+          title: Condition Type
+          default: simple
+        description:
+          anyOf:
+          - type: string
+            maxLength: 10000
+          - type: 'null'
+          title: Description
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+          default: true
+        ids:
+          items:
+            type: string
+          type: array
+          maxItems: 1000
+          title: Ids
+        pattern:
+          type: string
+          maxLength: 180
+          title: Pattern
+          default: ''
+        source:
+          type: string
+          maxLength: 255
+          title: Source
+          default: ''
+        exclude:
+          items:
+            type: string
+          type: array
+          maxItems: 1000
+          title: Exclude
+        rule_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Rule Id
+        position:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Position
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        agent_only:
+          type: boolean
+          title: Agent Only
+          default: false
+        member_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Member Id
+        case_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Case Id
+        proposal_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Proposal Id
+        original_revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Original Revision
+        before:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Before
+        widen:
+          type: boolean
+          title: Widen
+          default: false
+        remove:
+          type: boolean
+          title: Remove
+          default: false
+        samples:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          maxItems: 8
+          title: Samples
+        sample_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Sample Id
+        revision:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Revision
+      additionalProperties: false
       type: object
       required:
-      - authorization_id
-      title: Confirmation
-      description: The specific provider account the administrator has just reviewed.
+      - action
+      - revision
+      title: Confirm
+      description: The reviewed set and its order, inventory and destination revision.
     ConfirmedEnrollment:
       properties:
         recovery_codes:
@@ -82548,6 +83359,31 @@ components:
       - detail
       title: NameMatch
       description: A destination in this account. The client owns the route.
+    NativeChange:
+      properties:
+        mode:
+          type: string
+          enum:
+          - 'off'
+          - enforce
+          - preset
+          title: Mode
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
+      type: object
+      required:
+      - mode
+      title: NativeChange
+      description: The selected mode, explicit workflow and optional review receipt.
     NativeShellPreset:
       properties:
         name:
@@ -88926,6 +89762,22 @@ components:
       title: RegistryEntryResponse
       description: Safe route identity, observation metadata and execution approval
         state.
+    Removal:
+      properties:
+        revision:
+          type: string
+          title: Revision
+        replacement:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Replacement
+      type: object
+      required:
+      - revision
+      title: Removal
+      description: Rebind dependent holds only to an explicitly chosen workflow.
     RenderInputs:
       properties:
         policy_revision:
@@ -90480,6 +91332,165 @@ components:
       - last_at
       title: RouteProblem
       description: A route that answered 4xx or 5xx repeatedly.
+    RoutingChange:
+      properties:
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
+        settings:
+          $ref: '#/components/schemas/ApprovalWorkflowUpdate'
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
+      type: object
+      required:
+      - settings
+      title: RoutingChange
+      description: One human-reviewed workflow edit or creation.
+    RuleChange:
+      properties:
+        action:
+          type: string
+          enum:
+          - allow
+          - deny
+          - require_approval
+          title: Action
+        condition_expression:
+          anyOf:
+          - type: string
+            maxLength: 10000
+          - type: 'null'
+          title: Condition Expression
+        condition_type:
+          type: string
+          enum:
+          - simple
+          - cel
+          - auto
+          title: Condition Type
+          default: simple
+        description:
+          anyOf:
+          - type: string
+            maxLength: 10000
+          - type: 'null'
+          title: Description
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+          default: true
+        ids:
+          items:
+            type: string
+          type: array
+          maxItems: 1000
+          title: Ids
+        pattern:
+          type: string
+          maxLength: 180
+          title: Pattern
+          default: ''
+        source:
+          type: string
+          maxLength: 255
+          title: Source
+          default: ''
+        exclude:
+          items:
+            type: string
+          type: array
+          maxItems: 1000
+          title: Exclude
+        rule_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Rule Id
+        position:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Position
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        agent_only:
+          type: boolean
+          title: Agent Only
+          default: false
+        member_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Member Id
+        case_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Case Id
+        proposal_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Proposal Id
+        original_revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Original Revision
+        before:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Before
+        widen:
+          type: boolean
+          title: Widen
+          default: false
+        remove:
+          type: boolean
+          title: Remove
+          default: false
+        samples:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          maxItems: 8
+          title: Samples
+        sample_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Sample Id
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      title: RuleChange
+      description: Reviewable tool selection. An id is always bound to a concrete
+        source.
     RuleCheck:
       properties:
         id:
