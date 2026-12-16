@@ -95,7 +95,7 @@ tools:
 preloop policy apply production-safeguards.yaml
 ```
 
-The request arrives where you are. If nobody answers within ten minutes, the call is declined. [Policy as code](docs/guide/concepts/policy-as-code.md) · [Approval channels](docs/guide/approvals/notifications.md) · [Timeout decisions](docs/guide/approvals/timeout-decisions.md)
+Use [Ask agents why](docs/guide/approvals/justification.md) to set an account default and override it for individual tools. The request arrives where you are. If nobody answers within ten minutes, the call is declined. [Policy as code](docs/guide/concepts/policy-as-code.md) · [Approval channels](docs/guide/approvals/notifications.md) · [Timeout decisions](docs/guide/approvals/timeout-decisions.md)
 
 <p align="center">
   <img alt="An approval request on a phone, with the tool arguments, Approve and Decline, next to the agent session that is waiting for the decision" src="frontend/public/assets/screenshots/quickstart/mobile_approval.png" style="width: 100%; max-width: 720px; border-radius: 12px;" />
@@ -134,7 +134,7 @@ One Apache 2.0 stack for jobs that teams otherwise buy from several vendors.
 
 | | What it does | Instead of |
 |---|---|---|
-| **[MCP firewall](docs/guide/concepts/safety-layer.md)** | Allow, deny, hold for approval or require a justification on any tool call. Ordered rules in YAML and CEL. Apply approval rules across a server’s tools and review or revoke signed-in MCP clients. | MCP gateways |
+| **[MCP firewall](docs/guide/concepts/safety-layer.md)** | Allow, deny, hold for approval or require a justification on any tool call. Ordered rules in YAML and CEL. [Let read-only SQL queries run](docs/guide/tools/sql-inspection.md) and hold writes for approval. Apply approval rules across a server’s tools and review or revoke signed-in MCP clients. | MCP gateways |
 | **[AI model gateway](docs/guide/concepts/model-gateway.md)** | OpenAI-, Anthropic- and Gemini-compatible endpoints. Allowed-model lists, token accounting, attribution. | LiteLLM, Kong AI |
 | **[Cost and budgets](docs/guide/concepts/cost-analytics.md)** | Spend by model, agent, session, API key and flow. Budgets on the account, a flow, an API key or an agent. A [session optimizer](docs/guide/cost/session-optimization.md) that checks each saving with a replay. | FinOps dashboards, vendor billing exports |
 | **[Human approvals](docs/guide/approvals/notifications.md)** | Phone, watch, Slack, Mattermost, Teams, email, webhook or `preloop approvals`. Agents can also ask you a question with `ask_user`, or with opt-in human items file a question with a kind and a due date and pick the answer up in a later session. | Custom Slack bots |

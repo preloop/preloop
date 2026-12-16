@@ -1,4 +1,5 @@
 import { consoleHref } from '../console-route-aliases';
+import { argumentInspection } from '../utils/argument-language';
 import { hasExternalDecision } from '../actions/approval-actions';
 import { scopesForRequest } from '../utils/talk-control';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -15,7 +16,8 @@ import {
   approvalStatusLabel,
   approvalStatusVariant,
 } from '../utils/approvals';
-import { readablePayload } from '../utils/session-live';
+import './approval-request-content';
+import { withoutApprovalMetadata } from '../utils/approval-identity';
 import { requestNeedsForm } from '../actions/approval-actions';
 import { confirmDialog } from './confirm-dialog';
 import './question-answer-panel';
@@ -354,6 +356,7 @@ export class SessionApprovalCard extends LitElement {
           >${approvedAtTimeout ? 'Approved at timeout' : approvalStatusLabel(r.status)}</sl-badge
         >
       </header>
+      ${r.agent_reasoning ? html`<p><strong>Why the agent wants this</strong><br />${r.agent_reasoning}</p>` : nothing}
       ${
         command
           ? html`<pre
@@ -368,13 +371,16 @@ export class SessionApprovalCard extends LitElement {
         ${parseUTCDate(r.requested_at).toLocaleString()}${r.expires_at ? ` · Expires ${parseUTCDate(r.expires_at).toLocaleString()}` : ''}
       </div>
       ${r.external_url ? html`<p>The decision is made on the external service. <a href=${r.external_url} rel="noopener noreferrer" referrerpolicy="no-referrer">Decide on external service</a></p>` : nothing}
-      ${r.agent_reasoning ? html`<p>${r.agent_reasoning}</p>` : nothing}
       <approval-rule-context-block
         .ruleContext=${r.rule_context ?? null}
       ></approval-rule-context-block>
       <details>
         <summary>Arguments</summary>
-        <pre>${readablePayload(JSON.stringify(r.tool_args))}</pre>
+        <approval-request-content
+          outline
+          .args=${withoutApprovalMetadata(r.tool_args ?? {})}
+          .inspection=${argumentInspection(r.rule_context)}
+        ></approval-request-content>
       </details>
       ${
         enabled

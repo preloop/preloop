@@ -130,6 +130,9 @@ def test_batch_states_preserve_handshake_and_owner_checks(
         elif change == "non_oauth":
             server.auth_type = "none"
         assert store.states_for_servers(db, [server]) == {server_id: expected}
+        if change in {"none", "expired"}:
+            assert server.status == "error"
+            assert server.last_error == "Sign-in not completed. Saved client ID."
         db.rollback()
 
 
@@ -256,6 +259,10 @@ def test_configuration_change_invalidates_pending_state(storage, action):
             crud_mcp_server.remove(db, id=server, account_id=str(account))
         else:
             store.disconnect(db, server, account)
+        if action != "remove":
+            saved = crud_mcp_server.get(db, id=server, account_id=str(account))
+            assert saved.last_error is None
+            assert saved.status == "active"
     with factory() as db, pytest.raises(OAuthContextError):
         consume(store, db)
 

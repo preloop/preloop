@@ -177,6 +177,7 @@ async def simulate_policy(
         config = models.ToolConfiguration(
             id=uuid4(),
             approval_workflow_id=tool.approval_workflow if tool else None,
+            custom_config=tool.custom_config if tool else None,
         )
         for index, condition in enumerate(tool.conditions or [] if tool else []):
             rules.append(
@@ -379,6 +380,7 @@ async def simulate_policy(
         )
     else:
         from preloop.services.code_call_profiles import (
+            inspection_root,
             inspection_input,
             route_profile,
             inspect_arguments,
@@ -394,8 +396,8 @@ async def simulate_policy(
                 binding = await run_in_threadpool(
                     inspect_arguments, profile, request.args
                 )
-                if binding is not None:
-                    bindings["code"] = binding
+                if binding is not None and profile is not None:
+                    bindings[inspection_root(profile)] = binding
         decision = _evaluate_loaded_access_rules(
             rules=rules,
             tool_config=config,

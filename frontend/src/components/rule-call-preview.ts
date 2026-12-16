@@ -1,3 +1,4 @@
+import './approval-request-content';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -319,8 +320,11 @@ export class RuleCallPreview extends LitElement {
                                 ${call.event_id && call.event_id !== 'approval' ? html`<a href=${'/console/audit?event=' + encodeURIComponent(call.event_id)} target="_blank" rel="noopener">Open call in audit ↗</a>` : nothing}
                               </p>
                               ${result.checked_rules.some((r) => r.error) ? html`<p>Condition evaluation error. ${result.checked_rules.find((r) => r.error)?.error}</p>` : nothing}
-                              <pre>
-${JSON.stringify(call.arguments, null, 2)}</pre>
+                              <approval-request-content
+                                outline
+                                .args=${call.arguments}
+                                .inspection=${call.inspection}
+                              ></approval-request-content>
                             </details>`
                         )}
                       </div>`

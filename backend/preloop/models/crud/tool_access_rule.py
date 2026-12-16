@@ -96,6 +96,18 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
             query = query.filter(self.model.id != exclude_rule_id)
         return query.order_by(self.model.priority, self.model.id).limit(1).scalar()
 
+    def approval_config_ids(self, db: Session, *, account_id: str) -> set[UUID]:
+        """Return configurations with an enabled approval rule in one read."""
+        return set(
+            db.scalars(
+                select(self.model.tool_configuration_id).where(
+                    self.model.account_id == account_id,
+                    self.model.is_enabled.is_(True),
+                    self.model.action == "require_approval",
+                )
+            )
+        )
+
     def has_approval_path(
         self,
         db: Session,

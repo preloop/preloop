@@ -189,6 +189,7 @@ nav:
       - Tool sets: guide/tools/tool-sets.md
       - Connect a custom agent: guide/tools/framework-agent.md
       - Inspect execute tool calls: guide/tools/code-call-inspection.md
+      - Inspect SQL queries: guide/tools/sql-inspection.md
       - Read-only production access: guide/examples/production-access/README.md
       - Policy generation: guide/tools/policy-generation.md
       - Model content policies: guide/model-content-policies.md

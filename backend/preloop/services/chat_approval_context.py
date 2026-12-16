@@ -132,7 +132,9 @@ def _argument_rows(tool: str, args: dict[str, Any]) -> list[tuple[str, str]]:
             "Server",
             "Rule",
             "Requests",
+            "Statements",
             "Explanation",
+            "Agent reason",
         }:
             label = f"Argument {label}"
         rows.append((label, _display(display, 160) or '""'))
@@ -143,6 +145,7 @@ def approval_context(
     *,
     tool_name: str | None,
     summary: str | None = None,
+    agent_reasoning: str | None = None,
     rule_context: dict[str, Any] | None = None,
     tool_args: dict[str, Any] | None = None,
     server_name: str | None = None,
@@ -153,6 +156,7 @@ def approval_context(
 
     Args:
         tool_name: Name of the gated action.
+        agent_reasoning: Untrusted reason supplied by the caller.
         summary: Server-generated ask for runner consent.
         rule_context: Stored rule and optional runner snapshot.
         tool_args: Stored arguments after account-level redaction.
@@ -189,6 +193,7 @@ def approval_context(
     if rule_name and rule_name == str(context.get("expression") or "").strip():
         rule_name = "Access rule"
     rows = [
+        ("Agent reason", _display(agent_reasoning or "", 500)),
         caller,
         ("Tool", tool),
         ("Server", _display(server_name or "")),
@@ -197,7 +202,7 @@ def approval_context(
     ]
     requester = f"API key {caller[1]}" if caller[0] == "API key" else caller[1]
     headline = f"{requester} wants to run {tool}"
-    inspection = context.get("code_inspection")
+    inspection = context.get("sql_inspection") or context.get("code_inspection")
     if (
         inspection
         and tool_args
@@ -207,12 +212,24 @@ def approval_context(
             or context.get("tool_args_redacted")
         )
     ):
-        lines = [_display(f"{r['method']} {r['path']}") for r in inspection["requests"]]
-        requests = shorten("\n".join(lines), 2900)
-        if not inspection["complete"]:
-            requests += "\nThe code could not be fully read."
-        rows.append(("Requests", requests))
-        rows.append(("Code", "hidden, open in Preloop"))
+        if "statements" in inspection:
+            lines = [
+                _display(f"{s['kind']} {', '.join(s['relations'])}".strip())
+                for s in inspection["statements"]
+            ]
+            if not inspection["complete"]:
+                lines.append("The SQL could not be fully read.")
+            rows.append(("Statements", shorten("\n".join(lines), 2900)))
+            rows.extend(arguments)
+        else:
+            lines = [
+                _display(f"{r['method']} {r['path']}") for r in inspection["requests"]
+            ]
+            requests = shorten("\n".join(lines), 2900)
+            if not inspection["complete"]:
+                requests += "\nThe code could not be fully read."
+            rows.append(("Requests", requests))
+            rows.append(("Code", "hidden, open in Preloop"))
     else:
         rows.extend(arguments)
     return headline, [(label, value) for label, value in rows if value]
@@ -232,6 +249,7 @@ def approval_context_for_request(
         ]
     return approval_context(
         tool_name=request.tool_name,
+        agent_reasoning=getattr(request, "agent_reasoning", None),
         summary=getattr(request, "summary", None),
         rule_context=getattr(request, "rule_context", None),
         tool_args=request.tool_args,

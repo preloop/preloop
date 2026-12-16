@@ -1,4 +1,5 @@
 import { playwrightLauncher } from '@web/test-runner-playwright';
+import { build } from 'esbuild';
 import { esbuildPlugin } from '@web/dev-server-esbuild';
 import { defaultReporter, SESSION_STATUS } from '@web/test-runner';
 import fs from 'fs/promises';
@@ -89,6 +90,21 @@ export default {
   plugins: [
     ...(dynamicPort ? [dynamicPortPlugin] : []),
     cssInlinePlugin,
+    // Vite bundles CommonJS dependencies. Serve that same browser entry to
+    // tests so they exercise the real grammars and string decoder.
+    {
+      name: 'argument-tokens',
+      async serve(context) {
+        if (context.path !== '/src/utils/argument-tokens.ts') return;
+        const result = await build({
+          entryPoints: ['src/utils/argument-tokens.ts'],
+          bundle: true,
+          format: 'esm',
+          write: false,
+        });
+        return { body: result.outputFiles[0].text, type: 'js' };
+      },
+    },
     // Viewer socket of the #870 live desktop view, for desktop-view tests.
     desktopMockServerPlugin(),
     esbuildPlugin({

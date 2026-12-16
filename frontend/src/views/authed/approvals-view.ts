@@ -1,8 +1,11 @@
 import { consoleHref } from '../../console-route-aliases';
+import { argumentInspection } from '../../utils/argument-language';
 import { approvalRuleHref } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';
 import { hasExternalDecision } from '../../actions/approval-actions';
+import '../../components/approval-request-content';
+import { withoutApprovalMetadata } from '../../utils/approval-identity';
 import { deliveryFailureText } from '../../services/chat-api';
 import { REST_API_PREFIX } from '../../api-path';
 import { formatCount, formatCountExact } from '../../utils/count-format';
@@ -173,6 +176,7 @@ export class ApprovalsView extends AuthedElement {
   @state()
   private historyRequests: ApprovalRequest[] = [];
 
+  @state() private previewId = '';
   /** Id of the request whose row decision is in flight, if any. */
   @state()
   private decidingId: string | null = null;
@@ -489,6 +493,14 @@ export class ApprovalsView extends AuthedElement {
         border-left: 3px solid var(--sl-color-neutral-400);
       }
 
+      .approval-info .reason {
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+      summary.arguments {
+        cursor: pointer;
+        color: var(--console-link-color);
+      }
       .approval-info {
         display: flex;
         flex-direction: column;
@@ -2247,6 +2259,13 @@ export class ApprovalsView extends AuthedElement {
     // bar has nothing to offer for the others.
     const selectable = waiting && offersAction(actions, 'approve');
     const selected = this.selection.isSelected(request.id);
+    const context = request.rule_context;
+    const args =
+      !this.isQuestion(request) &&
+      !context?.reference_only &&
+      !context?.target &&
+      !context?.tool_args_redacted &&
+      withoutApprovalMetadata(request.tool_args ?? {});
     const isNew = waiting && this.newIds.includes(request.id);
     const ruleHref = !this.isQuestion(request)
       ? approvalRuleHref(request)
@@ -2383,7 +2402,27 @@ export class ApprovalsView extends AuthedElement {
               class="row-attribution"
               .source=${request}
             ></attribution-line>
+            ${request.agent_reasoning ? html`<div class="reason"><strong>Why the agent wants this</strong> · ${request.agent_reasoning}</div>` : nothing}
             ${this._renderTestedArguments(request)}
+            ${
+              args && Object.keys(args).length
+                ? html`<details
+                    @keydown=${(event: KeyboardEvent) => event.stopPropagation()}
+                    @toggle=${(event: Event) => {
+                      const details = event.currentTarget as HTMLDetailsElement;
+                      this.previewId = details.open
+                        ? request.id
+                        : this.previewId === request.id
+                          ? ''
+                          : this.previewId;
+                    }}
+                    .open=${this.previewId === request.id}
+                  >
+                    <summary class="arguments">Arguments</summary>
+                    ${this.previewId === request.id ? html`<approval-request-content outline .args=${args} .inspection=${argumentInspection(context)}></approval-request-content>` : nothing}
+                  </details>`
+                : nothing
+            }
             ${
               request.rule_context
                 ? html`
@@ -2454,19 +2493,6 @@ export class ApprovalsView extends AuthedElement {
                   : ''
               }
             </div>
-            ${
-              !request.summary && request.agent_reasoning
-                ? html`
-                    <div
-                      style="font-size: var(--sl-font-size-small); color: var(--sl-color-neutral-700); margin-top: var(--sl-spacing-2x-small); font-style: italic; max-width: 600px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
-                    >
-                      "${request.agent_reasoning.substring(0, 100)}${
-                        request.agent_reasoning.length > 100 ? '...' : ''
-                      }"
-                    </div>
-                  `
-                : ''
-            }
           </div>
           <div class="approval-actions">
             ${actions

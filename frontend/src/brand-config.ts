@@ -15,6 +15,8 @@ export interface BrandBranding {
   logo_light: string;
   logo_dark: string;
   favicon: string;
+  /** Public square PNG used on upstream provider consent pages. */
+  mcp_client_logo?: string;
   primary_color: string;
   gradient_product: string;
   gradient_ai: string;

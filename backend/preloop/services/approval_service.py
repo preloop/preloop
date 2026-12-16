@@ -987,29 +987,37 @@ class ApprovalService:
                 stored_tool_args[SEALED_ARGS_KEY] = seal_original(held_content)
             except Exception:  # noqa: BLE001 - keep the redacted copy
                 logger.warning("Approval original could not be sealed")
-        if rule_context and "code_profile" in rule_context:
+        if rule_context and (
+            "code_profile" in rule_context or "sql_profile" in rule_context
+        ):
+            from preloop.services.sql_inspection import SqlProfile
             from preloop.services.code_call_inspection import Profile
             from preloop.services.code_call_profiles import (
+                empty_inspection,
                 inspect_arguments,
                 visible_inspection,
             )
 
             rule_context = dict(rule_context)
-            descriptor = rule_context.pop("code_profile")
+            root = "sql" if "sql_profile" in rule_context else "code"
+            descriptor = rule_context.pop(f"{root}_profile")
             if not (reference_only or sensitive_args or stored_tool_args != tool_args):
-                reading = {"complete": False, "requests": []}
+                reading = empty_inspection(root)
                 if descriptor:
-                    profile = Profile(**descriptor)
-                    reading = (
-                        await asyncio.to_thread(
-                            inspect_arguments, profile, stored_tool_args
-                        )
-                        or reading
+                    profile = (
+                        SqlProfile(**descriptor)
+                        if root == "sql"
+                        else Profile(**descriptor)
                     )
+                    computed = await asyncio.to_thread(
+                        inspect_arguments, profile, stored_tool_args
+                    )
+                    reading = computed or reading
                 evidence = visible_inspection(
                     reading,
                     tool_args,
                     stored_tool_args,
+                    profile if descriptor else None,
                 )
                 if evidence is not None:
                     stored_evidence = await self._storage_redacted_tool_args(
@@ -1020,7 +1028,7 @@ class ApprovalService:
                         server_name=server_name,
                     )
                     if stored_evidence == evidence:
-                        rule_context["code_inspection"] = evidence
+                        rule_context[f"{root}_inspection"] = evidence
         if stored_tool_args.get(SEALED_ARGS_KEY):
             rule_context = {**(rule_context or {}), "has_held_content": True}
 
@@ -3174,7 +3182,8 @@ class ApprovalService:
 
         from preloop.services.code_call_profiles import inspection_question
 
-        inspection = (approval_request.rule_context or {}).get("code_inspection")
+        context = approval_request.rule_context or {}
+        inspection = context.get("sql_inspection") or context.get("code_inspection")
         await self._end_read_transaction()
         if isinstance(inspection, dict):
             summary = inspection_question(tool_name, inspection)
