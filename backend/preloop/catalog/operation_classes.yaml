@@ -590,6 +590,12 @@
   delete_budget_policy_api_v1_budget_policies__policy_id__delete
 - P PUT /api/v1/budget/policies/{policy_id}
   update_budget_policy_api_v1_budget_policies__policy_id__put
+- R GET /api/v1/cases/approval/{request_id}
+  read_approval_case_api_v1_cases_approval__request_id__get
+- R GET /api/v1/cases/run/{execution_id}
+  read_run_case_api_v1_cases_run__execution_id__get
+- R GET /api/v1/cases/{kind}/{case_id}/record
+  read_case_record_api_v1_cases__kind___case_id__record_get
 - R GET /api/v1/chat/connections
   list_connections_api_v1_chat_connections_get
 - P POST /api/v1/chat/connections

@@ -1486,25 +1486,8 @@ export class DeliveryReportView extends LitElement {
                 `
               : nothing
           }
-          ${
-            rerun?.status === 'confirmed' && rerun.execution
-              ? html`<a
-                  data-testid="rerun-execution"
-                  href=${consoleHref(`/console/flows/executions/${encodeURIComponent(rerun.execution)}`)}
-                  >Open new execution</a
-                >`
-              : nothing
-          }
-          ${
-            rerun?.status === 'refused'
-              ? html`<span role="alert">${rerun.message}</span>`
-              : rerun?.status === 'uncertain'
-                ? html`<span role="alert"
-                    >Could not confirm the run. Check the flow’s
-                    executions.</span
-                  >`
-                : nothing
-          }
+          ${this.rerunExecution ? html`<a data-testid="rerun-execution" href=${consoleHref(`/console/flows/executions/${encodeURIComponent(this.rerunExecution)}`)}>Open new execution</a>` : nothing}
+          ${this.rerunError ? html`<span role="alert">${this.rerunError}</span>` : nothing}
           <sl-button size="small" href="/console/flows/${detail.flow_id}"
             >Open flow</sl-button
           >

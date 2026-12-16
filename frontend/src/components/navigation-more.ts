@@ -8,9 +8,7 @@ import { purposes, type Revealable, type Sidebar } from './navigation-growth';
 
 /** Warm only the permitted route's module. Never run its navigation action. */
 export function warmDestination(href: string): void {
-  // Match with the query too: a route may pick its page by search params.
-  const url = new URL(href, window.location.origin);
-  const routes = router.match(url.pathname, url.search)?.chain;
+  const routes = router.match(href.split('?')[0])?.chain;
   const page = routes?.[routes.length - 1];
   if (!page?.load || page.component === 'not-found-view') return;
   void page.load().catch(() => {

@@ -18266,29 +18266,6 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
-  /api/v1/console/inbox/count:
-    get:
-      tags:
-      - Console
-      summary: Read Waiting Count
-      description: Count the pending Inbox preview independently of its first page.
-      operationId: read_waiting_count_api_v1_console_inbox_count_get
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WaitingCount'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
   /api/v1/guide/me:
     get:
       tags:
@@ -36483,6 +36460,139 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/cases/approval/{request_id}:
+    get:
+      tags:
+      - work_cases
+      summary: Read Approval Case
+      description: "Read one approval case under the caller's account and visibility.\n\
+        \nArgs:\n    request_id: The approval request.\n    current_user: The caller.\n\
+        \    db: Database session.\n\nReturns:\n    The case: request facts, rule,\
+        \ routing and votes, receipt, links and\n    record.\n\nRaises:\n    HTTPException:\
+        \ 404 when the request is missing or another account's."
+      operationId: read_approval_case_api_v1_cases_approval__request_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalCase'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/cases/run/{execution_id}:
+    get:
+      tags:
+      - work_cases
+      summary: Read Run Case
+      description: "Read one run case: lineage, cost of this attempt, receipts and\
+        \ record.\n\nArgs:\n    execution_id: The run.\n    current_user: The caller.\n\
+        \    db: Database session.\n\nReturns:\n    The run case.\n\nRaises:\n   \
+        \ HTTPException: 404 when the run is missing, another account's, or\n    \
+        \    another member's under the own-work rule."
+      operationId: read_run_case_api_v1_cases_run__execution_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunCase'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/cases/{kind}/{case_id}/record:
+    get:
+      tags:
+      - work_cases
+      summary: Read Case Record
+      description: "Audit records of one case, with retention and explicit gaps.\n\
+        \nArgs:\n    kind: ``approval`` or ``run``.\n    case_id: The request or run\
+        \ id.\n    current_user: The caller.\n    db: Database session.\n\nReturns:\n\
+        \    The record. ``missing`` is true when nothing names the case.\n\nRaises:\n\
+        \    HTTPException: 403 without the case's read permission, 404 when the\n\
+        \        case is missing or hidden from the caller."
+      operationId: read_case_record_api_v1_cases__kind___case_id__record_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - approval
+          - run
+          type: string
+          title: Kind
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Case Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseRecord'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/delivery-report/policy:
     get:
       tags:
@@ -43623,6 +43733,108 @@ components:
         warning banner, so it is intentionally cheap and shaped for direct
 
         rendering.'
+    ApprovalCase:
+      properties:
+        kind:
+          type: string
+          const: approval
+          title: Kind
+          default: approval
+        id:
+          type: string
+          title: Id
+        status:
+          type: string
+          title: Status
+        tool_name:
+          type: string
+          title: Tool Name
+        server_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Server Name
+        agent_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Name
+        requester:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Requester
+        requester_hidden:
+          type: boolean
+          title: Requester Hidden
+          default: false
+        sign_in:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Sign In
+        requested_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Requested At
+        resolved_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Resolved At
+        rule:
+          $ref: '#/components/schemas/ApprovalRuleFacts'
+        routing:
+          $ref: '#/components/schemas/ApprovalRouting'
+        my_decision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: My Decision
+        can_decide:
+          type: boolean
+          title: Can Decide
+          default: false
+        cannot_decide_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cannot Decide Reason
+        receipt:
+          $ref: '#/components/schemas/ApprovalReceipt'
+        own_refusal:
+          type: boolean
+          title: Own Refusal
+          default: false
+        rule_draft:
+          anyOf:
+          - $ref: '#/components/schemas/RuleDraft'
+          - type: 'null'
+        links:
+          items:
+            $ref: '#/components/schemas/CaseLink'
+          type: array
+          title: Links
+        record:
+          $ref: '#/components/schemas/CaseRecord'
+        decided_href:
+          type: string
+          title: Decided Href
+          default: /console/inbox?tab=decided
+      type: object
+      required:
+      - id
+      - status
+      - tool_name
+      - rule
+      - routing
+      - receipt
+      - record
+      title: ApprovalCase
+      description: Everything the approval case shows, scoped to the caller.
     ApprovalDecision:
       properties:
         result:
@@ -43936,6 +44148,31 @@ components:
       title: ApprovalReadiness
       description: Configured human route, independent of enforcement or notification
         delivery.
+    ApprovalReceipt:
+      properties:
+        state:
+          type: string
+          enum:
+          - waiting
+          - received
+          - missing
+          - not_run
+          title: State
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary
+      type: object
+      required:
+      - state
+      title: ApprovalReceipt
+      description: Whether the tool reported back after the decision.
     ApprovalRequestResponse:
       properties:
         tool_name:
@@ -44447,6 +44684,80 @@ components:
       - auto_approved_by_bypass
       title: ApprovalRequestStats
       description: Account-wide counts behind the approvals page's stat strip.
+    ApprovalRouting:
+      properties:
+        workflow:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow
+        approvers:
+          items:
+            type: string
+          type: array
+          title: Approvers
+        hidden_approvers:
+          type: integer
+          title: Hidden Approvers
+          default: 0
+        approvals_required:
+          type: integer
+          title: Approvals Required
+          default: 1
+        timeout_decision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Timeout Decision
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+        votes:
+          items:
+            $ref: '#/components/schemas/CaseVote'
+          type: array
+          title: Votes
+      type: object
+      title: ApprovalRouting
+      description: Who may decide, how many must agree and what happens on timeout.
+    ApprovalRuleFacts:
+      properties:
+        source:
+          type: string
+          enum:
+          - snapshot
+          - current
+          - missing
+          title: Source
+        rule_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule Name
+        expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expression
+        explanation:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Explanation
+        rule_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule Id
+      type: object
+      required:
+      - source
+      title: ApprovalRuleFacts
+      description: The rule that held the call, from the frozen snapshot when there
+        is one.
     ApprovalScopeGrantOut:
       properties:
         id:
@@ -46902,6 +47213,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -46937,6 +47249,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -46948,6 +47261,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -47030,6 +47344,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -47046,6 +47361,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -47056,6 +47372,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -47066,6 +47383,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -47100,6 +47418,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -47854,6 +48173,138 @@ components:
         ceiling that silently does not apply, so an unknown key is rejected on
 
         write rather than stored and ignored.'
+    CaseLink:
+      properties:
+        kind:
+          type: string
+          title: Kind
+        id:
+          type: string
+          title: Id
+        label:
+          type: string
+          title: Label
+        href:
+          type: string
+          title: Href
+      type: object
+      required:
+      - kind
+      - id
+      - label
+      - href
+      title: CaseLink
+      description: One object of the case the caller may open.
+    CaseRecord:
+      properties:
+        retention_days:
+          type: integer
+          title: Retention Days
+        retention_class:
+          type: string
+          title: Retention Class
+        can_open:
+          type: boolean
+          title: Can Open
+        events:
+          items:
+            $ref: '#/components/schemas/CaseRecordEvent'
+          type: array
+          title: Events
+        more:
+          type: boolean
+          title: More
+          default: false
+        missing:
+          type: boolean
+          title: Missing
+          default: false
+        href:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Href
+      type: object
+      required:
+      - retention_days
+      - retention_class
+      - can_open
+      title: CaseRecord
+      description: Audit records of a case and how long they are kept.
+    CaseRecordEvent:
+      properties:
+        id:
+          type: string
+          title: Id
+        action:
+          type: string
+          title: Action
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+        actor_hidden:
+          type: boolean
+          title: Actor Hidden
+          default: false
+        expired:
+          type: boolean
+          title: Expired
+          default: false
+        href:
+          type: string
+          title: Href
+      type: object
+      required:
+      - id
+      - action
+      - timestamp
+      - href
+      title: CaseRecordEvent
+      description: One audit record that names the case.
+    CaseVote:
+      properties:
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+        actor_hidden:
+          type: boolean
+          title: Actor Hidden
+          default: false
+        mine:
+          type: boolean
+          title: Mine
+          default: false
+        decision:
+          type: string
+          title: Decision
+        channel:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Channel
+        at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: At
+      type: object
+      required:
+      - decision
+      title: CaseVote
+      description: One vote, with the actor named only when the caller may read them.
     CatalogAmountRead:
       properties:
         tool:
@@ -71439,7 +71890,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -71456,7 +71906,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -77161,62 +77610,30 @@ components:
       - matched
       title: RuleCheck
       description: Condition result in evaluation order, including fail-closed errors.
-    RuleOperation:
+    RuleDraft:
       properties:
-        op:
+        tool_name:
           type: string
-          enum:
-          - add
-          - replace
-          - remove
-          - set_default
-          title: Op
-        server:
+          title: Tool Name
+        server_name:
           anyOf:
           - type: string
-            minLength: 1
           - type: 'null'
-          title: Server
-        tool:
-          anyOf:
-          - type: string
-            minLength: 1
-          - type: 'null'
-          title: Tool
-        tool_set:
-          anyOf:
-          - type: string
-            minLength: 1
-          - type: 'null'
-          title: Tool Set
-          description: Tool set slug. Use the upstream tool name.
-        index:
-          anyOf:
-          - type: integer
-            minimum: 0.0
-          - type: 'null'
-          title: Index
-          description: Zero-based condition index. Add appends by default.
-        rule:
-          anyOf:
-          - additionalProperties: true
-            type: object
-          - type: 'null'
-          title: Rule
-          description: Tool condition (expression, action) or set rule (decision).
-        defaults:
-          anyOf:
-          - additionalProperties: true
-            type: object
-          - type: 'null'
-          title: Defaults
-      additionalProperties: false
+          title: Server Name
+        fields:
+          items:
+            type: string
+          type: array
+          title: Fields
+        href:
+          type: string
+          title: Href
       type: object
       required:
-      - op
-      title: RuleOperation
-      description: Target an exposed tool, all tools of a named server, or an exact
-        set rule.
+      - tool_name
+      - href
+      title: RuleDraft
+      description: Match fields for a new rule. Names only, never values.
     RuleSuggestions:
       properties:
         code_presets:
@@ -77376,6 +77793,187 @@ components:
       - EXCLUDE
       title: RuleType
       description: Enum for rule types.
+    RunAttempt:
+      properties:
+        id:
+          type: string
+          title: Id
+        status:
+          type: string
+          title: Status
+        started_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Started At
+        ended_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Ended At
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        relation:
+          type: string
+          enum:
+          - this
+          - retried
+          - retry
+          title: Relation
+        href:
+          type: string
+          title: Href
+      type: object
+      required:
+      - id
+      - status
+      - relation
+      - href
+      title: RunAttempt
+      description: One attempt in a run's retry lineage.
+    RunCase:
+      properties:
+        kind:
+          type: string
+          const: run
+          title: Kind
+          default: run
+        id:
+          type: string
+          title: Id
+        status:
+          type: string
+          title: Status
+        flow_id:
+          type: string
+          title: Flow Id
+        flow_name:
+          type: string
+          title: Flow Name
+        owner:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Owner
+        owner_hidden:
+          type: boolean
+          title: Owner Hidden
+          default: false
+        started_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Started At
+        ended_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Ended At
+        failure_category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Category
+        attempts:
+          items:
+            $ref: '#/components/schemas/RunAttempt'
+          type: array
+          title: Attempts
+        cost:
+          $ref: '#/components/schemas/RunCost'
+        publications:
+          items:
+            $ref: '#/components/schemas/RunPublication'
+          type: array
+          title: Publications
+        publication_verified:
+          type: boolean
+          title: Publication Verified
+          default: false
+        can_retry:
+          type: boolean
+          title: Can Retry
+          default: false
+        can_stop:
+          type: boolean
+          title: Can Stop
+          default: false
+        links:
+          items:
+            $ref: '#/components/schemas/CaseLink'
+          type: array
+          title: Links
+        record:
+          $ref: '#/components/schemas/CaseRecord'
+      type: object
+      required:
+      - id
+      - status
+      - flow_id
+      - flow_name
+      - cost
+      - record
+      title: RunCase
+      description: Everything the run case adds to the run read, scoped to the caller.
+    RunCost:
+      properties:
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        total_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total Tokens
+        input_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Input Tokens
+        output_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Output Tokens
+        api_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Api Requests
+        tool_calls:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tool Calls
+        partial:
+          type: boolean
+          title: Partial
+          default: false
+        unpriced_requests:
+          type: integer
+          title: Unpriced Requests
+          default: 0
+        metered:
+          type: boolean
+          title: Metered
+          default: true
+        spend_href:
+          type: string
+          title: Spend Href
+      type: object
+      required:
+      - spend_href
+      title: RunCost
+      description: Metered spend of this attempt only. Retries carry their own cost.
     RunPresetItemResult:
       properties:
         issue_id:
@@ -77515,6 +78113,34 @@ components:
       - kind
       title: RunPresetTarget
       description: Issue or pull-request target for an ad hoc preset run.
+    RunPublication:
+      properties:
+        provider:
+          type: string
+          title: Provider
+        repository:
+          type: string
+          title: Repository
+        pull_request:
+          type: string
+          title: Pull Request
+        review_action:
+          type: string
+          title: Review Action
+        at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: At
+      type: object
+      required:
+      - provider
+      - repository
+      - pull_request
+      - review_action
+      title: RunPublication
+      description: A provider-confirmed review post.
     RunnerConcurrencyUpdate:
       properties:
         concurrency:
@@ -87943,7 +88569,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

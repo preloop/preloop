@@ -1,8 +1,7 @@
-import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
-import { PagedFlows, rangeStartDate, type FlowQuery } from './paged-flows';
-import '../../components/console-route-skeleton';
-import './flow-windowed-list';
-import { renderHeaderColumnPicker, renderListHeaders } from '../../table';
+import { PagedFlows } from './paged-flows';
+import { resolvedFlowListSession, type FlowListSession } from './flows-route';
+import { consoleHref } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
 import {
   flowListSession,
   flowsRoute,
@@ -1118,58 +1117,31 @@ export class FlowsView extends LitElement {
   consoleSession?: FlowListSession;
   private paged?: PagedFlows;
 
-  private attached = false;
-  private injected = false;
-  private connection = 0;
-  private pageRows: FlowListRow[] = [];
-  private selectionQuery?: FlowQuery;
-  private sortedOffPage = new Set<string>();
-  private searchTimer?: number;
-  private observer?: ResizeObserver;
-  @state() private paneWidth = 0;
-  @state() private filterPanel = false;
-  @state() private phoneCards = false;
-  @state() private detailId?: string;
-  @state() private presetDialog = false;
-
-  async connectedCallback(): Promise<void> {
+  async connectedCallback() {
     super.connectedCallback();
-    const connection = ++this.connection;
-    this.injected = !!this.consoleSession;
-    const session = this.consoleSession ?? (await resolvedFlowListSession());
-    if (!session && !currentUserProfile())
-      await getUserProfile().catch(() => null);
-    if (!this.isConnected || connection !== this.connection) return;
-    this.stopProfile = onUserProfileRead((profile) => {
-      if (!this.attached) return;
-      // The shell replaces a scoped cache before notifying the mounted leaf.
-      // Let willUpdate start the replacement once, with its own grants.
-      if (this.consoleSession?.cache.disposed && !this.injected) {
-        this.requestUpdate();
-        return;
-      }
-      const denied = this.denied;
-      this.updateAccess(profile);
-      if (this.denied) {
-        this.stopList();
-        this.resetList();
-      } else if (denied) this.startList(this.consoleSession);
-    });
-    const login = getConsoleReaderIdentity();
-    this.unsubscribeCacheReset = onApiCachesInvalidated((reason) => {
-      this.attached = false;
+    // The frame publishes the person's choice and scoped cache before mount.
+    // On a cold load the router attaches this page before the shell has
+    // resolved the choice; wait for it (the shell hides the outlet until then).
+    this.consoleSession ??= await resolvedFlowListSession();
+    if (!this.isConnected) return;
+    if (this.consoleSession?.enabled) {
       this.isLoading = false;
-      this.canViewCost = false;
-      this.denied = true;
-      this.consoleSession?.cache.invalidate('flows');
-      this.stopList();
-      const renewing =
-        !!login &&
-        login === getConsoleReaderIdentity() &&
-        (reason === 'refresh' || !this.consoleSession);
-      this.resetList(renewing);
-      this.requestUpdate();
-      if (!renewing) return;
+      this.paged = new PagedFlows(this, this.consoleSession, (busy) => {
+        this.isLoading = busy;
+        this.requestUpdate();
+      });
+      this.paged.connect();
+      return;
+    }
+    this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
+      const generation = ++this.flowsLoadGeneration;
+      ++this.statsLoadGeneration;
+      this.flows = [];
+      this.executions = [];
+      this.activeExecutions = [];
+      this.flowSnapshotTotal = null;
+      this.flowRowsRange = null;
+      this.loadError = null;
       this.isLoading = true;
       // The API clears the old profile after notifying its listeners.
       const current = this.connection;
@@ -1313,8 +1285,8 @@ export class FlowsView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.attached = false;
-    this.stopProfile?.();
+    this.paged?.disconnect();
+    this.paged = undefined;
     this.unsubscribeCacheReset?.();
     this.stopList();
     this.resetList();
@@ -1981,49 +1953,7 @@ export class FlowsView extends LitElement {
    * search had already taken off the page for a frame.
    */
   protected willUpdate(): void {
-    // The shell publishes the new session and requests an update on the
-    // existing leaf. Retire both subscriptions and outstanding reads before
-    // painting a different frame or scope.
-    if (this.attached && !this.injected) {
-      const current = flowListSession();
-      if (
-        current &&
-        (this.consoleSession?.enabled !== current.enabled ||
-          this.consoleSession?.cache !== current.cache)
-      ) {
-        this.stopList();
-        this.resetList();
-        this.startList(current);
-      }
-    }
-    if (this.denied) return;
-    this.removeUsageSort();
-    if (this.paged) {
-      if (!this.paged.allowed) {
-        this.resetList();
-        return;
-      }
-      const query = this.query;
-      this.paged.update(query);
-      const pager = this.paged.pager;
-      this.flows = pager.rows;
-      this.pageRows = this.rows;
-      // A server sort can move a checked row beyond the loaded pages.
-      // Keep exactly those checked ids, never an expanding selection.
-      const previous = this.selectionQuery;
-      if (previous?.filters !== query.filters || previous.range !== query.range)
-        this.sortedOffPage.clear();
-      else if (previous.sort.join() !== query.sort.join())
-        this.sortedOffPage = new Set(this.selection.selectedIds);
-      if (pager.ready && !pager.hasMore) this.sortedOffPage.clear();
-      for (const row of this.pageRows) this.sortedOffPage.delete(row.id);
-      const retained = this.selection.selectedItems.filter((row) =>
-        this.sortedOffPage.has(row.id)
-      );
-      this.selectionQuery = query;
-      this.selection.setItems([...this.pageRows, ...retained]);
-      return;
-    }
+    if (this.paged) return;
     // Name order first, so the model's stable sort breaks ties by name and
     // rows never shuffle between renders of the same data.
     this.table.data = sortFlowListRows(
@@ -2115,8 +2045,6 @@ export class FlowsView extends LitElement {
     this.triggeringFlowId = row.id;
     try {
       const execution = await triggerFlowExecution(row.id);
-      if (connection !== this.connection) return;
-      this.paged?.invalidate();
       Router.go(consoleHref(`/console/flows/executions/${execution.id}`));
     } catch (error) {
       showToast(
@@ -2778,12 +2706,7 @@ export class FlowsView extends LitElement {
   // --- Rendering ---
 
   render() {
-    if (!this.attached && this.denied && this.isLoading) return nothing;
-    if (this.denied || this.consoleSession?.cache.disposed)
-      return html`<p role="alert">
-        Access to flows is unavailable. Ask an admin for access.
-      </p>`;
-    if (this.paged) return this.renderPaged(this.paged);
+    if (this.paged) return this.paged.render();
     // Every run in flight, queued ones included: a run waiting for a worker
     // is the one an operator most often wants to see and stop, and it used
     // to be fetched and then filtered out of this section.
@@ -3200,16 +3123,14 @@ export class FlowsView extends LitElement {
         searchText: () => '',
         cellTitle: rangeNote,
         cell: (row) =>
-          row.runs === null
-            ? '—'
-            : row.runs > 0
-              ? html`<a
-                  class="row-link"
-                  style="display: inline;"
-                  href=${consoleHref(`/console/flows/executions?flow_id=${row.id}`)}
-                  >${row.runs.toLocaleString()}</a
-                >`
-              : html`<span class="muted-cell">0</span>`,
+          row.runs > 0
+            ? html`<a
+                class="row-link"
+                style="display: inline;"
+                href=${consoleHref(`/console/flows/executions?flow_id=${row.id}`)}
+                >${row.runs.toLocaleString()}</a
+              >`
+            : html`<span class="muted-cell">0</span>`,
       },
       {
         id: 'failed',

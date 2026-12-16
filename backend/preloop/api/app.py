@@ -1113,6 +1113,7 @@ def _register_control_plane_routes(
         trackers,
         usage_import,
         webhooks,
+        work_cases,
         websockets,
     )
 
@@ -1723,6 +1724,12 @@ def _register_control_plane_routes(
         session_saved_searches.router,
         prefix="/api/v1",
         tags=["Runtime Sessions"],
+        dependencies=[Depends(get_current_active_user)],
+    )
+    # One read per approval or run case for the console.
+    app.include_router(
+        work_cases.router,
+        prefix="/api/v1",
         dependencies=[Depends(get_current_active_user)],
     )
 
