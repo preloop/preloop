@@ -95,11 +95,7 @@ export class ConsolePager<Row extends { id: string }> {
     this.changed();
   }
 
-  /** Reuse the complete cached chain on Back, including the reader's page. */
-  refresh(): Promise<void> {
-    if (this.cache.disposed || this.lifetime.signal.aborted)
-      return Promise.resolve();
-    const generation = ++this.generation;
+  private loadCount(generation: number): Promise<void> {
     const countKey = {
       ...this.query,
       resource: this.query.resource + '.count',
@@ -114,7 +110,7 @@ export class ConsolePager<Row extends { id: string }> {
       this.countTime = count.hit.savedAt;
     }
     this.countFailed = false;
-    void count.refresh.then(
+    return count.refresh.then(
       (value) => {
         if (generation !== this.generation) return;
         this.count = value;
@@ -127,7 +123,14 @@ export class ConsolePager<Row extends { id: string }> {
         this.changed();
       }
     );
+  }
 
+  /** Reuse the complete cached chain on Back, including the reader's page. */
+  refresh(keepSnapshot = false): Promise<void> {
+    if (this.cache.disposed || this.lifetime.signal.aborted)
+      return Promise.resolve();
+    const generation = ++this.generation;
+    void this.loadCount(generation);
     if (!this.ready) {
       let cursor: string | null = null;
       do {
@@ -140,13 +143,21 @@ export class ConsolePager<Row extends { id: string }> {
       } while (cursor != null);
       this.publish();
     }
-    return this.load(0, generation);
+    // A fresh first page can mint a new snapshot cursor. On Back keep the
+    // existing chain and revalidate its last page against the original snapshot.
+    return this.load(
+      keepSnapshot ? Math.max(0, this.blocks.length - 1) : 0,
+      generation
+    );
   }
 
   retry(): Promise<void> {
-    return this.pageFailed && this.failedStart > 0 && !this.countFailed
-      ? this.loadMore()
-      : this.refresh();
+    if (this.cache.disposed || this.lifetime.signal.aborted)
+      return Promise.resolve();
+    const count = this.countFailed && this.loadCount(this.generation);
+    if (this.pageFailed && !this.loading)
+      return this.load(this.failedStart, this.generation);
+    return count || Promise.resolve();
   }
 
   loadMore(): Promise<void> {

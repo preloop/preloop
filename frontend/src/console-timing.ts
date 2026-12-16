@@ -148,7 +148,7 @@ export function observe({
     const scope = root.shadowRoot ?? root;
     const matches = Array.from(scope.querySelectorAll(selector));
     for (const child of scope.querySelectorAll(
-      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list'
+      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,sessions-collection,session-table'
     )) {
       if (child.shadowRoot) matches.push(...find(child, selector));
     }
@@ -190,11 +190,15 @@ export function observe({
       css.opacity,
     ].join();
   };
+  // The phone's navigation drawer disappears on activation, taking the
+  // pressed link with it. Its dismissal is the visible tap response.
+  const drawer = target.closest('[data-console-panel]');
   const initial = pressed(target);
   const expanded = target.getAttribute('aria-expanded');
   function frame() {
     raf = requestAnimationFrame(frame);
     if (state.returning) return;
+    if (drawer && !drawer.isConnected) mark('feedback');
     if (
       !marked.has('feedback') &&
       visible(target) &&
@@ -206,9 +210,12 @@ export function observe({
     )
       mark('feedback');
     const leaf = shell!.querySelector(destination.leaf);
-    const skeleton = shell!.shadowRoot?.querySelector(
-      'console-skeleton,console-route-skeleton,[data-route-skeleton]'
-    );
+    // The outlet transition mounts its route skeleton in the shell's slot.
+    const skeleton =
+      shell!.querySelector(':scope > console-route-skeleton') ??
+      shell!.shadowRoot?.querySelector(
+        'console-skeleton,console-route-skeleton,[data-route-skeleton]'
+      );
     if (!leaf && !skeleton) return;
     if (
       !marked.has('paint') &&

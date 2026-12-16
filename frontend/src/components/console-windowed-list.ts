@@ -283,7 +283,7 @@ export class ConsoleWindowedList<
     );
   }
 
-  private handleScroll(): void {
+  protected handleScroll(): void {
     this.windowRows();
     const body = this.scroller!;
     if (
@@ -293,7 +293,7 @@ export class ConsoleWindowedList<
       this.requestMore();
   }
 
-  private requestMore(event?: MouseEvent): void {
+  protected requestMore(event?: MouseEvent): void {
     if (!this.more || this.fetching) return;
     if (event?.detail === 0) this.focusAfterLoad = this.rows.length;
     this.dispatchEvent(new CustomEvent('load-more'));
@@ -317,6 +317,18 @@ export class ConsoleWindowedList<
         this.pinned = undefined;
       }}
     >
+      ${this.renderCells(row, index, open, detailId)}
+    </tr>`;
+  }
+
+  /** Specialized tables can supply cells while keeping row identity and focus. */
+  protected renderCells(
+    row: ConsoleRow,
+    _index: number,
+    open: boolean,
+    detailId: string
+  ): unknown {
+    return html`
       ${
         row.content !== undefined
           ? html`<td class="compound" colspan=${this.columns.length + 1}>
@@ -354,10 +366,10 @@ export class ConsoleWindowedList<
                   : nothing
               } `
       }
-    </tr>`;
+    `;
   }
 
-  private renderBody(): unknown {
+  protected renderBody(): unknown {
     if (this.loading)
       return Array.from(
         { length: 16 },
