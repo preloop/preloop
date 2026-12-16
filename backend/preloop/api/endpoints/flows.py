@@ -6630,6 +6630,7 @@ def read_flow_review_cost(
     db: Session = Depends(get_db),
     flow_id: uuid.UUID,
     days: int = Query(default=30, ge=1, le=365),
+    tz: str | None = Query(default=None, max_length=64),
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     """Cost per posted review over a range, with its numerator and denominator.
@@ -6642,15 +6643,28 @@ def read_flow_review_cost(
         db: Database session.
         flow_id: Reviewer flow.
         days: Range in days, ending now.
+        tz: IANA zone of the reader. When given, attempts and priced cost are
+            also returned per local calendar day, with the exact range.
         current_user: Caller.
 
     Returns:
         Range, cost, attempts, posted reviews, unpriced requests, completeness,
         ``per_review`` and the first and latest posted receipts in range.
+
+    Raises:
+        HTTPException: 404 for an unseen flow, 403 without cost access, 422
+            for an unknown time zone.
     """
     from preloop.models.crud import crud_tracker
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
     from preloop.services.flow_cost import review_cost
 
+    if tz is not None:
+        try:
+            ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise HTTPException(422, "Unknown time zone") from None
     flow = crud_flow.get(db, id=flow_id, account_id=current_user.account_id)
     if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
         raise HTTPException(status_code=404, detail="Flow not found")
@@ -6675,6 +6689,7 @@ def read_flow_review_cost(
             db, current_user, "view_projects"
         ),
         days=days,
+        timezone=tz,
     )
 
 

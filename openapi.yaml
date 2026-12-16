@@ -39792,10 +39792,13 @@ paths:
         \n``per_review`` is given only when every attempt request was priced and at\n\
         least one review was posted; otherwise the subtotal is labelled partial\n\
         and no exact average is returned.\n\nArgs:\n    db: Database session.\n  \
-        \  flow_id: Reviewer flow.\n    days: Range in days, ending now.\n    current_user:\
+        \  flow_id: Reviewer flow.\n    days: Range in days, ending now.\n    tz:\
+        \ IANA zone of the reader. When given, attempts and priced cost are\n    \
+        \    also returned per local calendar day, with the exact range.\n    current_user:\
         \ Caller.\n\nReturns:\n    Range, cost, attempts, posted reviews, unpriced\
         \ requests, completeness,\n    ``per_review`` and the first and latest posted\
-        \ receipts in range."
+        \ receipts in range.\n\nRaises:\n    HTTPException: 404 for an unseen flow,\
+        \ 403 without cost access, 422\n        for an unknown time zone."
       operationId: read_flow_review_cost_api_v1_flows__flow_id__review_cost_get
       security:
       - bearerAuth: []
@@ -39816,6 +39819,15 @@ paths:
           minimum: 1
           default: 30
           title: Days
+      - name: tz
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Tz
       responses:
         '200':
           description: Successful Response

@@ -22,6 +22,7 @@ def review_cost(
     tracker: models.Tracker | None,
     can_view_projects: bool,
     days: int,
+    timezone: str | None = None,
 ) -> dict[str, Any]:
     """Divide all metered attempts by distinct verified pull requests in range.
 
@@ -32,6 +33,8 @@ def review_cost(
         tracker: Account-scoped event source, if any.
         can_view_projects: Whether project names may be disclosed.
         days: Rolling window ending now.
+        timezone: Validated IANA zone; when given, the result adds ``daily``
+            rows grouped by local date and the exact ``since`` and ``until``.
 
     Returns:
         Coverage and first and latest matching receipts. An incomplete price
@@ -104,8 +107,31 @@ def review_cost(
             "created_at": row.created_at.isoformat(),
         }
 
+    daily = (
+        review_scope.daily_attempt_cost(
+            db,
+            account_id=account_id,
+            flow_id=flow_id,
+            since=since,
+            until=until,
+            timezone=timezone,
+        )
+        if timezone and totals["attempts"]
+        else []
+    )
     complete = not (totals["unpriced_cases"] or totals["unmetered_cases"] or truncated)
+    extra: dict[str, Any] = (
+        {
+            "timezone": timezone,
+            "since": since.isoformat() + "Z",
+            "until": until.isoformat() + "Z",
+            "daily": daily,
+        }
+        if timezone
+        else {}
+    )
     return {
+        **extra,
         "days": days,
         **totals,
         "posted": len(seen),

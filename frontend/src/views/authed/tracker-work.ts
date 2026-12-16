@@ -751,6 +751,7 @@ export class TrackerWork extends LitElement {
   private unsubscribe?: () => void;
   private stopEntry?: () => void;
   private restoreAnchor = false;
+  private headingAnnounced = false;
   private get anchorKey(): string {
     return [this.tracker, this.listing, this.project].join('/');
   }
@@ -765,6 +766,16 @@ export class TrackerWork extends LitElement {
           ? 'Tracker unavailable'
           : this.detail?.name || 'Tracker'
       );
+      // A full load renders the title after the frame looked for it.
+      if (!this.headingAnnounced && this.detail) {
+        this.headingAnnounced = true;
+        this.dispatchEvent(
+          new CustomEvent('console-view-heading-ready', {
+            bubbles: true,
+            composed: true,
+          })
+        );
+      }
       if (this.cache && this.active && tabDestinations.has(this.cache)) {
         const destination = tabDestinations.get(this.cache);
         tabDestinations.delete(this.cache);
