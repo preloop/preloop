@@ -587,6 +587,11 @@ export class FlowView extends LitElement {
     );
   }
 
+  /** The review sheet keeps its title and actions visible during entry. */
+  get handlesConsoleEntry(): boolean {
+    return this.reviewSetup;
+  }
+
   private async loadFlowData() {
     this.editorFlows = undefined;
     const generation = ++this.flowLoadGeneration;

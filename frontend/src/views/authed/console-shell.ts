@@ -1557,7 +1557,7 @@ export class ConsoleShell extends LitElement {
    * Called once per navigation of the outlet, after the router attached the
    * page. In the new frame the page (never the shell) cross-fades in with
    * the shared navigation motion; reduced motion switches instantly. A page
-   * that animates its own skeleton (the paged Flows list) is left alone.
+   * that animates its own skeleton or sheet body is left alone.
    */
   protected outletTransitionHook(_path: string): void {
     this._cancelOutletMotion?.();
@@ -1565,6 +1565,7 @@ export class ConsoleShell extends LitElement {
     if (!this._newFrame) return;
     const page = this.firstElementChild as HTMLElement | null;
     if (!page || page.localName === 'flows-view') return;
+    if ('handlesConsoleEntry' in page && page.handlesConsoleEntry) return;
     this._cancelOutletMotion = enterConsolePage(page);
   }
 

@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, literal, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Query, Session, load_only
 
 from preloop.models import models
 
@@ -151,75 +151,61 @@ def overlapping_flows(
 
 
 def flows_from_preset(
-    db: Session, *, account_id: UUID, preset_id: UUID, limit: int = 500
-) -> list[UUID]:
-    """Return ids of the account's flows created from one preset.
+    db: Session, *, account_id: UUID, preset_id: UUID
+) -> list[models.Flow]:
+    """Return the account's flows created from one preset.
 
     Args:
         db: Database session.
         account_id: Caller's account.
         preset_id: Source preset.
-        limit: Maximum ids.
 
     Returns:
-        Flow ids, newest first.
+        Flows for visibility filtering.
     """
     flow = models.Flow
     rows = (
-        db.query(flow.id)
+        db.query(flow)
+        .options(load_only(flow.id, flow.account_id, flow.created_by_user_id))
         .filter(
             flow.account_id == account_id,
             flow.source_preset_id == preset_id,
             flow.is_preset.is_(False),
         )
-        .order_by(flow.created_at.desc())
-        .limit(limit)
         .all()
     )
-    return [row[0] for row in rows]
+    return rows
 
 
-def first_published(
-    db: Session, *, account_id: UUID, flow_id: UUID, provider: str
-) -> dict[str, Any] | None:
-    """Return the first publication with a provider handle for a reviewer.
+def published_candidates(
+    db: Session,
+    *,
+    account_id: UUID,
+    flow_id: UUID,
+    provider: str,
+    execution_id: UUID | None = None,
+) -> Iterable[Any]:
+    """Stream publication evidence bound by the worker to this precise run."""
+    from sqlalchemy import String, cast
 
-    Only a receipt from the same provider carrying the provider's review id
-    proves a posted review; finishing a run does not.
-
-    Args:
-        db: Database session.
-        account_id: Caller's account.
-        flow_id: Reviewer flow.
-        provider: Tracker type the reviewer posts to.
-
-    Returns:
-        ``execution_id``, ``repository``, ``pull_request``, ``provider_review_id``
-        and ``created_at`` of the first matching receipt, or None.
-    """
-    receipt = models.ReviewPublicationReceipt
-    execution = models.FlowExecution
-    row = (
-        db.query(receipt)
-        .join(execution, execution.id == receipt.execution_id)
+    receipt, run = models.ReviewPublicationReceipt, models.FlowExecution
+    publication: Any = run.result["review_publication"]
+    query: Query[Any] = (
+        db.query(receipt, run.trigger_event_details)
+        .join(run, run.id == receipt.execution_id)
         .filter(
             receipt.account_id == account_id,
-            execution.flow_id == flow_id,
+            run.flow_id == flow_id,
+            run.status != "SKIPPED",
+            publication["status"].as_string() == "published",
+            publication["receipt_id"].as_string() == cast(receipt.id, String),
             func.lower(receipt.provider) == provider.lower(),
-            receipt.provider_review_id.isnot(None),
+            func.length(func.trim(receipt.provider_review_id)) > 0,
         )
-        .order_by(receipt.created_at)
-        .first()
     )
-    if row is None:
-        return None
-    return {
-        "execution_id": str(row.execution_id),
-        "repository": row.repository,
-        "pull_request": row.pull_request,
-        "provider_review_id": row.provider_review_id,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
-    }
+    if execution_id is not None:
+        query = query.filter(run.id == execution_id)
+    return query.order_by(receipt.created_at, receipt.id).yield_per(50)
 
 
 def posted_review_cost(
@@ -324,3 +310,59 @@ def posted_review_cost(
         "first_posted": serialise(posted_rows[0]) if posted_rows else None,
         "latest_posted": serialise(posted_rows[1]) if posted_rows else None,
     }
+
+
+def hook(
+    db: Session, tracker_id: UUID, project_id: UUID
+) -> models.TrackerHookReceipt | None:
+    """Get registration and last authenticated event for a scoped repository."""
+    return (
+        db.query(models.TrackerHookReceipt)
+        .filter_by(tracker_id=tracker_id, project_id=project_id)
+        .one_or_none()
+    )
+
+
+def comparable_usage(
+    db: Session,
+    account_id: UUID,
+    flow_ids: list[UUID],
+    *,
+    attempt_ids: list[UUID] | None = None,
+) -> list[Any]:
+    """Group metered requests of the last hundred completed review attempts."""
+    run, usage = models.FlowExecution, models.ApiUsage
+    query: Query[Any] = db.query(run.id).filter(
+        run.flow_id.in_(flow_ids),
+        run.status.in_(["SUCCEEDED", "FAILED", "COMPLETED"]),
+    )
+    if attempt_ids is not None:
+        query = query.filter(run.id.in_(attempt_ids))
+    attempts = query.order_by(run.start_time.desc(), run.id).limit(100).subquery()
+    return (
+        db.query(
+            attempts.c.id,
+            func.count(usage.id).label("requests"),
+            func.count(usage.estimated_cost)
+            .filter(
+                or_(usage.cost_source.is_(None), usage.cost_source != "unpriced"),
+                func.upper(func.coalesce(usage.currency, "USD")) == "USD",
+            )
+            .label("priced"),
+            func.sum(usage.estimated_cost).label("cost"),
+            func.count(usage.prompt_tokens).label("inputs"),
+            func.count(usage.completion_tokens).label("outputs"),
+            func.sum(usage.prompt_tokens).label("prompt"),
+            func.sum(usage.completion_tokens).label("completion"),
+            func.sum(usage.cache_read_tokens).label("cached"),
+        )
+        .select_from(attempts)
+        .outerjoin(
+            usage,
+            (usage.flow_execution_id == attempts.c.id)
+            & (usage.account_id == account_id)
+            & usage.action_type.in_(["model_request", "model_gateway"]),
+        )
+        .group_by(attempts.c.id)
+        .all()
+    )

@@ -1,3 +1,4 @@
+import { pressConsoleLink } from '../../console-transition';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
   GROUPING_KEY,
@@ -508,6 +509,9 @@ export class FlowsView extends LitElement {
       dataTableStyles,
       unsafeCSS(executionSubjectCss),
       css`
+        sl-button.pending {
+          opacity: 0.7;
+        }
         :host {
           display: block;
         }
@@ -2482,7 +2486,17 @@ export class FlowsView extends LitElement {
             }}
             >Presets</sl-button
           >
-          ${shape.tools?.map((link) => html`<sl-button size="small" href=${consoleHref(link.href)}>${link.label}</sl-button>`)}
+          ${shape.tools?.map(
+            (link) =>
+              html`<sl-button
+                size="small"
+                @pointerdown=${pressConsoleLink}
+                @pointerenter=${link.href.includes('setup=reviews') ? paged.warmRow : nothing}
+                @focus=${link.href.includes('setup=reviews') ? paged.warmRow : nothing}
+                href=${consoleHref(link.href)}
+                >${link.label}</sl-button
+              >`
+          )}
         </div>
         <div slot="filters" class="flow-tools">
           ${this.renderToolbar()}
@@ -3008,7 +3022,9 @@ export class FlowsView extends LitElement {
           </sl-button>
           ${
             isNewConsole()
-              ? html`<sl-button href="/console/flows/new?setup=reviews"
+              ? html`<sl-button
+                  @pointerdown=${pressConsoleLink}
+                  href="/console/flows/new?setup=reviews"
                   >Set up review</sl-button
                 >`
               : nothing

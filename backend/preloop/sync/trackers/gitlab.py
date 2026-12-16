@@ -1631,11 +1631,14 @@ class GitLabTracker(BaseTracker):
 
         return comments_data
 
-    async def get_merge_request(self, mr_identifier: str) -> Dict[str, Any]:
+    async def get_merge_request(
+        self, mr_identifier: str, *, metadata_only: bool = False
+    ) -> Dict[str, Any]:
         """
         Get details of a GitLab merge request.
 
         Args:
+            metadata_only: Read identity and revision without comments or diff.
             mr_identifier: MR identifier (IID, slug, or URL)
 
         Returns:
@@ -1662,6 +1665,14 @@ class GitLabTracker(BaseTracker):
             # Get project and MR
             project = await self._make_request(self.gl.projects.get, project_id)
             mr = await self._make_request(project.mergerequests.get, mr_iid)
+
+            if metadata_only:
+                return {
+                    "url": mr.web_url,
+                    "state": mr.state,
+                    "head_sha": mr.sha,
+                    "target_branch": mr.target_branch,
+                }
 
             # Get MR notes (comments)
             notes = await self._make_request(
