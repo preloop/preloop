@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, List
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,7 @@ from preloop.models.crud.budget_configuration import (
 )
 from preloop.utils.permissions import ensure_permission_in_oss
 from preloop.models.crud.budget import (
+    budget_crossing,
     crud_budget_policy,
     crud_budget_spend,
     get_period_end,
@@ -90,6 +91,7 @@ class BudgetPolicyResponse(BudgetPolicyCreate):
     current_spend_usd: float | None = None
     period_start: datetime | None = None
     period_end: datetime | None = None
+    crossing: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -177,6 +179,10 @@ def _policies_to_response(
         return responses
     for response, bucket in zip(responses, buckets, strict=False):
         response.current_spend_usd = spend.get(bucket, 0.0)
+        event = budget_crossing(
+            response, response.current_spend_usd, response.period_start
+        )
+        response.crossing = event[0] if event else None
     return responses
 
 
@@ -255,6 +261,57 @@ def create_budget_policy(
         },
     )
     return _policy_to_response(db, new_policy)
+
+
+class BudgetPage(BaseModel):
+    """A bounded page, or a separately requested count."""
+
+    items: list[BudgetPolicyResponse] | None = None
+    next_cursor: uuid.UUID | None = None
+    matched: int | None = None
+    total: int | None = None
+
+
+@router.get("/directory", response_model=BudgetPage, response_model_exclude_unset=True)
+@require_permission("view_cost")
+def budget_directory(
+    *,
+    subject_type: str | None = None,
+    subject_id: uuid.UUID | None = None,
+    policy_id: uuid.UUID | None = None,
+    period: models.BudgetPeriod | None = None,
+    model_alias: str | None = None,
+    cursor: uuid.UUID | None = None,
+    limit: int = Query(50, ge=0, le=50),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> BudgetPage:
+    """Read the selected budget, a subject's policies, or account policies."""
+    ensure_permission_in_oss(db, current_user, "view_cost")
+    account = current_user.account_id
+    alias = model_alias
+    if subject_type == "ai_model":
+        try:
+            _, _, alias = _subject_coordinates(db, account, subject_type, subject_id)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    rows = crud_budget_policy.page(
+        db,
+        account_id=account,
+        subject=subject_type,
+        subject_id=subject_id,
+        alias=alias,
+        policy_id=policy_id,
+        period=period,
+        after=cursor,
+        limit=limit,
+    )
+    if isinstance(rows, int):
+        return BudgetPage(total=rows, matched=rows)
+    return BudgetPage(
+        items=_policies_to_response(db, list(rows[:limit])),
+        next_cursor=rows[limit - 1].id if len(rows) > limit else None,
+    )
 
 
 @router.get("/policies", response_model=List[BudgetPolicyResponse])

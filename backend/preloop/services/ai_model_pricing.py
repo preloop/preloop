@@ -320,6 +320,11 @@ def _pricing_response(
     return AIModelPricingResponse(**base, source="none")
 
 
+def catalog_pricing(model: AIModel) -> AIModelPricingResponse:
+    """Read a draft's local catalog price without looking up account overrides."""
+    return _pricing_response(model, None)
+
+
 def get_effective_pricing(
     db: Session,
     *,

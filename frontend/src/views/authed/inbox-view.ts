@@ -839,12 +839,8 @@ export class InboxView extends LitElement {
           ${evidence.stopped ? 'Requests in this scope are stopped.' : ''}
         </p>
         <div class="advisory-actions">
-          <a href="/console/cost">Open Spend</a>
-          ${
-            evidence.can_edit
-              ? html`<a href="/console/settings/budgets">Edit limit</a>`
-              : nothing
-          }
+          <a href="/console/spend">Open Spend</a>
+          ${evidence.policy_id ? html`<a href=${'/console/spend/budgets?policy=' + encodeURIComponent(String(evidence.policy_id))}>${evidence.can_edit ? 'Edit budget' : 'Open budget'}</a>` : nothing}
           ${this.renderDismiss(row)}
         </div>`;
     }
