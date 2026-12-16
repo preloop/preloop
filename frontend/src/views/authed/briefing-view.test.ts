@@ -113,6 +113,18 @@ describe('Home in the new frame', () => {
     expect(view.shadowRoot!.querySelector('h1')!.textContent).to.equal('Home');
   });
 
+  it('keeps Pinned views beside the sections, outside the six rows', async () => {
+    const view = await mount();
+    const home = view.shadowRoot!.querySelector('.home')!;
+    expect([...home.children].map((el) => el.localName)).to.deep.equal([
+      'div',
+      'pinned-views',
+    ]);
+    expect(view.shadowRoot!.querySelector('.stack pinned-views')).to.equal(
+      null
+    );
+  });
+
   it('has no primary action and keeps Start something new for editors', async () => {
     const view = await mount();
     expect(

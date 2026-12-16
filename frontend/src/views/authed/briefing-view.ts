@@ -3,6 +3,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { getAccountDetails } from '../../api';
 import '../../components/inbox-needs-you';
 import '../../components/outcome-rail';
+import '../../components/pinned-views';
 import '../../components/plan-card';
 import '../../components/plan-step-dialogs';
 import {
@@ -128,6 +129,18 @@ export class BriefingView extends LitElement {
       }
       dashboard-view {
         display: block;
+      }
+      /* Pinned views sit beside the sections on wide and after them below. */
+      .home {
+        display: grid;
+        gap: var(--sl-spacing-medium);
+        grid-template-columns: minmax(0, 1fr);
+      }
+      @media (min-width: 1200px) {
+        .home {
+          grid-template-columns: minmax(0, 1fr) 18rem;
+          align-items: start;
+        }
       }
     `,
   ];
@@ -271,17 +284,20 @@ export class BriefingView extends LitElement {
       <nav class="tabs" aria-label="Home">
         <a href="/console" aria-current="page">Briefing</a>
       </nav>
-      <div class="stack">
-        ${
-          this.member
-            ? html`<member-home
-                .plan=${this.plan}
-                scope=${this.scope}
-                ?loading=${this.planLoading}
-              ></member-home>`
-            : html`<inbox-needs-you></inbox-needs-you>${this.renderPlan()}`
-        }
-        <dashboard-view briefing></dashboard-view>
+      <div class="home">
+        <div class="stack">
+          ${
+            this.member
+              ? html`<member-home
+                  .plan=${this.plan}
+                  scope=${this.scope}
+                  ?loading=${this.planLoading}
+                ></member-home>`
+              : html`<inbox-needs-you></inbox-needs-you>${this.renderPlan()}`
+          }
+          <dashboard-view briefing></dashboard-view>
+        </div>
+        <pinned-views></pinned-views>
       </div>
       ${
         editor && !this.member

@@ -99,6 +99,17 @@ export function registerInboxPinHandler(handler: InboxPinHandler | null): void {
   pinHandler = handler;
 }
 
+let pinCheck: ((filters: InboxFilters) => boolean) | null = null;
+/**
+ * Let the pinned-views owner say whether the current selection is pinned, so
+ * the same control reads Unpin view. The handler toggles in that case.
+ */
+export function registerInboxPinCheck(
+  check: ((filters: InboxFilters) => boolean) | null
+): void {
+  pinCheck = check;
+}
+
 /** A readable name for a filtered Inbox, for Pin view. */
 export function inboxViewName(filters: InboxFilters): string {
   const kind = INBOX_KINDS.find(([key]) => key === filters.kind)?.[1];
@@ -1186,13 +1197,15 @@ export class InboxView extends LitElement {
         pinHandler
           ? html`<sl-button
               size="small"
-              @click=${() =>
-                pinHandler?.({
+              @click=${async () => {
+                await pinHandler?.({
                   name: inboxViewName(this.filters),
-                  href: inboxHref(this.filters),
+                  href: inboxHref({ ...this.filters, q: '' }),
                   filters: this.filters,
-                })}
-              >Pin view</sl-button
+                });
+                this.requestUpdate();
+              }}
+              >${pinCheck?.(this.filters) ? 'Unpin view' : 'Pin view'}</sl-button
             >`
           : nothing
       }
