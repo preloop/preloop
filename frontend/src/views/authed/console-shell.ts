@@ -92,6 +92,7 @@ import {
 } from '../../utils/console-preferences';
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
+import { personalAccessRequest } from '../../access-request-route';
 
 /** Nav items that require at least one of the listed permissions when RBAC is on. */
 const NAV_PERMISSIONS: Record<string, string[]> = {
@@ -1399,12 +1400,31 @@ export class ConsoleShell extends LitElement {
     );
   }
 
+  get canReadAccessDirectory(): boolean {
+    return (
+      this.canReadAccessGrants ||
+      (this._newFrame &&
+        this._permissionsLoaded &&
+        !this._profileUnavailable &&
+        this.features.user_management === true &&
+        hasAnyPermission(this._permissions, ['manage_account', 'view_users']))
+    );
+  }
+
+  /** The API verifies ownership. This link never authorizes a directory read. */
+  get personalRequest(): ReturnType<typeof personalAccessRequest> {
+    if (!this._newFrame || !this._permissionsLoaded || this._profileUnavailable)
+      return null;
+    return personalAccessRequest(new URLSearchParams(window.location.search));
+  }
+
   private _deniedPermissionForPath(path: string): string | null {
     // A new-navigation path is gated as the page it mounts.
     const normalized = legacyConsolePath(this._normalizePath(path));
     if (
       normalized === '/console/settings/access-grants' &&
-      !this.canReadAccessGrants
+      !this.canReadAccessDirectory &&
+      !this.personalRequest
     )
       return 'manage_users';
     // Flag-hidden Policies page: same permission-denied surface as an RBAC
