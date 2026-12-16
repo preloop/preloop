@@ -66,6 +66,8 @@ export function consolePage(
           ? 'Extensions'
           : 'Agents';
       if (!extension) page.title = page.current;
+      // One name for the CI page: its title, its section link and Find.
+      if (legacy === 'settings/ci-identities') page.title = 'CI identities';
       if (connections && ci && allowed('tools')) {
         page.sections = [link('Agent connections', 'agents/connections'), ci];
         page.section = legacy === 'tools' ? 'Agent connections' : ci.label;

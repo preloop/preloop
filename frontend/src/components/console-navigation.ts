@@ -130,7 +130,7 @@ const TREE: readonly EntrySpec[] = [
         allowed: perm('view_agents'),
       },
       {
-        label: 'CI connections',
+        label: 'CI identities',
         href: '/console/agents/connections/ci',
         allowed: (a) => a.ciSetup && a.can(['view_agents']),
       },
@@ -162,8 +162,9 @@ const TREE: readonly EntrySpec[] = [
       {
         label: 'Access',
         href: '/console/people/access',
+        // The grants list is served to people who may manage users.
         allowed: (a) =>
-          a.capability('account_hierarchy') && a.can(['view_access_grants']),
+          a.capability('account_hierarchy') && a.can(['manage_users']),
       },
     ],
   },
@@ -848,6 +849,16 @@ export class ConsoleNavigation extends LitElement {
           min-width: 18px;
           height: 18px;
           padding: 0;
+        }
+        .static .nav-item .count.badge {
+          width: max-content;
+          right: 2px;
+          padding: 0 3px;
+          font-variant-numeric: tabular-nums;
+        }
+        .static .nav-item:has(.count.badge) {
+          justify-content: flex-start;
+          padding-left: 3px;
         }
         .static .compact {
           display: flex;

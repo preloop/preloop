@@ -85,7 +85,8 @@ def permitted_children(db: Session, user: models.User) -> dict[str, list[str]]:
     add(
         "people",
         "grants",
-        features.get("account_hierarchy") is True and can("view_access_grants"),
+        # The grants list is served to people who may manage users.
+        features.get("account_hierarchy") is True and can("manage_users"),
     )
     add(
         "devices",
