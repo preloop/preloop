@@ -41,3 +41,6 @@ class ExtensionPolicyDelivery(Base):
     reason: Mapped[str | None] = mapped_column(String(500))
     target_path: Mapped[str | None] = mapped_column(String(500))
     reported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    receipt_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("extension_receipt.id", ondelete="SET NULL")
+    )

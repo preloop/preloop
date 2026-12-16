@@ -321,8 +321,13 @@ The console groups installations by account, agent kind, extension kind and ID.
 Seat reports remain separate from authenticated agent, device and session links.
 Review reads only metadata. Under the discovery writer lock, a save checks the
 decision revision and observed evidence, then records the chosen hashes, pin
-changes and replay receipt in one transaction. Device settings receipts and
-later runtime outcomes each provide separate evidence.
+changes and replay receipt in one transaction.
+
+Each settings report appends an account-scoped receipt. A runner can report
+only for its own device. An administrator's manual report retains its source.
+The latest snapshot advances by observation time, capped at server receipt
+time. Older observations remain in the paged history. Fetching an overlay
+creates no receipt. Only an authenticated session can link a load to a device.
 
 The audited account setting controls inventory and content ingress for CLI and
 runner collectors. Turning collection off preserves the retention rules for

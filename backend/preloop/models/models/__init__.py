@@ -586,6 +586,7 @@ __all__ = [
     "ExtensionContent",
     "ExtensionEnforcementPolicy",
     "ExtensionPolicyDelivery",
+    "ExtensionReceipt",
 ]
 
 from .readiness import (
@@ -642,6 +643,7 @@ from .flow_conversation import FlowConversation, FlowConversationMessage, Sessio
 
 from .extension_enforcement_policy import ExtensionEnforcementPolicy
 from .extension_policy_delivery import ExtensionPolicyDelivery
+from .extension_receipt import ExtensionReceipt
 
 from .session_supervision import SessionOutcome, SessionSpawn
 

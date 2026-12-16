@@ -208,7 +208,12 @@ def test_route_inventory_includes_lazy_hidden_and_new_routes(app: Any) -> None:
     assert actual == declared
     # protects=extension enforcement remains outside restricted CI; fails_when=
     # a policy write/preview gains CI access; no_claim=route classification only.
-    for method, suffix in [("GET", ""), ("PUT", ""), ("GET", "/managed-settings")]:
+    for method, suffix in [
+        ("GET", ""),
+        ("PUT", ""),
+        ("GET", "/managed-settings"),
+        ("GET", "/receipts"),
+    ]:
         assert (
             actual[f"{method} /api/v1/agents/extension-policy/{{agent_kind}}{suffix}"]
             == "deny"

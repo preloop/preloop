@@ -297,6 +297,29 @@ export class ToolDirectoryList extends ConsoleWindowedList {
     ...ConsoleWindowedList.styles,
     choiceStyles,
     css`
+      /* Compound rows render in the list's shadow root. */
+      .extension-report {
+        padding-block: var(--sl-spacing-small);
+        overflow-wrap: anywhere;
+      }
+      .extension-report small,
+      .extension-report code {
+        display: block;
+        white-space: normal;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .extension-report summary,
+      .extension-report a {
+        cursor: pointer;
+        color: var(--console-link-color);
+        min-height: var(--hit);
+        align-content: center;
+      }
+      .extension-report a {
+        display: inline-flex;
+        align-items: center;
+      }
       :host([label='Rules']) :is(td, th):not(.action) {
         padding-inline: var(--sl-spacing-small);
       }

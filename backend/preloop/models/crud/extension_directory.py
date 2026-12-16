@@ -425,6 +425,7 @@ def _installations(
         tuple_(*_key(link)) == tuple_(*_key(d)),
         link.observed_at >= datetime.now(UTC) - timedelta(days=90),
     )
+    receipt = models.ExtensionReceipt
     if q.agent_id:
         visible = visible.where(link.agent_id == q.agent_id)
     else:
@@ -477,8 +478,11 @@ def _installations(
                 else literal(None)
             ).label("owner"),
             delivery.state.label("delivery"),
-            delivery.reported_at.label("delivery_at"),
+            func.coalesce(receipt.observed_at, delivery.reported_at).label(
+                "delivery_at"
+            ),
             delivery.policy_revision_hash,
+            receipt.source.label("receipt_source"),
         )
         .select_from(d)
         .outerjoin(a, approval_join())
@@ -509,6 +513,18 @@ def _installations(
                 delivery.workstation_fingerprint == d.workstation_fingerprint,
             ),
         )
+        # Only the receipt that advanced the snapshot can identify its source.
+        # An older writer's snapshot has no authenticated source.
+        .outerjoin(
+            receipt,
+            and_(
+                receipt.id == delivery.receipt_id,
+                receipt.account_id == delivery.account_id,
+                receipt.agent_kind == delivery.agent_kind,
+                receipt.workstation_fingerprint == delivery.workstation_fingerprint,
+                receipt.received_at == delivery.reported_at,
+            ),
+        )
         .where(d.account_id == account, d.present, *_install_filters(q, account))
     )
     for column, value in zip(
@@ -518,7 +534,29 @@ def _installations(
             source = source.where(column == value)
     sub = source.subquery()
     page = _page(db, sub, [], sub.c.last_seen_at, "-seen", q.count, q.cursor, q.limit)
+    if not page.get("items"):
+        return page
+    # A hidden agent's activity must not change the evidence a reader sees.
+    producer = db.scalar(
+        select(link.id)
+        .where(
+            link.account_id == account,
+            link.agent_id == q.agent_id
+            if q.agent_id
+            else link.agent_id.in_(
+                select(models.ManagedAgent.id).where(_agent_scope(db, actor))
+            ),
+        )
+        .limit(1)
+    )
     for row in page.get("items", []):
+        row["load_evidence"] = (
+            "linked"
+            if row.get("direct")
+            else "none"
+            if producer is not None
+            else "unavailable"
+        )
         row["current"] = (
             row["agent_kind"] == "claude_code" and row["fingerprint"] in current
         )

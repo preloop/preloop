@@ -272,15 +272,6 @@ export const evidenceStyles = [
       padding-block: var(--sl-spacing-small);
       border-top: 1px solid var(--console-hairline);
     }
-    .row {
-      padding: var(--sl-spacing-small) var(--sl-spacing-medium);
-      overflow-wrap: anywhere;
-    }
-    .row a {
-      min-height: var(--target);
-      display: inline-flex;
-      align-items: center;
-    }
     .alert {
       color: var(--sl-color-danger-700);
     }
@@ -331,6 +322,8 @@ export interface Installation extends InstalledExtension {
   policy_revision_hash?: string;
   revision?: number;
   direct?: string;
+  receipt_source?: 'runner' | 'manual' | null;
+  load_evidence?: 'linked' | 'none' | 'unavailable';
 }
 interface EventRow extends Key {
   id: string;
@@ -365,11 +358,23 @@ export function delivery(row: Installation): string {
     Date.parse(row.delivery_at) < Date.parse(row.decided_at)
   )
     return 'Receipt predates decision';
+  if (row.current && row.receipt_source === 'manual')
+    return 'Current settings, reported manually';
   return row.current
     ? 'Current settings'
     : row.delivery
       ? 'Stale receipt'
       : 'No receipt';
+}
+
+/** Say what is known about use, never inferring it from shared telemetry. */
+export function loadEvidence(row: Installation): string {
+  if (row.direct) return 'Direct load ' + when(row.direct);
+  if (row.load_evidence === 'unavailable')
+    return 'Authenticated load evidence unavailable';
+  return row.load_state
+    ? 'Installed but not loaded at this observation'
+    : 'Load unknown';
 }
 function metadata(r: Installation): unknown {
   const d = r.details;
@@ -435,8 +440,7 @@ export function evidenceRow(r: Evidence, session: ConsoleSession): unknown {
     ${SOURCE_LABELS[r.source_kind]}
     <small
       >${r.source} ${r.reporter} · ${r.scope} · ${r.profile_ref} ·
-      ${when(r.last_seen_at)} ·
-      ${r.direct ? html`Direct load ${when(r.direct)}` : r.load_state ? 'Installed but not loaded at this observation' : 'Load unknown'}</small
+      ${when(r.last_seen_at)} · ${loadEvidence(r)}</small
     >
     <details>
       <summary>Installation and receipt</summary>
@@ -451,7 +455,8 @@ export function evidenceRow(r: Evidence, session: ConsoleSession): unknown {
       <small
         >Decision ${r.revision ?? 'unknown'} ·
         ${r.effective_state?.replace(/_/g, ' ')} · Settings report
-        ${when(r.delivery_at)}</small
+        ${when(r.delivery_at)}
+        ${r.receipt_source === 'runner' ? '· Reported by the device' : r.receipt_source === 'manual' ? '· Reported by an administrator' : ''}</small
       >
       <code
         >${r.policy_revision_hash} ${r.source_ref_hash}
@@ -528,7 +533,9 @@ export class ExtensionReports extends LitElement {
           name: r.id,
           href: '',
           facts: [],
-          content: html`<div class="row">${evidenceRow(r, this.session)}</div>`,
+          content: html`<div class="extension-report">
+            ${evidenceRow(r, this.session)}
+          </div>`,
         }),
         () => {},
         'No matching reports.',

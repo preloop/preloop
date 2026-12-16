@@ -20,6 +20,8 @@ def record(
     policy_revision_hash: str | None,
     reason: str | None,
     target_path: str | None,
+    reported_at: datetime | None = None,
+    receipt_id: UUID | None = None,
 ) -> models.ExtensionPolicyDelivery:
     """Replace the device's latest delivery report.
 
@@ -33,6 +35,8 @@ def record(
         policy_revision_hash: Hash of the bytes written, when any.
         reason: Why delivery failed, when it did.
         target_path: Where the device wrote or tried to write.
+        reported_at: Server time shared with the receipt for this snapshot.
+        receipt_id: Exact report that advanced the snapshot, when recorded.
 
     Returns:
         The stored row.
@@ -57,9 +61,24 @@ def record(
     row.policy_revision_hash = policy_revision_hash
     row.reason = reason
     row.target_path = target_path
-    row.reported_at = datetime.now(UTC)
+    row.reported_at = reported_at or datetime.now(UTC)
+    row.receipt_id = receipt_id
     db.flush()
     return row
+
+
+def latest(
+    db: Session, *, account_id: UUID, agent_kind: str, workstation_fingerprint: str
+) -> models.ExtensionPolicyDelivery | None:
+    """Return one device's latest delivery snapshot, when it has one."""
+    model = models.ExtensionPolicyDelivery
+    return db.scalar(
+        select(model).where(
+            model.account_id == account_id,
+            model.agent_kind == agent_kind,
+            model.workstation_fingerprint == workstation_fingerprint,
+        )
+    )
 
 
 def list_for_account(
