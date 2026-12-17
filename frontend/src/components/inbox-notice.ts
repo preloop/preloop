@@ -13,6 +13,14 @@ import { removeAccountAgent } from '../api';
 import { REMOVE_AGENT_CONSEQUENCE } from '../utils/agent-display';
 import { confirmDialog } from './confirm-dialog';
 import { decideMCPFinding, type MCPFinding } from '../mcp-findings-api';
+import {
+  dismissPriceGap,
+  PriceGapError,
+  restorePriceGap,
+  type PriceGapCause,
+} from '../price-gap-api';
+import './price-gap-repair';
+import type { PriceGapRepair } from './price-gap-repair';
 import { currentConsoleSession } from '../console-session';
 import {
   INBOX_CHANGED_EVENT,
@@ -39,6 +47,17 @@ export interface NoticeDismissDetail {
 
 type Fact = [label: string, value: unknown];
 
+/** Causes whose past period may be priced with a scoped account override. */
+const HISTORICAL_CAUSES = new Set([
+  'retired',
+  'disabled',
+  'renamed',
+  'built_in',
+]);
+
+/** The longest window one reviewed recalculation accepts. */
+const REPRICE_WINDOW_MS = 92 * 24 * 3600 * 1000;
+
 const TARGETS: Record<string, string> = {
   tool_args: 'tool arguments',
   prompt: 'prompts',
@@ -50,6 +69,14 @@ function when(at: unknown): unknown {
   if (typeof at !== 'string' || !at) return 'Unknown';
   return html`<time datetime=${at} title=${formatLocalDateTime(at)}
     >${formatRelativeTime(at)}</time
+  >`;
+}
+
+/** A local date and time with its age: historical gaps need the date. */
+function dated(at: unknown): unknown {
+  if (typeof at !== 'string' || !at) return 'Unknown';
+  return html`<time datetime=${at}
+    >${formatLocalDateTime(at)} · ${formatRelativeTime(at)}</time
   >`;
 }
 
@@ -96,6 +123,8 @@ export class InboxNotice extends LitElement {
   @state() private busy = false;
   @state() private error = '';
   @state() private saved = '';
+  /** This person dismissed the price notice; shown until they move on. */
+  @state() private dismissed = false;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -164,6 +193,38 @@ export class InboxNotice extends LitElement {
       a {
         color: var(--console-link-color);
       }
+      button.link {
+        font: inherit;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--console-link-color);
+        text-decoration: underline;
+        cursor: pointer;
+      }
+      button.link:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: 2px;
+      }
+      button.link[disabled] {
+        opacity: 0.6;
+        cursor: default;
+      }
+      .head .dismissed {
+        margin: 0;
+      }
+      p.note,
+      .dismissed {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .dismissed {
+        margin-top: var(--sl-spacing-x-small);
+      }
+      .dismissed:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: 2px;
+      }
       [role='alert'] {
         font-size: var(--console-text-meta);
         color: var(--sl-color-danger-700);
@@ -229,6 +290,14 @@ export class InboxNotice extends LitElement {
       }
     `,
   ];
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    // A different row is a different notice: drop the previous receipt.
+    if (changed.has('row') && changed.get('row') !== undefined) {
+      this.dismissed = false;
+      this.error = '';
+    }
+  }
 
   private get evidence(): Record<string, unknown> {
     return (this.row?.evidence ?? {}) as Record<string, unknown>;
@@ -484,30 +553,294 @@ export class InboxNotice extends LitElement {
       </div>`;
   }
 
-  private renderPriceGap(): unknown {
+  /** One sentence on why this model has no price, as the server traced it. */
+  private priceCause(): string {
     const e = this.evidence;
-    const model = encodeURIComponent(String(e.model));
+    const alias = String(e.model ?? '');
+    const name = String(e.model_name || alias);
+    switch (e.cause as PriceGapCause | undefined) {
+      case 'id_absent':
+        return `These requests name no model, and no model you can open answers to ${alias}.`;
+      case 'unavailable':
+        return 'The model these requests used is not available to you. It may have been removed or be managed elsewhere.';
+      case 'ambiguous':
+        return `More than one provider or model answers to ${alias}, so no price is matched automatically.`;
+      case 'retired':
+        return `${name} is retired.`;
+      case 'disabled':
+        return `${name} has its gateway turned off.`;
+      case 'renamed':
+        return `${name} now answers to ${String(e.current_alias ?? '')}.`;
+      case 'built_in':
+        return `${name} is a built-in model, so its own price is not edited here.`;
+      case 'priced_since':
+        return `${name} has a price now. These requests came before it.`;
+      default:
+        return `${name} has no price.`;
+    }
+  }
+
+  /** The model's own price editor, when this person may use it. */
+  private priceEditor(): string | null {
+    const e = this.evidence;
+    // The server says whether this person may edit this model's price; the
+    // console permission check only narrows it further.
+    if (
+      e.can_edit_model !== true ||
+      typeof e.ai_model_id !== 'string' ||
+      !e.ai_model_id ||
+      this.permissions === undefined ||
+      !hasPermission(this.permissions, 'edit_ai_models')
+    )
+      return null;
+    // Models returns to a Spend link with Apply to past usage open once
+    // the price is saved; that is where the historical repair happens.
     const back = encodeURIComponent('/console/spend?group=model');
-    const target = e.ai_model_id
-      ? `/console/models/${encodeURIComponent(String(e.ai_model_id))}?pricing=edit&back=${back}`
-      : `/console/models?q=${model}&back=${back}`;
+    return `/console/models/${encodeURIComponent(e.ai_model_id)}?pricing=edit&back=${back}`;
+  }
+
+  /** Whether the exact past period can be priced here; the server decides. */
+  private get mayPricePast(): boolean {
+    const e = this.evidence;
+    const providers = Array.isArray(e.providers) ? e.providers : [];
+    const first = Date.parse(String(e.first_at ?? ''));
+    const last = Date.parse(String(e.last_at ?? ''));
+    return (
+      HISTORICAL_CAUSES.has(String(e.cause)) &&
+      typeof e.ai_model_id === 'string' &&
+      providers.length === 1 &&
+      Number.isFinite(first) &&
+      Number.isFinite(last) &&
+      last - first <= REPRICE_WINDOW_MS &&
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'edit_ai_models') &&
+      hasPermission(this.permissions, 'manage_budgets')
+    );
+  }
+
+  /** Why neither the editor nor a past price is offered here. */
+  private priceUnavailable(): string {
+    const e = this.evidence;
+    const cause = String(e.cause);
+    if (cause === 'id_absent' || cause === 'unavailable')
+      return 'Past requests without a model you can open cannot be re-estimated here. Dismiss this notice once you have checked it.';
+    if (cause === 'ambiguous')
+      return 'Give each model its own alias on Models. Past requests stay as they are.';
+    const first = Date.parse(String(e.first_at ?? ''));
+    const last = Date.parse(String(e.last_at ?? ''));
+    if (
+      HISTORICAL_CAUSES.has(cause) &&
+      Number.isFinite(first) &&
+      last - first > REPRICE_WINDOW_MS
+    )
+      return 'These requests span more than 92 days. Apply prices in parts from Spend.';
+    return 'An admin with model and budget access can set this price.';
+  }
+
+  private async dismissForMe(): Promise<void> {
+    const row = this.row;
+    const e = row.evidence as Record<string, unknown>;
+    const fingerprint = e.gap_fingerprint;
+    if (this.busy || typeof fingerprint !== 'string') return;
+    this.busy = true;
+    this.error = '';
+    // Optimistic: the notice folds at once and unfolds if the write fails.
+    this.dismissed = true;
+    try {
+      await dismissPriceGap({
+        id: row.id,
+        fingerprint,
+        last_at: String(e.last_at ?? ''),
+      });
+      if (this.row !== row) return;
+      currentConsoleSession()?.cache?.invalidate(
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox'
+      );
+      await this.updateComplete;
+      this.renderRoot.querySelector<HTMLElement>('.dismissed')?.focus();
+      refreshInboxCount();
+    } catch (error) {
+      if (this.row !== row) return;
+      this.dismissed = false;
+      this.error =
+        error instanceof PriceGapError && error.status === 409
+          ? 'This price gap changed. Review it again.'
+          : 'Could not dismiss this notice. Try again.';
+      if (error instanceof PriceGapError && error.status === 409)
+        window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async undoDismiss(): Promise<void> {
+    const row = this.row;
+    if (this.busy) return;
+    this.busy = true;
+    this.error = '';
+    try {
+      await restorePriceGap(row.id);
+      if (this.row !== row) return;
+      this.dismissed = false;
+      currentConsoleSession()?.cache?.invalidate(
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox'
+      );
+      refreshInboxCount();
+    } catch {
+      if (this.row === row) this.error = 'Could not restore this notice.';
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Tell the list the row is gone, once the person has seen the receipt. */
+  private settle(): void {
+    window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+  }
+
+  private renderDismissed(): unknown {
+    return html`<div class="dismissed" tabindex="-1" role="status">
+        Dismissed for you. Others still see it, and a new unpriced request shows
+        it again.
+      </div>
+      <div class="actions">
+        <sl-button
+          size="small"
+          ?loading=${this.busy}
+          @click=${() => void this.undoDismiss()}
+          >Undo</sl-button
+        >
+        <sl-button size="small" ?disabled=${this.busy} @click=${this.settle}
+          >Done</sl-button
+        >
+      </div>
+      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+  }
+
+  private priceActions(): unknown {
+    const editor = this.priceEditor();
+    const e = this.evidence;
+    const past = !editor && this.mayPricePast;
+    return html`${
+      editor
+        ? html`<a href=${editor}
+            >${e.cause === 'priced_since' ? 'Review price' : 'Set price'}</a
+          >`
+        : nothing
+    }
+    ${
+      past
+        ? html`<sl-button
+            size="small"
+            @click=${() =>
+              void this.renderRoot
+                .querySelector<PriceGapRepair>('price-gap-repair')
+                ?.show()}
+            >Price past requests</sl-button
+          >`
+        : nothing
+    }
+    ${
+      typeof e.gap_fingerprint === 'string'
+        ? html`<sl-button
+            size="small"
+            ?loading=${this.busy}
+            title="Hides this notice for you only"
+            @click=${() => void this.dismissForMe()}
+            >Dismiss for me</sl-button
+          >`
+        : nothing
+    }`;
+  }
+
+  /**
+   * Home keeps each notice to one line: the title with its count, the fix
+   * or Inbox link, and Dismiss for me. The cause sentence stays in Inbox.
+   */
+  private renderPriceGapCompact(): unknown {
+    if (this.dismissed)
+      return html`<div class="head">
+        <slot name="title"></slot>
+        <nav class="actions" aria-label=${`${this.row.title}: actions`}>
+          <span class="dismissed" tabindex="-1" role="status"
+            >Dismissed for you</span
+          >
+          <button
+            class="link"
+            type="button"
+            ?disabled=${this.busy}
+            @click=${() => void this.undoDismiss()}
+          >
+            Undo
+          </button>
+        </nav>
+      </div>`;
+    const editor = this.priceEditor();
+    const inbox = '/console/inbox?item=' + encodeURIComponent(this.row.id);
+    return html`<div class="head">
+        <slot name="title"></slot>
+        <nav class="actions" aria-label=${`${this.row.title}: actions`}>
+          ${
+            editor
+              ? html`<a href=${editor}
+                  >${this.evidence.cause === 'priced_since' ? 'Review price' : 'Set price'}</a
+                >`
+              : html`<a href=${inbox}>Open in Inbox</a>`
+          }
+          ${
+            typeof this.evidence.gap_fingerprint === 'string'
+              ? html`<button
+                  class="link"
+                  type="button"
+                  title="Hides this notice for you only"
+                  ?disabled=${this.busy}
+                  @click=${() => void this.dismissForMe()}
+                >
+                  Dismiss for me
+                </button>`
+              : nothing
+          }
+        </nav>
+      </div>
+      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+  }
+
+  private renderPriceGap(): unknown {
+    if (this.compact) return this.renderPriceGapCompact();
+    if (this.dismissed) return this.renderDismissed();
+    const e = this.evidence;
     const requests = Number(e.requests ?? 0);
+    const providers = Array.isArray(e.providers) ? e.providers.map(String) : [];
+    const editor = this.priceEditor();
     return html`<p>
         ${requests.toLocaleString()}
         request${requests === 1 ? ' has' : 's have'} no price, so spend for
-        ${e.model} reads low. A measured zero is not listed here. Set a price,
-        then apply it to past usage on the model.
+        ${e.model} reads low. A measured zero is not listed here.
+        ${this.priceCause()}
       </p>
       ${this.facts([
         ['Model', String(e.model ?? '')],
+        ['Provider', providers.length ? providers.join(', ') : 'Unknown'],
+        ['Model record', String(e.model_name || 'None')],
         ['Unpriced requests', requests.toLocaleString()],
-        ['First unpriced', when(e.first_at)],
-        ['Latest unpriced', when(e.last_at)],
+        ['First unpriced', dated(e.first_at)],
+        ['Latest unpriced', dated(e.last_at)],
       ])}
+      ${
+        !editor && !this.mayPricePast
+          ? html`<p class="note">${this.priceUnavailable()}</p>`
+          : nothing
+      }
       <div class="actions">
-        <a href=${target}>Set price</a>
+        ${this.priceActions()}
         <a href="/console/spend?group=model">Open Spend</a>
-      </div>`;
+      </div>
+      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      <price-gap-repair .gapId=${this.row.id}></price-gap-repair>`;
   }
 
   private renderSpendOutlier(): unknown {

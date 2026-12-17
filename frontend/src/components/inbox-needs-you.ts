@@ -696,7 +696,9 @@ export class InboxNeedsYou extends LitElement {
             </p>`;
             return html`<article class=${this.shape(row)} data-id=${row.id}>
               ${
-                this.shape(row) === 'agent'
+                // Agents and price gaps use the shared compact notice, so a
+                // price gap can be fixed or dismissed for this person here.
+                this.shape(row) === 'agent' || row.evidence.price_gap === true
                   ? html`<inbox-notice
                       compact
                       .row=${row}

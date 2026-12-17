@@ -1,0 +1,586 @@
+"""Unpriced-model gaps: diagnosis and per-person dismissal (issue #3273)."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from preloop.api.endpoints import console_price_gaps
+from preloop.models import models
+from preloop.models.crud import console_inbox, crud_user, price_gap
+from preloop.services import price_gap_access
+from preloop.services.price_gap_access import ModelAccess, model_access
+
+EVERYTHING = console_inbox.InboxAccess(view_cost=True, manage_budgets=True)
+DAY = datetime(2026, 11, 2, 9, 30, tzinfo=UTC)
+URL = "/api/v1/console/price-gaps"
+
+
+def unpriced(
+    db: Session,
+    user: models.User,
+    alias: str = "example/legacy-model",
+    *,
+    at: datetime = DAY,
+    provider: str | None = "example-provider",
+    ai_model_id: UUID | None = None,
+    cost: float | None = None,
+) -> models.ApiUsage:
+    """Record one metered gateway request, unpriced unless ``cost`` is set."""
+    row = models.ApiUsage(
+        account_id=user.account_id,
+        user_id=user.id,
+        endpoint="/v1/chat/completions",
+        method="POST",
+        status_code=200,
+        duration=0.2,
+        action_type="model_gateway",
+        model_alias=alias,
+        provider_name=provider,
+        ai_model_id=ai_model_id,
+        prompt_tokens=100,
+        completion_tokens=20,
+        total_tokens=120,
+        estimated_cost=cost,
+        timestamp=at.replace(tzinfo=None),
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def model(
+    db: Session,
+    account_id: UUID | None,
+    *,
+    alias: str = "example/legacy-model",
+    meta: dict[str, Any] | None = None,
+) -> models.AIModel:
+    """Create one synthetic model record answering to ``alias``."""
+    gateway = {"enabled": True, "model_alias": alias}
+    row = models.AIModel(
+        name="Synthetic model " + uuid4().hex[:6],
+        provider_name="example-provider",
+        model_identifier="synthetic-" + uuid4().hex[:6],
+        account_id=account_id,
+        meta_data={"gateway": gateway, **(meta or {})},
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def colleague(db: Session, user: models.User) -> models.User:
+    """A second person in the same account."""
+    other = crud_user.create(
+        db,
+        obj_in={
+            "account_id": user.account_id,
+            "email": "jane.doe@example.com",
+            "username": "janedoe",
+            "full_name": "Jane Doe",
+            "is_active": True,
+            "email_verified": True,
+            "hashed_password": "unused",
+            "user_source": "local",
+        },
+    )
+    db.flush()
+    return other
+
+
+def gaps(
+    db: Session, user: models.User, seen: ModelAccess | None = None
+) -> list[price_gap.PriceGap]:
+    """Diagnose for ``user``, with their real model access unless given."""
+    seen = seen or model_access(db, user)
+    return price_gap.diagnosed_gaps(
+        db,
+        account_id=user.account_id,
+        readable=seen.readable,
+        editable=seen.editable,
+    )
+
+
+def deployment_readable(user: models.User) -> ModelAccess:
+    """A viewer who may open own rows and every deployment row."""
+    return ModelAccess(
+        readable=lambda m: m.account_id in (None, user.account_id),
+        editable=lambda m: m.account_id == user.account_id,
+    )
+
+
+def foreign_model(db: Session) -> models.AIModel:
+    """A model record of another account."""
+    other_account = models.Account(organization_name="Other example")
+    db.add(other_account)
+    db.flush()
+    return model(db, other_account.id, alias="example/foreign")
+
+
+def inbox_ids(db: Session, user: models.User) -> list[str]:
+    page, _ = console_inbox.read_page(db, user, EVERYTHING, kind="limits", limit=50)
+    return [row["id"] for row in page if row["id"].startswith("price:")]
+
+
+# --- Diagnosis: trace the cause, never guess ------------------------------
+
+
+def test_cause_when_no_model_record_matches(db_session, test_user) -> None:
+    unpriced(db_session, test_user)
+    [gap] = gaps(db_session, test_user)
+    assert gap.cause == "id_absent"
+    assert gap.ai_model_id is None
+    assert price_gap.historical_pricing(
+        gap, can_edit_prices=True, can_reprice=True, overrides=True
+    )["reason"] == ("no_model_record")
+
+
+def test_missing_id_resolves_to_the_one_exact_alias(db_session, test_user) -> None:
+    owned = model(db_session, test_user.account_id)
+    unpriced(db_session, test_user)
+    [gap] = gaps(db_session, test_user)
+    assert (gap.cause, gap.ai_model_id) == ("unknown_price", str(owned.id))
+
+
+def test_similar_alias_is_not_matched(db_session, test_user) -> None:
+    model(db_session, test_user.account_id, alias="example/legacy-model-v2")
+    unpriced(db_session, test_user)
+    [gap] = gaps(db_session, test_user)
+    assert gap.cause == "id_absent"
+
+
+def test_duplicate_aliases_are_ambiguous(db_session, test_user) -> None:
+    model(db_session, test_user.account_id)
+    model(db_session, test_user.account_id)
+    unpriced(db_session, test_user)
+    [gap] = gaps(db_session, test_user)
+    assert (gap.cause, gap.ai_model_id) == ("ambiguous", None)
+
+
+def test_two_model_ids_under_one_alias_are_ambiguous(db_session, test_user) -> None:
+    first = model(db_session, test_user.account_id)
+    second = model(db_session, test_user.account_id, alias="example/other")
+    unpriced(db_session, test_user, ai_model_id=first.id)
+    unpriced(db_session, test_user, ai_model_id=second.id)
+    [gap] = gaps(db_session, test_user)
+    assert gap.cause == "ambiguous"
+
+
+def test_two_providers_under_one_alias_are_ambiguous(db_session, test_user) -> None:
+    unpriced(db_session, test_user, provider="example-provider")
+    unpriced(db_session, test_user, provider="example-other")
+    [gap] = gaps(db_session, test_user)
+    assert gap.cause == "ambiguous"
+
+
+def test_missing_reference_is_unavailable_not_deleted(db_session, test_user) -> None:
+    gap = price_gap.PriceGap(
+        alias="example/legacy-model",
+        requests=1,
+        first_at=DAY,
+        last_at=DAY,
+        providers=["example-provider"],
+        model_ids=[str(uuid4())],
+    )
+    [diagnosed] = price_gap.diagnose(
+        db_session,
+        account_id=test_user.account_id,
+        gaps=[gap],
+        readable=lambda _: True,
+    )
+    assert diagnosed.cause == "unavailable"
+    assert diagnosed.ai_model_id is None
+
+
+@pytest.mark.parametrize(
+    ("meta", "cause"),
+    [
+        ({"retired": True}, "retired"),
+        (
+            {"gateway": {"enabled": False, "model_alias": "example/legacy-model"}},
+            "disabled",
+        ),
+        ({"pricing": {"input_price_per_1k": 0.001}}, "priced_since"),
+    ],
+)
+def test_model_state_causes(db_session, test_user, meta, cause) -> None:
+    owned = model(db_session, test_user.account_id, meta=meta)
+    unpriced(db_session, test_user, ai_model_id=owned.id)
+    [gap] = gaps(db_session, test_user)
+    assert gap.cause == cause
+
+
+def test_renamed_model(db_session, test_user) -> None:
+    owned = model(db_session, test_user.account_id, alias="example/new-name")
+    unpriced(db_session, test_user, ai_model_id=owned.id)
+    [gap] = gaps(db_session, test_user)
+    assert (gap.cause, gap.current_alias) == ("renamed", "example/new-name")
+
+
+def test_built_in_is_named_without_an_editor(db_session, test_user) -> None:
+    built_in = model(db_session, None, alias="example/built-in")
+    unpriced(db_session, test_user, "example/built-in", ai_model_id=built_in.id)
+    [gap] = gaps(db_session, test_user, deployment_readable(test_user))
+    assert (gap.cause, gap.ai_model_id, gap.editable) == (
+        "built_in",
+        str(built_in.id),
+        False,
+    )
+
+
+# --- Boundaries: never name a model the viewer could not open -------------
+
+
+def assert_anonymous(gap: price_gap.PriceGap) -> None:
+    assert gap.ai_model_id is None
+    assert gap.model_name is None
+    assert gap.current_alias is None
+    assert gap.editable is False
+
+
+def test_foreign_model_is_never_read_or_named(db_session, test_user) -> None:
+    foreign = foreign_model(db_session)
+    unpriced(db_session, test_user, "example/foreign", ai_model_id=foreign.id)
+    asked: list[str] = []
+
+    def everything(row: models.AIModel) -> bool:
+        asked.append(str(row.id))
+        return True
+
+    [gap] = gaps(
+        db_session, test_user, ModelAccess(readable=everything, editable=everything)
+    )
+    # The query is bounded to this account and the deployment, so a foreign
+    # row never reaches the viewer check, however permissive it is.
+    assert str(foreign.id) not in asked
+    assert gap.cause == "unavailable"
+    assert_anonymous(gap)
+    # Its alias in another account does not resolve requests without an id.
+    unpriced(db_session, test_user, "example/foreign", provider="example-provider")
+    db_session.execute(
+        models.ApiUsage.__table__.update()
+        .where(models.ApiUsage.account_id == test_user.account_id)
+        .values(ai_model_id=None)
+    )
+    [gap] = gaps(
+        db_session, test_user, ModelAccess(readable=everything, editable=everything)
+    )
+    assert gap.cause == "id_absent"
+    assert_anonymous(gap)
+
+
+def test_fingerprint_does_not_depend_on_a_foreign_row(db_session, test_user) -> None:
+    foreign = foreign_model(db_session)
+    unpriced(db_session, test_user, "example/foreign", ai_model_id=foreign.id)
+    [before] = gaps(db_session, test_user)
+    foreign.name = "Renamed elsewhere"
+    foreign.meta_data = {"retired": True}
+    db_session.flush()
+    [after] = gaps(db_session, test_user)
+    assert before.fingerprint == after.fingerprint
+
+
+def test_hidden_own_model_is_unavailable(db_session, test_user, monkeypatch) -> None:
+    from preloop.plugins import account_hooks
+
+    owned = model(db_session, test_user.account_id)
+    unpriced(db_session, test_user, ai_model_id=owned.id)
+    monkeypatch.setattr(account_hooks, "filter_viewable", lambda *a, **k: [])
+    [gap] = gaps(db_session, test_user)
+    assert gap.cause == "unavailable"
+    assert_anonymous(gap)
+
+
+def test_without_model_access_no_model_is_named(
+    db_session, test_user, monkeypatch
+) -> None:
+    owned = model(db_session, test_user.account_id)
+    unpriced(db_session, test_user, ai_model_id=owned.id)
+    monkeypatch.setattr(
+        price_gap_access, "_can", lambda db, user, action: action != "view_ai_models"
+    )
+    [gap] = gaps(db_session, test_user)
+    assert gap.cause == "unavailable"
+    assert_anonymous(gap)
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"retired": True},
+        {"gateway": {"enabled": False, "model_alias": "example/legacy-model"}},
+    ],
+)
+def test_retired_or_disabled_deployment_rows_stay_unnamed(
+    db_session, test_user, monkeypatch, meta
+) -> None:
+    from preloop.services import built_in_models, hosted_spend_guard
+
+    monkeypatch.setattr(built_in_models, "built_in_models_enabled", lambda: True)
+    monkeypatch.setattr(
+        hosted_spend_guard, "hosted_model_selectable", lambda model: True
+    )
+    shared = model(db_session, None, meta=meta)
+    unpriced(db_session, test_user, ai_model_id=shared.id)
+    [gap] = gaps(db_session, test_user)
+    assert gap.cause == "unavailable"
+    assert_anonymous(gap)
+    offer = price_gap.historical_pricing(
+        gap, can_edit_prices=True, can_reprice=True, overrides=True
+    )
+    assert offer["available"] is False
+    assert offer["ai_model_id"] is None
+
+
+def test_available_deployment_row_is_named_never_editable(
+    db_session, test_user, monkeypatch
+) -> None:
+    from preloop.services import built_in_models, hosted_spend_guard
+
+    monkeypatch.setattr(built_in_models, "built_in_models_enabled", lambda: True)
+    monkeypatch.setattr(
+        hosted_spend_guard, "hosted_model_selectable", lambda model: True
+    )
+    shared = model(db_session, None)
+    unpriced(db_session, test_user, ai_model_id=shared.id)
+    [gap] = gaps(db_session, test_user)
+    assert (gap.cause, gap.ai_model_id, gap.editable) == (
+        "built_in",
+        str(shared.id),
+        False,
+    )
+
+
+def test_inbox_and_api_never_carry_a_foreign_identity(
+    client: TestClient, db_session, test_user
+) -> None:
+    foreign = foreign_model(db_session)
+    unpriced(db_session, test_user, "example/foreign", ai_model_id=foreign.id)
+    page, _ = console_inbox.read_page(
+        db_session, test_user, EVERYTHING, kind="limits", limit=50
+    )
+    [row] = [r for r in page if r["id"].startswith("price:")]
+    [item] = client.get(URL).json()["items"]
+    for payload in (row, item):
+        text = str(payload)
+        assert str(foreign.id) not in text
+        assert foreign.name not in text
+    assert row["evidence"]["cause"] == "unavailable"
+    assert row["evidence"]["can_edit_model"] is False
+    assert item["editor"] == {"available": False, "ai_model_id": None}
+    assert item["historical"]["available"] is False
+
+
+def test_priced_and_zero_rows_are_not_gaps(db_session, test_user) -> None:
+    unpriced(db_session, test_user, cost=0.0)
+    unpriced(db_session, test_user, "example/priced", cost=0.02)
+    assert gaps(db_session, test_user) == []
+
+
+def test_historical_pricing_is_exact_and_bounded(db_session, test_user) -> None:
+    built_in = model(db_session, None)
+    unpriced(db_session, test_user, ai_model_id=built_in.id)
+    unpriced(
+        db_session,
+        test_user,
+        ai_model_id=built_in.id,
+        at=DAY + timedelta(days=3, microseconds=500),
+    )
+    [gap] = gaps(db_session, test_user, deployment_readable(test_user))
+    offer = price_gap.historical_pricing(
+        gap, can_edit_prices=True, can_reprice=True, overrides=True
+    )
+    assert offer["available"] is True
+    assert offer["provider"] == "example-provider"
+    assert offer["model_alias"] == "example/legacy-model"
+    assert offer["ai_model_id"] == str(built_in.id)
+    assert offer["start"] == "2026-11-02T09:30:00+00:00"
+    assert offer["end"] == "2026-11-05T09:30:01+00:00"
+    for kwargs, reason in (
+        (
+            {"can_edit_prices": False, "can_reprice": True, "overrides": True},
+            "no_access",
+        ),
+        (
+            {"can_edit_prices": True, "can_reprice": False, "overrides": True},
+            "no_access",
+        ),
+        (
+            {"can_edit_prices": True, "can_reprice": True, "overrides": False},
+            "overrides_unavailable",
+        ),
+    ):
+        assert price_gap.historical_pricing(gap, **kwargs)["reason"] == reason
+    gap.last_at = gap.first_at + timedelta(days=93)
+    assert (
+        price_gap.historical_pricing(
+            gap, can_edit_prices=True, can_reprice=True, overrides=True
+        )["reason"]
+        == "window_too_long"
+    )
+
+
+# --- Per-person dismissal --------------------------------------------------
+
+
+def test_dismissal_is_per_person_and_durable(db_session, test_user) -> None:
+    unpriced(db_session, test_user)
+    jane = colleague(db_session, test_user)
+    [gap] = gaps(db_session, test_user)
+    price_gap.dismiss(
+        db_session, account_id=test_user.account_id, user_id=test_user.id, gap=gap
+    )
+    db_session.expire_all()
+    assert inbox_ids(db_session, test_user) == []
+    assert inbox_ids(db_session, jane) == ["price:example/legacy-model"]
+    counts = console_inbox.read_counts(db_session, test_user, EVERYTHING)
+    assert counts["by_kind"].get("limits", 0) == 0
+
+
+def test_new_unpriced_request_reports_the_gap_again(db_session, test_user) -> None:
+    unpriced(db_session, test_user)
+    [gap] = gaps(db_session, test_user)
+    price_gap.dismiss(
+        db_session, account_id=test_user.account_id, user_id=test_user.id, gap=gap
+    )
+    assert inbox_ids(db_session, test_user) == []
+    unpriced(db_session, test_user, at=DAY + timedelta(hours=1))
+    assert inbox_ids(db_session, test_user) == ["price:example/legacy-model"]
+
+
+def test_changed_cause_reports_the_gap_again(db_session, test_user) -> None:
+    unpriced(db_session, test_user)
+    [gap] = gaps(db_session, test_user)
+    price_gap.dismiss(
+        db_session, account_id=test_user.account_id, user_id=test_user.id, gap=gap
+    )
+    model(db_session, test_user.account_id)
+    assert inbox_ids(db_session, test_user) == ["price:example/legacy-model"]
+
+
+def test_dismissal_leaves_usage_untouched(db_session, test_user) -> None:
+    row = unpriced(db_session, test_user)
+    [gap] = gaps(db_session, test_user)
+    price_gap.dismiss(
+        db_session, account_id=test_user.account_id, user_id=test_user.id, gap=gap
+    )
+    db_session.refresh(row)
+    assert row.estimated_cost is None
+    assert row.cost_source is None or row.cost_source == "unpriced"
+
+
+def test_price_rows_carry_cause_dates_and_digest(db_session, test_user) -> None:
+    unpriced(db_session, test_user)
+    page, _ = console_inbox.read_page(
+        db_session, test_user, EVERYTHING, kind="limits", limit=50
+    )
+    [row] = [r for r in page if r["id"].startswith("price:")]
+    evidence = row["evidence"]
+    assert evidence["cause"] == "id_absent"
+    assert evidence["first_at"].startswith("2026-11-02T09:30")
+    assert evidence["providers"] == ["example-provider"]
+    assert len(evidence["gap_fingerprint"]) == 64
+    # The account-wide dismissal stays off these rows.
+    assert row["fingerprint"] is None
+
+
+# --- API -------------------------------------------------------------------
+
+
+def test_api_lists_dismisses_and_restores(
+    client: TestClient, db_session, test_user
+) -> None:
+    unpriced(db_session, test_user)
+    [item] = client.get(URL).json()["items"]
+    assert item["cause"] == "id_absent"
+    assert item["editor"] == {"available": False, "ai_model_id": None}
+    body = {"fingerprint": item["fingerprint"], "last_at": item["last_at"]}
+    path = f"{URL}/dismissals/{item['id']}"
+    assert client.put(path, json=body).status_code == 200
+    # Repeating the same dismissal is idempotent.
+    assert client.put(path, json=body).status_code == 200
+    assert client.get(URL).json()["items"] == []
+    [hidden] = client.get(URL, params={"include_dismissed": "true"}).json()["items"]
+    assert hidden["dismissed"] is True
+    assert client.delete(path).status_code == 204
+    assert client.delete(path).status_code == 404
+    assert len(client.get(URL).json()["items"]) == 1
+
+
+def test_api_refuses_a_stale_dismissal(
+    client: TestClient, db_session, test_user
+) -> None:
+    unpriced(db_session, test_user)
+    [item] = client.get(URL).json()["items"]
+    unpriced(db_session, test_user, at=DAY + timedelta(hours=2))
+    path = f"{URL}/dismissals/{item['id']}"
+    stale = client.put(
+        path, json={"fingerprint": item["fingerprint"], "last_at": item["last_at"]}
+    )
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "This price gap changed. Review it again."
+    wrong = client.put(path, json={"fingerprint": "0" * 64, "last_at": item["last_at"]})
+    assert wrong.status_code == 409
+    assert len(client.get(URL).json()["items"]) == 1
+
+
+def test_api_closed_gap_is_not_found(client: TestClient, db_session, test_user) -> None:
+    response = client.put(
+        f"{URL}/dismissals/price:example/none",
+        json={"fingerprint": "0" * 64, "last_at": DAY.isoformat()},
+    )
+    assert response.status_code == 404
+    assert (
+        client.put(
+            f"{URL}/dismissals/agent:x",
+            json={"fingerprint": "x", "last_at": DAY.isoformat()},
+        ).status_code
+        == 422
+    )
+
+
+def test_api_editor_follows_permission(
+    client: TestClient, db_session, test_user, monkeypatch
+) -> None:
+    owned = model(db_session, test_user.account_id)
+    unpriced(db_session, test_user, ai_model_id=owned.id)
+    [item] = client.get(URL).json()["items"]
+    assert item["editor"] == {"available": True, "ai_model_id": str(owned.id)}
+    monkeypatch.setattr(
+        price_gap_access, "_can", lambda db, user, action: action != "edit_ai_models"
+    )
+    [item] = client.get(URL).json()["items"]
+    assert item["editor"] == {"available": False, "ai_model_id": None}
+    # The model is still named for a person who may view it.
+    assert item["ai_model_id"] == str(owned.id)
+
+
+def test_api_needs_spend_access(
+    client: TestClient, db_session, test_user, monkeypatch
+) -> None:
+    unpriced(db_session, test_user)
+    monkeypatch.setattr(
+        console_price_gaps,
+        "_rights",
+        lambda db, user: {
+            "view_cost": False,
+            "edit_ai_models": False,
+            "manage_budgets": False,
+            "overrides": False,
+        },
+    )
+    assert client.get(URL).status_code == 403
+    assert (
+        client.put(
+            f"{URL}/dismissals/price:example/legacy-model",
+            json={"fingerprint": "0" * 64, "last_at": DAY.isoformat()},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(f"{URL}/dismissals/price:example/legacy-model").status_code == 403
+    )

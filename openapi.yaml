@@ -25016,6 +25016,139 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/console/price-gaps:
+    get:
+      tags:
+      - Console
+      summary: List Price Gaps
+      description: "Diagnosed unpriced models, without the ones this person dismissed.\n\
+        \nArgs:\n    include_dismissed: Also return this person's dismissed gaps,\
+        \ marked.\n    user: The signed-in caller.\n    db: Database session.\n\n\
+        Returns:\n    ``items`` and ``total``; each item names its cause, its dates,\
+        \ the\n    editor it can open and whether its past period can be priced."
+      operationId: list_price_gaps_api_v1_console_price_gaps_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: include_dismissed
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Dismissed
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Price Gaps Api V1 Console Price Gaps Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/price-gaps/dismissals/{item_id}:
+    put:
+      tags:
+      - Console
+      summary: Dismiss Price Gap
+      description: "Stop showing one gap to the caller until it changes or grows.\n\
+        \nThe server reads the gap again: if its cause changed or a newer unpriced\n\
+        request arrived since the person looked, the dismissal is refused with\n409\
+        \ so they review what is new instead of hiding it unseen.\n\nArgs:\n    payload:\
+        \ The fingerprint and latest request the person saw.\n    item_id: The gap's\
+        \ Inbox item id, ``price:<alias>``.\n    user: The signed-in caller.\n   \
+        \ db: Database session.\n\nReturns:\n    The stored dismissal."
+      operationId: dismiss_price_gap_api_v1_console_price_gaps_dismissals__item_id__put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 7
+          maxLength: 255
+          pattern: '^price:'
+          title: Item Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PriceGapDismissRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Dismiss Price Gap Api V1 Console Price Gaps Dismissals  Item
+                  Id  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    delete:
+      tags:
+      - Console
+      summary: Restore Price Gap
+      description: "Show a gap the caller dismissed again.\n\nArgs:\n    item_id:\
+        \ The gap's Inbox item id.\n    user: The signed-in caller.\n    db: Database\
+        \ session.\n\nReturns:\n    204 when restored."
+      operationId: restore_price_gap_api_v1_console_price_gaps_dismissals__item_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 7
+          maxLength: 255
+          pattern: '^price:'
+          title: Item Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/guide/me:
     get:
       tags:
@@ -57803,7 +57936,6 @@ components:
           - type: number
             exclusiveMinimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,19}0*$)\d{0,10}\.\d{0,8}0*$)
           - type: 'null'
           title: Daily Usd
         tools:
@@ -62587,6 +62719,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -62604,6 +62737,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -62639,6 +62773,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -62650,6 +62785,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -62732,6 +62868,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -62763,6 +62900,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -62779,6 +62917,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -62789,6 +62928,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -62799,6 +62939,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -62833,6 +62974,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -69366,11 +69508,9 @@ components:
       properties:
         measured:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Measured
         reserved:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Reserved
         requests:
           type: integer
@@ -73714,20 +73854,24 @@ components:
           title: End
         q:
           type: string
+          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
+            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
+          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
+          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -73766,25 +73910,30 @@ components:
           default: false
         decision:
           type: string
+          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
+          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
+          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -73798,6 +73947,7 @@ components:
         event_type:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -90563,7 +90713,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -90580,7 +90729,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -93019,6 +93167,24 @@ components:
       type: object
       title: PriceCatalogInfo
       description: Provenance of the vendored model-price catalog.
+    PriceGapDismissRequest:
+      properties:
+        fingerprint:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Fingerprint
+        last_at:
+          type: string
+          format: date-time
+          title: Last At
+          description: Latest unpriced request shown to the person (UTC).
+      type: object
+      required:
+      - fingerprint
+      - last_at
+      title: PriceGapDismissRequest
+      description: What the person looked at when they dismissed the gap.
     PrincipalBinding:
       properties:
         tool_set_id:
@@ -110786,7 +110952,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

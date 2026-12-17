@@ -190,6 +190,7 @@ from .identity_link import IdentityLink
 from .policy_notice_hit import PolicyNoticeHit
 from .account_milestone import AccountMilestone
 from .attention_dismissal import AttentionDismissal
+from .price_gap_dismissal import PriceGapDismissal
 from .classifier_verdict import ClassifierSegmentState, ClassifierVerdict
 from .local_model_keep_warm import LocalModelKeepWarm
 from .spend_outlier import SpendOutlierFinding, SpendOutlierSettings
@@ -529,6 +530,7 @@ __all__ = [
     "PolicyNoticeHit",
     "AccountMilestone",
     "AttentionDismissal",
+    "PriceGapDismissal",
     "ClassifierSegmentState",
     "ClassifierVerdict",
     "LocalModelKeepWarm",

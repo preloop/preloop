@@ -1127,6 +1127,7 @@ def _register_control_plane_routes(
         console_outcomes,
         console_plan,
         console_preferences,
+        console_price_gaps,
     )
     from preloop.api.endpoints import guide as guide_router
     from preloop.api.endpoints import (
@@ -1449,6 +1450,7 @@ def _register_control_plane_routes(
         console_inbox.router,
         console_outcomes.router,
         console_plan.router,
+        console_price_gaps.router,
     ):
         app.include_router(
             console_router,
