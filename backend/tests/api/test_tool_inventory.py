@@ -7,15 +7,104 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models, schemas
 from preloop.models.crud import (
+    crud_account,
     crud_mcp_server,
     crud_mcp_tool,
     crud_tool_access_rule,
     crud_tool_configuration,
 )
+from preloop.models.crud.base import CRUDBase
 from preloop.services.upstream_mcp_oauth import OAuthError
 
 ROOT = "/api/v1/mcp-servers"
 INVENTORY = ROOT + "/inventory"
+
+
+def test_discovery_sign_in_summary(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Only recognized account discovery failures survive the projection."""
+    cimd = "Sign-in not completed. Client metadata document (CIMD)."
+    other = crud_account.create(db_session, obj_in={})
+    connections = CRUDBase(models.UpstreamMCPOAuthConnection)
+    cases = [
+        ("connecting", "error", cimd, "cimd"),
+        (
+            "reconnect_required",
+            "error",
+            "Sign-in not completed. Dynamic registration (DCR).",
+            "dcr",
+        ),
+        (
+            "disconnected",
+            "error",
+            "Sign-in not completed. Client registration failed.",
+            "registration",
+        ),
+        ("connecting", "active", None, "unavailable"),
+        ("connected", "error", cimd, None),
+        ("connecting", "disabled", cimd, None),
+        ("reconnect_required", "error", "Scan failed", None),
+        ("connecting", "error", cimd + " Untrusted text", None),
+        ("connected", "active", None, None),
+        ("connecting", "error", None, "unavailable"),
+        ("reconnect_required", "error", "Sign-in not completed.", "incomplete"),
+        ("connecting", "error", cimd, None),  # Visible through another account.
+    ]
+    for index, (state, status, error, _) in enumerate(cases):
+        foreign = index == len(cases) - 1
+        server = crud_mcp_server.create(
+            db_session,
+            obj_in=dict(
+                account_id=other.id if foreign else test_user.account_id,
+                name=f"Source {index:02}",
+                url="https://example.com/mcp",
+                status=status,
+                last_error=error,
+                auth_type="oauth",
+                connection_mode="per_member" if index == 1 else "shared",
+                last_scan_at="2026-01-01T00:00:00Z",
+            ),
+        )
+        connections.create(
+            db_session,
+            obj_in=dict(
+                server_id=server.id,
+                account_id=server.account_id,
+                state=state,
+                config_digest="synthetic",
+            ),
+        )
+    assert (
+        client.get(INVENTORY, params={"server_id": str(server.id)}).json()["items"]
+        == []
+    )
+    with patch(
+        "preloop.models.crud.tool_inventory.extra_visible_ids", return_value=[server.id]
+    ):
+        page = client.get(INVENTORY, params={"limit": 2}).json()
+        rest = client.get(INVENTORY, params={"cursor": page["nextCursor"]}).json()
+        rows = page["items"] + rest["items"]
+        counts = client.get(INVENTORY, params={"count": True, "state": "error"}).json()
+    assert [row["sign_in_issue"] for row in rows] == [case[3] for case in cases]
+    assert rows[1]["personal_state"] is None
+    assert rows[3]["status"] == "error" and rows[3]["no_rule"] is None
+    assert rows[5]["status"] == "disabled"
+    assert rows[-1]["shared"] is True
+    assert counts["matched"] == 10
+    assert "sign_in_issue" not in counts
+    assert all(
+        key not in str(rows)
+        for key in (
+            "last_error",
+            "auth_config",
+            "secret_id",
+            "config_digest",
+            "Untrusted",
+        )
+    )
+    detail = client.get(INVENTORY, params={"server_id": rows[0]["id"]}).json()
+    assert detail["items"] == [rows[0]]
 
 
 def seed(db: Session, user: models.User, index: int, size: int) -> models.MCPServer:
