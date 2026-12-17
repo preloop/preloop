@@ -330,7 +330,7 @@ export class AgentDictation extends LitElement {
       const detail = error instanceof Error ? error.message : '';
       this.serverError = `Preloop could not transcribe the recording${
         detail ? `: ${detail}` : ''
-      }. Nothing was kept. Try again, or type instead.`;
+      }. Try again, or type instead.`;
       this.step = 'server-explain';
     }
   }
@@ -437,8 +437,9 @@ export class AgentDictation extends LitElement {
             words here for you to edit.
           </p>
           <p class="meta">
-            Press Stop as soon as you finish speaking. Preloop keeps no audio,
-            and nothing reaches the agent until you press Send.
+            Press Stop as soon as you finish speaking. The recording goes only
+            to the speech model, and nothing reaches the agent until you press
+            Send.
           </p>
           ${
             this.serverError

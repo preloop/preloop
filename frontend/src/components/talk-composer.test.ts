@@ -2255,6 +2255,8 @@ describe('talk-composer remote control parity', () => {
       await el.updateComplete;
       expect(recorder.requests()).to.equal(0);
       expect(shown(el)).to.contain("account's speech model");
+      // Audio goes to the account's speech model: no retention promise.
+      expect(shown(el)).not.to.match(/keeps no audio/i);
       byId(el, 'composer-voice-server')!.click();
       await waitUntil(() => recorder.requests() === 1);
       await el.updateComplete;
@@ -2277,6 +2279,27 @@ describe('talk-composer remote control parity', () => {
       expect(uploads()).to.have.length(1);
       expect(recorder.tracks[0]!.stopped).to.be.true;
       expect(controlCalls(fetchStub)).to.have.length(0);
+    });
+
+    it('a failed transcription makes no retention promise', async () => {
+      restoreRecognition();
+      restoreRecognition = removeRecognition();
+      fetchStub.callsFake(
+        async () =>
+          new Response(JSON.stringify({ detail: 'No speech model' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+      const el = await mount(agent());
+      mic(el).click();
+      await el.updateComplete;
+      byId(el, 'composer-voice-server')!.click();
+      await waitUntil(() => recorder.requests() === 1);
+      await el.updateComplete;
+      mic(el).click();
+      await waitUntil(() => shown(el).includes('could not transcribe'));
+      expect(shown(el)).not.to.match(/nothing was kept/i);
     });
 
     it('another session aborts dictation and ignores late words', async () => {
