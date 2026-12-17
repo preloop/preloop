@@ -22,6 +22,7 @@ from preloop.sync.services.event_bus import get_task_publisher
 from preloop.sync.services.realtime_publisher import PERSISTED_FLAG
 from preloop.models.db.session import get_db_session as get_db
 from preloop.services.execution_event_cost import (
+    EventAccess,
     ExecutionRecipient,
     cost_event_scope,
     without_execution_cost,
@@ -809,17 +810,17 @@ class WebSocketManager:
         topic = self.resolve_topic(data)
         encoded = json.dumps(data)
         public = without_execution_cost(data)
-        run_id = None
+        scope = None
         if public is data:
             if not await can_share_event(data, account_id):
                 return
             connections = list(self.active_connections.items())
         else:
             connections = list(self.active_connections.items())
-            valid, run_id = await cost_event_scope(data, account_id)
-            if not valid:
+            scope = await cost_event_scope(data, account_id)
+            if scope is None:
                 return
-        masked = json.dumps(public) if run_id is not None else encoded
+            masked = json.dumps(public)
 
         sent_count = 0
         for connection_id, connection in connections:
@@ -843,16 +844,17 @@ class WebSocketManager:
             if stream is not None and not stream.accepts(data, topic):
                 continue
             message = encoded
-            if run_id is not None:
+            if scope is not None:
                 recipient = self.execution_recipients.get(connection_id)
-                if not (
-                    recipient is not None
-                    and str(recipient.account_id) == account_id
-                    and await recipient.can_view_cost(
-                        run_id, stream.runtime_session_id if stream else None
-                    )
-                ):
+                if recipient is None or str(recipient.account_id) != account_id:
+                    continue
+                access = await recipient.event_access(
+                    scope, stream.runtime_session_id if stream else None
+                )
+                if access is EventAccess.MASKED:
                     message = masked
+                elif access is not EventAccess.FULL:
+                    continue
                 # The connection may have closed or changed while waiting for
                 # an earlier recipient or for this recipient's authorization.
                 if (

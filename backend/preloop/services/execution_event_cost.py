@@ -1,7 +1,9 @@
-"""Per-recipient cost visibility for execution updates and their stored copies."""
+"""Per-recipient cost visibility for execution updates and account notices."""
 
 import logging
+import time
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from typing import Any, Literal
 from uuid import UUID
 
@@ -24,6 +26,7 @@ from preloop.services.realtime_visibility import shareable_event_links
 logger = logging.getLogger(__name__)
 
 _ACCOUNT_COPIES = {
+    "model_gateway_request_started": ACCOUNT_TOPIC_GATEWAY_ACTIVITY,
     "model_gateway_call": ACCOUNT_TOPIC_GATEWAY_ACTIVITY,
     "budget_health_updated": ACCOUNT_TOPIC_BUDGET_HEALTH,
 }
@@ -68,6 +71,13 @@ _GATEWAY_FIELDS = _USAGE_FIELDS | {
     "data",
     "choices",
 }
+_GATEWAY_EVENT_FIELDS = _GATEWAY_FIELDS | {
+    "meta_data",
+    "prompt_tokens_details",
+    "completion_tokens_details",
+    "input_tokens_details",
+    "output_tokens_details",
+}
 
 
 def _without_amounts(value: Any, envelopes: set[str]) -> Any:
@@ -108,22 +118,40 @@ def without_result_cost(result: dict[str, Any]) -> dict[str, Any]:
     return _project_fields(result, _GATEWAY_FIELDS, source="result")
 
 
+@dataclass(frozen=True)
+class CostEventScope:
+    """Verified routing information shared by the recipients of a priced event."""
+
+    execution_id: str | None
+    session_ids: frozenset[str] = frozenset()
+
+
+class EventAccess(Enum):
+    """A missing read grant suppresses even the nonmonetary copy."""
+
+    DROP = auto()
+    MASKED = auto()
+    FULL = auto()
+
+
 async def cost_event_scope(
     event: dict[str, Any], account_id: str | None
-) -> tuple[bool, str | None]:
+) -> CostEventScope | None:
     """Validate a priced event once before choosing any recipient's copy.
 
     Returns:
-        Whether delivery is permitted and the execution to authorize. Only
-        unrelated gateway and budget account notices can pass without a run.
+        The proven scope, or None to suppress delivery. Only gateway and
+        budget account notices can pass without an execution.
     """
     if not account_id or event.get("account_id", account_id) != account_id:
-        return False, None
+        return None
     links = await shareable_event_links(event, account_id)
     if links is None:
-        return False, None
+        return None
     fields = [event]
     if isinstance(payload := event.get("payload"), dict):
+        if payload.get("account_id", account_id) != account_id:
+            return None
         fields.append(payload)
     ids = [
         row[key]
@@ -135,23 +163,29 @@ async def cost_event_scope(
     if not ids:
         # A compact usage or runtime reference can identify an execution
         # even when its id was omitted from the wire envelope.
-        account_only = (
-            kind in _ACCOUNT_COPIES
-            and event.get("topic") == _ACCOUNT_COPIES[kind]
-            and not links.executions
-            and not links.flows
-            and "seq" not in event
-            and "lifecycle_seq" not in event
-        )
-        return account_only, None
+        if (
+            kind not in _ACCOUNT_COPIES
+            or event.get("topic") != _ACCOUNT_COPIES[kind]
+            or links.executions
+            or links.flows
+            or any(
+                "seq" in row
+                or "lifecycle_seq" in row
+                or row.get("sequence_domain") in ("execution", "lifecycle")
+                or ("api_usage_id" in row and row["api_usage_id"] is None)
+                for row in fields
+            )
+        ):
+            return None
+        return CostEventScope(None, frozenset(map(str, links.sessions)))
     if not all(isinstance(value, str) and value == ids[0] for value in ids):
-        return False, None
+        return None
     if len(links.executions) != 1:
         # A lifecycle update can name related runs in its fleet metadata.
         # Those links are lineage, never alternative owners of the amount.
         fleet = payload.get("fleet_context") if isinstance(payload, dict) else None
         if kind not in LIFECYCLE_TYPES or not isinstance(fleet, dict):
-            return False, None
+            return None
         lineage = {
             fleet.get(key)
             for key in (
@@ -166,8 +200,8 @@ async def cost_event_scope(
         if any(
             str(run) != ids[0] and str(run) not in lineage for run in links.executions
         ):
-            return False, None
-    return True, ids[0]
+            return None
+    return CostEventScope(ids[0])
 
 
 def without_execution_cost(event: dict[str, Any]) -> dict[str, Any]:
@@ -182,11 +216,11 @@ def without_execution_cost(event: dict[str, Any]) -> dict[str, Any]:
     kind = event.get("type")
     if not isinstance(kind, str) or kind not in _COST_EVENTS:
         return event
-    fields = (
-        _USAGE_FIELDS
-        if kind in LIFECYCLE_TYPES or kind == "milestone"
-        else _GATEWAY_FIELDS
-    )
+    fields = _GATEWAY_FIELDS
+    if kind in _ACCOUNT_COPIES:
+        fields = _GATEWAY_EVENT_FIELDS
+    elif kind in LIFECYCLE_TYPES or kind == "milestone":
+        fields = _USAGE_FIELDS
     public = _without_amounts(event, fields)
     payload = event.get("payload")
     if isinstance(payload, dict):
@@ -237,19 +271,28 @@ class ExecutionRecipient:
             _reject_finished_flow_execution_key,
             _runtime_session_id_from_api_key,
         )
-        from preloop.api.auth.key_scopes import api_key_allowed_on_channel
+        from preloop.api.auth.key_scopes import (
+            api_key_allowed_on_channel,
+            is_read_only_review_api_key,
+        )
 
         key = crud.crud_api_key.get(db, id=self.key_id, account_id=str(self.account_id))
         if (
             key is None
+            or key.id != self.key_id
+            or key.account_id != self.account_id
             or key.user_id != self.user_id
             or not self.key_hash
             or key.key_hash != self.key_hash
             or not key.is_valid()
             or key.requires_machine_authorization
             or key.tool_set_id is not None
+            or is_read_only_review_api_key(key)
             or not api_key_allowed_on_channel(key, "console websocket")
         ):
+            return None
+        context = key.context_data or {}
+        if context.get("credential_kind") == "managed_agent_durable":
             return None
         _reject_finished_flow_execution_key(db, key)
         runtime = None
@@ -260,14 +303,14 @@ class ExecutionRecipient:
             if runtime is None or runtime.ended_at is not None:
                 return None
         agent = _managed_agent_for_api_key(db, key, runtime_session=runtime)
-        if agent is None and (key.context_data or {}).get("managed_agent_id"):
+        if agent is None and context.get("managed_agent_id"):
             return None
         if agent is not None and agent.lifecycle_state != "active":
             return None
         return key
 
-    def _allowed(self, db: Session, execution_id: str, session_id: str | None) -> bool:
-        """Check the current membership and both gates for the execution reader."""
+    def _current_user(self, db: Session) -> models.User | None:
+        """Revalidate the membership, person and original socket credential."""
         from preloop.api.auth.identity import require_active_identity
         from preloop.api.auth.jwt import reject_revoked_token
         from preloop.services.authentication_policy import enforce_enrollment_session
@@ -279,10 +322,13 @@ class ExecutionRecipient:
             or user.account_id != self.account_id
             or user.person_id != self.person_id
         ):
-            return False
+            return None
         if self.claims is not None:
-            if self.claims.sub != str(user.id):
-                return False
+            if self.claims.sub != str(user.id) or (
+                self.claims.exp is not None
+                and self.claims.exp.timestamp() <= time.time()
+            ):
+                return None
             context = reject_revoked_token(db, user, self.claims)
             enforce_enrollment_session(context, None)
             user._auth_token_data = self.claims  # type: ignore[attr-defined]
@@ -291,47 +337,65 @@ class ExecutionRecipient:
         if self.key_id is not None:
             key = self._current_key(db)
             if key is None:
-                return False
+                return None
             user._auth_api_key = key  # type: ignore[attr-defined]
+        return user
+
+    def _access(
+        self, db: Session, scope: CostEventScope, session_id: str | None
+    ) -> EventAccess:
+        """Check ordinary read access before choosing either wire copy."""
+        user = self._current_user(db)
+        if user is None:
+            return EventAccess.DROP
+        auth = AuthorizationContext(account_id=user.account_id, user=user, db=db)
+
+        def permitted(action: str) -> bool:
+            """Require both the current role and the account authorizer."""
+            return (
+                has_permission(user, action, db) is True
+                and authorize(auth, action).allowed is True
+            )
+
         # A previous send may have delayed this one. Missing resources cannot
         # establish scope, even for an otherwise unrestricted member.
-        exists, owner = crud.crud_flow_execution.owner_user_id_for(
-            db, account_id=user.account_id, execution_id=execution_id
-        )
-        if not exists:
-            return False
-        own = owner == user.id
-        actions = ["view_flows", "view_cost"]
-        if session_id is not None:
-            exists, owner = crud.crud_runtime_session.owner_user_id_for(
-                db, account_id=user.account_id, session_id=session_id
+        own = True
+        if scope.execution_id is not None:
+            exists, owner = crud.crud_flow_execution.owner_user_id_for(
+                db, account_id=user.account_id, execution_id=scope.execution_id
             )
-            if not exists:
-                return False
-            own = own and owner == user.id
-            actions.append("view_runtime_sessions")
+            if not exists or not permitted("view_flows"):
+                return EventAccess.DROP
+            own = owner == user.id
+        sessions = scope.session_ids
+        if session_id is not None:
+            sessions = sessions.union({session_id})
+        if sessions:
+            owners = crud.crud_runtime_session.owner_user_ids_for(
+                db, account_id=user.account_id, session_ids=sessions
+            )
+            if owners.keys() != sessions or not permitted("view_runtime_sessions"):
+                return EventAccess.DROP
+            own = own and all(owner == user.id for owner in owners.values())
         if not own and not can_view_others_work(db, user):
-            return False
-        auth = AuthorizationContext(account_id=user.account_id, user=user, db=db)
-        return all(
-            has_permission(user, action, db) is True
-            and authorize(auth, action).allowed is True
-            for action in actions
-        )
-
-    async def can_view_cost(
-        self, execution_id: str, session_id: str | None = None
-    ) -> bool:
-        """Recheck at delivery, withholding amounts on any failed lookup."""
+            return EventAccess.DROP
         try:
-            return (
-                await db_executor.run_db_async(
-                    lambda db: self._allowed(db, execution_id, session_id)
-                )
-                is True
+            return EventAccess.FULL if permitted("view_cost") else EventAccess.MASKED
+        except Exception:
+            # The ordinary read was proven independently of the price lookup.
+            logger.warning("Event cost authorization unavailable")
+            return EventAccess.MASKED
+
+    async def event_access(
+        self, scope: CostEventScope, session_id: str | None = None
+    ) -> EventAccess:
+        """Check immediately before sending, suppressing unverified reads."""
+        try:
+            return await db_executor.run_db_async(
+                lambda db: self._access(db, scope, session_id)
             )
         except HTTPException:
-            return False
+            return EventAccess.DROP
         except Exception:
-            logger.warning("Execution cost authorization unavailable")
-            return False
+            logger.warning("Event read authorization unavailable")
+            return EventAccess.DROP
