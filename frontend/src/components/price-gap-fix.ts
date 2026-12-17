@@ -261,6 +261,11 @@ export class PriceGapFix extends LitElement {
         cursor: pointer;
         text-decoration: underline;
       }
+      /* A short action stays on one line beside its reason; a named link
+         carries a long alias and must wrap. */
+      a.whole {
+        white-space: nowrap;
+      }
       button.link:focus-visible {
         outline: var(--sl-focus-ring);
         outline-offset: var(--sl-focus-ring-offset);
@@ -335,6 +340,7 @@ export class PriceGapFix extends LitElement {
         return html`<a href=${t.href}>${this.text()}</a>`;
       case 'inbox':
         return html`${this.explain ? html`<span>${t.reason}</span> ` : nothing}<a
+            class=${this.named ? '' : 'whole'}
             href=${t.href}
             title=${t.reason}
             >${this.named ? `Open in Inbox · ${this.alias}` : 'Open in Inbox'}</a

@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { sendKeys } from '@web/test-runner-commands';
 import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
@@ -480,6 +481,47 @@ describe('price-gap-fix', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
     await waitUntil(() => shown(fix).includes('Not among'));
+  });
+
+  it('keeps Open in Inbox whole beside the reason on a phone', async () => {
+    for (const zoom of ['100%', '200%']) {
+      const wrap = await fixture<HTMLDivElement>(
+        html`<div>
+          <button>before</button>
+          <p style="width: 358px; font-size: ${zoom}">
+            Limit could not be checked for example/one.
+            <price-gap-fix explain alias="example/one"></price-gap-fix>
+          </p>
+        </div>`
+      );
+      const root = wrap.querySelector('p')!;
+      const fix = root.querySelector<PriceGapFix>('price-gap-fix')!;
+      await waitUntil(() => href(fix)?.includes('/console/inbox?'));
+      const link = fix.shadowRoot!.querySelector('a')!;
+      expect(link.textContent!.trim()).to.equal('Open in Inbox');
+      // One line box: the action never breaks across two lines.
+      expect(link.getClientRects().length, zoom).to.equal(1);
+      expect(link.getBoundingClientRect().right).to.be.at.most(
+        root.getBoundingClientRect().right + 0.5
+      );
+      // Keyboard focus shows a visible ring on the whole action.
+      wrap.querySelector('button')!.focus();
+      await sendKeys({ press: 'Tab' });
+      expect(fix.shadowRoot!.activeElement).to.equal(link);
+      expect(link.matches(':focus-visible')).to.equal(true);
+    }
+    // A named link carries a long alias: it is never held on one line.
+    const alias = `example/${'x'.repeat(250)}`;
+    rows = [gap(alias, false)];
+    const root = await fixture<HTMLParagraphElement>(
+      html`<p style="width: 358px">
+        <price-gap-fix named alias=${alias}></price-gap-fix>
+      </p>`
+    );
+    const fix = root.querySelector<PriceGapFix>('price-gap-fix')!;
+    await waitUntil(() => href(fix)?.includes('/console/inbox?'));
+    const link = fix.shadowRoot!.querySelector('a')!;
+    expect(getComputedStyle(link).whiteSpace).to.not.equal('nowrap');
   });
 
   it('reopened, never shows an answer from another person', async () => {

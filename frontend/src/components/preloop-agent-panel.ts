@@ -898,6 +898,11 @@ export class PreloopAgentPanel extends LitElement {
       footer {
         padding: 12px 16px;
         border-top: 1px solid var(--console-hairline);
+        /* Set-aside words can make the footer taller than a short screen
+           (a phone with the keyboard open); scroll it instead of clipping
+           the list and Send. */
+        min-height: 0;
+        overflow-y: auto;
       }
       textarea {
         box-sizing: border-box;
