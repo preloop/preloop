@@ -919,7 +919,10 @@ export interface ManagedAgentSummary {
   failed_requests?: number;
   /** Tokens the agent spent, stated before cost in the agents list. */
   token_usage?: GatewayTokenUsage;
-  estimated_cost: number;
+  /** Null when `cost_withheld`: the reader may not see this agent's cost. */
+  estimated_cost: number | null;
+  /** The server withheld spend because the reader lacks view_cost here. */
+  cost_withheld?: boolean;
   configured_model_alias: string | null;
   configured_model_id?: string | null;
   configured_models?: ManagedAgentModelBindingSummary[];
