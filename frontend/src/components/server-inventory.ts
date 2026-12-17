@@ -7,6 +7,7 @@ import {
 } from './tools-route';
 import { pinControl } from './pin-view';
 import { anyOfLine, withoutValue, type AnyOfGroup } from './any-of-filters';
+import { returnToSetup } from './connection-setup-page';
 import { html, css, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -579,6 +580,7 @@ export class ServerInventory extends LitElement {
     this.editing = undefined;
     this.resume = '';
     this.launch = undefined;
+    if (returnToSetup(location.href)) return;
     const url = new URL(location.href);
     url.searchParams.delete('dialog');
     url.searchParams.delete('add_server');
