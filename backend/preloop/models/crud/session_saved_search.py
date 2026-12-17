@@ -161,7 +161,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         name: str,
         exclude_id: Optional[Any] = None,
     ) -> bool:
-        """Whether this author already saved a search under this name."""
+        """Check uniqueness across all versions, including unreadable ones."""
         statement = select(func.count(SessionSavedSearch.id)).where(
             SessionSavedSearch.account_id == account_id,
             SessionSavedSearch.owner_user_id == owner_user_id,
@@ -211,8 +211,8 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
     ) -> Optional[SessionSavedSearch]:
         """Return a saved search this caller may see, or ``None``.
 
-        Visible means "mine, whatever its visibility" or "shared with my
-        account by somebody else". Both halves of that are in the SQL.
+        Only load supported definitions. Runs lock the row through the counter
+        update so a concurrent edit cannot switch its protocol mid-run.
         """
         statement = select(SessionSavedSearch).where(
             SessionSavedSearch.id == saved_search_id,
@@ -241,7 +241,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         saved_search_id: Any,
         versions: tuple[int, ...] = (FILTER_SCHEMA_VERSION,),
     ) -> Optional[SessionSavedSearch]:
-        """Return a saved search this caller wrote, or ``None``."""
+        """Lock a supported definition for an author edit or deletion."""
         statement = select(SessionSavedSearch).where(
             SessionSavedSearch.id == saved_search_id,
             SessionSavedSearch.account_id == account_id,

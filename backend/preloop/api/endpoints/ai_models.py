@@ -1527,10 +1527,13 @@ def delete_ai_model(
     flows and other agents' model bindings.
     """
     from preloop.models.crud import crud_flow, crud_managed_agent_ai_model_binding
+    from preloop.services.agent_offboard_flows import blocks_model_removal
     from preloop.services.ai_model_usage_links import flow_links
 
     ensure_permission_in_oss(db, current_user, "delete_ai_models")
     model = _get_account_ai_model(db=db, model_id=model_id, current_user=current_user)
+    if blocks_model_removal(db, account_id=current_user.account_id, model=model):
+        raise HTTPException(409, detail={"message": "This model is still in use."})
     consumers = list(
         # Every match, not a page: a forced delete must mark and audit each
         # flow that loses its model.
@@ -2025,6 +2028,13 @@ def _handback_family(
         crud_ai_model.get_selectable_for_account(db, account_id=user.account_id),
         {str(row.id) for row in family},
     )
+    if crud_flow.has_unsupported_dependency(
+        db,
+        account_id=user.account_id,
+        model_ids={str(row.id) for row in family},
+        fallback_keys=set().union(*fallback_keys.values()),
+    ):
+        raise HTTPException(409, detail="The subscription is still in use.")
     consumers = {
         row.id: crud_flow.list_configured_for_model(
             db,

@@ -7,6 +7,7 @@ from sqlalchemy import String, case, cast, false, func, or_, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_session_id
 
 OPENING_PROMPT_SEARCH_LIMIT = 500
 
@@ -237,6 +238,7 @@ def reserve_initial_titles(
             .where(
                 session.account_id == account_id,
                 session.id.in_(session_ids),
+                ordinary_session_id(session.id, account_id),
                 or_(session.title.is_(None), session.title == ""),
                 session.title_request_count.is_(None),
             )
@@ -269,7 +271,9 @@ def selection_ids(
     )
 
     session = models.RuntimeSession
-    query = db.query(session.id).filter(session.account_id == account_id)
+    query = db.query(session.id).filter(
+        session.account_id == account_id, ordinary_session_id(session.id, account_id)
+    )
     if session_ids is not None:
         query = query.filter(session.id.in_(session_ids))
     if principals is not None or source_types is not None:

@@ -31,6 +31,8 @@ export type AgentSpend =
 interface SpendSource {
   estimated_cost?: unknown;
   cost_withheld?: boolean;
+  is_shared?: boolean;
+  usage_computed?: boolean;
   cost_unpriced_requests?: number | null;
 }
 
@@ -45,9 +47,13 @@ export function agentSpendOf(
   source: SpendSource | null | undefined,
   allowed: boolean
 ): AgentSpend {
-  if (!allowed || source?.cost_withheld === true) return { kind: 'withheld' };
+  if (!allowed || source?.cost_withheld === true || source?.is_shared)
+    return { kind: 'withheld' };
+  if (source?.usage_computed === false) return { kind: 'unknown' };
   const value = source?.estimated_cost;
   const unpriced = source?.cost_unpriced_requests;
+  if (value === 0 && (unpriced === null || (unpriced ?? 0) > 0))
+    return { kind: 'unpriced', count: unpriced ?? null };
   if (typeof value === 'number' && Number.isFinite(value))
     return { kind: 'amount', value, unpriced };
   if (typeof unpriced === 'number' && unpriced > 0)
@@ -133,16 +139,17 @@ interface AggregateSource {
  * free, and a figure with some is a lower bound.
  */
 export function aggregateSpend(aggregate: AggregateSource): AgentSpend {
-  const cost = Number(aggregate.estimated_cost ?? 0);
+  const cost = aggregate.estimated_cost;
   const unpriced = aggregate.unpriced_requests;
-  if (cost === 0 && typeof unpriced === 'number' && unpriced > 0)
-    return { kind: 'unpriced', count: unpriced };
   if (
-    cost === 0 &&
-    unpriced === null &&
-    Number(aggregate.token_usage?.total_tokens ?? 0) > 0
+    (cost == null || cost === 0) &&
+    typeof unpriced === 'number' &&
+    unpriced > 0
   )
-    return { kind: 'unpriced', count: null };
+    return { kind: 'unpriced', count: unpriced };
+  if (cost === 0 && unpriced === null) return { kind: 'unpriced', count: null };
+  if (typeof cost !== 'number' || !Number.isFinite(cost))
+    return { kind: 'unknown' };
   return { kind: 'amount', value: cost, unpriced };
 }
 
@@ -230,7 +237,9 @@ export function modelSpendOf(
   if (!usage) return loaded ? { kind: 'none' } : { kind: 'unknown' };
   const raw = usage.estimated_cost;
   const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
-  const checked = typeof usage.subscription_request_count === 'number';
+  const checked =
+    typeof usage.subscription_request_count === 'number' &&
+    usage.unpriced_request_count !== null;
   if (!checked)
     return value !== null && value > 0
       ? { kind: 'amount', value, unpriced: null, subscription: 0 }

@@ -47,6 +47,11 @@ describe('AgentDetailView', () => {
     defaultFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
 
+      if (url === '/api/v1/auth/users/me')
+        return Response.json({
+          id: 'user-1',
+          permissions: ['view_agents', 'view_cost'],
+        });
       if (url.endsWith('/credentials')) return new Response('[]');
 
       if (
@@ -1228,10 +1233,15 @@ describe('AgentDetailView', () => {
     const el = await fixture<any>(
       html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
     );
-    await waitUntil(() => el.agent, 'agent loaded');
+    await waitUntil(
+      () =>
+        el.aggregate && !el.spendLoading && el.classicPermission('view_cost'),
+      'authorized spend loaded'
+    );
     el.aggregate = {
       ...el.aggregate,
       estimated_cost: 0.16,
+      unpriced_requests: 0,
       subscription_usage: {
         request_count: 3,
         prompt_tokens: 3000,
@@ -1254,6 +1264,15 @@ describe('AgentDetailView', () => {
       'Without subscriptions: $1.91 (estimate)'
     );
     expect(line.getAttribute('title')).to.contain('Estimate, not a bill');
+    for (const unpriced_requests of [1, null]) {
+      el.aggregate = { ...el.aggregate, unpriced_requests };
+      await el.updateComplete;
+      expect(
+        el.shadowRoot.querySelector(
+          '[data-testid="agent-without-subscriptions"]'
+        )
+      ).to.be.null;
+    }
   });
 
   it('says unpriced or a lower bound instead of a false zero', async () => {
@@ -2043,6 +2062,115 @@ describe('AgentDetailView', () => {
       );
       return element;
     }
+
+    it('never infers free model use from a missing row or incomplete coverage', async () => {
+      const element = await mount();
+      const view = element as any;
+      view.activeTab = 'models';
+      await view.loadActiveTabData();
+      await waitUntil(() => view.editorContextReady);
+      const original = view.usageByModel[0];
+      const text = () =>
+        element.shadowRoot!.querySelector('.stat-card')!.textContent!;
+      for (const [properties, expected] of [
+        [
+          {
+            estimated_cost: 0,
+            unpriced_request_count: 0,
+            subscription_request_count: 0,
+          },
+          '$0.00',
+        ],
+        [
+          {
+            estimated_cost: 0,
+            unpriced_request_count: 1,
+            subscription_request_count: 0,
+          },
+          'Unpriced',
+        ],
+        [
+          { estimated_cost: 0, subscription_request_count: null },
+          'Spend unknown',
+        ],
+        [
+          {
+            estimated_cost: 0.25,
+            unpriced_request_count: 1,
+            subscription_request_count: 0,
+          },
+          '≥ $0.25',
+        ],
+      ] as const) {
+        view.usageByModel = [{ ...original, ...properties }];
+        await element.updateComplete;
+        expect(text()).to.contain(expected);
+      }
+      view.usageByModel = [];
+      await element.updateComplete;
+      expect(text()).not.to.contain('$0.00');
+    });
+
+    it('removes a previous amount on a refused range read', async () => {
+      const element = await mount();
+      await waitUntil(() => !(element as any).spendLoading);
+      const strip = () =>
+        element.shadowRoot!.querySelector('.strip-spend')!.textContent!;
+      expect(strip()).to.contain('$0.57');
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) =>
+          String(input).includes('include=aggregate')
+            ? new Response('{}', { status: 403 })
+            : defaultFetch(input, init)
+      );
+      await (element as any).loadSpend();
+      await element.updateComplete;
+      expect(strip()).not.to.contain('$');
+      expect(strip()).to.contain('Spend unavailable');
+    });
+
+    it('uses the permitted window independently and never replaces a refusal', async () => {
+      let amount = 0.57;
+      let missing: number | null = 0;
+      let withheld = false;
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const response = await defaultFetch(input, init);
+          if (!String(input).includes('include=aggregate')) return response;
+          const data = await response.json();
+          Object.assign(data.agent, {
+            usage_computed: false,
+            estimated_cost: null,
+            cost_withheld: withheld,
+          });
+          Object.assign(data.aggregate, {
+            estimated_cost: amount,
+            unpriced_requests: missing,
+          });
+          return Response.json(data);
+        }
+      );
+      const element = await mount();
+      const value = () =>
+        element.shadowRoot!.querySelector('.strip-value')!.textContent!.trim();
+      await waitUntil(() => !(element as any).spendLoading);
+      expect(value()).to.equal('$0.57');
+      const cases: [number, number | null, boolean, string][] = [
+        [0, 0, false, '$0.00'],
+        [0.25, 1, false, '≥ $0.25'],
+        [0, 2, false, 'Unpriced'],
+        [0, null, false, 'Unpriced'],
+        [7, 0, true, '—'],
+      ];
+      for (const [cost, count, denied, expected] of cases) {
+        amount = cost;
+        missing = count;
+        withheld = denied;
+        await (element as any).loadSpend();
+        await element.updateComplete;
+        expect(value()).to.equal(expected);
+      }
+    });
 
     it('starts sessions and identity before spend and keeps closed tabs lazy', async () => {
       const element = await mount();

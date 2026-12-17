@@ -12,6 +12,7 @@ from sqlalchemy import true
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_session_id
 
 from .base import CRUDBase
 
@@ -156,6 +157,7 @@ class CRUDRuntimeSessionOptimizationAction(CRUDBase[RuntimeSessionOptimizationAc
                 self.model.created_at >= start_date
                 if start_date is not None
                 else true(),
+                ordinary_session_id(self.model.runtime_session_id, account_id),
                 self.model.runtime_session_id == runtime_session_id,
             )
             .order_by(self.model.created_at.desc(), self.model.id.desc())
@@ -189,6 +191,7 @@ class CRUDRuntimeSessionOptimizationAction(CRUDBase[RuntimeSessionOptimizationAc
             db.query(self.model.id)
             .filter(
                 self.model.account_id == account_id,
+                ordinary_session_id(self.model.runtime_session_id, account_id),
                 self.model.runtime_session_id == runtime_session_id,
                 self.model.suggestion_id == suggestion_id,
                 self.model.action_type == action_type,

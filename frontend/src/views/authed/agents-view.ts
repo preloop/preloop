@@ -1,3 +1,8 @@
+import {
+  AGENT_SNAPSHOT_PREFIX,
+  agentUsageRead,
+  forgetAgentSnapshots,
+} from './agent-spend';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import type { ConsoleReadCache } from '../../console-read-cache';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
@@ -250,7 +255,7 @@ export interface AgentListRow {
   modelTitle: string;
   modelId: string | null;
   modelGated: boolean;
-  requests: number;
+  requests: number | null;
   /**
    * The token split behind the spend, or null for a row nothing measured
    * tokens for (a flow node, whose stats window may hold no run).
@@ -271,7 +276,6 @@ const CANVAS_CARD_HALF_HEIGHT = 118;
 const CANVAS_CARD_GAP = 48;
 
 const AGENT_SNAPSHOT_LIMIT = 25;
-const AGENT_SNAPSHOT_PREFIX = 'agents-list-v1:';
 const AGENT_GATEWAY_SNAPSHOT_KEY = 'agents-gateway-v1';
 
 /** Keep the first page's display fields. Control and edit state come from live rows. */
@@ -311,6 +315,7 @@ function agentListSnapshot(
       total_requests: agent.total_requests,
       failed_requests: agent.failed_requests,
       usage_computed: agent.usage_computed,
+      is_shared: agent.is_shared,
       token_usage: agent.token_usage,
       estimated_cost: agent.estimated_cost,
       cost_unpriced_requests: agent.cost_unpriced_requests,
@@ -1895,6 +1900,9 @@ export class AgentsView extends LitElement {
     // unavailable, even if an older/partial response claims it was computed.
     return (
       this.costVisible() &&
+      agentUsageRead(agent) &&
+      agent.cost_unpriced_requests !== null &&
+      !agent.cost_unpriced_requests &&
       agent.cost_withheld !== true &&
       agent.subscription_usage_computed === true &&
       agent.subscription_usage !== undefined &&
@@ -1903,9 +1911,25 @@ export class AgentsView extends LitElement {
     );
   }
 
+  private discardDeniedPage(): void {
+    this.agents = null;
+    this.showingAgentSnapshot = false;
+    this.exitingCanvasItems.clear();
+    this.subscriptionEstimates.clear();
+    void forgetAgentSnapshots();
+  }
+
   private rememberSubscriptionEstimates(agents: ManagedAgentSummary[]): void {
     for (const agent of agents) {
-      if (this.hasSubscriptionEstimate(agent)) {
+      if (
+        !agentUsageRead(agent) ||
+        agent.cost_withheld ||
+        (agent.cost_unpriced_requests !== undefined &&
+          agent.cost_unpriced_requests !== 0) ||
+        agent.estimated_cost == null
+      ) {
+        this.subscriptionEstimates.delete(agent.id);
+      } else if (this.hasSubscriptionEstimate(agent)) {
         // Retain the entire previous calculation; never add stale subscription
         // pricing to fresh metered spend from a partial response.
         this.subscriptionEstimates.set(
@@ -2092,9 +2116,13 @@ export class AgentsView extends LitElement {
           if (isCurrent()) {
             received = true;
             this.showingAgentSnapshot = false;
+            const refused = data.items.some((agent) => agent.cost_withheld);
+            if (refused && !snapshotKey) void forgetAgentSnapshots();
             if (snapshotKey && scope)
               void scope.then((identity) => {
                 if (!isCurrent()) return;
+                if (refused)
+                  removeConsoleSnapshots(identity, AGENT_SNAPSHOT_PREFIX);
                 if (data.items.length)
                   writeConsoleSnapshot(
                     identity,
@@ -2204,12 +2232,7 @@ export class AgentsView extends LitElement {
       if (generation !== this.agentsLoadGeneration) return;
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
         received = true;
-        this.agents = null;
-        this.showingAgentSnapshot = false;
-        this.exitingCanvasItems.clear();
-        void (scope ?? getConsoleSnapshotScope()).then((identity) =>
-          removeConsoleSnapshots(identity, AGENT_SNAPSHOT_PREFIX)
-        );
+        this.discardDeniedPage();
       }
       console.error('Failed to load managed agents or gateway summary:', error);
       this.error =
@@ -3980,8 +4003,24 @@ export class AgentsView extends LitElement {
 
   /** Strip spend from a page before it reaches state, a snapshot or a sort. */
   private withheldPage<T extends AccountManagedAgentListResponse>(page: T): T {
-    if (this.costVisible() || !Array.isArray(page?.items)) return page;
-    return { ...page, items: page.items.map((a) => withholdAgentCost(a)) };
+    if (!Array.isArray(page?.items)) return page;
+    const visible = this.costVisible();
+    return {
+      ...page,
+      items: page.items.map((agent) => {
+        if (!visible || agent.cost_withheld || agent.is_shared)
+          return withholdAgentCost(agent);
+        if (!agentUsageRead(agent))
+          return {
+            ...agent,
+            estimated_cost: null,
+            cost_unpriced_requests: undefined,
+            subscription_usage: null,
+            subscription_usage_computed: false,
+          };
+        return agent;
+      }),
+    };
   }
 
   private withheldFlows<T extends object>(flows: T[]): T[] {
@@ -4197,20 +4236,22 @@ export class AgentsView extends LitElement {
       });
       if (generation !== this.agentsLoadGeneration || !this.agents) return;
       page.items = this.withheldPage(page).items;
-      const seen = new Set(this.agents.items.map((item) => item.id));
-      this.rememberSubscriptionEstimates(
-        page.items.filter((item) => !seen.has(item.id))
-      );
+      const rows = new Map(this.agents.items.map((item) => [item.id, item]));
+      for (const item of page.items) rows.set(item.id, item);
+      if (page.items.some((item) => item.cost_withheld))
+        void forgetAgentSnapshots();
+      this.rememberSubscriptionEstimates(page.items);
       this.agents = {
         ...this.agents,
         total: page.total,
-        items: [
-          ...this.agents.items,
-          ...page.items.filter((item) => !seen.has(item.id)),
-        ],
+        items: [...rows.values()],
       };
       this.initializeNodePositions(false);
     } catch (error) {
+      if (generation !== this.agentsLoadGeneration) return;
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        this.discardDeniedPage();
+      }
       showToast(
         error instanceof Error && error.message
           ? `Could not load more agents: ${error.message}`
@@ -4319,6 +4360,7 @@ export class AgentsView extends LitElement {
       const chip = getAgentStatusChip(agent);
       const model = this.getAgentModelPresentation(agent);
       const live = this.liveActivity[agent.id];
+      const measured = agentUsageRead(agent);
       return {
         id: agent.id,
         isFlow: false,
@@ -4343,11 +4385,11 @@ export class AgentsView extends LitElement {
         modelTitle: model.title,
         modelId: model.modelId,
         modelGated: model.gated,
-        requests: agent.total_requests || 0,
-        tokenUsage: agent.token_usage || null,
+        requests: measured ? (agent.total_requests ?? null) : null,
+        tokenUsage: measured ? (agent.token_usage ?? null) : null,
         spend: agentSpendOf(agent, costVisible),
         withoutSubscriptions:
-          !costVisible || agent.cost_withheld
+          !costVisible || agent.cost_withheld || !measured
             ? null
             : this.hasSubscriptionEstimate(agent)
               ? subscriptionEstimate(
@@ -4486,12 +4528,14 @@ export class AgentsView extends LitElement {
         // agents are listed, not the window their numbers cover (U-16).
         headerTitle: 'Requests, all time',
         headerLabel: 'Requests, all time',
-        value: (row) => row.requests || 0,
+        value: (row) => row.requests ?? Number.NEGATIVE_INFINITY,
         searchText: () => '',
         cell: (row) =>
-          html`<span title=${formatCountExact(row.requests || 0)}
-            >${formatCount(row.requests || 0)}</span
-          >`,
+          row.requests == null
+            ? '—'
+            : html`<span title=${formatCountExact(row.requests)}
+                >${formatCount(row.requests)}</span
+              >`,
       },
       {
         // The list states the total; in, out and the cache split are in the
@@ -4666,7 +4710,9 @@ export class AgentsView extends LitElement {
       : agent?.session_source_id;
     const totalRequests = isFlow
       ? flowNode?.execution_stats?.total_execs || 0
-      : agent?.total_requests;
+      : agent && agentUsageRead(agent)
+        ? agent.total_requests
+        : null;
     const estimatedCost = agentSpendOf(
       isFlow ? flowNode?.execution_stats : agent,
       this.costVisible()
@@ -4948,7 +4994,7 @@ export class AgentsView extends LitElement {
           <div class="metric-row">
             <span class="label">${isFlow ? 'Executions' : 'Requests'}</span>
             <span class="value numeric"
-              >${(totalRequests || 0).toLocaleString()}</span
+              >${totalRequests?.toLocaleString() ?? '—'}</span
             >
           </div>
 
@@ -5472,7 +5518,11 @@ export class AgentsView extends LitElement {
                               >
                               <strong
                                 >${
-                                  isFlow ? totalExecs : agent?.total_requests
+                                  agent
+                                    ? agentUsageRead(agent)
+                                      ? agent.total_requests
+                                      : '—'
+                                    : totalExecs
                                 }</strong
                               >
                             </div>

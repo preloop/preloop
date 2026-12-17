@@ -8,6 +8,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_session_id
 
 
 def _instant(value: str) -> datetime:
@@ -87,6 +88,7 @@ def reconcile(
                 )
                 .filter(
                     session.account_id == runner.account_id,
+                    ordinary_session_id(session.id, runner.account_id),
                     candidate.workstation_fingerprint == fingerprint,
                     session.runtime_principal_type == kind,
                     or_(
@@ -134,6 +136,7 @@ def reconcile(
             db.query(models.RuntimeSession)
             .filter(
                 models.RuntimeSession.account_id == runner.account_id,
+                ordinary_session_id(models.RuntimeSession.id, runner.account_id),
                 models.RuntimeSession.terminal_location["device_id"].astext
                 == fingerprint,
                 models.RuntimeSession.terminal_location["multiplexer"].astext
@@ -171,6 +174,7 @@ def clear_device_locations(db: Session, *, runner: models.FlowRunner) -> set[str
         db.query(models.RuntimeSession)
         .filter(
             models.RuntimeSession.account_id == runner.account_id,
+            ordinary_session_id(models.RuntimeSession.id, runner.account_id),
             models.RuntimeSession.terminal_location["device_id"].astext
             == runner.workstation_fingerprint,
             models.RuntimeSession.terminal_location["multiplexer"].astext == "herdr",

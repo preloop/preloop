@@ -4,7 +4,9 @@ import {
   getFeatures,
   getUserProfile,
   hasConsoleIdentity,
+  clearBootAccount,
   getAccountDetails,
+  shareBootAccount,
   isTokenRefresh,
   type UserProfile,
   type FeaturesResponse,
@@ -149,6 +151,7 @@ function notify(change: PreferenceChange = 'preferences'): void {
 }
 
 function clearNavigation(): void {
+  clearBootAccount();
   navigation = null;
   projecting = initialMask = undefined;
 }
@@ -206,7 +209,8 @@ async function readFrame(): Promise<ConsoleFrame> {
   }
   const account = await readFrameAccount(
     profile.account_id,
-    features?.features?.multi_account === true
+    features?.features?.multi_account === true,
+    profile
   );
   return { profile, profileDenied, features, ...account };
 }
@@ -214,9 +218,11 @@ async function readFrame(): Promise<ConsoleFrame> {
 /** Resolve the new frame's label on direct entry or an in-place opt-in. */
 export async function readFrameAccount(
   accountId: string,
-  multiAccount: boolean
+  multiAccount: boolean,
+  profile?: UserProfile
 ): Promise<Pick<ConsoleFrame, 'accountName' | 'memberships'>> {
   const account = getAccountDetails({ passive: true }).catch(() => null);
+  if (profile) shareBootAccount(profile, account);
   // A membership label can differ from the organization name. Warm the
   // optional control and pass its single authorized read into the first render.
   let memberships: Membership[] | null | undefined;

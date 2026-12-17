@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, tuple_
+from sqlalchemy import ColumnElement, and_, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
@@ -12,12 +12,50 @@ from preloop.models import models
 from preloop.schemas.flow_conversation import InteractiveSettings
 
 
+def _matching_execution() -> ColumnElement[bool]:
+    """Require the current run to belong to the thread's own flow."""
+    thread, run = models.FlowConversation, models.FlowExecution
+    return or_(
+        thread.execution_id.is_(None),
+        select(run.id)
+        .where(run.id == thread.execution_id, run.flow_id == thread.flow_id)
+        .correlate(thread)
+        .exists(),
+    )
+
+
+def ordinary_conversation() -> ColumnElement[bool]:
+    """Exclude personal threads from shared navigation witnesses."""
+    flow, thread = models.Flow, models.FlowConversation
+    return and_(
+        _matching_execution(),
+        select(flow.id)
+        .where(
+            flow.id == thread.flow_id,
+            flow.account_id == thread.account_id,
+            flow.builtin_agent.is_(False),
+        )
+        .correlate(thread)
+        .exists(),
+    )
+
+
 def get(
     db: Session, conversation_id: UUID, account_id: UUID, *, lock: bool = False
 ) -> models.FlowConversation | None:
     """Read within an account, optionally taking the admission lock."""
-    query = db.query(models.FlowConversation).filter_by(
-        id=conversation_id, account_id=account_id
+    query = (
+        db.query(models.FlowConversation)
+        .filter(
+            _matching_execution(),
+            select(models.Flow.id)
+            .where(
+                models.Flow.id == models.FlowConversation.flow_id,
+                models.Flow.account_id == account_id,
+            )
+            .exists(),
+        )
+        .filter_by(id=conversation_id, account_id=account_id)
     )
     if lock:
         query = query.populate_existing().with_for_update()
@@ -47,7 +85,12 @@ def list_conversations(
     query = (
         db.query(thread, flow.name, flow.builtin_agent)
         .join(flow, thread.flow_id == flow.id)
-        .filter(thread.account_id == account_id, flow.account_id == account_id, visible)
+        .filter(
+            thread.account_id == account_id,
+            flow.account_id == account_id,
+            visible,
+            _matching_execution(),
+        )
         .order_by(thread.created_at.desc(), thread.id.desc())
     )
     if flow_id is not None:

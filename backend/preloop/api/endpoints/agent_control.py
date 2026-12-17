@@ -3743,12 +3743,6 @@ def get_managed_agent_command_status(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Command not found"
         ) from None
-    crud_agent_control_command.expire_stale(
-        db,
-        now=datetime.now(UTC),
-        account_id=current_user.account_id,
-        managed_agent_id=agent_uuid,
-    )
     record = crud_agent_control_command.get_for_consumer(
         db,
         account_id=current_user.account_id,
@@ -3766,6 +3760,12 @@ def get_managed_agent_command_status(
         if agent is None or record.created_by_user_id != current_user.id:
             raise HTTPException(404, "Command not found")
         _check_scope(db, current_user, agent, record.runtime_session_id)
+    crud_agent_control_command.expire_stale(
+        db,
+        now=datetime.now(UTC),
+        account_id=current_user.account_id,
+        managed_agent_id=agent_uuid,
+    )
     delivery_state, result_status = command_delivery_state(record)
     if record.status == "undeliverable":
         delivery_state, terminal = "failed", True

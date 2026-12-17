@@ -743,6 +743,21 @@ def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
         },
         account_id=test_user.account_id,
     )
+    from preloop.models import crud, models
+
+    flow = crud.CRUDBase(models.Flow).create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            name="Test Flow",
+            prompt_template="",
+            agent_config={},
+        ),
+        commit=False,
+    )
+    run = crud.CRUDBase(models.FlowExecution).create(
+        db_session, obj_in=dict(flow_id=flow.id, status="RUNNING"), commit=False
+    )
     runtime_api_key, _ = crud_api_key.create_runtime_key(
         db_session,
         name="Gateway Runtime Token",
@@ -756,7 +771,7 @@ def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
                     session_source_type="custom",
                     session_source_id="gateway-test-session",
                     runtime_principal_type="flow_execution",
-                    runtime_principal_id="11111111-1111-1111-1111-111111111111",
+                    runtime_principal_id=str(run.id),
                     runtime_principal_name="Test Flow",
                     started_at=ai_model.created_at,
                     last_activity_at=ai_model.created_at,
@@ -764,7 +779,7 @@ def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
             ),
             "runtime_principal": {
                 "type": "flow_execution",
-                "id": "11111111-1111-1111-1111-111111111111",
+                "id": str(run.id),
                 "name": "Test Flow",
             },
         },
@@ -828,6 +843,7 @@ def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
     assert service.last_usage_id == str(usage_row.id)
     assert usage_row.runtime_principal_type == "flow_execution"
     assert usage_row.runtime_principal_name == "Test Flow"
+    assert usage_row.runtime_principal_id == str(run.id)
 
 
 def test_create_response_uses_litellm_pricing_when_metadata_missing(

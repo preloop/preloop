@@ -337,6 +337,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         execution_id: Optional[str] = None,
         now: Optional[datetime] = None,
         commit: bool = True,
+        visibility: ColumnElement[bool] | None = None,
     ) -> int:
         """Mark pending approval requests past their expiry as expired."""
         from .account_halt import crud_account_halt
@@ -347,6 +348,8 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             self.model.timeout_decision == "decline",
             self.model.expires_at <= now,
         )
+        if visibility is not None:
+            query = query.filter(visibility)
         if account_id:
             query = query.filter(self.model.account_id == account_id)
         if execution_id:
@@ -364,6 +367,8 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 self.model.timeout_decision == "decline",
                 self.model.expires_at <= now,
             )
+            if visibility is not None:
+                pending = pending.filter(visibility)
             if execution_id:
                 pending = pending.filter(self.model.execution_id == execution_id)
             # Desktop control requests (#1567) expire through the approvals
@@ -464,6 +469,20 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             ).tuples()
         )
 
+    def visible_ids(
+        self, db: Session, *, ids: list[UUID], account_id: UUID, viewer_id: UUID | None
+    ) -> set[UUID]:
+        """Scope a selection before credential checks or decision processing."""
+        return set(
+            db.scalars(
+                select(self.model.id).where(
+                    self.model.id.in_(ids),
+                    self.model.account_id == account_id,
+                    visible_approval(viewer_id),
+                )
+            )
+        )
+
     def get_visible(
         self, db: Session, *, request_id: UUID, account_id: UUID, viewer_id: UUID | None
     ) -> ApprovalRequest | None:
@@ -483,7 +502,11 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         token: str,
     ) -> Optional[ApprovalRequest]:
         """Get approval request by approval token."""
-        return db.query(self.model).filter(self.model.approval_token == token).first()
+        return (
+            db.query(self.model)
+            .filter(self.model.approval_token == token, visible_approval(None))
+            .first()
+        )
 
     def get_by_id_and_token(
         self,
@@ -508,6 +531,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             .filter(
                 self.model.id == request_id,
                 self.model.approval_token == token,
+                visible_approval(None),
             )
             .first()
         )
@@ -830,6 +854,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         counting whatever page it happened to load.
         """
         model = self.model
+        scope = (model.account_id == account_id, visible_approval(viewer_id))
         # A bare string binds as varchar; PostgreSQL has no
         # jsonb_path_exists(jsonb, varchar), so type it as jsonpath.
         recorded_response = func.jsonb_path_exists(
@@ -875,13 +900,13 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                     )
                 ),
             )
-            .filter(model.account_id == account_id, visible_approval(viewer_id))
+            .filter(*scope)
             .one()
         )
         tools = [
             name
             for (name,) in db.query(model.tool_name)
-            .filter(model.account_id == account_id, visible_approval(viewer_id))
+            .filter(*scope)
             .distinct()
             .order_by(model.tool_name)
             .limit(500)

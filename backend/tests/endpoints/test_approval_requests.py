@@ -63,8 +63,11 @@ def mock_approval_request(mock_user):
 
 
 @pytest.fixture
-def mock_db_session():
-    """Create a mock database session."""
+def mock_db_session(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Treat the mocked service's test selection as visible."""
+    monkeypatch.setattr(
+        approval_requests, "_decision_ids", lambda db, user, ids: set(ids)
+    )
     return MagicMock()
 
 
@@ -787,6 +790,7 @@ class TestDecideRequestsBatch:
         mock_http_request = MagicMock()
         mock_http_request.base_url = "http://localhost"
         session = session or AsyncMock()
+        session.run_sync.return_value = set(ids)
         with patch(
             "preloop.api.endpoints.approval_requests.ApprovalService",
             return_value=service,
@@ -1103,6 +1107,7 @@ class TestDecideRequestsBatchPermission:
         module = self._router_with_rbac(monkeypatch, seen)
         service = AsyncMock()
         service.get_approval_request.return_value = None
+        monkeypatch.setattr(module, "_decision_ids", lambda *_: set())
 
         with patch.object(module, "ApprovalService", return_value=service):
             with self._client(module, mock_user) as client:
@@ -1499,6 +1504,7 @@ def test_pending_list_expires_past_deadline_rows(db_engine) -> None:
     try:
         user = MagicMock(id=uuid.uuid4())
         user.account_id = owner
+        user.id = uuid.uuid4()
         with Session(db_engine) as db:
             response = Response()
             rows = approval_requests.list_approval_requests(

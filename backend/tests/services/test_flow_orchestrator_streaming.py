@@ -15,8 +15,13 @@ def mock_db():
 
 
 @pytest.fixture
-def mock_nats_client():
+def mock_nats_client(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """Mock NATS client."""
+    # This fixture uses an in-memory execution without a backing row.
+    monkeypatch.setattr(
+        "preloop.services.realtime_visibility.event_visible",
+        AsyncMock(return_value=True),
+    )
     client = AsyncMock()
     client.is_connected = True
     client.publish = AsyncMock()

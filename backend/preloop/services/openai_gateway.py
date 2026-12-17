@@ -1924,6 +1924,7 @@ class OpenAIGatewayService:
                             self.db,
                             account_id=str(self.auth_context.account_id),
                             session_source_type=session_source_type,
+                            for_execution=runtime_context.get("builtin_agent") is True,
                             session_source_id=session_source_id,
                         )
                     else:
@@ -1952,6 +1953,7 @@ class OpenAIGatewayService:
                             self.db,
                             account_id=str(self.auth_context.account_id),
                             session_source_type=session_source_type,
+                            for_execution=runtime_context.get("builtin_agent") is True,
                             session_source_id=session_source_id,
                             runtime_principal_type=session_source_type,
                             runtime_principal_id=session_source_id,
@@ -1985,6 +1987,8 @@ class OpenAIGatewayService:
                                 self.db,
                                 account_id=str(self.auth_context.account_id),
                                 session_source_type=session_source_type,
+                                for_execution=runtime_context.get("builtin_agent")
+                                is True,
                                 session_source_id=session_source_id,
                                 parent_session_id=parent_session_id,
                             )
@@ -2094,7 +2098,7 @@ class OpenAIGatewayService:
         """
         return self._resolved_runtime_session_id
 
-    def _lookup_client_runtime_session(self) -> Optional[str]:
+    def _lookup_client_runtime_session(self) -> tuple[Optional[str], bool]:
         """Find the session the gateway would use for this client key.
 
         Same keying as :meth:`_resolve_runtime_session` for an explicit
@@ -2103,32 +2107,38 @@ class OpenAIGatewayService:
         looks up ``<principal>:<client id>``; a plain key looks up
         ``<api key id>:<client id>``. Idle generations are keyed without a
         client id and are therefore never matched. Every lookup is scoped
-        to the caller's account.
+        to the caller's account. The second value permits creating a missing row.
         """
         api_key = self.auth_context.api_key
         if api_key is None or self._client_session_id is None:
-            return None
+            return None, False
         context = api_key.context_data or {}
+        account = str(self.auth_context.account_id)
+        principal = context.get("runtime_principal") or {}
+        if context.get("builtin_agent") or not crud_runtime_session.ordinary_source(
+            self.db, account, principal.get("type"), principal.get("id")
+        ):
+            return None, False
         pinned = context.get("runtime_session_id")
         if pinned:
-            return str(pinned)
-        principal = context.get("runtime_principal") or {}
+            try:
+                session_id = uuid.UUID(str(pinned))
+            except ValueError:
+                return None, False
+            visible = crud_runtime_session.ordinary_id(self.db, account, session_id)
+            return (str(session_id) if visible else None), False
         if principal:
             source_type = principal.get("type")
             source_id = principal.get("id")
             if not (source_type and source_id):
-                return None
+                return None, False
             source_id = f"{source_id}:{self._client_session_id}"
         else:
             source_type = "api_key"
             source_id = f"{api_key.id}:{self._client_session_id}"
-        row = crud_runtime_session.get_by_source(
-            self.db,
-            account_id=str(self.auth_context.account_id),
-            session_source_type=source_type,
-            session_source_id=source_id,
+        return crud_runtime_session.client_source(
+            self.db, account_id=account, kind=source_type, identity=source_id
         )
-        return str(row.id) if row is not None else None
 
     def resolve_client_runtime_session(
         self, *, create: bool
@@ -2147,10 +2157,10 @@ class OpenAIGatewayService:
             session exists and ``create`` is false, or when the credential
             cannot own a session.
         """
-        found = self._lookup_client_runtime_session()
+        found, available = self._lookup_client_runtime_session()
         if found is not None or not create:
             return found, False
-        if not self._client_session_id_is_explicit:
+        if not available or not self._client_session_id_is_explicit:
             return None, False
         created_id = self._resolve_runtime_session()
         return created_id, created_id is not None
