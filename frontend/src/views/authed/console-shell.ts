@@ -878,7 +878,10 @@ export class ConsoleShell extends LitElement {
         '/console/people/roles',
         '/console/settings/roles',
         '/console/agents/connections',
+        // Agents and an agent page draw their titles after a read.
+        '/console/agents',
       ].includes(location.pathname) ||
+        /^\/console\/agents\/[^/]+\/?$/.test(location.pathname) ||
         // Trackers, a tracker and Set up review draw their own titles.
         /^\/console\/(flows\/)?trackers(\/[^/]+)?\/?$/.test(
           location.pathname
@@ -2104,6 +2107,15 @@ export class ConsoleShell extends LitElement {
             'header h1, #review-title'
           ) ?? null
         );
+      // An agent page renders its own title in the new frame. Keep a row,
+      // composer or dialog the page has already focused.
+      if (
+        this._newFrame &&
+        !view?.shadowRoot?.activeElement &&
+        root instanceof HTMLElement &&
+        root.matches('h1[data-agent-heading]')
+      )
+        return root;
       // These two hosts render native titles. Keep any row or dialog the
       // leaf has already focused, including a restored history anchor.
       if (
@@ -2139,7 +2151,7 @@ export class ConsoleShell extends LitElement {
     // restore has already focused inside the page.
     const late =
       (heading.getRootNode() as ShadowRoot).host?.localName ===
-      'console-route-skeleton';
+        'console-route-skeleton' || heading.matches('[data-agent-heading]');
     let active: Element | null = late ? document.activeElement : null;
     while (active?.shadowRoot?.activeElement)
       active = active.shadowRoot.activeElement;

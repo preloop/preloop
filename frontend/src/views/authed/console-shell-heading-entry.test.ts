@@ -209,3 +209,133 @@ describe('console-shell heading focus on entry', () => {
       await waitUntil(() => focused(page), 'the cold title never took focus');
     });
 });
+
+// A synthetic page that, like an agent page, draws its own title after a
+// read and tells the frame when it exists.
+class AgentTitlePage extends LitElement {
+  static properties = { ready: { type: Boolean } };
+  ready = false;
+  render(): unknown {
+    return this.ready
+      ? html`<button data-row>Row</button>
+          <header>
+            <h1 tabindex="-1" data-agent-heading>Synthetic agent</h1>
+          </header>`
+      : html`<p>Loading</p>`;
+  }
+  protected updated(): void {
+    if (this.ready)
+      this.dispatchEvent(
+        new CustomEvent('console-view-heading-ready', {
+          bubbles: true,
+          composed: true,
+        })
+      );
+  }
+}
+customElements.define('synthetic-agent-title-page', AgentTitlePage);
+
+describe('console-shell agent title focus', () => {
+  const start = location.href;
+  let fetchStub: sinon.SinonStub;
+
+  beforeEach(() => {
+    invalidateApiCaches();
+    localStorage.setItem('accessToken', 'test-access-token');
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.endsWith('/api/v1/auth/users/me'))
+        return json({
+          id: 'member',
+          account_id: 'account',
+          username: 'jane',
+          email: 'jane@example.com',
+          email_verified: true,
+          permissions: null,
+        });
+      return json({});
+    });
+  });
+  afterEach(() => {
+    resetConsolePreferencesForTest();
+    fetchStub.restore();
+    localStorage.removeItem('accessToken');
+    invalidateApiCaches();
+    history.replaceState(null, '', start);
+  });
+
+  const titleFocused = (page: AgentTitlePage): boolean => {
+    const h1 = page.shadowRoot?.querySelector('h1[data-agent-heading]');
+    return !!h1 && page.shadowRoot!.activeElement === h1;
+  };
+
+  async function enter(path: string): Promise<AgentTitlePage> {
+    const shell = (await fixture(
+      html`<console-shell></console-shell>`
+    )) as Shell;
+    await waitUntil(
+      () => shell._featuresLoaded && shell._permissionsLoaded,
+      'the frame did not load'
+    );
+    shell._newFrame = true;
+    await shell.updateComplete;
+    const pending = document.createElement(
+      'console-route-skeleton'
+    ) as ConsoleRouteSkeleton;
+    pending.shape = { heading: 'Agent' };
+    shell.appendChild(pending);
+    history.pushState(null, '', path);
+    window.dispatchEvent(new CustomEvent(LOCATION_CHANGED));
+    await pending.updateComplete;
+    pending.focusHeading();
+    const next = document.createElement(
+      'synthetic-agent-title-page'
+    ) as AgentTitlePage;
+    pending.replaceWith(next);
+    return next;
+  }
+
+  it('focuses an agent title that renders after Enter on its row', async () => {
+    const page = await enter('/console/agents/agent-1');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    page.ready = true;
+    await waitUntil(
+      () => titleFocused(page),
+      'the agent title never took focus'
+    );
+  });
+
+  it('leaves a row the page restored before its title settles', async () => {
+    const page = await enter('/console/agents/agent-1');
+    page.ready = true;
+    await page.updateComplete;
+    page.shadowRoot!.querySelector<HTMLElement>('[data-row]')!.focus();
+    page.requestUpdate();
+    await page.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const row = page.shadowRoot!.querySelector('[data-row]');
+    expect(!!row && page.shadowRoot!.activeElement === row).to.equal(true);
+  });
+
+  for (const path of ['/console/agents/agent-1'])
+    it(`focuses the agent title on a cold load of ${path}`, async () => {
+      history.replaceState(null, '', path + '?tab=notes');
+      setNewConsoleForTest(true);
+      const page = document.createElement(
+        'synthetic-agent-title-page'
+      ) as AgentTitlePage;
+      const shell = (await fixture(
+        html`<console-shell>${page}</console-shell>`
+      )) as Shell;
+      await waitUntil(
+        () => shell._featuresLoaded && shell._permissionsLoaded,
+        'the frame did not load'
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      page.ready = true;
+      await waitUntil(
+        () => titleFocused(page),
+        'the cold title never took focus'
+      );
+    });
+});
