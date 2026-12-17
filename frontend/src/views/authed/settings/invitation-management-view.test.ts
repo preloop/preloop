@@ -30,10 +30,17 @@ describe('InvitationManagementView', () => {
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/auth/users/me')) {
-          return new Response(JSON.stringify({ permissions: null }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
+          return new Response(
+            JSON.stringify({
+              id: 'member',
+              account_id: 'account',
+              permissions: null,
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          );
         }
         const method = (init?.method || 'GET').toUpperCase();
 
