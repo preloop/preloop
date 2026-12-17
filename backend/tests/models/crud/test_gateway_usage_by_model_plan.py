@@ -28,6 +28,7 @@ from preloop.models.crud.base import CRUDBase
 
 COVERING = ("ix_api_usage_customer_totals", "ix_api_usage_customer_model_totals")
 FLOW_INDEX = "ix_api_usage_customer_flow_totals"
+SESSION_INDEX = "ix_api_usage_runtime_session_id"
 ACCOUNT = "00000000-0000-0000-0000-0000000000a1"
 MODELS = [f"00000000-0000-0000-0000-0000000000b{n}" for n in range(3)]
 
@@ -135,6 +136,37 @@ def _nodes(plan: dict[str, Any], *, subplans: bool = True) -> Iterator[dict[str,
             yield from _nodes(child, subplans=subplans)
 
 
+def _assert_history_scan(history: dict[str, Any]) -> None:
+    """Verify the reserved-session probe independently of the customer window."""
+    assert history["Parent Relationship"] == "SubPlan"
+    predicates = history.get("Filter", "") + history.get("Index Cond", "")
+    assert "account_id =" in predicates, history
+
+    if history["Node Type"] == "Bitmap Heap Scan":
+        # PostgreSQL builds the bitmap from the index condition and rechecks
+        # lossy pages at the heap. Subplans cannot prove either condition.
+        inputs = [
+            child
+            for child in history["Plans"]
+            if child["Parent Relationship"] not in ("InitPlan", "SubPlan")
+        ]
+        assert len(inputs) == 1, history
+        index = inputs[0]
+        assert index["Parent Relationship"] == "Outer"
+        assert index["Node Type"] == "Bitmap Index Scan"
+        assert history.get("Recheck Cond") == index.get("Index Cond"), history
+    elif "Actual Loops" in history:
+        # With all indexes available the inactive probe can instead use
+        # an account index or a sequential scan with a session filter.
+        assert "runtime_session_id IS NOT NULL" in predicates, history
+        return
+    else:
+        assert history["Node Type"] == "Index Scan", history
+        index = history
+    assert index["Index Name"] == SESSION_INDEX
+    assert index.get("Index Cond") == "(runtime_session_id IS NOT NULL)", index
+
+
 def _flow_scans(plan: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Identify the grouped window and the independent reserved-session history."""
     (group,) = (
@@ -167,9 +199,7 @@ def _flow_scans(plan: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         if "timestamp" in (node.get("Index Cond", "") + node.get("Filter", ""))
     ]
     (history,) = [node for node in roots if node is not candidates]
-    predicates = history.get("Filter", "") + history.get("Index Cond", "")
-    assert "runtime_session_id IS NOT NULL" in predicates, history
-    assert "account_id =" in predicates, history
+    _assert_history_scan(history)
     probes = [n for n in _nodes(plan) if n.get("Relation Name") == "api_usage"]
     # Two window scans, the reserved-host guard, a per-session conflict
     # check, and the original row's key. No additional usage read.
@@ -182,7 +212,7 @@ def _flow_scans(plan: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         assert candidates["Index Cond"] == window["Index Cond"]
         checks = {n["Index Name"]: n for n in probes}
         assert "id = api_usage.id" in checks["api_usage_pkey"]["Index Cond"]
-        conflict = checks["ix_api_usage_runtime_session_id"]
+        conflict = checks[SESSION_INDEX]
         assert "runtime_session_id =" in conflict["Index Cond"]
         for node in probes:
             assert "account_id =" in node["Filter"]
@@ -195,6 +225,38 @@ def _flow_scans(plan: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         assert candidates["Actual Loops"] == candidates["Actual Rows"] == 1
         assert all(node["Actual Loops"] == 1 for node in probes)
     return window, history
+
+
+def test_reserved_history_requires_its_own_session_predicate() -> None:
+    """Both PG16 paths must constrain the history scan itself."""
+    history = {
+        "Parent Relationship": "SubPlan",
+        "Filter": "(account_id = $1)",
+    }
+    index = {
+        "Index Name": SESSION_INDEX,
+        "Index Cond": "(runtime_session_id IS NOT NULL)",
+    }
+    _assert_history_scan({**history, **index, "Node Type": "Index Scan"})
+
+    child = {**index, "Node Type": "Bitmap Index Scan", "Parent Relationship": "Outer"}
+    bitmap = {
+        **history,
+        "Node Type": "Bitmap Heap Scan",
+        "Recheck Cond": index["Index Cond"],
+        "Plans": [child],
+    }
+    _assert_history_scan(bitmap)
+
+    # Neither a recheck alone nor a matching sibling subplan bounds the bitmap.
+    unrelated = {**child, "Parent Relationship": "SubPlan"}
+    unbounded = {**child, "Index Cond": ""}
+    with pytest.raises(AssertionError):
+        _assert_history_scan({**bitmap, "Plans": [unbounded, unrelated]})
+    with pytest.raises(AssertionError):
+        _assert_history_scan({**bitmap, "Recheck Cond": ""})
+    with pytest.raises(AssertionError):
+        _assert_history_scan({**bitmap, "Filter": ""})
 
 
 @pytest.mark.parametrize(
@@ -265,7 +327,7 @@ def test_cost_headline_and_timeseries_use_customer_covering_index(
         generic = _generic_sql(statement, parameters)
         _isolate_indexes(
             db_session,
-            (FLOW_INDEX, "api_usage_pkey", "ix_api_usage_runtime_session_id"),
+            (FLOW_INDEX, "api_usage_pkey", SESSION_INDEX),
         )
         result = (
             db_session.connection()
