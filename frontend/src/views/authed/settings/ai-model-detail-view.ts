@@ -1238,7 +1238,7 @@ export class AIModelDetailView extends LitElement {
     return html`<section class="sheet">
       <h2>
         Pricing
-        ${this.canEditPrice && p?.fetch_supported ? html`<sl-button variant="text" size="small" ?loading=${this.pricingFetching} ?disabled=${this.pricingSaving} @click=${this.fetchProviderPrice}>Fetch from provider</sl-button>` : nothing}
+        ${this.canEditPrice && p?.fetch_supported ? html`<sl-button variant="text" size="small" data-testid="fetch-price" ?loading=${this.pricingFetching} ?disabled=${this.pricingSaving} @click=${this.fetchProviderPrice}>Fetch from provider</sl-button>` : nothing}
       </h2>
       ${this.priceIssue ? html`<div class="line" role="alert">${this.priceIssue}<sl-button size="small" @click=${() => this.loadData()}>Retry</sl-button></div>` : nothing}
       ${this.pricingNotice ? html`<div class="line" role="status">${this.pricingNotice}</div>` : nothing}
@@ -1323,6 +1323,7 @@ export class AIModelDetailView extends LitElement {
               ? html`<sl-button
                   size="small"
                   variant="primary"
+                  data-testid="edit-price"
                   ?disabled=${this.pricingEditOpen || !!this.priceIssue}
                   @click=${this.openPriceEditor}
                   >Edit price</sl-button
@@ -2523,17 +2524,77 @@ export class AIModelDetailView extends LitElement {
       const trigger = (event?.currentTarget as Element | null) ?? null;
       void this.updateComplete.then(() => this.focusFirstRate(trigger));
     }
+    this.priceEditSession++;
+    this.pricingFetching = false;
     this.resetPriceDraft();
     this.pricingError = null;
     this.pricingNotice = null;
     this.pricingEditOpen = true;
   };
 
+  /**
+   * Counts edit sessions of the current price form. Opening, closing and each
+   * provider fetch move it on, so a reply that arrives later than any of these
+   * is recognised as stale and dropped.
+   */
+  private priceEditSession = 0;
+
+  /**
+   * Close the current price form without writing anything. While a save is in
+   * flight the write may already be accepted, so the form stays until it
+   * settles rather than suggesting the change was taken back.
+   */
   private closePriceEditor = () => {
+    if (this.pricingSaving) return;
+    const hadFocus = this.priceFormHasFocus();
+    this.priceEditSession++;
+    this.pricingFetching = false;
     if (this.redesigned) replaceListFilters({ pricing: null });
     this.pricingEditOpen = false;
     this.pricingError = null;
+    if (hadFocus) void this.returnPriceFocus();
   };
+
+  private onPriceFormKeydown = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.stopPropagation();
+    this.closePriceEditor();
+  };
+
+  /** Whether keyboard focus is inside the open price form. */
+  private priceFormHasFocus(): boolean {
+    const form = this.renderRoot.querySelector('[data-testid=price-form]');
+    let active: Element | null = this.shadowRoot?.activeElement ?? null;
+    if (!form || !active) return false;
+    while (active && !form.contains(active)) {
+      const root: Node = active.getRootNode();
+      const host: Element | null =
+        root instanceof ShadowRoot ? root.host : null;
+      if (!host || host === this) return false;
+      active = host;
+    }
+    return !!active;
+  }
+
+  /**
+   * The form that held focus is gone. Hand focus to the Edit price button
+   * that reopens it, unless the person has since put focus somewhere else.
+   */
+  private async returnPriceFocus(): Promise<void> {
+    await this.updateComplete;
+    const edit = this.renderRoot.querySelector<
+      HTMLElement & { updateComplete?: Promise<unknown>; disabled?: boolean }
+    >('[data-testid=edit-price]');
+    if (!edit) return;
+    await edit.updateComplete;
+    const active = document.activeElement;
+    const lost =
+      !active ||
+      active === document.body ||
+      (active === this && !this.shadowRoot?.activeElement);
+    if (lost && edit.isConnected && !edit.disabled && !this.pricingEditOpen)
+      edit.focus();
+  }
 
   private setPriceField(field: PriceField, value: string): void {
     this.priceDraft = { ...this.priceDraft, [field]: value };
@@ -2562,7 +2623,16 @@ export class AIModelDetailView extends LitElement {
       return;
     }
     if (this.redesigned && !this.pricing?.fetch_supported) return;
+    if (this.pricingFetching || this.pricingSaving) return;
     const id = this.modelId;
+    const session = ++this.priceEditSession;
+    const stale = () =>
+      session !== this.priceEditSession ||
+      this.modelId !== id ||
+      !this.isConnected ||
+      this.denied ||
+      !this.canEditPrice;
+    const draft = this.priceDraft;
     this.pricingFetching = true;
     this.pricingError = null;
     this.pricingNotice = null;
@@ -2570,7 +2640,16 @@ export class AIModelDetailView extends LitElement {
       const quote: AIModelPriceQuote = await fetchAIModelPricingFromProvider(
         this.modelId
       );
-      if (this.modelId !== id || !this.isConnected || this.denied) return;
+      if (stale()) return;
+      const label =
+        this.pricing?.fetch_provider_label ||
+        quote.provider_name ||
+        'the provider';
+      if (this.pricingEditOpen && this.priceDraft !== draft) {
+        // The person typed while the provider answered. Their numbers win.
+        this.pricingNotice = `${label} lists ${quote.model_key}. Your changes were kept.`;
+        return;
+      }
       if (!this.pricingEditOpen) {
         this.resetPriceDraft();
         this.pricingEditOpen = true;
@@ -2582,18 +2661,15 @@ export class AIModelDetailView extends LitElement {
         cachedInput: this.priceInputValue(quote.price.cached_input_per_1m),
         request: this.priceInputValue(quote.price.request_price),
       };
-      const label =
-        this.pricing?.fetch_provider_label ||
-        quote.provider_name ||
-        'the provider';
       this.pricingNotice = `${label} lists ${quote.model_key}. Check the numbers and save to use them.`;
     } catch (error) {
+      if (stale()) return;
       this.pricingError =
         error instanceof Error
           ? error.message
           : 'Could not read a price from the provider.';
     } finally {
-      this.pricingFetching = false;
+      if (session === this.priceEditSession) this.pricingFetching = false;
     }
   }
 
@@ -2680,7 +2756,10 @@ export class AIModelDetailView extends LitElement {
       if (this.modelId !== id || !this.isConnected || this.denied) return;
       this.historyVersion++;
       if (this.redesigned) replaceListFilters({ pricing: null });
+      const hadFocus = this.priceFormHasFocus();
+      this.priceEditSession++;
       this.pricingEditOpen = false;
+      if (hadFocus) void this.returnPriceFocus();
       this.pricingNotice = this.redesigned
         ? 'Price saved. Effective ' +
           this.formatDateTime(effectiveDate.toISOString()) +
@@ -3992,7 +4071,11 @@ export class AIModelDetailView extends LitElement {
 
   private renderPriceForm() {
     return html`
-      <div class="price-form" data-testid="price-form">
+      <div
+        class="price-form"
+        data-testid="price-form"
+        @keydown=${this.onPriceFormKeydown}
+      >
         <div class="price-form-grid">
           <sl-input
             label="Input per 1M tokens"
@@ -4058,13 +4141,17 @@ export class AIModelDetailView extends LitElement {
             variant="primary"
             size="small"
             data-testid="save-price"
-            ?disabled=${!this.canEditPrice}
+            ?disabled=${!this.canEditPrice || this.pricingFetching}
             title=${!this.priceOverridesEnabled ? 'Price overrides are part of Preloop Cloud and Enterprise' : !this.editPermissions.allows('edit_ai_models') ? 'Requires edit_ai_models' : ''}
             ?loading=${this.pricingSaving}
             @click=${() => void this.savePrice()}
             >Save price</sl-button
           >
-          <sl-button size="small" @click=${this.closePriceEditor}
+          <sl-button
+            size="small"
+            data-testid="price-cancel"
+            ?disabled=${this.pricingSaving}
+            @click=${this.closePriceEditor}
             >Cancel</sl-button
           >
         </div>

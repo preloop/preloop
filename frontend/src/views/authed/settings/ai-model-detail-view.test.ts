@@ -6,6 +6,8 @@ import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { Router } from '../../../router';
 import { getAccountRuntimeSessionActivityTimeline } from '../../../api';
+import { setConsoleSession } from '../../../console-session';
+import { ConsoleReadCache } from '../../../console-read-cache';
 
 import { unifiedWebSocketManager } from '../../../services/unified-websocket-manager';
 import '../../../setup-tests';
@@ -1574,6 +1576,269 @@ describe('AIModelDetailView', () => {
     );
     // A fetched price is a proposal. Nothing is written until somebody saves.
     expect(overrideWrites).to.have.length(0);
+  });
+
+  describe('closing the current price editor', () => {
+    /** The element that holds keyboard focus, through open shadow roots. */
+    const focused = (): Element | null => {
+      let active = document.activeElement;
+      while (active?.shadowRoot?.activeElement)
+        active = active.shadowRoot.activeElement;
+      return active;
+    };
+    /** The host sl-button that holds focus, if focus is inside one. */
+    const focusedButton = (): Element | null => {
+      const active = focused();
+      const host = (active?.getRootNode() as ShadowRoot | null)?.host;
+      return active?.localName === 'sl-button'
+        ? active
+        : host?.localName === 'sl-button'
+          ? host
+          : null;
+    };
+    const q = (element: AIModelDetailView, id: string) =>
+      element.shadowRoot!.querySelector(
+        `[data-testid="${id}"]`
+      ) as HTMLElement & { disabled?: boolean; loading?: boolean };
+    /** A reply the test releases by hand. */
+    const deferred = () => {
+      let release!: (response: Response) => void;
+      const reply = new Promise<Response>((resolve) => (release = resolve));
+      return { reply, release };
+    };
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    let cache: ConsoleReadCache | null = null;
+    afterEach(() => {
+      setConsoleSession(null);
+      cache = null;
+      resetConsolePreferencesForTest();
+    });
+
+    /** Mount in the old frame or the new one, with editing allowed. */
+    async function mountIn(redesigned: boolean): Promise<AIModelDetailView> {
+      featureFlags = { model_price_overrides: true };
+      pricingResponse.fetch_supported = true;
+      pricingResponse.fetch_provider_label = 'OpenRouter';
+      if (redesigned) {
+        cache = new ConsoleReadCache({
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          scope: 'own',
+          accessRevision: '1',
+        });
+        setConsoleSession({ enabled: true, permissions: null, cache });
+        setNewConsoleForTest(true);
+      }
+      const element = await mountModel();
+      expect(element['redesigned']).to.equal(redesigned);
+      return element;
+    }
+
+    async function openByKeyboard(element: AIModelDetailView) {
+      const edit = q(element, 'edit-price');
+      edit.focus();
+      edit.click();
+      await waitUntil(() => element['pricingEditOpen']);
+      await element.updateComplete;
+      await waitUntil(
+        () =>
+          focused()?.closest?.('[data-testid="price-input"]') !== null ||
+          focusedButton() === null,
+        'the form did not settle'
+      );
+    }
+
+    for (const redesigned of [false, true]) {
+      const frame = redesigned ? 'new' : 'old';
+
+      it(`returns focus to Edit price after Cancel in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        await openByKeyboard(element);
+        q(element, 'price-cancel').focus();
+        q(element, 'price-cancel').click();
+        await waitUntil(
+          () => focusedButton() === q(element, 'edit-price'),
+          'focus did not return to Edit price'
+        );
+        expect(element['pricingEditOpen']).to.equal(false);
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`closes on Escape and returns focus in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        await openByKeyboard(element);
+        const input = q(element, 'price-input');
+        input.focus();
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            composed: true,
+          })
+        );
+        await waitUntil(
+          () => focusedButton() === q(element, 'edit-price'),
+          'focus did not return to Edit price'
+        );
+        expect(element['pricingEditOpen']).to.equal(false);
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`keeps a focus the person chose elsewhere in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        await openByKeyboard(element);
+        const elsewhere = document.createElement('button');
+        document.body.append(elsewhere);
+        try {
+          element['closePriceEditor']();
+          elsewhere.focus();
+          await element.updateComplete;
+          await new Promise((r) => setTimeout(r, 50));
+          expect(document.activeElement).to.equal(elsewhere);
+        } finally {
+          elsewhere.remove();
+        }
+      });
+
+      it(`returns focus to Edit price after a save in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        sinon.stub(Router, 'go');
+        try {
+          await openByKeyboard(element);
+          element['setPriceField']('input', '4');
+          element['setPriceField']('effectiveFrom', '2026-08-01');
+          await element.updateComplete;
+          q(element, 'save-price').focus();
+          q(element, 'save-price').click();
+          await waitUntil(() => overrideWrites.length > 0);
+          await waitUntil(
+            () => focusedButton() === q(element, 'edit-price'),
+            'focus did not return to Edit price'
+          );
+        } finally {
+          (Router.go as sinon.SinonStub).restore();
+        }
+      });
+
+      it(`ignores a provider price that arrives after Cancel in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub
+          .withArgs(sinon.match(/pricing\/fetch/))
+          .callsFake(() => gate.reply);
+        await openByKeyboard(element);
+        q(element, 'fetch-price').click();
+        await waitUntil(() => element['pricingFetching']);
+        await element.updateComplete;
+        // Save cannot look ready while a fetch may still replace the numbers.
+        expect(q(element, 'save-price').disabled).to.equal(true);
+        q(element, 'price-cancel').click();
+        await element.updateComplete;
+        expect(element['pricingEditOpen']).to.equal(false);
+        gate.release(json(pricingQuote));
+        await new Promise((r) => setTimeout(r, 50));
+        await element.updateComplete;
+        expect(element['pricingEditOpen']).to.equal(false);
+        expect(element['pricingFetching']).to.equal(false);
+        expect(element['pricingNotice']).to.equal(null);
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`ignores a provider price that arrives after Cancel and reopen in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub
+          .withArgs(sinon.match(/pricing\/fetch/))
+          .callsFake(() => gate.reply);
+        await openByKeyboard(element);
+        q(element, 'fetch-price').click();
+        await waitUntil(() => element['pricingFetching']);
+        q(element, 'price-cancel').click();
+        await element.updateComplete;
+        await openByKeyboard(element);
+        element['setPriceField']('input', '9');
+        gate.release(json(pricingQuote));
+        await new Promise((r) => setTimeout(r, 50));
+        await element.updateComplete;
+        expect(element['priceDraft'].input).to.equal('9');
+        expect(element['pricingFetching']).to.equal(false);
+        expect(q(element, 'save-price').disabled).to.not.equal(true);
+      });
+
+      it(`ignores a failed provider fetch after Cancel in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub
+          .withArgs(sinon.match(/pricing\/fetch/))
+          .callsFake(() => gate.reply);
+        await openByKeyboard(element);
+        q(element, 'fetch-price').click();
+        await waitUntil(() => element['pricingFetching']);
+        q(element, 'price-cancel').click();
+        await element.updateComplete;
+        gate.release(json({ detail: 'Provider unavailable' }, 502));
+        await new Promise((r) => setTimeout(r, 50));
+        expect(element['pricingError']).to.equal(null);
+        expect(element['pricingFetching']).to.equal(false);
+      });
+
+      it(`holds Cancel while a save is in flight in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub
+          .withArgs(sinon.match(/pricing-overrides/))
+          .callsFake((_url: unknown, init?: RequestInit) => {
+            overrideWrites.push({
+              url: String(_url),
+              method: (init?.method || 'GET').toUpperCase(),
+              body: init?.body ? JSON.parse(String(init.body)) : null,
+            });
+            return gate.reply;
+          });
+        await openByKeyboard(element);
+        element['setPriceField']('input', '4');
+        element['setPriceField']('effectiveFrom', '2026-08-01');
+        await element.updateComplete;
+        q(element, 'save-price').click();
+        await waitUntil(() => element['pricingSaving']);
+        await element.updateComplete;
+        // The write has gone out; Cancel cannot claim to take it back.
+        expect(q(element, 'price-cancel').disabled).to.equal(true);
+        element['closePriceEditor']();
+        const input = q(element, 'price-input');
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            composed: true,
+          })
+        );
+        await element.updateComplete;
+        expect(element['pricingEditOpen']).to.equal(true);
+        gate.release(json({ detail: 'Conflict' }, 409));
+        await waitUntil(() => !element['pricingSaving']);
+        await element.updateComplete;
+        // A refused save keeps the draft for another try.
+        expect(element['pricingEditOpen']).to.equal(true);
+        expect(element['priceDraft'].input).to.equal('4');
+        expect(q(element, 'price-cancel').disabled).to.not.equal(true);
+      });
+    }
+
+    it('offers no editor and no fetch for a model this person cannot edit', async () => {
+      featureFlags = {};
+      pricingResponse.fetch_supported = true;
+      const element = await mountModel();
+      expect(q(element, 'edit-price')).to.not.exist;
+      expect(q(element, 'price-cancel')).to.not.exist;
+      expect(overrideWrites).to.be.empty;
+    });
   });
 
   it('saves a typed price per million as an override per thousand', async () => {
