@@ -266,6 +266,10 @@ def person(db: Session, user: models.User, *, controls: bool) -> dict[str, Any]:
     return dict(
         id=user.id,
         name=profile.full_name or profile.username or "Member",
+        # The profile masks quarantined identities; the caller gates the viewer.
+        email=profile.email,
+        username=profile.username,
+        member_since=user.created_at,
         active=user.is_active,
         last_login=user.last_login,
         roles=[r["name"] for r in roles[0]] if controls else ["Account default"],

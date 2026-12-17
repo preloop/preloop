@@ -60,7 +60,9 @@ const items = [
     teams: [],
     tool_set_name: 'Support tools',
     last_activity: null,
-    expires_at: '2026-12-23T00:00:00Z',
+    expires_at: new Date(Date.now() + 5 * 864e5).toISOString(),
+    sent_at: '2026-12-16T00:00:00Z',
+    accepted_at: null,
     accepted_user_id: null,
   },
   {
@@ -74,7 +76,9 @@ const items = [
     teams: [],
     tool_set_name: null,
     last_activity: null,
-    expires_at: null,
+    expires_at: '2026-12-20T00:00:00Z',
+    sent_at: '2026-12-13T00:00:00Z',
+    accepted_at: '2026-12-14T00:00:00Z',
     accepted_user_id: '9',
   },
 ];
@@ -597,6 +601,50 @@ describe('members-view', () => {
       signal: new AbortController().signal,
     });
     expect(view.shadowRoot!.querySelector('invite-person')!.open).to.be.false;
+    localStorage.removeItem('accessToken');
+  });
+
+  it('lets an invite-only role invite without listing anyone', async () => {
+    session(['invite_users']);
+    localStorage.setItem('accessToken', 't');
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify({})));
+    history.replaceState({}, '', '/console/people/invitations?dialog=invite');
+    const el = await fixture<MembersView>(html`<members-view></members-view>`);
+    await waitUntil(() => el.shadowRoot!.querySelector('invite-person')?.open);
+    expect(el.shadowRoot!.textContent).to.contain('You can invite people here');
+    expect(el.shadowRoot!.querySelector('console-windowed-list')).to.equal(
+      null
+    );
+    const urls = fetch.getCalls().map((c) => String(c.args[0]));
+    expect(urls.some((u) => /\/people(\?|$)|\/invitations\?/.test(u))).to.be
+      .false;
+    const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
+    expect(skeleton.shape.action?.label).to.equal('Invite a person');
+    expect(skeleton.shape.more).to.be.undefined;
+    // No tabs to pages this role cannot open.
+    expect(skeleton.shape.tabs).to.be.undefined;
+    localStorage.removeItem('accessToken');
+  });
+
+  it('shows when each invitation was sent, accepted or expires', async () => {
+    session();
+    localStorage.setItem('accessToken', 't');
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(page())));
+    window.history.replaceState({}, '', '/console/people');
+    const el = await mount();
+    await waitUntil(() => listText(el).includes('Accepted'));
+    const text = listText(el);
+    // A future expiry reads forward, never "just now".
+    expect(text).to.match(/Sent [^·]+· Expires in \d/);
+    expect(text).to.match(/Sent [^·]+· Accepted/);
+    const times = el
+      .shadowRoot!.querySelector('console-windowed-list')!
+      .shadowRoot!.querySelectorAll('time[datetime="2026-12-14T00:00:00Z"]');
+    expect(times.length).to.be.greaterThan(0);
     localStorage.removeItem('accessToken');
   });
 

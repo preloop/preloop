@@ -145,6 +145,11 @@ export class InvitePerson extends LitElement {
   @state() private sent: Sent | null = null;
   @state() private preview: AllowsState | null = null;
   @state() private denied = false;
+  /**
+   * invite_users without tool-set authority: the server accepts a plain
+   * invitation (no planned set), as the classic page sent it.
+   */
+  @state() private delegated = false;
   @query('sl-dialog') private dialog?: SlDialog;
   private loaded = false;
 
@@ -262,12 +267,26 @@ export class InvitePerson extends LitElement {
         ? await getFeatures()
         : await getFeatures().catch(() => null);
       this.rolesEnforced = features?.features?.rbac === true;
+      const planned = toolSetRequest<ToolSet[]>().catch(
+        (error: { status?: number }) => {
+          // A handoff needs an exact scope; only a plain invite may skip it.
+          if (error?.status !== 403 || this.handoffStep) throw error;
+          this.delegated = true;
+          return [] as ToolSet[];
+        }
+      );
       const [roles, teams, sets, workflows, choices] = await Promise.all([
         this.rolesEnforced ? directoryRoles() : Promise.resolve({ roles: [] }),
         getTeams(0, 100).catch(() => ({ teams: [] })),
-        toolSetRequest<ToolSet[]>(),
+        planned,
         getApprovalWorkflows().catch(() => []),
-        readPreviewChoices().refresh.catch(() => ({ tools: [] })),
+        // Same admin gate as sets. A refused cached read would end the
+        // console session, so a delegated inviter never asks for it.
+        planned.then(() =>
+          this.delegated
+            ? { tools: [] }
+            : readPreviewChoices().refresh.catch(() => ({ tools: [] }))
+        ),
       ]);
       this.roles = roles.roles ?? [];
       this.teams = teams.teams ?? [];
@@ -333,6 +352,20 @@ export class InvitePerson extends LitElement {
       this.fieldError = 'Enter a valid address.';
       return false;
     }
+    if (
+      this.initialEmail !== undefined &&
+      (this.sets === null || (this.rolesEnforced && !this.roleChosen))
+    ) {
+      this.fieldError =
+        this.sets === null
+          ? 'Wait for access choices to load.'
+          : 'Choose a role.';
+      return false;
+    }
+    if (this.roleChoice === 'approver' && this.delegated) {
+      this.fieldError = 'An account admin invites approvers.';
+      return false;
+    }
     if (this.roleChoice === 'approver' && !this.workflowId) {
       this.fieldError = 'Choose the workflow this approver decides for.';
       return false;
@@ -358,7 +391,7 @@ export class InvitePerson extends LitElement {
 
   private next(): void {
     if (this.step === 0 && !this.validatePerson()) return;
-    if (this.step === 1 && !this.toolSet) {
+    if (this.step === 1 && !this.toolSet && !this.delegated) {
       this.fieldError = 'Choose a tool set or No tools.';
       return;
     }
@@ -380,12 +413,19 @@ export class InvitePerson extends LitElement {
   }
 
   private get setName(): string {
+    if (this.delegated) return 'No tool set planned';
     if (this.toolSet === NO_TOOLS) return 'No tools';
     return this.sets?.find((s) => s.id === this.toolSet)?.name ?? '';
   }
 
   async send(): Promise<void> {
-    if (this.sending || this.sent || this.uncertain || !this.preview?.fresh)
+    if (
+      this.step !== 2 ||
+      this.sending ||
+      this.sent ||
+      this.uncertain ||
+      !(this.delegated || this.preview?.fresh)
+    )
       return;
     this.sending = true;
     this.sendError = '';
@@ -571,6 +611,14 @@ export class InvitePerson extends LitElement {
   }
 
   private renderTools() {
+    if (this.delegated)
+      return html`<div class="stack">
+        <p>
+          No tool set is planned. You can invite people, but choosing their
+          tools needs an account admin. An admin can assign a tool set after
+          they join.
+        </p>
+      </div>`;
     if (this.sets === null)
       return html`<div class="stack" aria-busy="true">
         ${[0, 1, 2].map(() => html`<div class="placeholder"></div>`)}
@@ -657,12 +705,19 @@ export class InvitePerson extends LitElement {
         }
       </p>
       ${this.handoffStep ? html`<p>After sending, confirm Hand off to assign this step when the invitation is accepted.</p>` : nothing}
-      <what-this-allows
-        .subject=${{ kind: 'invitee', id: 'new' }}
-        .invitee=${this.planned}
-        subjectName=${name}
-        @what-this-allows-state=${(e: CustomEvent<AllowsState>) => (this.preview = e.detail)}
-      ></what-this-allows>
+      ${
+        this.delegated
+          ? html`<p>
+              No tool access is planned with this invitation, so there is no
+              preview. An account admin decides it after they join.
+            </p>`
+          : html`<what-this-allows
+              .subject=${{ kind: 'invitee', id: 'new' }}
+              .invitee=${this.planned}
+              subjectName=${name}
+              @what-this-allows-state=${(e: CustomEvent<AllowsState>) => (this.preview = e.detail)}
+            ></what-this-allows>`
+      }
       ${this.sendError ? html`<span class="error" role="alert">${this.sendError}</span>` : nothing}
     </div>`;
   }
@@ -717,7 +772,7 @@ export class InvitePerson extends LitElement {
       primary = html`<sl-button
         variant="primary"
         ?loading=${this.sending}
-        ?disabled=${this.uncertain || !this.preview?.fresh}
+        ?disabled=${this.uncertain || !(this.delegated || this.preview?.fresh)}
         @click=${this.send}
         >Send invite</sl-button
       >`;

@@ -464,11 +464,51 @@ export function addActionsFor(
   }));
 }
 
-/** The list, its runner picker and the eventual start each have a separate gate. */
-export function canStartSession(access: NavAccess): boolean {
-  return ['view_runtime_sessions', 'view_flows', 'execute_flows'].every(
-    (permission) => access.can([permission])
-  );
+/** Keep only installed, authorized forms, including the alias permission. */
+export function catalogueActions(
+  forms: AddAction[],
+  catalogue?: ActionCatalogue,
+  members = false
+): AddAction[] {
+  if (!catalogue) return [];
+  const actions: AddAction[] = forms.flatMap((form) => {
+    const action = resolveAction(catalogue, form.id);
+    if (!action?.addable) return [];
+    return [
+      {
+        ...form,
+        href:
+          action.id === 'person.invite'
+            ? members
+              ? '/console/people?dialog=invite'
+              : // invite_users alone opens this address; the page lists no one.
+                '/console/people/invitations?dialog=invite'
+            : action.id === 'tracker.connect'
+              ? '/console/flows/trackers?dialog=connect'
+              : form.href,
+        id: action.id,
+        label: action.title,
+        phrases: [...new Set([...form.phrases, ...action.phrases])],
+      },
+    ];
+  });
+  // Personal setup makes no credential grant and needs no directory access.
+  const personal = resolveAction(catalogue, 'connection.signin');
+  if (
+    personal?.addable &&
+    !actions.some((item) => item.id === 'agent.connect')
+  ) {
+    actions.push({
+      id: personal.id,
+      label: personal.title,
+      phrases: personal.phrases,
+      place: 'Home',
+      icon: 'plug',
+      consequence: 'Check your own sign-in and available tools.',
+      href: '/console?dialog=connect',
+    });
+  }
+  return actions;
 }
 
 export const SESSION_LIST = '/console/sessions?view=all';
