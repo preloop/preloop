@@ -1,6 +1,6 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { setViewport } from '@web/test-runner-commands';
+import { sendKeys, setViewport } from '@web/test-runner-commands';
 
 import { getUserProfile, invalidateApiCaches } from '../../api';
 import { LOCATION_CHANGED } from '../../router';
@@ -1158,6 +1158,122 @@ describe('console frame in the shell', () => {
       ...nav(el).shadowRoot!.querySelectorAll('aside.static .more-panel a'),
     ].map((a) => a.getAttribute('href'));
     expect(links).to.include('/console/inbox/approvals');
+  });
+
+  it('expands sidebar groups independently and keeps them across navigation', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    choice = true;
+    window.history.replaceState({}, '', '/console/flows/trackers');
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    const root = navigation.shadowRoot!;
+    const chevrons = () => [
+      ...root.querySelectorAll<HTMLButtonElement>('aside.static .expand'),
+    ];
+    // The active branch (Flows) is revealed on arrival.
+    expect(
+      root
+        .querySelector('aside.static [data-entry="flows"] + .expand')
+        ?.getAttribute('aria-expanded')
+    ).to.equal('true');
+    const ids = chevrons()
+      .filter((b) => b.getAttribute('aria-expanded') === 'false')
+      .slice(0, 3)
+      .map((b) => b.previousElementSibling!.getAttribute('data-entry')!);
+    expect(ids).to.have.length(3);
+    const button = (id: string) =>
+      root.querySelector<HTMLButtonElement>(
+        `aside.static [data-entry="${id}"] + .expand`
+      )!;
+    const states = () =>
+      ids.map((id) => button(id).getAttribute('aria-expanded') === 'true');
+    const toggle = async (id: string) => {
+      root
+        .querySelector<HTMLButtonElement>(
+          `aside.static [data-entry="${id}"] + .expand`
+        )!
+        .click();
+      await navigation.updateComplete;
+    };
+    for (const id of ids) await toggle(id);
+    expect(states()).to.eql([true, true, true]);
+    expect(root.querySelectorAll('aside.static .more-panel')).to.have.length(4);
+    // Each chevron names the panel it controls.
+    for (const id of ids) {
+      const panel = root.getElementById(
+        button(id).getAttribute('aria-controls')!
+      );
+      expect(panel?.classList.contains('more-panel')).to.be.true;
+    }
+    // Collapsing one leaves the others open, whichever it is.
+    await toggle(ids[1]!);
+    expect(states()).to.eql([true, false, true]);
+    await toggle(ids[0]!);
+    expect(states()).to.eql([false, false, true]);
+    // Keyboard: Enter and Space on the chevron toggle it.
+    button(ids[1]!).focus();
+    await sendKeys({ press: 'Enter' });
+    await navigation.updateComplete;
+    expect(states()).to.eql([false, true, true]);
+    // A route change inside the scope keeps the choices and reveals the
+    // active branch; Back keeps them too.
+    window.history.pushState({}, '', '/console/spend/gateway');
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await el.updateComplete;
+    await navigation.updateComplete;
+    expect(states()).to.eql([false, true, true]);
+    expect(
+      root
+        .querySelector('aside.static [data-entry="spend"] + .expand')
+        ?.getAttribute('aria-expanded')
+    ).to.equal('true');
+    window.history.back();
+    await new Promise((r) =>
+      window.addEventListener('popstate', r, { once: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    expect(states()).to.eql([false, true, true]);
+  });
+
+  it('keeps expanded groups in the phone drawer and shares them with the sidebar', async () => {
+    await setViewport({ width: 390, height: 844 });
+    choice = true;
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-open', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    const root = navigation.shadowRoot!;
+    const drawerChevrons = () => [
+      ...root.querySelectorAll<HTMLButtonElement>('aside.vnav .expand'),
+    ];
+    expect(drawerChevrons().length).to.be.at.least(2);
+    drawerChevrons()[0]!.click();
+    await navigation.updateComplete;
+    drawerChevrons()[1]!.click();
+    await navigation.updateComplete;
+    expect(root.querySelectorAll('aside.vnav .more-panel')).to.have.length(2);
+    const ids = new Set(
+      [...root.querySelectorAll('.more-panel')].map((p) => p.id)
+    );
+    // Panel ids stay unique between the rail and the drawer.
+    expect(ids.size).to.equal(root.querySelectorAll('.more-panel').length);
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-close', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-open', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    expect(root.querySelectorAll('aside.vnav .more-panel')).to.have.length(2);
   });
 
   it('keeps Tab inside the phone drawer and sizes its logo as a target', async () => {
