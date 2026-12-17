@@ -1,4 +1,5 @@
-import type { FlowGroupBy } from '../../run-groups-api';
+import { flowGroups, type FlowGroupBy } from '../../run-groups-api';
+import type { FlowGroupVisit } from './grouped-flows';
 import { flowTriggerSummary } from '../../utils/flow-trigger';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -58,16 +59,14 @@ export interface FlowQuery {
 
 type FlowAnchor = ListAnchor & { pageScroll?: number };
 
-const anchors = new WeakMap<
-  ConsoleReadCache,
-  {
-    anchor?: FlowAnchor;
-    query: FlowQuery;
-    since?: string;
-    visit?: string;
-    grouping: FlowGroupBy | '';
-  }
->();
+interface FlowVisit {
+  anchor?: FlowAnchor;
+  query: FlowQuery;
+  since?: string;
+  grouping: FlowGroupBy | '';
+  groups: FlowGroupVisit;
+}
+const anchors = new WeakMap<ConsoleReadCache, Map<string, FlowVisit>>();
 const initial: FlowQuery = {
   filters: { query: '', presets: [], statuses: [] },
   range: 'month',
@@ -337,21 +336,65 @@ function source(
   };
 }
 
+// A foreground read joining an unfinished intent needs the very same
+// statistics cutoff for its count, member pages and selection.
+const warming = new WeakMap<
+  ConsoleReadCache,
+  { by: FlowGroupBy; since: string }
+>();
+
 /**
  * Warm the list's module and first page on a navigation link's intent, keyed
  * exactly as the pager reads it, so the visit starts from the cache.
  */
 export function warmFlowsList(session: FlowListSession): () => void {
-  return warmOnIntent({
-    cache: session.cache,
+  const { cache } = session;
+  const common = {
+    cache,
     allowed: () =>
-      session.enabled &&
-      (savedGrouping() ?? 'none') === 'none' &&
-      hasPermission(session.permissions, 'view_flows'),
+      session.enabled && hasPermission(session.permissions, 'view_flows'),
     load: consoleRouteLoaders['flows-view'],
+  };
+  const flat = warmOnIntent({
+    ...common,
     query: { ...listQuery(initial), cursor: null },
     summary: (signal) => source(initial).page(null, CONSOLE_PAGE_SIZE, signal),
   });
+  return () => {
+    if (cache.disposed || !common.allowed()) return;
+    const choice = savedGrouping();
+    const automatic =
+      !choice &&
+      (cache.peek<{ total: number }>({
+        ...listQuery(initial),
+        resource: 'flows.count',
+      })?.value.total ?? 0) >= LARGE_FLOW_ACCOUNT;
+    const by = automatic ? 'preset' : choice;
+    if (!by || by === 'none') return flat();
+    warmOnIntent({
+      ...common,
+      query: {
+        resource: 'flows.groups',
+        filters: { by, range: initial.range },
+        cursor: null,
+      },
+      summary: async (signal) => {
+        const intent = { by, since: rangeStartDate(initial.range) };
+        warming.set(cache, intent);
+        try {
+          return await flowGroups(
+            by,
+            { stats_since: intent.since },
+            null,
+            CONSOLE_PAGE_SIZE,
+            signal
+          );
+        } finally {
+          if (warming.get(cache) === intent) warming.delete(cache);
+        }
+      },
+    })();
+  };
 }
 
 /** The opt-in list shares the existing flows-view route and leaves its legacy path intact. */
@@ -386,23 +429,24 @@ export class PagedFlows {
     // A lazy leaf can connect before the shell marks Back, so the list also
     // recognises its own history entry. Only an opaque id goes into history.
     const listed = /^\/console\/flows\/?$/.test(location.pathname);
-    this.visit = listed ? flowListVisit() : undefined;
-    this.back =
-      !!session.back ||
-      (!!this.visit && anchors.get(this.cache)?.visit === this.visit);
+    this.visit = listed ? flowListVisit() : '';
+    if (this.visit || session.back)
+      this.back = anchors.get(this.cache)?.get(this.visit);
+    this.groupVisit = this.back?.groups ?? {};
   }
 
-  private readonly visit?: string;
+  private readonly visit: string;
+  readonly groupVisit: FlowGroupVisit;
   /** This visit returns to the list: Back, Forward or the same entry. */
-  private readonly back: boolean;
+  private readonly back?: FlowVisit;
 
   get backQuery(): FlowQuery | undefined {
-    return this.back ? anchors.get(this.cache)?.query : undefined;
+    return this.back?.query;
   }
 
   /** Return to an automatically grouped visit even after applying filters. */
   get backGrouping(): FlowGroupBy | '' | undefined {
-    return this.back ? anchors.get(this.cache)?.grouping : undefined;
+    return this.back?.grouping;
   }
 
   private grouped: FlowGroupBy | '' = '';
@@ -416,8 +460,18 @@ export class PagedFlows {
     if (!grouped) this.groupSince = undefined;
     else if (!this.groupSince || this.query?.range !== query.range) {
       const previous =
-        !this.key && this.back ? anchors.get(this.cache) : undefined;
-      this.groupSince = previous?.since ?? rangeStartDate(query.range);
+        !this.key && this.back?.query.range === query.range
+          ? this.back.since
+          : undefined;
+      const intent = warming.get(this.cache);
+      const joining =
+        intent?.by === grouped &&
+        query.range === initial.range &&
+        !query.filters.query.trim() &&
+        !query.filters.presets.length &&
+        !query.filters.statuses.length;
+      this.groupSince =
+        previous ?? (joining ? intent.since : rangeStartDate(query.range));
     }
     this.grouped = grouped;
     this.key = key;
@@ -498,7 +552,7 @@ export class PagedFlows {
         );
       await skeleton.updateComplete;
       if (!this.connected) return;
-      const anchor = this.back && anchors.get(this.cache)?.anchor;
+      const anchor = this.back?.anchor;
       if (!anchor || !this.list) {
         skeleton.focusHeading();
         return;
@@ -543,14 +597,18 @@ export class PagedFlows {
     if (!this.connected) return;
     this.connected = false;
     const anchor = this.list?.anchor();
-    if ((anchor || this.grouped) && this.allowed)
-      anchors.set(this.cache, {
+    if ((anchor || this.grouped) && this.allowed) {
+      const entries = anchors.get(this.cache) ?? new Map<string, FlowVisit>();
+      entries.set(this.visit, {
         anchor: anchor && { ...anchor, pageScroll: this.pageScroll },
         query: this.query,
         since: this.groupSince,
         grouping: this.grouped,
-        visit: this.visit,
+        groups: this.groupVisit,
       });
+      while (entries.size > 8) entries.delete(entries.keys().next().value!);
+      anchors.set(this.cache, entries);
+    }
     if (this.cache.disposed) anchors.delete(this.cache);
     this.pending.clear();
     this.subjects = new WeakMap();

@@ -17,6 +17,7 @@ import {
   setConsoleFramesAvailable,
   takeInitialViews,
 } from '../../utils/console-preferences';
+import { warmFlowsList } from './paged-flows';
 import type { FlowsView } from './flows-view';
 import './flows-view';
 import type { ConsoleFlowGroups } from './grouped-flows';
@@ -382,7 +383,9 @@ describe('Grouped Flows and retirement on the new console', () => {
       await router.render('/console/start');
       const visit = router.render('/console/flows');
       await waitUntil(() => {
-        const pending = outlet.querySelector('console-route-skeleton');
+        const pending = outlet.querySelector<ConsoleRouteSkeleton>(
+          'console-route-skeleton'
+        );
         return (
           pending?.shadowRoot?.activeElement?.localName === 'h1' &&
           !pending.style.viewTransitionName
@@ -573,6 +576,212 @@ describe('Grouped Flows and retirement on the new console', () => {
       );
     });
   }
+
+  it('paints scoped preset groups and count while a new rolling window refreshes', async () => {
+    localStorage.setItem('preloop.console.flows.group', 'preset');
+    history.replaceState(null, '', '/console/flows');
+    const first = await mount();
+    await waitUntil(() => button(groupRoot(first), 'Select all 427'));
+    const since = groups(first)!.filters.stats_since!;
+    first.remove();
+    history.pushState(null, '', '/console/flows');
+    await nextFrame();
+
+    const pending = new Map<string, (response: Response) => void>();
+    const requests: URL[] = [];
+    fetchStub.withArgs(sinon.match(/\/flows\/(groups|count)\?/)).callsFake(
+      (input: string) =>
+        new Promise<Response>((resolve) => {
+          const url = new URL(input, location.origin);
+          requests.push(url);
+          pending.set(url.pathname.split('/').pop()!, resolve);
+        })
+    );
+    const warm = warmFlowsList({ enabled: true, cache, permissions: ALL });
+    warm();
+    await nextFrame();
+    expect(requests).to.be.empty;
+    const view = await mount();
+    await waitUntil(() => pending.size === 2);
+    expect(groupRoot(view).querySelector('.group .name')?.textContent).to.equal(
+      'Reviews'
+    );
+    expect(button(groupRoot(view), 'Select all 427')).to.exist;
+    const renewed = groups(view)!.filters.stats_since!;
+    expect(Date.parse(renewed)).to.be.greaterThan(Date.parse(since));
+    expect(requests.map((url) => url.searchParams.get('stats_since'))).to.eql([
+      renewed,
+      renewed,
+    ]);
+    pending.get('groups')!(
+      json({ items: [group('reviews', 'Updated', 9)], next_cursor: null })
+    );
+    pending.get('count')!(json({ matched: 9, total: 9 }));
+    await waitUntil(() => button(groupRoot(view), 'Select all 9'));
+    expect(groupRoot(view).querySelector('.group .name')?.textContent).to.equal(
+      'Updated'
+    );
+    expect(requests).to.have.length(2);
+  });
+
+  it('uses the known large-account default on intent and activation without a flat read', async () => {
+    localStorage.removeItem('preloop.console.flows.group');
+    history.replaceState(null, '', '/console/flows');
+    const first = await mount();
+    await waitUntil(() =>
+      groups(first)?.shadowRoot?.querySelector('button.toggle')
+    );
+    first.remove();
+    history.pushState(null, '', '/console/flows');
+    reads.length = 0;
+    cache.invalidate('flows.groups');
+    warmFlowsList({ enabled: true, cache, permissions: ALL })();
+    await nextFrame();
+    await waitUntil(
+      () =>
+        !!cache.peek({
+          resource: 'flows.groups',
+          filters: { by: 'preset', range: 'month' },
+          cursor: null,
+        })
+    );
+    const warmed = reads.filter((url) =>
+      url.pathname.endsWith('/flows/groups')
+    );
+    expect(warmed.map((url) => url.searchParams.get('by'))).to.eql(['preset']);
+    const view = await mount();
+    await waitUntil(() =>
+      groups(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    await waitUntil(() =>
+      reads.some((url) => url.pathname.endsWith('/flows/count'))
+    );
+    expect(reads.filter((url) => /\/flows(?:\/summary)?$/.test(url.pathname)))
+      .to.be.empty;
+    expect(
+      reads.filter((url) => url.pathname.endsWith('/flows/groups'))
+    ).to.have.length(2);
+    expect(
+      reads.filter((url) => url.pathname.endsWith('/flows/count'))
+    ).to.have.length(1);
+    expect(localStorage.getItem('preloop.console.flows.group')).to.equal(null);
+  });
+
+  it('joins a pending grouped intent with its exact cutoff, only for a permitted new frame', async () => {
+    localStorage.setItem('preloop.console.flows.group', 'tracker');
+    const session = { enabled: true, cache, permissions: ['view_flows'] };
+    warmFlowsList({ ...session, enabled: false })();
+    warmFlowsList({ ...session, permissions: [] })();
+    await nextFrame();
+    expect(reads).to.be.empty;
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const pages = fetchStub
+      .withArgs(sinon.match(/\/flows\/groups\?/))
+      .returns(pending);
+    const warm = warmFlowsList(session);
+    warm();
+    warm();
+    await nextFrame();
+    expect(pages.callCount).to.equal(1);
+    const page = new URL(pages.firstCall.args[0], location.origin);
+    expect(page.searchParams.get('by')).to.equal('tracker');
+    expect(page.searchParams.get('limit')).to.equal('50');
+    const view = await mount(session.permissions);
+    await waitUntil(() =>
+      reads.some((url) => url.pathname.endsWith('/flows/count'))
+    );
+    const since = page.searchParams.get('stats_since');
+    expect(since).to.be.a('string');
+    expect(groups(view)!.filters.stats_since).to.equal(since);
+    expect(
+      reads
+        .find((url) => url.pathname.endsWith('/flows/count'))!
+        .searchParams.get('stats_since')
+    ).to.equal(since);
+    finish(json({ items: [group('one', 'Tracker', 2)], next_cursor: null }));
+    await waitUntil(() => groupRoot(view).querySelector('button.toggle'));
+    expect(pages.callCount).to.equal(1);
+    expect(reads.some((url) => url.pathname.endsWith('/flows/summary'))).to.be
+      .false;
+  });
+
+  it('returns to the same member and exact phone offset through Forward and Back', async () => {
+    await setViewport({ width: 390, height: 844 });
+    history.replaceState(null, '', '/console/flows?group=preset#work');
+    members = Array.from({ length: 50 }, (_, i) => member(i));
+    const mountPage = () =>
+      fixture<HTMLElement>(
+        html` <main style="height:600px; overflow:auto">
+          <flows-view
+            .consoleSession=${{ enabled: true, cache, permissions: ALL, transitioned: true }}
+          ></flows-view>
+        </main>`
+      );
+    const main = await mountPage();
+    const root = groupRoot(main.querySelector<FlowsView>('flows-view')!);
+    await waitUntil(() => root.querySelector('button.toggle'));
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('.member a.name'));
+    button(root, 'Show more').click();
+    await waitUntil(() =>
+      root.querySelector('.group-tools')?.textContent?.includes('51 of')
+    );
+    for (let i = 0; i < 8; i++) {
+      main.scrollTop += 450;
+      await nextFrame();
+    }
+    await nextFrame();
+    const link = [
+      ...root.querySelectorAll<HTMLAnchorElement>('.member a.name'),
+    ].find((a) => {
+      const top = a.getBoundingClientRect().top;
+      return top > 150 && top < 500;
+    })!;
+    let href = link.href;
+    link.addEventListener('click', (event) => event.preventDefault());
+    link.click();
+    const offset = main.scrollTop;
+    expect(offset).to.be.greaterThan(3000);
+    main.remove();
+    const entry = history.state;
+    const url = location.href;
+    history.pushState(null, '', '/console/flows?group=state&range=7d');
+    const other = await mount();
+    await waitUntil(() =>
+      groups(other)?.shadowRoot?.querySelector('button.toggle')
+    );
+    expect(groups(other)!.by).to.equal('state');
+    expect(groupRoot(other).querySelector('.member')).to.equal(null);
+    other.remove();
+    history.replaceState(entry, '', url);
+    for (let i = 0; i < 2; i++) {
+      if (i) cache.invalidate('flows.group.flows');
+      const back = await mountPage();
+      const restored = groupRoot(back.querySelector<FlowsView>('flows-view')!);
+      await waitUntil(() => restored.activeElement);
+      await nextFrame();
+      await nextFrame();
+      expect((restored.activeElement as HTMLAnchorElement).href).to.equal(href);
+      expect(back.scrollTop).to.equal(offset);
+      expect(restored.querySelector('.group-tools')!.textContent).to.include(
+        '51 of'
+      );
+      expect(restored.querySelectorAll('.member').length).to.be.lessThan(50);
+      if (!i) {
+        // Moving focus within the same shadow root and leaving via history
+        // sends no click to the list.
+        const last = restored
+          .activeElement!.closest('.member')!
+          .querySelector<HTMLAnchorElement>('a.last-run')!;
+        last.focus({ preventScroll: true });
+        href = last.href;
+      }
+      back.remove();
+    }
+  });
 
   it('keeps the count visible across a warm grouping change', async () => {
     await setViewport({ width: 390, height: 844 });

@@ -40,6 +40,8 @@ import {
   type WorkSelectionRequest,
 } from '../../run-groups-api';
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
+import { RunWindow } from './run-window';
+import type { FlowRange } from './flows-view';
 import { rememberFlow, type FlowListSession } from './flows-route';
 import {
   chevron,
@@ -51,7 +53,7 @@ import {
   MenuState,
   placeholderGroups,
   plural,
-  PlaceMemory,
+  type PagePlace,
   readCount,
   rowMenu,
   scrollerOf,
@@ -176,17 +178,25 @@ export function selectedFlowReview(
   });
 }
 
-interface Place {
-  key: string;
+/** Kept only in the scoped parent list's history entry. */
+export interface FlowGroupVisit {
+  place?: PagePlace<string> & {
+    groupPages: number;
+    groupWindow: RunWindow;
+    memberWindow: RunWindow;
+  };
 }
-
-const memory = new PlaceMemory<Place>();
 
 @customElement('console-flow-groups')
 export class ConsoleFlowGroups extends LitElement {
   static styles = [
     ...groupedStyles,
     css`
+      /* The window already omits offscreen rows. Measure the mounted rows
+         at their actual height, including wrapped names and touch controls. */
+      .member {
+        content-visibility: visible;
+      }
       /* Keep the selected count in place while Select all gets its total. */
       .dock:not(.active) .bulk-bar > button:first-child {
         min-width: 16ch;
@@ -237,6 +247,8 @@ export class ConsoleFlowGroups extends LitElement {
 
   /** Set by the Flows list before connection. */
   @property({ attribute: false }) session?: FlowListSession;
+  @property({ attribute: false }) visit: FlowGroupVisit = {};
+  @property({ attribute: false }) range: FlowRange = 'month';
   @property({ attribute: false }) by: FlowGroupBy = 'preset';
   @property({ attribute: false }) filters: FlowFilters = {};
   /** Words for a trigger, from the Flows list (one source for both bodies). */
@@ -257,7 +269,80 @@ export class ConsoleFlowGroups extends LitElement {
   private readonly menu = new MenuState(this);
   private countAbort?: AbortController;
   private key = '';
-  private openedLink?: { focus: string; scroll: number };
+  private groupWindow = new RunWindow();
+  private memberWindow = new RunWindow();
+  private frame = 0;
+  private scroller?: HTMLElement;
+  private readonly resize = new ResizeObserver(() => this.measure());
+  private offset = 0;
+  private lastAnchor: string | null = null;
+  private departing = false;
+  private restoring = false;
+
+  private get memberEstimate(): number {
+    return innerWidth < 768
+      ? 136
+      : matchMedia('(pointer: coarse)').matches
+        ? 80
+        : 65;
+  }
+
+  private readonly measure = (): void => {
+    if (this.frame || !this.isConnected || this.departing || this.restoring)
+      return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      if (
+        !this.isConnected ||
+        this.departing ||
+        this.restoring ||
+        !this.session ||
+        this.cache.disposed
+      )
+        return;
+      const scroller = scrollerOf(this);
+      if (scroller !== this.scroller) {
+        this.scroller?.removeEventListener('scroll', this.measure);
+        this.scroller = scroller;
+        scroller.addEventListener('scroll', this.measure, { passive: true });
+      }
+      this.offset = scroller.scrollTop;
+      const groups = this.groupWindow.measure(
+        this.renderRoot.querySelector('.card[role=list]'),
+        this.groups?.rows.map((group) => group.key) ?? [],
+        69
+      );
+      const members = this.memberWindow.measure(
+        this.renderRoot.querySelector('.members [role=list]'),
+        this.members?.rows.map((flow) => flow.id) ?? [],
+        this.memberEstimate
+      );
+      if (groups || members) this.requestUpdate();
+    });
+  };
+
+  private readonly rememberFocus = (): void => {
+    this.lastAnchor = focusedAnchor(this.shadowRoot);
+  };
+
+  private rememberLink(
+    event: MouseEvent,
+    flow: FlowItem,
+    lastRun = false
+  ): void {
+    if (
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    this.lastAnchor = (lastRun ? 'last:' : 'flow:') + flow.id;
+    this.offset = scrollerOf(this).scrollTop;
+    this.departing = true;
+    if (!lastRun) rememberFlow(this.cache, flow.id, event);
+  }
 
   private get cache() {
     return this.session!.cache;
@@ -271,6 +356,12 @@ export class ConsoleFlowGroups extends LitElement {
     return cleanFilters(this.filters);
   }
 
+  // Unfiltered headers and totals describe the same flows as the window
+  // rolls. Members, filters and selection keep the visit's exact cutoff.
+  private get readFilters() {
+    return this.filtered ? this.filterSet : { range: this.range };
+  }
+
   /** The scope of every read and selection: grouping and filters. */
   private get scopeKey(): string {
     return JSON.stringify([this.by, this.filterSet]);
@@ -279,19 +370,31 @@ export class ConsoleFlowGroups extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.menu.connect();
+    this.departing = false;
+    this.resize.observe(this);
+    window.addEventListener('scroll', this.measure, { passive: true });
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.menu.disconnect();
+    this.resize.disconnect();
+    window.removeEventListener('scroll', this.measure);
+    this.scroller?.removeEventListener('scroll', this.measure);
+    this.scroller = undefined;
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
     if (this.session && !this.cache.disposed)
-      memory.set(this.cache, {
-        state: { key: this.key },
+      this.visit.place = {
+        state: this.key,
         open: this.open,
         pages: this.members?.pages ?? 1,
-        focus: this.openedLink?.focus ?? focusedAnchor(this.shadowRoot),
-        scroll: this.openedLink?.scroll ?? 0,
-      });
+        groupPages: this.groups?.pages ?? 1,
+        focus: this.lastAnchor,
+        scroll: this.offset,
+        groupWindow: this.groupWindow,
+        memberWindow: this.memberWindow,
+      };
     this.groups?.dispose();
     this.members?.dispose();
     this.countAbort?.abort();
@@ -301,23 +404,28 @@ export class ConsoleFlowGroups extends LitElement {
 
   protected willUpdate(changed: PropertyValues<this>): void {
     if (!this.session || this.cache.disposed) return;
-    if (
-      (changed.has('by') || changed.has('filters') || changed.has('session')) &&
-      this.scopeKey !== this.key
-    )
-      this.reload();
+    if (changed.has('visit')) {
+      this.key = '';
+      this.selection.clear();
+    }
+    if (this.scopeKey !== this.key) void this.reload();
   }
 
   /** Read groups and counts for the current grouping and filters. */
-  private reload(): void {
+  private async reload(): Promise<void> {
     const first = !this.key;
     const previous = this.key;
     this.key = this.scopeKey;
     this.groups?.dispose();
     this.members?.dispose();
     this.members = undefined;
-    const back = first ? memory.get(this.cache) : undefined;
-    const restoring = back && back.state.key === this.key ? back : undefined;
+    const back = first ? this.visit.place : undefined;
+    const restoring = back?.state === this.key ? back : undefined;
+    this.groupWindow = restoring?.groupWindow ?? new RunWindow();
+    this.memberWindow = restoring?.memberWindow ?? new RunWindow();
+    this.lastAnchor = restoring?.focus ?? null;
+    this.offset = restoring?.scroll ?? 0;
+    this.restoring = !!restoring;
     this.open = restoring?.open ?? null;
     if (!this.selection.empty && previous && previous !== this.key) {
       // A frozen selection never follows a filter change.
@@ -329,31 +437,43 @@ export class ConsoleFlowGroups extends LitElement {
     this.groups = new CursorChain<FlowGroup>(
       this.cache,
       'flows.groups',
-      { ...this.filterSet, by },
+      { ...this.readFilters, by },
       (cursor, limit, signal) => flowGroups(by, filters, cursor, limit, signal),
       () => this.requestUpdate()
     );
-    const loaded = this.groups.load();
+    const groups = this.groups;
+    const loaded = groups.load(Math.max(1, restoring?.groupPages ?? 1));
     this.readCount();
-    const members = this.open
-      ? this.openMembers(this.open, restoring?.pages ?? 1)
-      : undefined;
-    if (restoring?.focus) {
-      const key = this.key;
-      void Promise.all([loaded, members]).then(async () => {
-        await this.updateComplete;
-        if (!this.isConnected || this.key !== key || this.cache.disposed)
-          return;
-        const id = CSS.escape(restoring.focus!);
-        const row = this.renderRoot.querySelector<HTMLElement>(
-          `[data-anchor="${id}"] a, [data-anchor="${id}"] button, a[data-anchor="${id}"], button[data-anchor="${id}"]`
-        );
-        if (!row) return;
-        scrollerOf(this).scrollTop = restoring.scroll;
-        row.focus({ preventScroll: true });
-        row.scrollIntoView({ block: 'nearest' });
-      });
+    const members = this.open ? this.openMembers(this.open) : undefined;
+    const opened = members?.load(Math.max(1, restoring?.pages ?? 1));
+    if (!restoring) return;
+
+    // A cached window can return immediately. A partial chain would
+    // clamp the scroll position before the missing pages arrive.
+    if (groups.pages < restoring.groupPages) await loaded;
+    if (restoring.open && (members?.pages ?? 0) < restoring.pages) await opened;
+    await this.updateComplete;
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve())
+    );
+    if (
+      !this.isConnected ||
+      this.groups !== groups ||
+      this.members !== members ||
+      this.cache.disposed
+    )
+      return;
+    scrollerOf(this).scrollTop = restoring.scroll;
+    if (restoring.focus) {
+      const id = CSS.escape(restoring.focus);
+      this.renderRoot
+        .querySelector<HTMLElement>(
+          `[data-anchor="${id}"] a, [data-anchor="${id}"] button, a[data-anchor="${id}"]`
+        )
+        ?.focus({ preventScroll: true });
     }
+    this.restoring = false;
+    this.measure();
   }
 
   private readCount(): void {
@@ -363,7 +483,7 @@ export class ConsoleFlowGroups extends LitElement {
     const read = readCount(
       this.cache,
       'flows.groups.count',
-      this.filterSet,
+      this.readFilters,
       (signal) => flowCount(filters, signal),
       abort.signal
     );
@@ -384,7 +504,7 @@ export class ConsoleFlowGroups extends LitElement {
     );
   }
 
-  private openMembers(key: string, pages = 1): Promise<void> {
+  private openMembers(key: string): CursorChain<FlowItem> {
     this.members?.dispose();
     const by = this.by;
     const filters = this.filters;
@@ -396,10 +516,12 @@ export class ConsoleFlowGroups extends LitElement {
         groupFlows(by, key, filters, cursor, limit, signal),
       () => this.requestUpdate()
     );
-    return this.members.load(pages);
+    return this.members;
   }
 
   private expand(key: string): void {
+    this.restoring = false;
+    this.memberWindow.clear();
     if (this.open === key) {
       this.open = null;
       this.members?.dispose();
@@ -407,7 +529,7 @@ export class ConsoleFlowGroups extends LitElement {
       return;
     }
     this.open = key;
-    void this.openMembers(key);
+    void this.openMembers(key).load();
   }
 
   /** A removed preset can move its instances into another group. */
@@ -660,7 +782,8 @@ export class ConsoleFlowGroups extends LitElement {
 
   // -- Rendering -------------------------------------------------------
 
-  private renderFlow(flow: FlowItem, groupKey: string): unknown {
+  private renderFlow(flow: FlowItem, group: FlowGroup, index: number): unknown {
+    const groupKey = group.key;
     const href = '/console/flows/' + encodeURIComponent(flow.id);
     const state = stateOf(flow);
     const pending = this.pending.get(flow.id);
@@ -671,6 +794,9 @@ export class ConsoleFlowGroups extends LitElement {
     return html`<div
       class="member"
       role="listitem"
+      data-window=${flow.id}
+      aria-posinset=${index + 1}
+      aria-setsize=${group.flows}
       data-anchor=${'flow:' + flow.id}
     >
       ${
@@ -694,13 +820,7 @@ export class ConsoleFlowGroups extends LitElement {
         <a
           class="name"
           href=${href}
-          @click=${(event: MouseEvent) => {
-            this.openedLink = {
-              focus: 'flow:' + flow.id,
-              scroll: scrollerOf(this).scrollTop,
-            };
-            rememberFlow(this.cache, flow.id, event);
-          }}
+          @click=${(event: MouseEvent) => this.rememberLink(event, flow)}
           @pointerenter=${() =>
             void consoleRouteLoaders['flow-view']().catch(() => undefined)}
           >${flow.name}</a
@@ -717,6 +837,8 @@ export class ConsoleFlowGroups extends LitElement {
             : run
               ? html`<a
                   class="last-run"
+                  data-anchor=${'last:' + flow.id}
+                  @click=${(event: MouseEvent) => this.rememberLink(event, flow, true)}
                   href=${'/console/flows/executions/' + encodeURIComponent(run.id)}
                   title=${run.start_time ? formatLocalDateTime(run.start_time) : ''}
                   >${statusBadge(runWord(run.status), runVariant(run.status))}
@@ -815,8 +937,15 @@ export class ConsoleFlowGroups extends LitElement {
                     ? html`<div class="member placeholder" aria-hidden="true">
                         <span class="stroke wide"></span>
                       </div>`
-                    : members.rows.map((flow) =>
-                        this.renderFlow(flow, group.key)
+                    : this.memberWindow.render(
+                        members.rows,
+                        (flow) => flow.id,
+                        this.memberEstimate,
+                        [
+                          this.lastAnchor?.split(':').pop() ?? null,
+                          this.menu.open?.split(':').pop() ?? null,
+                        ],
+                        (flow, index) => this.renderFlow(flow, group, index)
                       )
                 }
               </div>
@@ -878,9 +1007,31 @@ export class ConsoleFlowGroups extends LitElement {
           }
         </div>
       </div>`;
-    return html`<div class="card" role="list" aria-label="Flow groups">
-        ${groups.rows.map(
-          (group) => html`<div role="listitem">${this.renderGroup(group)}</div>`
+    return html`<div
+        class="card"
+        role="list"
+        aria-label="Flow groups"
+        @focusin=${this.rememberFocus}
+      >
+        ${this.groupWindow.render(
+          groups.rows,
+          (group) => group.key,
+          69,
+          [
+            this.open,
+            this.lastAnchor?.startsWith('group:')
+              ? this.lastAnchor.slice(6)
+              : null,
+          ],
+          (group, index) =>
+            html`<div
+              role="listitem"
+              data-window=${group.key}
+              aria-posinset=${index + 1}
+              aria-setsize=${groups.hasMore ? -1 : groups.rows.length}
+            >
+              ${this.renderGroup(group)}
+            </div>`
         )}
       </div>
       ${
@@ -960,6 +1111,7 @@ export class ConsoleFlowGroups extends LitElement {
   }
 
   protected updated(): void {
+    this.measure();
     this.toggleAttribute('selecting', !this.selection.empty);
     const count =
       this.matched === undefined || this.total === undefined
