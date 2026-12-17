@@ -29,6 +29,7 @@ import type { AgentApproval } from './agent-approval';
 import { applyReviewedUndo, type AgentReceipt } from './agent-receipt';
 import { AgentDictation } from './agent-dictation';
 import { resetSessionWindowsForTests } from '../utils/session-window';
+import { installFakeRecorder, removeRecognition } from '../utils/test-speech';
 import {
   SUGGESTION_OPEN_EVENT,
   type OpenOutcome,
@@ -1380,31 +1381,31 @@ describe('Preloop agent panel', () => {
   });
 
   it('hides the microphone when neither browser nor server can transcribe', async () => {
-    const scope = window as unknown as Record<string, unknown>;
-    const saved = [scope.SpeechRecognition, scope.webkitSpeechRecognition];
-    delete scope.SpeechRecognition;
-    delete scope.webkitSpeechRecognition;
+    const restore = removeRecognition();
+    const recorder = installFakeRecorder();
     // Access control on, without view_ai_models: no server path either.
     setConsoleSession({ ...currentConsoleSession()!, permissions: [] });
     try {
       const el = await opened();
       // Compare a boolean, not the live element, so a mismatch reports.
       expect(q(el, '[data-testid="agent-mic"]') === null).to.equal(true);
+      expect(recorder.requests()).to.equal(0);
     } finally {
-      [scope.SpeechRecognition, scope.webkitSpeechRecognition] = saved;
+      recorder.restore();
+      restore();
     }
   });
 
   it('offers the server path when access control is off', async () => {
-    const scope = window as unknown as Record<string, unknown>;
-    const saved = [scope.SpeechRecognition, scope.webkitSpeechRecognition];
-    delete scope.SpeechRecognition;
-    delete scope.webkitSpeechRecognition;
+    const restore = removeRecognition();
+    const recorder = installFakeRecorder();
     try {
       const el = await opened();
       expect(q(el, '[data-testid="agent-mic"]') !== null).to.equal(true);
+      expect(recorder.requests()).to.equal(0);
     } finally {
-      [scope.SpeechRecognition, scope.webkitSpeechRecognition] = saved;
+      recorder.restore();
+      restore();
     }
   });
 

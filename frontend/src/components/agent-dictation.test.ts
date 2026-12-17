@@ -1,8 +1,11 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { currentConsoleSession, setConsoleSession } from '../console-session';
 import { AgentDictation } from './agent-dictation';
 import './agent-dictation';
 import {
+  FakeMediaRecorder,
   FakeRecognition,
   installFakeRecognition,
   installFakeRecorder,
@@ -80,6 +83,82 @@ describe('agent-dictation', () => {
     expect(await result).to.equal('pause the review');
   });
 
+  it('keeps focus on a replacement action and respects focus moved to Close', async () => {
+    const [el] = await opened();
+    const start = q(el, '[data-testid="dictation-start"]')!;
+    start.focus();
+    start.click();
+    await el.updateComplete;
+    await Promise.resolve();
+    expect(el.shadowRoot!.activeElement?.getAttribute('data-testid')).to.equal(
+      'dictation-stop'
+    );
+    const close = q(el, '[aria-label="Close"]')!;
+    close.focus();
+    FakeRecognition.last!.fail('aborted');
+    await el.updateComplete;
+    await Promise.resolve();
+    expect(el.shadowRoot!.activeElement).to.equal(close);
+    el.cancel();
+  });
+
+  for (const reason of ['Stop', 'aborted', 'stall']) {
+    it(`offers retry and typing for an empty ${reason} without end`, async () => {
+      const [el, result] = await opened();
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        click(el, 'dictation-start');
+        const r = FakeRecognition.last!;
+        r.allow();
+        await el.updateComplete;
+        if (reason === 'Stop') click(el, 'dictation-stop');
+        if (reason === 'aborted') r.fail('aborted');
+        clock.tick(reason === 'stall' ? 25_000 : 2050);
+        await el.updateComplete;
+        expect(q(el, '[role="alert"]')).to.exist;
+        expect(q(el, '[data-testid="dictation-retry"]')).to.exist;
+        expect(q(el, 'textarea')).to.be.null;
+        click(el, 'dictation-type');
+        expect(await result).to.be.null;
+      } finally {
+        clock.restore();
+      }
+    });
+  }
+
+  for (const leave of ['pagehide', 'hidden', 'freeze']) {
+    it(`drops a late browser grant and words after ${leave} during permission`, async () => {
+      const [el] = await opened();
+      click(el, 'dictation-start');
+      const r = FakeRecognition.last!;
+      const hidden = sinon.stub(document, 'visibilityState').value('hidden');
+      try {
+        if (leave === 'pagehide') window.dispatchEvent(new Event('pagehide'));
+        else
+          document.dispatchEvent(
+            new Event(leave === 'hidden' ? 'visibilitychange' : 'freeze')
+          );
+      } finally {
+        hidden.restore();
+      }
+      r.allow();
+      r.say('late words');
+      r.end();
+      window.dispatchEvent(
+        new PageTransitionEvent('pageshow', { persisted: true })
+      );
+      await el.updateComplete;
+      expect(el.transcript).to.equal('');
+      expect(r.aborted).to.equal(1);
+      expect(FakeRecognition.instances).to.have.length(1);
+      expect(text(el)).to.contain('stopped when you left');
+      expect(q(el, '[data-testid="dictation-start"]')).to.exist;
+      el.cancel();
+    });
+  }
+
   it('no speech says so and Try again starts a fresh capture', async () => {
     const [el, result] = await opened();
     click(el, 'dictation-start');
@@ -146,6 +225,7 @@ describe('agent-dictation', () => {
     } finally {
       hidden.restore();
     }
+    r.say('after leaving');
     r.end();
     await el.updateComplete;
     expect(
@@ -190,6 +270,17 @@ describe('agent-dictation server transcription', () => {
   let fetchStub: sinon.SinonStub;
   let reply: () => Promise<Response>;
   beforeEach(() => {
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_ai_models'],
+      cache: new ConsoleReadCache({
+        scope: 'own',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
     localStorage.setItem('accessToken', 'test-only');
     restoreRecognition = installFakeRecognition();
     recorder = installFakeRecorder();
@@ -207,10 +298,28 @@ describe('agent-dictation server transcription', () => {
       });
   });
   afterEach(() => {
+    setConsoleSession(null);
     fetchStub.restore();
     localStorage.removeItem('accessToken');
     recorder.restore();
     restoreRecognition();
+  });
+
+  it('checks access again after Stop before uploading the recording', async () => {
+    const [el] = await opened(true);
+    click(el, 'dictation-start');
+    FakeRecognition.last!.fail('network');
+    await el.updateComplete;
+    click(el, 'dictation-server');
+    await el.updateComplete;
+    click(el, 'dictation-record');
+    await waitUntil(() => q(el, '[data-testid="dictation-record-stop"]'));
+    click(el, 'dictation-record-stop');
+    setConsoleSession({ ...currentConsoleSession()!, permissions: [] });
+    await el.updateComplete;
+    expect(recorder.tracks[0].stops).to.equal(1);
+    expect(fetches.length).to.equal(0);
+    expect(q<HTMLDialogElement>(el, 'dialog')!.open).to.be.false;
   });
 
   it('is offered after a browser failure, explained, and sends only on Stop', async () => {
@@ -231,9 +340,35 @@ describe('agent-dictation server transcription', () => {
     await waitUntil(() => q(el, '[data-testid="dictation-transcript"]'));
     expect(fetches).to.have.length(1);
     expect(fetches[0]!.url).to.contain('/audio/transcriptions');
+    const form = await fetches[0].formData();
+    expect((form.get('audio') as File).name).to.equal('dictation.webm');
     expect(recorder.tracks[0]!.stopped).to.be.true;
     click(el, 'dictation-use');
     expect(await result).to.equal('from the server');
+  });
+
+  it('uses the recorded MP4 filename, requires consent once, and ignores a repeated Stop', async () => {
+    FakeMediaRecorder.supported = ['audio/mp4'];
+    const [el] = await opened(true);
+    click(el, 'dictation-start');
+    FakeRecognition.last!.fail('network');
+    await el.updateComplete;
+    click(el, 'dictation-server');
+    await el.updateComplete;
+    const record = q(el, '[data-testid="dictation-record"]')!;
+    record.click();
+    record.click();
+    await waitUntil(() => q(el, '[data-testid="dictation-record-stop"]'));
+    const stop = q(el, '[data-testid="dictation-record-stop"]')!;
+    stop.click();
+    stop.click();
+    await waitUntil(() => fetches.length > 0);
+    expect(recorder.requests()).to.equal(1);
+    expect(fetches).to.have.length(1);
+    const audio = (await fetches[0].formData()).get('audio') as File;
+    expect(audio.name).to.equal('dictation.mp4');
+    expect(audio.type).to.equal('audio/mp4');
+    el.cancel();
   });
 
   it('is offered when the browser has no recognition at all', async () => {
@@ -273,6 +408,29 @@ describe('agent-dictation server transcription', () => {
     expect(await result).to.equal(null);
     expect(recorder.tracks[0]!.stopped).to.be.true;
     expect(fetches).to.have.length(0);
+  });
+
+  it('explains a throwing recorder Stop, drops late chunks and permits retry', async () => {
+    const [el] = await opened(true);
+    click(el, 'dictation-start');
+    FakeRecognition.last!.fail('network');
+    await el.updateComplete;
+    click(el, 'dictation-server');
+    await el.updateComplete;
+    click(el, 'dictation-record');
+    await waitUntil(() => q(el, '[data-testid="dictation-record-stop"]'));
+    const r = FakeMediaRecorder.last!;
+    r.stop = () => {
+      throw new DOMException('synthetic', 'InvalidStateError');
+    };
+    click(el, 'dictation-record-stop');
+    await waitUntil(() => q(el, '[data-testid="dictation-record"]'));
+    r.ondataavailable?.({ data: new Blob(['late']) });
+    r.onstop?.(new Event('stop'));
+    expect(text(el)).to.include('Try again');
+    expect(recorder.tracks[0].stops).to.equal(1);
+    expect(fetches).to.have.length(0);
+    el.cancel();
   });
 
   it('a server failure explains it and keeps typing available', async () => {
