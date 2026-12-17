@@ -9,12 +9,14 @@
  * it) record once for the account's own speech model, which happens only
  * after the person chose it and pressed Stop. Cancel, closing, leaving or a
  * change of account aborts, releases the microphone and ignores late
- * results. Preloop receives only the reviewed words, marked as voice.
+ * results. Only the reviewed words reach the calling field.
  */
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
 
 import { transcribeAudio } from '../api';
+import { currentConsoleSession } from '../console-session';
 import { consolePanelMotion } from '../console-transition';
 import {
   AudioRecording,
@@ -22,10 +24,13 @@ import {
   SpeechCapture,
   audioRecordingAvailable,
   mediaFailure,
+  recordingFilename,
+  serverFailureMessage,
+  serverTranscriptionAllowed,
   speechRecognition,
+  watchPageLeave,
   type CaptureSnapshot,
   type SpeechFailure,
-  serverFailureMessage,
 } from '../utils/speech-capture';
 
 export { speechRecognition } from '../utils/speech-capture';
@@ -39,7 +44,9 @@ export type DictationStep =
   | 'review'
   | 'failed'
   | 'server-explain'
+  | 'record-starting'
   | 'recording'
+  | 'record-stopping'
   | 'transcribing'
   | 'unavailable';
 
@@ -69,19 +76,18 @@ export class AgentDictation extends LitElement {
   });
   private readonly recording = new AudioRecording();
   private generation = 0;
-  /** Waiting for the microphone permission of a chosen recording. */
-  private recordingStarting = false;
+  private outcome = false;
+  private interrupted = false;
+  private releaseLeave?: () => void;
+  private releaseScope?: () => void;
   private clock: number | null = null;
   private resolve: ((text: string | null) => void) | null = null;
-  private readonly onHidden = (): void => {
-    if (document.visibilityState === 'hidden') this.leave();
-  };
-  private readonly onPageHide = (): void => this.leave();
 
   static styles = [
     consolePanelMotion,
     css`
       dialog {
+        box-sizing: border-box;
         width: min(440px, 100vw);
         max-width: 100vw;
         padding: 0;
@@ -103,6 +109,13 @@ export class AgentDictation extends LitElement {
           max-height: 100dvh;
           margin: 0;
           border-radius: 0;
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-button::part(base) {
+          align-items: center;
+          min-width: 44px;
+          min-height: 44px;
         }
       }
       header,
@@ -184,31 +197,62 @@ export class AgentDictation extends LitElement {
   }
 
   private get serverOffered(): boolean {
-    return this.serverTranscription && audioRecordingAvailable();
+    return (
+      this.serverTranscription &&
+      serverTranscriptionAllowed() &&
+      audioRecordingAvailable()
+    );
   }
 
   /**
    * Show the dialog. Resolves with the reviewed words, or null when the
    * person cancels or types instead.
    */
-  open(): Promise<string | null> {
+  open(mode: 'request' | 'outcome' = 'request'): Promise<string | null> {
     this.finish(null);
     this.reset();
-    if (!AgentDictation.supported) {
+    this.outcome = mode === 'outcome';
+    if (this.outcome) {
+      // Start already tried browser dictation or has no recognizer.
+      if (!this.serverOffered) return Promise.resolve(null);
+      this.step = 'server-explain';
+    } else if (!AgentDictation.supported) {
       this.failure = 'unsupported';
       this.step = 'failed';
     } else this.step = 'explain';
     void this.updateComplete.then(() => {
-      if (this.isConnected && !this.dialog?.open) this.dialog?.showModal();
+      if (this.resolve && this.isConnected && !this.dialog?.open)
+        this.dialog?.showModal();
     });
-    document.addEventListener('visibilitychange', this.onHidden);
-    window.addEventListener('pagehide', this.onPageHide);
+    this.releaseLeave = watchPageLeave(() => this.leave());
+    this.releaseScope = currentConsoleSession()?.cache.onDispose(() =>
+      this.cancel()
+    );
     return new Promise((resolve) => (this.resolve = resolve));
   }
 
   updated(changed: Map<string, unknown>): void {
-    if (changed.has('scope') && changed.get('scope') !== undefined)
+    if (
+      (changed.has('scope') && changed.get('scope') !== undefined) ||
+      (changed.get('serverTranscription') === true && !this.serverTranscription)
+    ) {
       this.cancel();
+      return;
+    }
+    // Keep keyboard focus in the dialog when a step replaces its button.
+    // Leave Close, Cancel and any other surviving focus alone.
+    if (changed.has('step') && this.dialog?.open)
+      void this.updateComplete.then(() => {
+        if (!this.dialog?.open || this.shadowRoot?.activeElement) return;
+        const next =
+          this.dialog.querySelector<HTMLElement>(
+            'textarea, footer sl-button[variant="primary"]:not([disabled])'
+          ) ??
+          this.dialog.querySelector<HTMLElement>(
+            '[data-testid="dictation-type"]'
+          );
+        next?.focus();
+      });
   }
 
   disconnectedCallback(): void {
@@ -221,7 +265,7 @@ export class AgentDictation extends LitElement {
     this.capture.abort();
     this.recording.cancel();
     this.stopClock();
-    this.recordingStarting = false;
+    this.interrupted = false;
     this.transcript = this.interim = this.serverError = '';
     this.failure = null;
   }
@@ -250,6 +294,7 @@ export class AgentDictation extends LitElement {
   }
 
   private start(): void {
+    this.interrupted = false;
     this.failure = null;
     this.capture.start();
   }
@@ -265,9 +310,17 @@ export class AgentDictation extends LitElement {
    * Stop keeps transcribing; its words wait for review.
    */
   private leave(): void {
-    if (this.step === 'listening' || this.step === 'starting') this.stop();
-    if (this.step === 'recording' || this.recordingStarting) {
-      this.recordingStarting = false;
+    // Unlike Stop, leaving revokes the attempt immediately, even while
+    // permission or the final recognition results are pending.
+    if (this.capture.interrupt() && this.step !== 'review') {
+      this.interrupted = true;
+      this.step = 'explain';
+    }
+    if (
+      this.step === 'recording' ||
+      this.step === 'record-starting' ||
+      this.step === 'record-stopping'
+    ) {
       this.generation++;
       this.recording.cancel();
       this.stopClock();
@@ -284,9 +337,11 @@ export class AgentDictation extends LitElement {
   }
 
   private async record(): Promise<void> {
+    if (this.step !== 'server-explain' || !this.resolve) return;
+    if (!this.serverOffered) return this.cancel();
     const generation = ++this.generation;
     this.serverError = '';
-    this.recordingStarting = true;
+    this.step = 'record-starting';
     this.recording.onDeviceLost = () => {
       if (generation !== this.generation) return;
       this.generation++;
@@ -299,25 +354,24 @@ export class AgentDictation extends LitElement {
       await this.recording.start();
     } catch (error) {
       if (generation !== this.generation) return;
-      this.recordingStarting = false;
+      this.step = 'server-explain';
       this.serverError = FAILURE_COPY[mediaFailure(error)].message;
       return;
     }
-    if (generation !== this.generation) {
-      this.recording.cancel();
-      return;
-    }
-    this.recordingStarting = false;
+    if (generation !== this.generation) return;
     this.step = 'recording';
     this.seconds = 0;
     this.clock = window.setInterval(() => this.seconds++, 1000);
   }
 
   private async stopRecording(): Promise<void> {
+    if (this.step !== 'recording') return;
     const generation = this.generation;
     this.stopClock();
+    this.step = 'record-stopping';
     const audio = await this.recording.stop();
     if (generation !== this.generation) return;
+    if (!this.serverOffered) return this.cancel();
     if (!audio) {
       this.serverError = 'Nothing was recorded. Try again, or type instead.';
       this.step = 'server-explain';
@@ -326,7 +380,7 @@ export class AgentDictation extends LitElement {
     this.step = 'transcribing';
     try {
       const { text } = await transcribeAudio(audio, {
-        filename: 'dictation.webm',
+        filename: recordingFilename(audio, 'dictation'),
       });
       if (generation !== this.generation) return;
       const words = (text ?? '').trim();
@@ -355,8 +409,9 @@ export class AgentDictation extends LitElement {
   }
 
   private finish(text: string | null): void {
-    document.removeEventListener('visibilitychange', this.onHidden);
-    window.removeEventListener('pagehide', this.onPageHide);
+    this.releaseLeave?.();
+    this.releaseScope?.();
+    this.releaseLeave = this.releaseScope = undefined;
     if (this.dialog?.open) this.dialog.close();
     const resolve = this.resolve;
     this.resolve = null;
@@ -382,8 +437,8 @@ export class AgentDictation extends LitElement {
           ${
             this.serverOffered && this.failure !== 'denied'
               ? html`<p class="meta">
-                  Or record once and let Preloop transcribe it with the
-                  account's speech model.
+                  If this account has a speech model, you can record once for
+                  transcription.
                 </p>`
               : nothing
           }
@@ -437,18 +492,27 @@ export class AgentDictation extends LitElement {
                 (this.transcript = (e.target as HTMLTextAreaElement).value)}
             ></textarea>
           </label>
-          <p class="meta">Nothing is sent until you press Send.</p>`;
+          <p class="meta">
+            ${
+              this.outcome
+                ? 'Use these words to add them to your draft. You choose the outcome.'
+                : 'Nothing reaches the agent until you press Send.'
+            }
+          </p>`;
       case 'server-explain':
         return html`<p><b>Record for Preloop to transcribe</b></p>
           <p>
-            Preloop records your voice in this browser. When you press Stop it
-            sends the recording once to the account's speech model (the one
-            configured in Models) and puts the words here for you to edit.
+            Record in this browser. When you choose Stop and transcribe, Preloop
+            receives the recording once and uses the account's speech model if
+            available. Its provider processes the audio.
           </p>
           <p class="meta">
-            Press Stop as soon as you finish speaking. The model's provider
-            handles the audio under this account's settings, and nothing reaches
-            the agent until you press Send.
+            Transcription may incur charges.
+            ${
+              this.outcome
+                ? 'Review the words before adding them to your draft.'
+                : 'You can edit the words here and nothing reaches the agent until you press Send.'
+            }
           </p>
           ${
             this.serverError
@@ -456,6 +520,13 @@ export class AgentDictation extends LitElement {
               : nothing
           }
           ${this.typeInstead()}`;
+      case 'record-starting':
+        return html`<p role="status">
+          Allow the microphone when the browser asks. Recording starts after
+          that.
+        </p>`;
+      case 'record-stopping':
+        return html`<p role="status">Finishing the recording…</p>`;
       case 'recording':
         return html`<p role="status" aria-live="polite">
             <span class="dot" aria-hidden="true"></span> Recording
@@ -467,7 +538,8 @@ export class AgentDictation extends LitElement {
           Transcribing the recording…
         </p>`;
       default:
-        return html`<p><b>Before you speak</b></p>
+        return html`${this.interrupted ? html`<p role="status">Dictation stopped when you left the page.</p>` : nothing}
+          <p><b>Before you speak</b></p>
           <p>
             Your browser turns your speech into text. Depending on the browser,
             it may send the audio to its own speech service to do that.
@@ -558,7 +630,9 @@ export class AgentDictation extends LitElement {
       }}
     >
       <header>
-        <h2 id="dictation-title">Dictate a request</h2>
+        <h2 id="dictation-title">
+          ${this.outcome ? 'Dictate an outcome' : 'Dictate a request'}
+        </h2>
         <sl-button size="small" aria-label="Close" @click=${() => this.cancel()}
           >×</sl-button
         >

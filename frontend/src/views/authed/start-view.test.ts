@@ -9,8 +9,11 @@ import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { continueTarget, type StartView } from './start-view';
 import './start-view';
 import {
+  FakeMediaRecorder,
   FakeRecognition,
   installFakeRecognition,
+  installFakeRecorder,
+  removeRecognition,
 } from '../../utils/test-speech';
 
 function json(body: unknown, status = 200): Response {
@@ -40,7 +43,7 @@ describe('Start: What should Preloop do first?', () => {
 
   const mount = async (): Promise<StartView> => {
     const view = await fixture<StartView>(html`<start-view></start-view>`);
-    await waitUntil(() => fetchStub.called);
+    await waitUntil(() => Boolean(Reflect.get(view, 'outcomes')));
     await view.updateComplete;
     return view;
   };
@@ -73,8 +76,15 @@ describe('Start: What should Preloop do first?', () => {
     fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(String(input), location.origin);
       const method = init?.method ?? 'GET';
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      const body =
+        init?.body instanceof FormData
+          ? init.body
+          : init?.body
+            ? JSON.parse(String(init.body))
+            : undefined;
       sent.push({ method, path: url.pathname, body });
+      if (url.pathname.endsWith('/audio/transcriptions'))
+        return json({ text: 'review pull requests' });
       if (url.pathname.endsWith('/console/outcomes/dismiss'))
         return json(outcomes({ welcome_dismissed: true, landing: 'briefing' }));
       if (url.pathname.endsWith('/console/outcomes'))
@@ -304,9 +314,7 @@ describe('Start: What should Preloop do first?', () => {
     expect(root(view).querySelector('.hint')!.textContent).to.contain(
       'No matching outcome. Choose a card.'
     );
-    expect(root(view).textContent).to.contain(
-      'Add a model to describe an outcome in your own words.'
-    );
+    expect(root(view).textContent).not.to.contain('Add a model');
     expect(sent.filter((r) => r.method !== 'GET')).to.have.length(0);
   });
 
@@ -328,17 +336,182 @@ describe('Start: What should Preloop do first?', () => {
   });
   describe('dictation', () => {
     let restore: () => void;
+    let recorder: ReturnType<typeof installFakeRecorder>;
     beforeEach(() => {
       restore = installFakeRecognition();
+      recorder = installFakeRecorder();
       sinon.stub(window, 'confirm').returns(true);
     });
-    afterEach(() => restore());
+    afterEach(() => {
+      recorder.restore();
+      restore();
+      setConsoleSession(null);
+    });
     const input = (view: StartView) =>
       root(view).querySelector<HTMLInputElement>('#say')!;
     const mic = (view: StartView) =>
       root(view).querySelector<HTMLButtonElement>('.mic')!;
     const status = (view: StartView) =>
       root(view).querySelector('[data-testid="say-voice"]')?.textContent ?? '';
+    const type = (view: StartView, draft: string): void => {
+      input(view).value = draft;
+      input(view).dispatchEvent(new Event('input'));
+    };
+    const signIn = (
+      permissions = ['view_ai_models'],
+      enabled = true
+    ): ConsoleReadCache => {
+      const cache = new ConsoleReadCache({
+        scope: 'own',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      });
+      setConsoleSession({ enabled, permissions, cache });
+      return cache;
+    };
+    const offer = (view: StartView) =>
+      root(view).querySelector<HTMLButtonElement>('[data-testid="say-server"]');
+    const writes = () => sent.filter((row) => row.method !== 'GET');
+
+    for (const reason of ['Stop', 'aborted', 'stall']) {
+      it(`recovers from an empty ${reason}, ignores late words and retries with the edited draft`, async () => {
+        signIn();
+        const view = await mount();
+        type(view, 'typed');
+        expect(offer(view)).to.be.null;
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout'],
+        });
+        mic(view).click();
+        const r = FakeRecognition.last!;
+        r.allow();
+        if (reason === 'Stop') mic(view).click();
+        if (reason === 'aborted') r.fail('aborted');
+        clock.tick(reason === 'stall' ? 25_000 : 2050);
+        clock.restore();
+        await view.updateComplete;
+        expect(status(view)).to.contain('Try again');
+        expect(input(view).readOnly).to.be.false;
+        expect(offer(view)).to.exist;
+        type(view, 'edited');
+        r.say('stale');
+        const retry = root(view).querySelector<HTMLButtonElement>(
+          '[data-testid="say-retry"]'
+        )!;
+        retry.focus();
+        retry.click();
+        await view.updateComplete;
+        expect(root(view).activeElement).to.equal(mic(view));
+        expect(input(view).value).to.equal('edited');
+        FakeRecognition.last!.say('and spoken');
+        FakeRecognition.last!.end();
+        await view.updateComplete;
+        expect(input(view).value).to.equal('edited and spoken');
+        expect(offer(view)).to.be.null;
+        expect(recorder.requests()).to.equal(0);
+        expect(writes()).to.be.empty;
+      });
+    }
+
+    it('never restores an earlier draft after edits and a retry', async () => {
+      const view = await mount();
+      type(view, 'first');
+      mic(view).click();
+      FakeRecognition.last!.fail('network');
+      await view.updateComplete;
+      type(view, 'edited  ');
+      await view.updateComplete;
+      root(view)
+        .querySelector<HTMLButtonElement>('[data-testid="say-retry"]')!
+        .click();
+      FakeRecognition.last!.fail('network');
+      await view.updateComplete;
+      expect(input(view).value).to.equal('edited  ');
+      expect(writes()).to.be.empty;
+    });
+
+    for (const [label, enabled, permissions, error] of [
+      ['old frame', false, ['view_ai_models'], 'network'],
+      ['no access', true, ['view_agents'], 'network'],
+      ['refusal', true, ['view_ai_models'], 'not-allowed'],
+    ] as const) {
+      it(`does not offer server recovery for ${label}`, async () => {
+        signIn([...permissions], enabled);
+        const view = await mount();
+        mic(view).click();
+        FakeRecognition.last!.fail(error);
+        await view.updateComplete;
+        expect(offer(view)).to.be.null;
+        expect(recorder.requests()).to.equal(0);
+        expect(writes()).to.be.empty;
+      });
+    }
+
+    it('uses the guarded dialog without recognition and adds only reviewed words on explicit use', async () => {
+      signIn();
+      restore();
+      restore = removeRecognition();
+      FakeMediaRecorder.supported = ['audio/mp4'];
+      const view = await mount();
+      type(view, 'Please');
+      await view.updateComplete;
+      expect(mic(view)).to.be.null;
+      offer(view)!.click();
+      const dialog = root(view).querySelector('agent-dictation')!;
+      const button = (id: string) =>
+        dialog.shadowRoot!.querySelector<HTMLElement>(
+          `[data-testid="dictation-${id}"]`
+        );
+      await waitUntil(() => button('record'));
+      expect(dialog.shadowRoot!.textContent).not.to.contain('press Send');
+      expect(recorder.requests()).to.equal(0);
+      button('record')!.click();
+      await waitUntil(() => button('record-stop'));
+      expect(writes()).to.be.empty;
+      button('record-stop')!.click();
+      await waitUntil(() => button('transcript'));
+      expect(writes()).to.have.length(1);
+      expect(writes()[0].path).to.match(/\/audio\/transcriptions$/);
+      const file = (writes()[0].body as FormData).get('audio') as File;
+      expect(file.name).to.equal('dictation.mp4');
+      expect(recorder.tracks[0].stops).to.equal(1);
+      expect(input(view).value).to.equal('Please');
+      const words = button('transcript') as HTMLTextAreaElement;
+      words.value = 'review our pull requests';
+      words.dispatchEvent(new Event('input'));
+      button('use')!.click();
+      await waitUntil(
+        () => input(view).value === 'Please review our pull requests'
+      );
+      expect(root(view).activeElement).to.equal(input(view));
+      expect(continueButton(view)!.disabled).to.be.true;
+      expect(writes()).to.have.length(1);
+      expect(go.called).to.be.false;
+    });
+
+    it('cancels a chosen recording on scope loss without uploading', async () => {
+      const cache = signIn();
+      const view = await mount();
+      mic(view).click();
+      FakeRecognition.last!.fail('network');
+      await view.updateComplete;
+      offer(view)!.click();
+      const dialog = root(view).querySelector('agent-dictation')!;
+      await dialog.updateComplete;
+      dialog
+        .shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid="dictation-record"]'
+        )!
+        .click();
+      await waitUntil(() => recorder.requests() === 1);
+      cache.dispose();
+      await view.updateComplete;
+      expect(recorder.tracks[0].stops).to.equal(1);
+      expect(offer(view)).to.be.null;
+      expect(writes()).to.be.empty;
+    });
 
     it('keeps the typed words and adds what was said, once', async () => {
       const view = await mount();
