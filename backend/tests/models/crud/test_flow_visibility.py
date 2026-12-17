@@ -472,6 +472,13 @@ def test_model_references(db_session: Session, reserved: models.Flow) -> None:
             commit=False,
         )
     assert crud_flow.get(db_session, id=str(reserved.id), account_id=aid) is None
+    assert (
+        crud_flow.get(db_session, id=reserved.id, account_id=aid, refresh=True) is None
+    )
+    assert (
+        crud_flow.get(db_session, id=reserved.id, refresh=True, for_execution=True)
+        is None
+    )
     assert crud_flow.get(db_session, id=str(shared.id), account_id=aid) is shared
     # Unrelated and ordinary dependencies must never trigger the compatibility veto.
     assert not crud_flow.has_unsupported_dependency(
