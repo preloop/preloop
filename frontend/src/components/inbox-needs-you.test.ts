@@ -587,6 +587,9 @@ describe('Needs you and the Inbox badge', () => {
     );
     await same.updateComplete;
     expect(rows(same)).to.deep.equal(arrived);
+    // Measured at this width: the placeholder is the real height already,
+    // so what sits below it is safe to use before the rows arrive.
+    expect(same.sized).to.equal(true);
     same.remove();
     cold();
     const other = await fixture<InboxNeedsYou>(
@@ -597,6 +600,7 @@ describe('Needs you and the Inbox badge', () => {
     await other.updateComplete;
     // Another width wraps differently: fall back to the shapes.
     expect(rows(other)).not.to.deep.equal(arrived);
+    expect(other.sized).to.equal(false);
   });
 });
 

@@ -86,6 +86,8 @@ export function memberMayOpenActivity(
  * sit beside; at 1280 px they sit below as one disclosure row.
  */
 export const PINS_BESIDE_MIN_WIDTH = 1136;
+/** The longest a cold plan waits, inert, for the queue above to settle. */
+export const PLAN_HOLD_MS = 2000;
 
 /** Whether pins fit beside sections in a lower area this wide. */
 export function pinsFitBeside(width: number): boolean {
@@ -155,6 +157,13 @@ export class BriefingView extends LitElement {
    */
   @state() private stepsReady = false;
   @state() private needsYouShown = true;
+  /**
+   * Whether Needs you above the plan has its first real geometry (rows, zero,
+   * an error). Until then a plan that arrives first is held inert: the queue
+   * still moves it, and a control must not move from under a pointer.
+   */
+  @state() private queueSettled = false;
+  private holdTimer = 0;
   private stepsTimer = 0;
   @state() private hasSteps = false;
   @state() private connecting = false;
@@ -271,6 +280,28 @@ export class BriefingView extends LitElement {
         display: flex;
         flex-direction: column;
         gap: var(--sl-spacing-medium);
+      }
+      /* While even the count is unknown, show a single loading block.
+         Only the lower placeholders wait for its size, never their data. */
+      inbox-needs-you[data-estimating] ~ .plan-placeholder {
+        display: none;
+      }
+      inbox-needs-you[data-estimating] ~ .lower {
+        --briefing-placeholder-display: none;
+      }
+      /* Layout-neutral: the plan's parts stay items of the stack. */
+      .plan-hold {
+        display: contents;
+      }
+      /* Held only on a cold visit. Warm returns release within a frame, so
+         the pending look waits a moment instead of flickering. */
+      .plan-hold[inert] > * {
+        animation: plan-pending 0s linear 150ms forwards;
+      }
+      @keyframes plan-pending {
+        to {
+          opacity: 0.55;
+        }
       }
       .plan-placeholder {
         height: 44px;
@@ -427,6 +458,11 @@ export class BriefingView extends LitElement {
     });
     // Next steps load after Home's own content, or after a slow section.
     this.stepsTimer = window.setTimeout(() => (this.stepsReady = true), 2500);
+    // A hung queue read never holds the plan for long.
+    this.holdTimer = window.setTimeout(
+      () => (this.queueSettled = true),
+      PLAN_HOLD_MS
+    );
     void getAccountDetails()
       .then((details: { organization_name?: string | null }) => {
         const name = details?.organization_name?.trim();
@@ -439,6 +475,7 @@ export class BriefingView extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.clearTimeout(this.stepsTimer);
+    window.clearTimeout(this.holdTimer);
     this.abort.abort();
     this.setup?.abort();
     for (const release of this.cleanup.splice(0)) release();
@@ -619,8 +656,23 @@ export class BriefingView extends LitElement {
         <button @click=${() => void this.readPlan()}>Retry</button>
       </div>`;
     const plan = this.plan;
-    if (!plan) return nothing;
-    return html`${this.renderUnknownOutcome(plan)}${this.renderRails(plan)}`;
+    if (!plan)
+      return this.planLoading &&
+        (!this.outcomes || this.outcomes.choices?.length || this.outcomes.plan)
+        ? html`<div class="plan-placeholder" aria-hidden="true">
+            <span class="slot"></span>
+          </div>`
+        : nothing;
+    // The plan keeps its real size so the sections below settle once; only
+    // its controls wait for the queue above to take its real height.
+    const held = !this.member && !this.queueSettled;
+    return html`<div
+      class="plan-hold"
+      ?inert=${held}
+      aria-busy=${held ? 'true' : nothing}
+    >
+      ${this.renderUnknownOutcome(plan)}${this.renderRails(plan)}
+    </div>`;
   }
 
   /** An address naming no outcome of this plan says so instead of ignoring it. */
@@ -692,8 +744,16 @@ export class BriefingView extends LitElement {
       updateComplete?: Promise<unknown>;
     };
     void Promise.resolve(strip.updateComplete).then(() => {
-      if (this.isConnected) this.needsYouShown = !strip.hidden;
+      if (!this.isConnected) return;
+      this.needsYouShown = !strip.hidden;
+      this.releasePlan();
     });
+  };
+
+  /** The queue above stands at its real height: the plan is safe to use. */
+  private releasePlan = (): void => {
+    this.queueSettled = true;
+    window.clearTimeout(this.holdTimer);
   };
 
   private changeRange(event: Event): void {
@@ -815,6 +875,7 @@ export class BriefingView extends LitElement {
               ></member-home>`
             : html`<inbox-needs-you
                   @inbox-ready=${this.followNeedsYou}
+                  @inbox-sized=${this.releasePlan}
                 ></inbox-needs-you
                 >${this.renderPlan()}`
         }
