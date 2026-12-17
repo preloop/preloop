@@ -174,7 +174,9 @@ def test_authenticated_routes_never_use_discovery(
             server_path = "/api/v1/mcp-servers/" + str(server_id)
             switch = {"connection_mode": "per_member"}
             assert client.put(server_path, headers=bh, json=switch).status_code == 403
-            assert client.put(server_path, headers=ah, json=switch).status_code == 200
+            switched = client.put(server_path, headers=ah, json=switch)
+            assert switched.status_code == 200
+            assert switched.json()["member_connection_state"] == "disconnected"
             assert (
                 client.put(
                     path + "/token", headers=kh, json={"token": "unwanted"}
@@ -197,6 +199,15 @@ def test_authenticated_routes_never_use_discovery(
                 client.put(path + "/token", headers=ah, json={"token": "A"}).status_code
                 == 204
             )
+            for headers, expected in [(ah, "connected"), (bh, "disconnected")]:
+                listed = client.get("/api/v1/mcp-servers", headers=headers).json()
+                detail = client.get(server_path, headers=headers).json()
+                for row in [
+                    next(s for s in listed if s["id"] == str(server_id)),
+                    detail,
+                ]:
+                    assert row["member_connection_state"] == expected
+                    assert row["connection_state"] is None
             assert (
                 client.put(path + "/token", headers=bh, json={"token": "B"}).status_code
                 == 204
@@ -261,6 +272,10 @@ def test_authenticated_routes_never_use_discovery(
                 == "upstream_reconnect_required"
             )
             assert not rpc(client, "/mcp", browser_a, "A")["isError"]
+            assert (
+                client.get(server_path, headers=bh).json()["member_connection_state"]
+                == "reconnect_required"
+            )
             assert (
                 client.put(path + "/token", headers=bh, json={"token": "B"}).status_code
                 == 204

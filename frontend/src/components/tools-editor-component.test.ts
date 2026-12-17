@@ -28,6 +28,69 @@ describe('ToolsEditorComponent – MCP server actions', () => {
     access_rules: [],
   };
 
+  it('labels discovery separately from the member grant in server detail', async () => {
+    localStorage.setItem('accessToken', 'synthetic-session');
+    const fetch = sinon.stub(window, 'fetch').callsFake(async () =>
+      Response.json([
+        {
+          server_id: server.id,
+          auth_type: 'oauth',
+          name: server.name,
+          state: 'disconnected',
+          can_administer: false,
+        },
+      ])
+    );
+    try {
+      const row = {
+        ...server,
+        auth_type: 'oauth',
+        status: 'active',
+        connection_mode: 'per_member',
+        connection_state: 'connected',
+        member_connection_state: 'disconnected',
+      };
+      const el = await fixture<ToolsEditorComponent>(
+        html`<tools-editor-component
+          .detailView=${true}
+          .mcpServers=${[row]}
+          .tools=${[tool]}
+        ></tools-editor-component>`
+      );
+      const root = el.shadowRoot!;
+      const panel = root.querySelector('upstream-connections')!.shadowRoot!;
+      await waitUntil(() => !!panel.querySelector('sl-button'));
+      expect(panel.textContent).to.contain('Not connected');
+      expect(panel.textContent).to.contain('Sign in');
+      expect(root.textContent).to.contain('Discovery · Connected');
+      expect(root.querySelector('[data-testid=oauth-disconnect]')).to.be.null;
+    } finally {
+      fetch.restore();
+      localStorage.removeItem('accessToken');
+    }
+  });
+
+  it('keeps the admin and discovery states out of scoped tool badges', async () => {
+    const row = {
+      ...server,
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      connection_state: 'connected',
+      member_connection_state: 'connected',
+    };
+    const el = await fixture<ToolsEditorComponent>(
+      html`<tools-editor-component
+        mode="scoped"
+        .mcpServers=${[row]}
+        .tools=${[tool]}
+      ></tools-editor-component>`
+    );
+    expect(el.shadowRoot!.querySelector('[data-testid=oauth-connection-state]'))
+      .to.be.null;
+    expect(el.shadowRoot!.querySelector('upstream-connections')).to.be.null;
+  });
+
   it('shows shared server tools with read-only configuration controls', async () => {
     const el = await fixture<ToolsEditorComponent>(html`
       <tools-editor-component

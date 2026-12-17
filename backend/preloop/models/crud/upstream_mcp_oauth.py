@@ -75,6 +75,7 @@ class OAuthSnapshot:
     verifier: str | None = field(default=None, repr=False)
     connection_id: UUID | None = None
     switch_shared: bool = False
+    discovery_only: bool = False
 
 
 def digest(value: str) -> str:
@@ -553,6 +554,11 @@ class CRUDUpstreamMCPOAuth:
             verifier=context["verifier"],
             connection_id=transaction.connection_id,
             switch_shared=context.get("switch_shared") is True,
+            discovery_only=(
+                server.connection_mode == "per_member"
+                and transaction.connection_id is None
+                and not context.get("switch_shared")
+            ),
         )
         db.delete(transaction)
         self.cleanup(db)

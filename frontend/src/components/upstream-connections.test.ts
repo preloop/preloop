@@ -37,6 +37,9 @@ describe('Your connections', () => {
     );
     const root = panel.shadowRoot!;
     await waitUntil(() => root.textContent?.includes('Not connected') === true);
+    expect(root.querySelector('sl-button')?.textContent?.trim()).to.equal(
+      'Sign in'
+    );
     (root.querySelector('sl-button') as HTMLElement).click();
     await panel.updateComplete;
     const input = root.querySelector('input')!;
@@ -47,6 +50,70 @@ describe('Your connections', () => {
     expect(fetch.calledThrice).to.equal(true);
     expect(root.querySelector('table')).to.equal(null);
   });
+  it('offers an assignment to an unassigned agent without using the admin grant', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    let mode = 'unassigned';
+    sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+      if (String(url).endsWith('/assignments/agent/example-agent')) {
+        if (init?.method === 'PUT') {
+          mode = JSON.parse(String(init.body)).mode;
+          return new Response(null, { status: 204 });
+        }
+        return Response.json({ mode });
+      }
+      if (String(url).endsWith('/members')) return Response.json([]);
+      return Response.json([
+        {
+          server_id: 'example',
+          name: 'Calendar',
+          auth_type: 'bearer',
+          state: 'connected',
+          can_administer: true,
+        },
+      ]);
+    });
+    const el = await fixture<UpstreamConnections>(
+      html`<upstream-connections
+        principalId="example-agent"
+      ></upstream-connections>`
+    );
+    const panel = el.shadowRoot!;
+    await waitUntil(() => !!panel.querySelector('sl-button'));
+    expect(panel.textContent).to.contain('No connection assigned');
+    expect(panel.textContent).not.to.contain('Connected');
+    panel.querySelector('sl-button')!.click();
+    await el.updateComplete;
+    const select = panel.querySelector('select')!;
+    select.value = 'owner';
+    select.dispatchEvent(new Event('change'));
+    panel.querySelector('form')!.requestSubmit();
+    await waitUntil(() => panel.textContent!.includes('Owner connection'));
+  });
+
+  it('uses the personal OAuth endpoint from the directory', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .resolves(new Response(null, { status: 403 }));
+    const server = {
+      id: 'example',
+      name: 'Calendar',
+      auth_type: 'oauth',
+      connection_mode: 'per_member',
+      connection_state: 'connected',
+      member_connection_state: 'disconnected',
+    };
+    const el = await fixture<UpstreamConnections>(
+      html`<upstream-connections .summary=${server}></upstream-connections>`
+    );
+    expect(fetch.called).to.equal(false);
+    el.shadowRoot!.querySelector('sl-button')!.click();
+    await waitUntil(() => !!el.shadowRoot!.querySelector('[role=alert]'));
+    expect(fetch.firstCall.args[0]).to.equal(
+      '/api/v1/upstream-connections/example/authorize-token'
+    );
+  });
+
   it('shows a personal key binding without assignment controls', async () => {
     localStorage.setItem('accessToken', 'example-session');
     sinon.stub(window, 'fetch').callsFake(async (url) => {
@@ -109,7 +176,7 @@ describe('Your connections', () => {
         );
         await waitUntil(() => !!panel.shadowRoot!.querySelector('sl-button'));
         expect(panel.shadowRoot!.textContent).to.contain(
-          'No connection assigned to this key'
+          'No connection assigned'
         );
         expect(panel.shadowRoot!.textContent).to.contain('Assign connection');
         if (target === 'example') {

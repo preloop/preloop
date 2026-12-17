@@ -6,6 +6,8 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
+import './upstream-connections';
+import type { MCPServer } from './mcp-server-card';
 import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
@@ -106,6 +108,7 @@ export class MCPSetupDialog extends LitElement {
       }
     `,
   ];
+  @property({ attribute: false }) servers: MCPServer[] = [];
   @property({ attribute: false }) assignedSets: string[] = [];
   @property() setSlug = '';
   @property({ type: Boolean }) open = false;
@@ -170,6 +173,9 @@ export class MCPSetupDialog extends LitElement {
   }
 
   render() {
+    const personal = this.servers.filter(
+      (server) => server.connection_mode === 'per_member'
+    );
     const origin = window.location.origin;
     const client = MCP_SETUP_CLIENTS[this.client];
     const url =
@@ -203,6 +209,14 @@ export class MCPSetupDialog extends LitElement {
                 (${this.assignedSets.join(', ')}).
               </p>
               <code>${url}</code>`
+          : nothing
+      }
+      ${
+        this.open && personal.length
+          ? html`<section>
+              <h3>Your connections</h3>
+              ${personal.map((server) => html`<p><strong>${server.name}</strong> · <upstream-connections .summary=${server}></upstream-connections></p>`)}
+            </section>`
           : nothing
       }
       <sl-select

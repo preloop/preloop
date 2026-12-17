@@ -36,6 +36,7 @@ import type { AccountGovernanceDefaults, McpDefault } from '../../types';
 import '../../components/mcp-server-form';
 import type { MCPServerForm } from '../../components/mcp-server-form';
 import '../../components/upstream-connections';
+import type { ConnectionState } from '../../utils/mcp-sign-in';
 import {
   clearRuleSuggestions,
   pendingRuleSuggestions,
@@ -285,7 +286,7 @@ export class ToolsView extends LitElement {
   @state() private oauthFailure = 'Start sign-in again from the server.';
   @state() private oauthRecovery: { id: string; apiKey: boolean } | null = null;
   @state() private editingWithKey = false;
-  @state() private oauthAlert: 'success' | 'error' | null = null;
+  @state() private oauthAlert: 'success' | 'discovery' | 'error' | null = null;
   /** The rules saved from a server's suggestions, until dismissed. */
   @state() private starterNotice: {
     counts: string;
@@ -579,8 +580,8 @@ export class ToolsView extends LitElement {
     if (window.location.hash) {
       const hashParams = new URLSearchParams(window.location.hash.substring(1));
       const setupMcp = hashParams.get('setup_mcp');
-      if (setupMcp === 'success') {
-        this.oauthAlert = 'success';
+      if (setupMcp === 'success' || setupMcp === 'discovery') {
+        this.oauthAlert = setupMcp;
       } else if (setupMcp === 'error') {
         const stage = hashParams.get('stage');
         const messages: Record<string, string> = {
@@ -1300,7 +1301,7 @@ export class ToolsView extends LitElement {
     const failed = server.status === 'error';
     return html`<sl-dialog
       open
-      label=${`${failed ? 'Check connection' : 'Tool access'} · ${server.name}`}
+      label=${`${failed ? (server.connection_mode === 'per_member' ? 'Check discovery' : 'Check connection') : 'Tool access'} · ${server.name}`}
       data-testid="server-access-dialog"
       @sl-request-close=${(event: CustomEvent) => {
         if (event.target !== event.currentTarget) return;
@@ -2969,6 +2970,23 @@ export class ToolsView extends LitElement {
     `;
   }
 
+  private _memberConnectionsChanged(
+    event: CustomEvent<Array<{ server_id: string; state: ConnectionState }>>
+  ): void {
+    const states = new Map(
+      event.detail.map((row) => [row.server_id, row.state])
+    );
+    const update = (server: MCPServer): MCPServer => {
+      const state = states.get(server.id);
+      return state && state !== server.member_connection_state
+        ? { ...server, member_connection_state: state }
+        : server;
+    };
+    this.mcpServers = this.mcpServers.map(update);
+    if (this.editingMCPServer)
+      this.editingMCPServer = update(this.editingMCPServer);
+  }
+
   private _renderMcpTab() {
     return html`
       ${this.assignments.length ? html`<strong>${this.fullCatalogue ? 'Full account catalogue' : 'What you can call'}</strong>` : nothing}
@@ -2976,7 +2994,7 @@ export class ToolsView extends LitElement {
         Served through Preloop's MCP firewall: the Preloop server and any MCP
         server you add.
       </p>
-      ${!this.mcpSetupOpen && this.mcpServers.some((s) => s.connection_mode === 'per_member') ? html`<upstream-connections></upstream-connections>` : nothing}
+      ${!this.mcpSetupOpen && this.mcpServers.some((s) => s.connection_mode === 'per_member') ? html`<upstream-connections .inventory=${this.mcpServers}></upstream-connections>` : nothing}
       ${this._renderSummaryStrip()} ${this._renderMcpToolbar()}
       ${this._renderMcpEditor()}
     `;
@@ -3538,7 +3556,10 @@ export class ToolsView extends LitElement {
       </view-header>
 
       <div class="column-layout extra-wide">
-        <div class="main-column">
+        <div
+          class="main-column"
+          @member-connections-changed=${this._memberConnectionsChanged}
+        >
           ${
             this.isAddingMCPServer && this._canCreateMcpServer()
               ? html`<mcp-server-form
@@ -3563,7 +3584,7 @@ export class ToolsView extends LitElement {
               : ''
           }
           ${
-            this.oauthAlert === 'success'
+            this.oauthAlert === 'success' || this.oauthAlert === 'discovery'
               ? html`<sl-alert
                   variant="success"
                   open
@@ -3571,7 +3592,9 @@ export class ToolsView extends LitElement {
                   @sl-after-hide=${() => (this.oauthAlert = null)}
                 >
                   <sl-icon slot="icon" name="check2-circle"></sl-icon>
-                  <strong>Server connected.</strong>
+                  <strong
+                    >${this.oauthAlert === 'discovery' ? 'Discovery connection saved.' : 'Server connected.'}</strong
+                  >
                 </sl-alert>`
               : ''
           }
@@ -3724,6 +3747,7 @@ export class ToolsView extends LitElement {
                   : this._renderTabs()
           }
           <mcp-setup-dialog
+            .servers=${this.visibleServers}
             .setSlug=${this.toolSetSlug || this.assignments[0]?.slug || ''}
             .assignedSets=${this.assignments.map((a) => a.name)}
             ?open=${this.showSetupDialog}

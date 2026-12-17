@@ -230,6 +230,68 @@ describe('ToolsView (approvals + conditions)', () => {
     invalidateApiCaches();
   });
 
+  it('labels discovery OAuth success separately from personal sign-in', async () => {
+    history.replaceState({}, '', '#setup_mcp=discovery');
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    expect(el.shadowRoot!.textContent).to.contain(
+      'Discovery connection saved.'
+    );
+  });
+
+  it('keeps the directory and Your connections in sync after token changes', async () => {
+    const server = {
+      id: 'calendar',
+      name: 'Calendar',
+      auth_type: 'bearer',
+      status: 'active',
+      connection_mode: 'per_member',
+      member_connection_state: 'disconnected',
+    };
+    const path = '/api/v1/upstream-connections';
+    fetchStub
+      .withArgs('/api/v1/mcp-servers')
+      .callsFake(async () => Response.json([server]));
+    fetchStub.withArgs(path).callsFake(async () =>
+      Response.json([
+        {
+          server_id: server.id,
+          auth_type: server.auth_type,
+          name: server.name,
+          state: server.member_connection_state,
+          can_administer: false,
+        },
+      ])
+    );
+    fetchStub.withArgs(path + '/calendar/token').callsFake(async () => {
+      server.member_connection_state = 'connected';
+      return new Response(null, { status: 204 });
+    });
+    fetchStub.withArgs(path + '/calendar').callsFake(async () => {
+      server.member_connection_state = 'disconnected';
+      return new Response(null, { status: 204 });
+    });
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const root = el.shadowRoot!;
+    const summary = () =>
+      root
+        .querySelector('tools-editor-component')
+        ?.shadowRoot?.querySelector('upstream-connections')?.shadowRoot;
+    await waitUntil(() => !!summary()?.querySelector('sl-button'));
+    const panel = root.querySelector('upstream-connections')!.shadowRoot!;
+    expect(panel.textContent).to.contain('Not connected');
+    summary()!.querySelector('sl-button')!.click();
+    await waitUntil(() => !!summary()!.querySelector('input'));
+    summary()!.querySelector('input')!.value = 'synthetic';
+    summary()!.querySelector('form')!.requestSubmit();
+    await waitUntil(() => panel.textContent!.includes('Disconnect'));
+    expect(summary()!.textContent).to.contain('Connected');
+    [...panel.querySelectorAll('sl-button')]
+      .find((item) => item.textContent?.trim() === 'Disconnect')!
+      .click();
+    await waitUntil(() => summary()!.textContent!.includes('Not connected'));
+    expect(panel.textContent).to.contain('Not connected');
+  });
+
   it('shows assigned tools and hides unavailable actions for a viewer', async () => {
     const reply = (path: RegExp, data: unknown) =>
       fetchStub
