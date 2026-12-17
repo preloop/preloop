@@ -1,7 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { pageUrl, readNav, readPage, renderIndex } from './build-docs-index.mjs';
+
+test('the docs index parser is pinned as a direct dev dependency', () => {
+  const require = createRequire(import.meta.url);
+  const { devDependencies } = require('../package.json');
+  assert.equal(devDependencies.parse5, require('parse5/package.json').version);
+});
 
 // Frontend-only checkouts and build contexts carry no docs sources; the
 // freshness check runs wherever the docs and mkdocs.yml are present.
