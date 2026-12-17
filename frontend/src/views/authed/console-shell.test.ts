@@ -847,11 +847,23 @@ describe('ConsoleShell', () => {
   describe('Policies preview gate', () => {
     /** Re-stub fetch with a chosen policies_console flag and superuser bit. */
     function stubShell(
-      opts: { policiesConsole?: boolean; isSuperuser?: boolean } = {}
+      opts: {
+        policiesConsole?: boolean;
+        isSuperuser?: boolean;
+        newConsole?: boolean;
+      } = {}
     ) {
       invalidateApiCaches();
       fetchStub.callsFake(async (input: RequestInfo | URL) => {
         const url = typeof input === 'string' ? input : input.toString();
+        if (opts.newConsole && url.endsWith('/console/me'))
+          return Response.json({
+            scope: 'test',
+            revision: '1',
+            new_console: true,
+            revealed: [],
+            sections: {},
+          });
         if (url.endsWith('/api/v1/features')) {
           return new Response(
             JSON.stringify({
@@ -938,6 +950,34 @@ describe('ConsoleShell', () => {
       expect(el.shadowRoot?.querySelector('.main-content slot')).to.not.exist;
 
       window.history.replaceState({}, '', originalPath);
+    });
+
+    it('does not load a Rules review behind a feature denial', async () => {
+      await import('./policies-view');
+      const original = location.href;
+      try {
+        history.replaceState(null, '', '/console/rules?proposal=example');
+        stubShell({ newConsole: true });
+        const el = await mountShell();
+        const { currentConsoleSession } = await import('../../console-session');
+        expect(currentConsoleSession()?.enabled).to.be.true;
+        const page = document.createElement('policies-view');
+        el.append(page);
+        await page.updateComplete;
+        expect(page.shadowRoot?.querySelector('policy-proposals')).not.to.exist;
+        expect(el.shadowRoot?.querySelector('permission-denied')).to.exist;
+        expect(page.shadowRoot?.querySelector('rule-directory')).not.to.exist;
+        expect(
+          fetchStub
+            .getCalls()
+            .some((call) =>
+              String(call.args[0]).includes('/policies/proposals')
+            )
+        ).to.be.false;
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState(null, '', original);
+      }
     });
 
     it('never assigns the routed child on a denied path', async () => {

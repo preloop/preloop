@@ -6,6 +6,7 @@ import {
   rulesMore,
 } from '../../components/rule-navigation';
 import '../../components/rule-directory';
+import type { ConsoleShell } from './console-shell';
 import '../../components/discovery-rule-form';
 import './rule-panels';
 import { hasFileDraft, discardFileDraft } from './rule-files';
@@ -4002,6 +4003,12 @@ defaults:
   render() {
     if (this.resolvingRules)
       return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    // A denied outlet hides its slot but leaves its child connected.
+    if (
+      this.rulesSession &&
+      this.closest<ConsoleShell>('console-shell')?.canReadPolicies === false
+    )
+      return nothing;
     if (this.rulesSession && this._activeTab !== 'rules')
       return html`<rule-panels
         .session=${this.rulesSession}
