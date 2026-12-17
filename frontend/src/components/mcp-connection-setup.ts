@@ -15,9 +15,11 @@ import { hasPermission } from '../permissions';
 import {
   toolSetRequest,
   ToolSetRequestError,
+  type MemberAccess,
   type ToolSet,
 } from '../services/tool-sets';
 import { auditHref } from '../utils/audit-link';
+import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
 import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/ide-configs';
 import type { ToolWithRules } from './tools-editor-component';
 import { incompleteSignIn } from '../utils/mcp-sign-in';
@@ -34,6 +36,11 @@ export class McpConnectionSetup extends LitElement {
   @property({ attribute: false }) user: UserProfile | null = null;
   @property({ attribute: false }) servers: MCPServer[] = [];
   @property({ attribute: false }) tools: ToolWithRules[] = [];
+  /** Only the new setup page supplies a membership read. Null means it failed. */
+  @property({ attribute: false }) memberAccess?: MemberAccess | null;
+  @property({ attribute: false }) canRegister = false;
+  @state() private discovery = false;
+  @state() private managed = false;
   @property({ type: Boolean }) inventoryReady = false;
   @property({ type: Boolean }) loading = false;
   @property() assignedSlug = '';
@@ -120,6 +127,10 @@ export class McpConnectionSetup extends LitElement {
       padding: var(--sl-spacing-x-small);
       margin-block: var(--sl-spacing-small);
     }
+    sl-switch {
+      display: block;
+      margin-block: var(--sl-spacing-medium);
+    }
     a {
       color: var(--sl-color-primary-700);
     }
@@ -131,6 +142,37 @@ export class McpConnectionSetup extends LitElement {
       margin-block-end: var(--sl-spacing-x-small);
     }
   `;
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (
+      [
+        'user',
+        'serverId',
+        'assignedSlug',
+        'memberAccess',
+        'canRegister',
+        'slug',
+        'tools',
+        'servers',
+        'connections',
+        'sets',
+        'loading',
+        'inventoryReady',
+      ].some((key) => changed.has(key))
+    ) {
+      this.discovery = this.managed = false;
+      if (
+        this.memberAccess !== undefined &&
+        (changed.has('user') || changed.has('serverId'))
+      )
+        this.slug = '';
+    }
+  }
+
+  disconnectedCallback(): void {
+    this.discovery = this.managed = false;
+    super.disconnectedCallback();
+  }
 
   protected updated(changed: PropertyValues<this>): void {
     if (changed.has('user')) {
@@ -191,15 +233,20 @@ export class McpConnectionSetup extends LitElement {
 
   private async checkClient(): Promise<void> {
     if (this.checking || !this.user) return;
-    const userId = this.user.id;
+    const user = this.user;
+    const userId = user.id;
+    const current = (): boolean =>
+      this.memberAccess === undefined
+        ? this.user?.id === userId
+        : this.user === user;
     this.checking = true;
     this.clientError = false;
     try {
       const clients = await listConnectedMcpClients();
-      if (this.user?.id === userId)
+      if (current())
         this.clients = clients.filter((row) => row.user_id === userId);
     } catch {
-      if (this.user?.id === userId) {
+      if (current()) {
         this.clients = null;
         this.clientError = true;
       }
@@ -477,6 +524,18 @@ export class McpConnectionSetup extends LitElement {
     if (this.assignmentBlocker) return this.assignmentBlocker;
     if (!this.inventoryReady) return 'Service inventory is unavailable.';
     if (!server) return 'Choose a service first.';
+    if (this.memberAccess !== undefined) {
+      if (this.loading) return 'Checking access…';
+      if (
+        !this.memberAccess ||
+        !Array.isArray(this.memberAccess.assignments) ||
+        (this.memberAccess.assignments[0]?.slug ?? '') !== this.assignedSlug ||
+        this.memberAccess.assignments.some((set) => !set.enabled || !set.slug)
+      )
+        return 'Your tool set access is unavailable. Refresh setup status.';
+      if (this.setStatus === 'denied' && this.memberAccess.can_manage)
+        return 'Could not verify the selected tool set. Refresh setup status.';
+    }
     if (
       server.status !== 'active' ||
       (server.auth_type === 'oauth' && server.connection_state !== 'connected')
@@ -498,12 +557,57 @@ export class McpConnectionSetup extends LitElement {
     return '';
   }
 
+  private copyBlock(value: string, label: string): unknown {
+    return html`<div class="copy">
+      <pre><code>${value}</code></pre>
+      <sl-copy-button .value=${value} copy-label=${label}></sl-copy-button>
+    </div>`;
+  }
+
+  private managedSetup(slug: string): unknown {
+    if (
+      !this.memberAccess ||
+      !this.canRegister ||
+      !this.can('manage_own_agents') ||
+      (slug && !this.memberAccess.can_manage)
+    )
+      return nothing;
+    const close = (): void => {
+      this.managed = false;
+      this.renderRoot.querySelector<HTMLElement>('[data-managed]')?.focus();
+    };
+    return html`<sl-button
+        size="small"
+        data-managed
+        @click=${() => (this.managed = true)}
+      >
+        Set up a managed agent
+      </sl-button>
+      ${
+        this.managed
+          ? html`<sl-dialog
+              open
+              label="Set up a managed agent"
+              @sl-request-close=${(event: Event) => {
+                if (event.target === event.currentTarget) close();
+              }}
+            >
+              <preloop-deploy-wizard
+                .initialPath=${'custom'}
+                .initialUsage=${'mcp'}
+                .initialSetSlug=${slug}
+                .discovery=${this.discovery}
+                @deploy-cancel=${close}
+                @deploy-wizard-done=${close}
+              ></preloop-deploy-wizard>
+            </sl-dialog>`
+          : nothing
+      }`;
+  }
+
   private renderClient(set: ToolSet | undefined, blocker: string) {
     const slug = set?.slug || this.assignedSlug;
-    const url =
-      window.location.origin +
-      '/mcp/v1' +
-      (slug ? '/sets/' + encodeURIComponent(slug) : '');
+    const url = mcpEndpoint(slug, this.discovery);
     const config =
       this.client === 'other'
         ? {
@@ -541,14 +645,11 @@ export class McpConnectionSetup extends LitElement {
                     ${Object.entries(MCP_SETUP_CLIENTS).map(([id, name]) => html`<option value=${id}>${name}</option>`)}
                   </select>
                 </label>
-                <div class="copy">
-                  <pre><code>${config.code}</code></pre>
-                  <sl-copy-button
-                    .value=${config.code}
-                    copy-label="Copy client configuration"
-                  ></sl-copy-button>
-                </div>
-                <p>${config.instructions}</p>`
+                ${this.memberAccess ? discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled)) : nothing}
+                ${this.memberAccess && config.code !== url ? this.copyBlock(url, 'Copy endpoint') : nothing}
+                ${this.copyBlock(config.code, 'Copy client configuration')}
+                <p>${config.instructions}</p>
+                ${this.managedSetup(slug)}`
             : html`<p role="status">${blocker}</p>`
         }
       </li>
@@ -559,12 +660,22 @@ export class McpConnectionSetup extends LitElement {
     return html`
       <li>
         <h3>Verify the connection</h3>
-        <p>
-          From the client, list the tools at the configured endpoint. This check
-          sends no tool call. Confirm the tools you expect appear. For a first
-          tool event, use an operation you know only reads data and inspect its
-          result. Use audit to review what was allowed or blocked.
-        </p>
+        ${
+          this.discovery
+            ? html`<p>
+                Use <code>search_tools</code> to find an expected read and
+                <code>call_tool</code> to request it. This mode does not scan
+                the service or change access. Check the result in your client.
+                Activity alone does not confirm success.
+              </p>`
+            : html`<p>
+                From the client, list the tools at the configured endpoint. This
+                check sends no tool call. Confirm the tools you expect appear.
+                For a first tool event, use an operation you know only reads
+                data and inspect its result. Use audit to review what was
+                allowed or blocked.
+              </p>`
+        }
         <div class="actions">
           <sl-button
             size="small"
@@ -588,7 +699,9 @@ export class McpConnectionSetup extends LitElement {
                             <dd>
                               ${
                                 row.first_use
-                                  ? 'Connection verified: Preloop observed an authenticated request from this app.'
+                                  ? this.memberAccess
+                                    ? 'Activity observed. This app made an authenticated request.'
+                                    : 'Connection verified: Preloop observed an authenticated request from this app.'
                                   : 'Authorized · unverified. Preloop is waiting for an authenticated request.'
                               }
                               ${

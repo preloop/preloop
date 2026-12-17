@@ -179,6 +179,11 @@ export class PreloopDeployWizard extends LitElement {
         toolSetRequest<Caller[]>('/callers', 'GET'),
         toolSetRequest<ToolSet[]>(),
       ]);
+      if (
+        this.setupSession?.enabled &&
+        (!this.isConnected || this.setupSession.cache.disposed)
+      )
+        return;
       this.customOwners = callers.filter((caller) => caller.kind === 'users');
       this.customSets = sets;
       if (this.initialSetSlug && !this.customSet) {
@@ -286,6 +291,10 @@ export class PreloopDeployWizard extends LitElement {
   private cliGeneration = 0;
   private customGeneration = 0;
   private registrationGeneration = 0;
+  private readonly setupSession = currentConsoleSession();
+  private releaseSetup?: () => void;
+  @state() private setupAllowed?: boolean;
+  private choicesReady = false;
   @state()
   private customPolling = false;
 
@@ -312,10 +321,27 @@ export class PreloopDeployWizard extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    const session = this.setupSession;
+    if (session?.enabled) {
+      this.releaseSetup = session.cache.onDispose(() => {
+        this.setupAllowed = this.discovery = false;
+        this.resetCustomState();
+      });
+    }
     // Only account admins can connect a Claude organization; the option is
     // not offered to anyone the settings page would refuse.
     void getUserProfile()
       .then((user) => {
+        if (session?.enabled) {
+          const { account, effectivePerson } = session.cache.scope;
+          this.setupAllowed =
+            !session.cache.disposed &&
+            user.account_id === account &&
+            user.id === effectivePerson &&
+            !user.enroll_only &&
+            hasPermission(session.permissions, 'manage_own_agents') &&
+            hasPermission(user.permissions, 'manage_own_agents');
+        }
         this.canAssignToolSet = !!(
           user.is_account_owner ||
           user.is_superuser ||
@@ -336,6 +362,7 @@ export class PreloopDeployWizard extends LitElement {
         );
       })
       .catch(() => {
+        if (session?.enabled) this.setupAllowed = false;
         this.canConnectClaudeOrg = false;
       });
     this.onboardingPath = this.savedOnboardingStep();
@@ -366,6 +393,8 @@ export class PreloopDeployWizard extends LitElement {
   }
 
   disconnectedCallback() {
+    this.releaseSetup?.();
+    if (this.setupSession?.enabled) this.discovery = false;
     super.disconnectedCallback();
     // Cancel any in-flight polling timers so a torn-down wizard does
     // not keep firing fetches or dispatch events after it is gone.
@@ -387,6 +416,30 @@ export class PreloopDeployWizard extends LitElement {
       });
   }
 
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (!this.setupSession?.enabled || !this.hasUpdated) return;
+    if (changed.has('customSets')) {
+      this.choicesReady = true;
+      this.customSets = this.customSets.filter(
+        (set) => set.enabled && !!set.slug
+      );
+    }
+    // Loading the incoming selection is the only change that keeps the URL.
+    const selectingInitial =
+      changed.has('customSets') &&
+      !changed.get('customSet') &&
+      this.assignedSet?.slug === this.initialSetSlug;
+    if (
+      changed.has('customOwner') ||
+      changed.has('customUsage') ||
+      (changed.has('customSet') && !selectingInitial) ||
+      (changed.has('onboardingPath') && this.onboardingPath !== 'custom') ||
+      changed.get('customSubStep') === 'result'
+    ) {
+      this.discovery = false;
+    }
+  }
+
   updated(changedProperties: Map<string, unknown>) {
     super.updated(changedProperties);
     if (changedProperties.has('initialPath')) {
@@ -405,9 +458,11 @@ export class PreloopDeployWizard extends LitElement {
     }
     if (
       (changedProperties.has('onboardingPath') ||
+        changedProperties.has('setupAllowed') ||
         changedProperties.has('canAssignToolSet') ||
         changedProperties.has('isAdmin')) &&
       this.onboardingPath === 'custom' &&
+      (!this.setupSession?.enabled || this.setupAllowed) &&
       (this.canAssignToolSet || this.isAdmin)
     ) {
       void this.loadCustomChoices();
@@ -662,6 +717,14 @@ export class PreloopDeployWizard extends LitElement {
     const displayName = this.customDisplayName.trim();
     if (!displayName) {
       this.customError = 'Agent name is required.';
+      return;
+    } else if (
+      this.setupSession?.enabled &&
+      (this.setupBlocked ||
+        this.creatingSet ||
+        (this.customUsage !== 'models' &&
+          (this.customChoicesLoading || !!this.customChoicesError)))
+    ) {
       return;
     }
     this.customError = '';
@@ -1393,7 +1456,80 @@ export class PreloopDeployWizard extends LitElement {
     </div>`;
   }
 
+  /** A vanished Tools selection must never silently become account access. */
+  private get setupBlocked(): boolean {
+    return (
+      !this.setupAllowed ||
+      (!!this.customOwner &&
+        !this.customOwners.some((row) => row.id === this.customOwner)) ||
+      (this.customUsage !== 'models' &&
+        !!this.initialSetSlug &&
+        !this.customChoicesLoading &&
+        !this.customChoicesError &&
+        !this.customSets.some((set) => set.slug === this.initialSetSlug)) ||
+      (this.customUsage !== 'models' &&
+        !!this.customSet &&
+        !this.assignedSet?.enabled)
+    );
+  }
+
+  private renderCustomAccess(): unknown {
+    if (!this.setupSession?.enabled) return nothing;
+    const owner = this.customOwners.find((row) => row.id === this.customOwner);
+    return html`<section class="notice info">
+      <div>
+        <strong>What this allows</strong><br />
+        ${this.customDisplayName.trim() || 'The new agent'} will have its own
+        key, shown once. Owner · ${owner?.name || 'You'}.
+        ${
+          this.assignedSet
+            ? html`Tool set · ${this.assignedSet.name}. Other limits still
+              apply.`
+            : 'No direct tool set. Account and owner limits still apply.'
+        }
+        Review effective access before use. The usage choice guides setup and
+        does not restrict the key.
+        ${
+          this.customUsage === 'models'
+            ? nothing
+            : html`
+                <div>
+                  Tool endpoint
+                  <code style="overflow-wrap:anywhere"
+                    >${mcpEndpoint(this.assignedSet?.slug ?? '', this.discovery)}</code
+                  >
+                </div>
+              `
+        }
+        ${
+          hasPermission(this.setupSession.permissions, 'view_agents')
+            ? nothing
+            : 'Checking activity requires permission to view agents.'
+        }
+      </div>
+    </section>`;
+  }
+
   private renderCustomPathState() {
+    if (this.setupSession?.enabled && this.setupBlocked) {
+      if (
+        this.setupAllowed === undefined ||
+        (this.setupAllowed &&
+          (this.canAssignToolSet || this.isAdmin) &&
+          !this.choicesReady)
+      )
+        return html`<p role="status">Checking access…</p>`;
+      return html`<div class="wizard-shell">
+        <p role="alert">
+          ${
+            this.setupAllowed
+              ? 'The owner or tool set is unavailable. Go back and check your selection.'
+              : 'You cannot register a managed agent here. Check your account and permissions.'
+          }
+        </p>
+        ${this.renderActions(!this.hideBack)}
+      </div>`;
+    }
     return html`
       <div class="wizard-shell">
         ${
@@ -1492,6 +1628,13 @@ export class PreloopDeployWizard extends LitElement {
 
       <div class="wizard-form">
         ${this.renderError()}
+        ${
+          (this.customUsage === 'mcp' || this.needsSetAcknowledgement) &&
+          !this.customChoicesLoading &&
+          !this.customChoicesError
+            ? this.renderCustomAccess()
+            : nothing
+        }
 
         <sl-input
           label="Agent name"
@@ -1633,21 +1776,7 @@ export class PreloopDeployWizard extends LitElement {
                 </div>
               `
         }
-        ${this.renderCustomSummary(enabledModels)}
-        ${
-          currentConsoleSession()?.enabled
-            ? html`<section class="notice info">
-                <strong>What this allows</strong>
-                <span
-                  >${this.customDisplayName} will receive its own key under
-                  ${this.customSets.find((s) => s.id === this.customSet)?.name || 'the current account rules'}.
-                  The key is shown once. Cannot tell yet which calls will pass
-                  until this agent exists. Review its access before using the
-                  key.</span
-                >
-              </section>`
-            : nothing
-        }
+        ${this.renderCustomSummary(enabledModels)} ${this.renderCustomAccess()}
       </div>
 
       ${this.renderActions(
@@ -1743,6 +1872,12 @@ export class PreloopDeployWizard extends LitElement {
                   environment.</span
                 >
               </div>
+            `
+          : nothing
+      }
+      ${
+        token && (!this.setupSession?.enabled || this.customUsage !== 'models')
+          ? html`
               <div class="command-steps">
                 ${this.renderCommandStep('MCP URL', mcpUrl)}
                 ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
@@ -1757,6 +1892,24 @@ export class PreloopDeployWizard extends LitElement {
                     ></sl-copy-button>
                   </div>
                 </div>
+                ${
+                  this.setupSession?.enabled &&
+                  this.discovery &&
+                  this.customUsage === 'both'
+                    ? html`<p>
+                        Use <code>search_tools</code> to find a tool and
+                        <code>call_tool</code> to request it.
+                      </p>`
+                    : nothing
+                }
+              </div>
+            `
+          : nothing
+      }
+      ${
+        token
+          ? html`
+              <div class="command-steps">
                 <div class="command-step">
                   <div class="command-label">Gateway credential</div>
                   <div class="command-row">
@@ -1803,6 +1956,19 @@ ${snippet}</pre>
           ? html`<upstream-connections
               .principalId=${agentId}
             ></upstream-connections>`
+          : nothing
+      }
+      ${
+        this.setupSession?.enabled && this.customUsage !== 'models'
+          ? html`<p class="wizard-copy">
+              ${
+                hasPermission(this.setupSession.permissions, 'view_agents')
+                  ? this.discovery
+                    ? 'Searching alone does not verify a call. Check the requested tool’s result in your client.'
+                    : 'Check the result in your client.'
+                  : 'You may lack permission to verify activity. Check the result in your client.'
+              }
+            </p>`
           : nothing
       }
       <div class="conn-status">

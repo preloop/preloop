@@ -112,6 +112,8 @@ export class MCPSetupDialog extends LitElement {
       }
     `,
   ];
+  /** The New tool set row can already have an explicit URL choice. */
+  @property({ attribute: false }) initialDiscovery = false;
   @property({ attribute: false }) assignedSets: string[] = [];
   @property() setSlug = '';
   @property({ type: Boolean }) open = false;
@@ -133,6 +135,8 @@ export class MCPSetupDialog extends LitElement {
       this.error = '';
       this.pending = false;
     }
+    if (changed.has('open') && this.open)
+      this.discovery = this.initialDiscovery;
   }
 
   private async createKey() {
