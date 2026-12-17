@@ -1,0 +1,1232 @@
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
+import { customElement, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import '../../components/console-route-skeleton';
+import '../../components/console-windowed-list';
+import type { ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
+import type { ConsoleRow } from '../../components/console-windowed-list';
+import { request, DirectoryError } from '../../components/tool-directory';
+import { ConsolePager } from '../../console-paging';
+import {
+  consoleSessionReady,
+  type ConsoleSession,
+} from '../../console-session';
+import { enterConsolePage, pressConsoleLink } from '../../console-transition';
+import { warmOnIntent } from '../../console-intent';
+import {
+  INBOX_CHANGED_EVENT,
+  refreshInboxCount,
+} from '../../console-inbox-item';
+import { hasPermission } from '../../permissions';
+import { pageTitle } from '../../utils/page-title';
+import consoleStyles from '../../styles/console-styles.css?inline';
+import {
+  CHANNEL_LABEL,
+  COVERAGE_LABEL,
+  EMPTY_QUERY,
+  ROSTER_SOURCE_LABEL,
+  SETTINGS_LABEL,
+  deviceSummaryPath,
+  deviceTitle,
+  hasGap,
+  maskFingerprint,
+  nextAction,
+  progressSource,
+  readCounts,
+  windowLabel,
+  type Channel,
+  type DeviceRow,
+  type ProgressCounts,
+  type ProgressQuery,
+} from '../../discovery-progress-api';
+import { devicesShape } from './device-routes';
+import { invalidateDirectory, summaryPath, when } from './agent-collection';
+
+/** The account strip read; only managers get waiting decisions. */
+export interface DevicesSummary {
+  agents?: number;
+  machines?: number;
+  definitions?: number;
+  types?: string[];
+  failed?: number;
+  failed_device?: string | null;
+  missing?: number | null;
+  missing_device?: string | null;
+  not_governed?: number;
+  discovered?: number;
+}
+
+const FP = /^[0-9a-f]{64}$/;
+const evidenceHref = (fp: string): string =>
+  '/console/devices/' + fp + '?tab=evidence';
+const decisionsHref = '/console/settings/compliance?tab=needs-decision';
+
+function plural(n: number, one: string, many = one + 's'): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
+/**
+ * The strip sentence. Empty parts are hidden; with nothing waiting the strip
+ * is gone. Review opens failed delivery first, then a missing report, then
+ * any open definition.
+ */
+export function stripParts(s: DevicesSummary | undefined): {
+  text: string;
+  review?: string;
+} | null {
+  if (!s) return null;
+  const parts: string[] = [];
+  if (s.agents)
+    parts.push(
+      `${plural(s.agents, 'agent')}${s.machines ? ` on ${plural(s.machines, 'machine')}` : ''}.`
+    );
+  if (s.definitions)
+    parts.push(
+      `${s.definitions.toLocaleString()} ${s.definitions === 1 ? 'extension needs' : 'extensions need'} a decision.`
+    );
+  if (s.failed) parts.push(`${plural(s.failed, 'write')} failed.`);
+  if (s.missing)
+    parts.push(
+      `${s.missing.toLocaleString()} ${s.missing === 1 ? 'machine has' : 'machines have'} not reported.`
+    );
+  const waiting = s.definitions || s.failed || s.missing;
+  if (!waiting) return null;
+  const review =
+    s.failed && s.failed_device && FP.test(s.failed_device)
+      ? evidenceHref(s.failed_device)
+      : s.missing && s.missing_device && FP.test(s.missing_device)
+        ? evidenceHref(s.missing_device)
+        : s.definitions
+          ? decisionsHref
+          : undefined;
+  return { text: parts.join(' '), review };
+}
+
+/** Literal chip variants only: success, warning or neutral, never primary. */
+function coverageChip(
+  label: string,
+  variant: 'success' | 'warning' | 'neutral'
+): unknown {
+  return variant === 'success'
+    ? html`<sl-badge class="chip" pill variant="success">${label}</sl-badge>`
+    : variant === 'warning'
+      ? html`<sl-badge class="chip" pill variant="warning">${label}</sl-badge>`
+      : html`<sl-badge class="chip" pill variant="neutral">${label}</sl-badge>`;
+}
+
+/** "29 of 30 machines reported · 28 have current settings · Last 24 hours". */
+export function headerSentence(c: ProgressCounts | undefined): string {
+  if (!c) return 'Compare recent reports with the machines you expect.';
+  const window = windowLabel(c.window_start, c.window_end);
+  const settings = `${c.current.toLocaleString()} ${c.current === 1 ? 'has' : 'have'} current settings`;
+  if (c.expected !== null && c.matched !== null)
+    return `${c.matched.toLocaleString()} of ${plural(c.expected, 'machine')} reported · ${settings} · ${window}`;
+  return `${plural(c.reporting, 'machine')} reported, expected total unknown · ${settings} · ${window}`;
+}
+
+interface FollowUp {
+  row: DeviceRow;
+  reason?: string;
+  token?: string;
+  recipient?: { id: string; name: string; role: string };
+  assigned?: boolean;
+  result?: 'sent' | 'skipped' | 'failed';
+  note?: string;
+  send: boolean;
+}
+
+const WINDOWS: Record<string, [string, number]> = {
+  '': ['Last 7 days', 0],
+  '24h': ['Last 24 hours', 24],
+  '72h': ['Last 3 days', 72],
+};
+
+/**
+ * Devices in the new console: expected machines against authenticated
+ * reports, server paged, with counts from their own reads. Today's roster,
+ * settings, map and classic list stay at their paths.
+ */
+@customElement('device-coverage')
+export class DeviceCoverage extends LitElement {
+  @state() private session: ConsoleSession | null = null;
+  @state() private query: ProgressQuery = { ...EMPTY_QUERY };
+  @state() private window = '';
+  @state() private grouped = false;
+  @state() private counts?: ProgressCounts;
+  @state() private account?: ProgressCounts;
+  @state() private accountFailed = false;
+  @state() private summary?: DevicesSummary;
+  @state() private tick = 0;
+  @state() private manageFleet = false;
+  @state() private asking: FollowUp[] | null = null;
+  @state() private askBusy = false;
+  @state() private askMessage = '';
+  @state() private filtersOpen = false;
+  private pager?: ConsolePager<DeviceRow>;
+  private cleanup: Array<() => void> = [];
+  private searchTimer?: number;
+  private ticket = 0;
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      :host {
+        display: block;
+      }
+      console-route-skeleton,
+      console-windowed-list {
+        --console-columns: minmax(0, 1.4fr) minmax(6.5rem, 0.7fr)
+          minmax(0, 1.4fr) minmax(0, 1fr) minmax(6rem, 0.6fr) minmax(0, 1fr)
+          minmax(0, 0.9fr) minmax(0, 1.1fr) 4rem;
+      }
+      .filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        align-items: center;
+      }
+      .filters input,
+      .filters select,
+      .filters button {
+        min-height: var(--target, 2.25rem);
+        font: inherit;
+        color: inherit;
+        background: var(--console-page);
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
+        padding-inline: var(--sl-spacing-small);
+      }
+      .filters input {
+        min-width: 14rem;
+      }
+      .filters .secondary {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        flex-basis: 100%;
+      }
+      .filters button[aria-pressed='true'],
+      .filters button[aria-expanded='true'] {
+        border-color: var(--console-action);
+      }
+      .strip {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+        border: 1px solid var(--sl-color-warning-600);
+        border-radius: var(--sl-border-radius-medium);
+        background: color-mix(
+          in srgb,
+          var(--sl-color-warning-600) 8%,
+          transparent
+        );
+        margin-bottom: var(--sl-spacing-medium);
+      }
+      .strip span {
+        flex: 1;
+      }
+      .compare {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-2x-small) var(--sl-spacing-medium);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        margin: 0 0 var(--sl-spacing-small);
+      }
+      .compare a,
+      .details a,
+      .strip a,
+      .empty a,
+      .limits a {
+        color: var(--console-link-color);
+      }
+      details.coverage-more {
+        margin: 0 0 var(--sl-spacing-small);
+      }
+      details.coverage-more summary {
+        display: none;
+        color: var(--console-link-color);
+        font-size: var(--console-text-meta);
+        cursor: pointer;
+      }
+      @media (max-width: 767px) {
+        details.coverage-more summary {
+          display: list-item;
+          min-height: 44px;
+          line-height: 44px;
+        }
+      }
+      .compare strong {
+        color: var(--console-text-color, inherit);
+        font-weight: 600;
+      }
+      .details {
+        display: grid;
+        gap: var(--sl-spacing-2x-small);
+      }
+      .details .gap {
+        color: var(--sl-color-warning-700);
+      }
+      .details .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small) var(--sl-spacing-medium);
+      }
+      .details .destructive {
+        margin-top: var(--sl-spacing-small);
+      }
+      .limits {
+        margin-top: var(--sl-spacing-large);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      .empty p {
+        color: var(--console-help-color);
+      }
+      dialog {
+        max-width: min(40rem, calc(100vw - 2rem));
+        width: 100%;
+        background: var(--console-surface, var(--console-page));
+        color: inherit;
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-large);
+        padding: var(--sl-spacing-large);
+      }
+      dialog ul {
+        list-style: none;
+        padding: 0;
+        margin: var(--sl-spacing-medium) 0;
+        display: grid;
+        gap: var(--sl-spacing-small);
+        max-height: 50vh;
+        overflow: auto;
+      }
+      dialog li label {
+        display: flex;
+        gap: var(--sl-spacing-small);
+        align-items: flex-start;
+      }
+      dialog small {
+        display: block;
+        color: var(--console-meta-color);
+      }
+      dialog footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: var(--sl-spacing-small);
+      }
+      @media (max-width: 767px) {
+        .filters input,
+        .filters select,
+        .filters button {
+          flex: 1 1 45%;
+          min-width: 0;
+          min-height: 44px;
+        }
+        .filters input {
+          flex-basis: 100%;
+        }
+        .strip {
+          align-items: flex-start;
+        }
+        .compare a,
+        .strip a {
+          display: inline-block;
+          padding-block: 12px;
+        }
+        .filters .secondary select {
+          flex: 1 1 45%;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+          animation: none !important;
+        }
+      }
+    `,
+  ];
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.readLocation(location.search);
+    void consoleSessionReady().then((session) => {
+      if (!this.isConnected) return;
+      this.session = session;
+      if (session?.enabled) document.title = pageTitle('Devices');
+      if (session)
+        this.cleanup.push(
+          session.cache.onDispose(() => {
+            this.asking = null;
+            this.summary = this.account = this.counts = undefined;
+            this.requestUpdate();
+          })
+        );
+      this.start();
+      void this.loadAccount();
+      if (new URLSearchParams(location.search).get('dialog') === 'ask-owners')
+        void this.openAsk();
+    });
+    void import('../../device-fleet-api')
+      .then(({ fleetAccess }) => fleetAccess())
+      .then((access) => {
+        if (this.isConnected) this.manageFleet = access.manage;
+      })
+      .catch(() => {});
+  }
+
+  disconnectedCallback(): void {
+    for (const release of this.cleanup.splice(0)) release();
+    this.pager?.disconnect();
+    clearTimeout(this.searchTimer);
+    super.disconnectedCallback();
+  }
+
+  private readLocation(search: string): void {
+    const p = new URLSearchParams(search);
+    const pick = <T extends string>(key: string, values: readonly T[]): T =>
+      (values as readonly string[]).includes(p.get(key) ?? '')
+        ? (p.get(key) as T)
+        : ('' as T);
+    this.window = pick('window', ['24h', '72h']);
+    this.grouped = p.get('group') === 'source';
+    const sort = p.get('sort') ?? '';
+    this.query = {
+      ...EMPTY_QUERY,
+      query: p.get('q') ?? '',
+      scope: pick('scope', ['expected', 'unmatched']),
+      state: pick('state', [
+        'current',
+        'partial',
+        'failed',
+        'unsupported',
+        'opted_out',
+        'missing',
+        'stale',
+        'unverified',
+      ]),
+      settings: pick('settings', [
+        'locked',
+        'failed',
+        'removed',
+        'manual',
+        'current',
+        'missing',
+        'stale',
+        'unverified',
+      ]),
+      channel: pick('channel', [
+        'organization',
+        'mdm',
+        'managed_settings',
+        'cli',
+        'unknown',
+      ]),
+      governance: pick('governance', ['governed', 'discovered', 'unassigned']),
+      sort: /^-?(label|report|state|channel)$/.test(sort)
+        ? sort
+        : this.grouped
+          ? 'channel'
+          : 'label',
+    };
+  }
+
+  private get allowed(): boolean {
+    return Boolean(
+      this.session?.enabled &&
+      !this.session.cache.disposed &&
+      hasPermission(this.session.permissions, 'view_agents')
+    );
+  }
+
+  private can(permission: string): boolean {
+    return this.allowed && hasPermission(this.session!.permissions, permission);
+  }
+
+  /** A fixed start for the whole paging session; the server caps it to 7 days. */
+  private since(): string {
+    const hours = WINDOWS[this.window]?.[1];
+    if (!hours) return '';
+    const start = new Date(Date.now() - hours * 3_600_000);
+    start.setUTCSeconds(0, 0);
+    return start.toISOString();
+  }
+
+  private start(): void {
+    this.pager?.disconnect();
+    this.counts = undefined;
+    if (!this.allowed || !this.session) return;
+    const query = { ...this.query, since: this.since() };
+    const ticket = ++this.ticket;
+    this.pager = new ConsolePager(
+      this.session.cache,
+      {
+        resource: 'devices.progress',
+        filters: { ...query, window: this.window },
+        sort: query.sort,
+      },
+      progressSource(query, (counts) => {
+        if (ticket === this.ticket) this.counts = counts;
+      }),
+      () => this.tick++
+    );
+    void this.pager.refresh();
+    void this.updateComplete.then(() => {
+      const skeleton = this.renderRoot.querySelector<ConsoleRouteSkeleton>(
+        'console-route-skeleton'
+      );
+      if (skeleton) this.cleanup.push(enterConsolePage(skeleton));
+    });
+  }
+
+  /** Account counts stay independent of the table filters. */
+  private async loadAccount(): Promise<void> {
+    if (!this.allowed || !this.session) return;
+    const cache = this.session.cache;
+    const since = this.since();
+    this.accountFailed = false;
+    const counts = cache.read(
+      { resource: 'devices.account', filters: { window: this.window } },
+      (signal) => readCounts(since, signal)
+    );
+    if (counts.hit) this.account = counts.hit.value;
+    const summary = cache.read({ resource: summaryPath }, (signal) =>
+      request<DevicesSummary>(summaryPath, { signal })
+    );
+    if (summary.hit) this.summary = summary.hit.value;
+    const [a, s] = await Promise.allSettled([counts.refresh, summary.refresh]);
+    if (!this.isConnected || !this.allowed) return;
+    if (a.status === 'fulfilled') this.account = a.value;
+    else this.accountFailed = true;
+    if (s.status === 'fulfilled') this.summary = s.value;
+  }
+
+  private setQuery(
+    next: Partial<ProgressQuery>,
+    extra?: { window?: string; grouped?: boolean }
+  ): void {
+    if (!this.allowed) return;
+    this.query = { ...this.query, ...next };
+    if (extra?.window !== undefined) this.window = extra.window;
+    if (extra?.grouped !== undefined) {
+      this.grouped = extra.grouped;
+      this.query.sort = this.grouped ? 'channel' : 'label';
+    }
+    const url = new URL(location.href);
+    const values: Record<string, string> = {
+      q: this.query.query,
+      scope: this.query.scope,
+      state: this.query.state,
+      settings: this.query.settings,
+      channel: this.query.channel,
+      governance: this.query.governance,
+      sort:
+        this.query.sort === (this.grouped ? 'channel' : 'label')
+          ? ''
+          : this.query.sort,
+      window: this.window,
+      group: this.grouped ? 'source' : '',
+    };
+    for (const [key, value] of Object.entries(values))
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    history.replaceState(history.state, '', url);
+    this.start();
+    if (extra?.window !== undefined) void this.loadAccount();
+  }
+
+  private get secondaryCount(): number {
+    const q = this.query;
+    return [q.settings, q.channel, q.governance, q.scope, this.window].filter(
+      Boolean
+    ).length;
+  }
+
+  private get filtered(): boolean {
+    const q = this.query;
+    return Boolean(
+      q.query || q.scope || q.state || q.settings || q.channel || q.governance
+    );
+  }
+
+  private warm(row: DeviceRow): (() => void) | undefined {
+    if (!this.session) return undefined;
+    return warmOnIntent({
+      cache: this.session.cache,
+      allowed: () => this.allowed,
+      load: () => import('./device-page'),
+      query: { resource: 'device.summary', filters: { fp: row.fingerprint } },
+      summary: (signal) =>
+        request(deviceSummaryPath(row.fingerprint), { signal }),
+    });
+  }
+
+  private reportText(row: DeviceRow): unknown {
+    if (row.state === 'missing') return 'No report yet';
+    const at = row.observed_at ?? row.received_at;
+    return html`${at ? when(at) : 'No inventory report'} ·
+    ${SETTINGS_LABEL[row.settings] ?? row.settings}`;
+  }
+
+  private sourceText(row: DeviceRow): string {
+    if (row.state === 'missing' && row.channel === 'unknown')
+      return 'Expected roster';
+    return CHANNEL_LABEL[row.channel] ?? row.channel;
+  }
+
+  private present(row: DeviceRow): ConsoleRow {
+    const [label, variant] = COVERAGE_LABEL[row.state] ?? [
+      row.state,
+      'neutral',
+    ];
+    const next = nextAction(row);
+    const ext = row.extensions;
+    const href = '/console/devices/' + row.fingerprint;
+    const offRoster = row.expected === false && this.account?.expected != null;
+    const agents =
+      row.governed || row.discovered
+        ? [
+            row.governed ? `${row.governed} governed` : '',
+            row.discovered ? `${row.discovered} discovered` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : row.state === 'missing'
+          ? 'Unknown'
+          : 'None reported';
+    return {
+      id: row.id,
+      name: deviceTitle(row),
+      href,
+      warm: this.warm(row),
+      annotation: offRoster
+        ? html` <sl-badge class="chip" pill variant="neutral"
+            >Not on roster</sl-badge
+          >`
+        : nothing,
+      compactSummary: nothing,
+      facts: [
+        coverageChip(label, variant),
+        this.reportText(row),
+        this.sourceText(row),
+        row.owners ? plural(row.owners, 'person', 'people') : 'No owner',
+        agents,
+        ext.total
+          ? `${ext.total}${ext.needs_decision ? ` · ${ext.needs_decision} to decide` : ''}`
+          : '—',
+        row.settings === 'current'
+          ? row.receipt_source === 'runner'
+            ? 'Applied, reported by the device'
+            : 'Applied'
+          : row.settings === 'manual'
+            ? 'Reported manually, not device proof'
+            : SETTINGS_LABEL[row.settings],
+      ],
+      detailFacts: false,
+      actions: html`<div class="details">
+        <div>
+          Fingerprint · <code>${maskFingerprint(row.fingerprint)}</code>
+        </div>
+        <div>
+          Reporting source ·
+          ${this.sourceText(row)}${row.reporter ? ` · ${row.reporter === 'organization' ? 'Claude organization plugin' : 'Preloop CLI'}` : ''}
+        </div>
+        <div>
+          First report ·
+          ${row.first_report_at ? when(row.first_report_at) : 'None in this window'}
+          · Last complete report ·
+          ${row.complete_at ? when(row.complete_at) : 'None'}
+        </div>
+        ${row.bootstrap_state ? html`<div>Organization setup · ${row.bootstrap_state.replace(/_/g, ' ')}</div>` : nothing}
+        <div>Runners · ${row.runners}</div>
+        <div>
+          Agents · ${row.governed} governed · ${row.discovered} discovered
+        </div>
+        <div>
+          Extensions · ${ext.total} reported · ${ext.needs_decision} need a
+          decision · ${ext.not_allowed} not allowed · ${ext.changed} changed
+        </div>
+        <div>
+          Decision applied ·
+          ${SETTINGS_LABEL[row.settings]}${row.delivery_at ? html` · ${when(row.delivery_at)}` : nothing}
+        </div>
+        <div>Later runtime check · Cannot tell yet</div>
+        ${next ? html`<div class="gap">Next · ${next}</div>` : nothing}
+        <div class="links">
+          <a href=${href} @pointerdown=${pressConsoleLink}>Open device</a>
+          <a
+            href=${evidenceHref(row.fingerprint)}
+            @pointerdown=${pressConsoleLink}
+            >Check evidence</a
+          >
+          ${
+            hasGap(row) && this.can('manage_agents')
+              ? html`<a href=${evidenceHref(row.fingerprint)}>Ask owner</a>`
+              : nothing
+          }
+          ${
+            row.next_action === 'managed_settings'
+              ? html`<a href="/console/settings/claude-organization"
+                  >Managed settings</a
+                >`
+              : nothing
+          }
+          ${
+            ext.total
+              ? html`<a
+                  href=${'/console/agents/extensions?fingerprint=' + row.fingerprint}
+                  >Review extensions</a
+                >`
+              : nothing
+          }
+          ${
+            row.runners
+              ? html`<a href="/console/flows/runners">Runners</a>`
+              : nothing
+          }
+          ${
+            row.fleet_key
+              ? html`<a
+                  href=${'/console/devices?classic=1&device=' + encodeURIComponent(row.fleet_key)}
+                  >Fleet detail and findings</a
+                >`
+              : nothing
+          }
+        </div>
+      </div>`,
+    };
+  }
+
+  private select(
+    label: string,
+    value: string,
+    options: readonly (readonly [string, string])[],
+    change: (value: string) => void
+  ): unknown {
+    return html`<select
+      aria-label=${label}
+      .value=${value}
+      @change=${(e: Event) => change((e.target as HTMLSelectElement).value)}
+    >
+      ${options.map(([v, text]) => html`<option value=${v} ?selected=${v === value}>${text}</option>`)}
+    </select>`;
+  }
+
+  private renderFilters(): unknown {
+    const q = this.query;
+    return html`<div slot="filters" class="filters">
+      <input
+        type="search"
+        aria-label="Search devices"
+        placeholder="Search devices"
+        .value=${q.query}
+        @input=${(e: Event) => {
+          const value = (e.target as HTMLInputElement).value;
+          clearTimeout(this.searchTimer);
+          this.searchTimer = window.setTimeout(
+            () => this.setQuery({ query: value }),
+            250
+          );
+        }}
+      />
+      ${this.select(
+        'Coverage',
+        q.state,
+        [
+          ['', 'All states'],
+          ['current', 'Covered'],
+          ['missing', 'Missing'],
+          ['stale', 'Stale'],
+          ['partial', 'Incomplete'],
+          ['unverified', 'Unverified'],
+          ['failed', 'Scan failed'],
+          ['unsupported', 'Unsupported'],
+          ['opted_out', 'Opted out'],
+        ],
+        (state) => this.setQuery({ state: state as ProgressQuery['state'] })
+      )}
+      <button
+        type="button"
+        class="toggle"
+        aria-expanded=${this.filtersOpen ? 'true' : 'false'}
+        @click=${() => (this.filtersOpen = !this.filtersOpen)}
+      >
+        Filters${this.secondaryCount ? ` · ${this.secondaryCount}` : ''}
+      </button>
+      <button
+        type="button"
+        aria-pressed=${this.grouped ? 'true' : 'false'}
+        @click=${() => this.setQuery({}, { grouped: !this.grouped })}
+      >
+        ${this.grouped ? 'Show list' : 'Group by source'}
+      </button>
+      ${
+        this.filtersOpen || this.secondaryCount
+          ? html`<div class="secondary" role="group" aria-label="More filters">
+              ${this.select(
+                'Decision applied',
+                q.settings,
+                [
+                  ['', 'Any settings'],
+                  ['current', 'Settings current'],
+                  ['failed', 'Write failed'],
+                  ['locked', 'Settings locked'],
+                  ['manual', 'Reported manually'],
+                  ['stale', 'Older settings'],
+                  ['removed', 'Settings removed'],
+                  ['unverified', 'Settings unverified'],
+                  ['missing', 'No settings receipt'],
+                ],
+                (settings) =>
+                  this.setQuery({
+                    settings: settings as ProgressQuery['settings'],
+                  })
+              )}
+              ${this.select(
+                'Enrollment source',
+                q.channel,
+                [
+                  ['', 'All sources'],
+                  ...(Object.entries(CHANNEL_LABEL) as [Channel, string][]),
+                ],
+                (channel) =>
+                  this.setQuery({
+                    channel: channel as ProgressQuery['channel'],
+                  })
+              )}
+              ${this.select(
+                'Governed status',
+                q.governance,
+                [
+                  ['', 'Any agents'],
+                  ['governed', 'Governed agents'],
+                  ['discovered', 'Discovered agents'],
+                  ['unassigned', 'Unassigned person'],
+                ],
+                (governance) =>
+                  this.setQuery({
+                    governance: governance as ProgressQuery['governance'],
+                  })
+              )}
+              ${this.select(
+                'Roster',
+                q.scope,
+                [
+                  ['', 'All machines'],
+                  ['expected', 'On the roster'],
+                  ['unmatched', 'Not on the roster'],
+                ],
+                (scope) =>
+                  this.setQuery({ scope: scope as ProgressQuery['scope'] })
+              )}
+              ${this.select(
+                'Report age',
+                this.window,
+                Object.entries(WINDOWS).map(
+                  ([k, [text]]) => [k, text] as const
+                ),
+                (window) => this.setQuery({}, { window })
+              )}
+            </div>`
+          : nothing
+      }
+      ${
+        this.filtered
+          ? html`<a
+              href="/console/devices"
+              @click=${(e: Event) => {
+                e.preventDefault();
+                this.setQuery({
+                  ...EMPTY_QUERY,
+                  sort: this.grouped ? 'channel' : 'label',
+                });
+              }}
+              >Clear filters</a
+            >`
+          : nothing
+      }
+    </div>`;
+  }
+
+  private filterLink(label: unknown, next: Partial<ProgressQuery>): unknown {
+    return html`<a
+      href=${'/console/devices?' + new URLSearchParams(Object.entries(next).filter(([, v]) => v) as [string, string][]).toString()}
+      @click=${(e: Event) => {
+        e.preventDefault();
+        this.setQuery({ ...EMPTY_QUERY, sort: this.query.sort, ...next });
+      }}
+      >${label}</a
+    >`;
+  }
+
+  /** Expected, reporting, unmatched and missing on one line; channels on the next. */
+  private renderCompare(): unknown {
+    const c = this.account;
+    if (!c)
+      return this.accountFailed
+        ? html`<p class="compare" role="alert">
+            Could not load the coverage counts.
+            <sl-button size="small" @click=${() => this.loadAccount()}
+              >Retry</sl-button
+            >
+          </p>`
+        : nothing;
+    const known = c.expected !== null;
+    const channels = Object.entries(c.channels ?? {}) as [Channel, number][];
+    return html`<p class="compare" data-testid="coverage-compare">
+        ${
+          known
+            ? html`${this.filterLink(html`<strong>${c.expected}</strong> expected`, { scope: 'expected' })}
+                <span><strong>${c.reporting}</strong> reporting</span>
+                ${c.unmatched ? this.filterLink(html`<strong>${c.unmatched}</strong> not on the roster`, { scope: 'unmatched' }) : nothing}
+                ${c.missing ? this.filterLink(html`<strong>${c.missing}</strong> missing`, { state: 'missing' }) : html`<span><strong>0</strong> missing</span>`}`
+            : html`<span
+                ><strong>${c.reporting}</strong> reporting. The expected total
+                is
+                unknown${c.roster_unavailable ? ': the expected list could not be read' : ''}.</span
+              >`
+        }
+        ${c.locked ? this.filterLink(html`<strong>${c.locked}</strong> locked`, { settings: 'locked' }) : nothing}
+      </p>
+      <details
+        class="coverage-more"
+        ?open=${!matchMedia('(max-width: 767px)').matches}
+      >
+        <summary>Coverage details</summary>
+        <p class="compare">
+          ${
+            c.not_governed
+              ? html`<span data-testid="not-governed"
+                  ><strong>${c.not_governed}</strong> not governed:
+                  <a href="/console/agents?state=discovered"
+                    >${plural(c.discovered, 'discovered agent')}</a
+                  >${known && c.missing ? html`, ${this.filterLink(plural(c.missing, 'machine') + ' not reporting', { state: 'missing' })}` : nothing}</span
+                >`
+              : nothing
+          }
+          ${
+            c.unlinked
+              ? html`<span data-testid="unlinked"
+                  >${plural(c.unlinked, 'fleet record')} without a device
+                  fingerprint ·
+                  <a href="/console/devices?tab=roster"
+                    >Reconcile in Roster</a
+                  ></span
+                >`
+              : nothing
+          }
+          ${known && c.roster_source ? html`<span>Expected list from ${ROSTER_SOURCE_LABEL[c.roster_source] ?? c.roster_source}</span>` : nothing}
+        </p>
+        ${
+          channels.length
+            ? html`<p class="compare" data-testid="rollout-channels">
+                <span>Rollout</span>
+                ${channels.map(([name, n]) => this.filterLink(html`${CHANNEL_LABEL[name] ?? name} <strong>${n}</strong>`, { channel: name }))}
+              </p>`
+            : nothing
+        }
+      </details>`;
+  }
+
+  private renderStrip(): unknown {
+    if (!this.can('manage_agents')) return nothing;
+    const strip = stripParts(this.summary);
+    if (!strip) return nothing;
+    return html`<aside class="strip" data-testid="devices-strip">
+      <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
+      <span>${strip.text}</span>
+      ${strip.review ? html`<a href=${strip.review} @pointerdown=${pressConsoleLink}>Review</a>` : nothing}
+    </aside>`;
+  }
+
+  /** Ask owners: one Inbox request per selected machine, each to its own owner. */
+  private async openAsk(): Promise<void> {
+    if (!this.can('manage_agents')) return;
+    const rows = (this.pager?.rows ?? []).filter(hasGap).slice(0, 50);
+    this.askMessage = '';
+    this.asking = rows.map((row) => ({ row, send: false }));
+    await this.updateComplete;
+    this.renderRoot.querySelector('dialog')?.showModal();
+    await Promise.all(
+      rows.map(async (row, i) => {
+        try {
+          const proof = await request<{
+            gaps: string[];
+            token: string;
+            recipients: { id: string; name: string; role: string }[];
+            assignments: { reason: string }[];
+          }>('/agents/discovery-devices/' + row.fingerprint + '/evidence');
+          const reason = proof.gaps.find(
+            (gap) => !proof.assignments.some((a) => a.reason === gap)
+          );
+          const recipient =
+            proof.recipients.find((r) => r.role === 'Owner') ??
+            proof.recipients[0];
+          if (!this.asking) return;
+          this.asking[i] = {
+            row,
+            reason,
+            token: proof.token,
+            recipient,
+            assigned: !reason && proof.gaps.length > 0,
+            send: Boolean(reason && recipient),
+          };
+          this.asking = [...this.asking];
+        } catch {
+          if (this.asking) {
+            this.asking[i] = {
+              row,
+              send: false,
+              note: 'Could not read evidence.',
+            };
+            this.asking = [...this.asking];
+          }
+        }
+      })
+    );
+  }
+
+  private closeAsk(): void {
+    this.renderRoot.querySelector('dialog')?.close();
+    this.asking = null;
+    const url = new URL(location.href);
+    if (url.searchParams.get('dialog')) {
+      url.searchParams.delete('dialog');
+      history.replaceState(history.state, '', url);
+    }
+  }
+
+  private async sendAsk(): Promise<void> {
+    const items = this.asking;
+    if (!items || this.askBusy || !this.can('manage_agents')) return;
+    this.askBusy = true;
+    for (const item of items) {
+      if (!item.send || !item.reason || !item.token || !item.recipient) {
+        if (!item.result) item.result = 'skipped';
+        continue;
+      }
+      try {
+        await request(
+          '/agents/discovery-devices/' + item.row.fingerprint + '/follow-up',
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              reason: item.reason,
+              recipient_id: item.recipient.id,
+              token: item.token,
+              withdraw: false,
+            }),
+          }
+        );
+        item.result = 'sent';
+      } catch (error) {
+        item.result = 'failed';
+        item.note =
+          error instanceof DirectoryError && error.status === 409
+            ? 'Evidence changed. Check the device again.'
+            : 'Not sent.';
+      }
+      this.asking = [...items];
+    }
+    this.askBusy = false;
+    const sent = items.filter((i) => i.result === 'sent').length;
+    const failed = items.filter((i) => i.result === 'failed').length;
+    this.askMessage = `${plural(sent, 'request')} sent to Inbox${failed ? `, ${failed} not sent` : ''}. Gaps close only after a new report.`;
+    if (sent && this.session) {
+      this.session.cache.invalidate(
+        'device.evidence',
+        'console.inbox',
+        'console.inbox.count'
+      );
+      invalidateDirectory(this.session);
+      window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+      void refreshInboxCount();
+    }
+  }
+
+  private renderAsk(): unknown {
+    const items = this.asking;
+    if (!items) return nothing;
+    const reasons: Record<string, string> = {
+      failed: 'Check the failed settings write',
+      missing: 'Send a first complete report',
+      stale: 'Report current settings again',
+      removed: 'Check why settings were removed',
+      version: 'Update to the pinned release',
+    };
+    return html`<dialog
+      aria-labelledby="ask-title"
+      @close=${() => (this.asking = null)}
+      @cancel=${() => (this.asking = null)}
+    >
+      <h2 id="ask-title">Ask owners</h2>
+      <p>
+        Each selected machine sends one Inbox request to its owner, or to an
+        account admin when no owner is linked. Settings do not change.
+      </p>
+      ${
+        items.length
+          ? html`<ul>
+              ${items.map(
+                (item) =>
+                  html`<li>
+                    <label>
+                      <input
+                        type="checkbox"
+                        .checked=${item.send}
+                        ?disabled=${!item.reason || !item.recipient || this.askBusy || !!item.result}
+                        @change=${(e: Event) => {
+                          item.send = (e.target as HTMLInputElement).checked;
+                          this.asking = [...items];
+                        }}
+                      />
+                      <span
+                        >${deviceTitle(item.row)}
+                        <small
+                          >${
+                            item.note
+                              ? item.note
+                              : item.assigned
+                                ? 'Already assigned in Inbox'
+                                : item.reason
+                                  ? `${reasons[item.reason] ?? item.reason} · ${item.recipient ? `${item.recipient.name} · ${item.recipient.role}` : 'No eligible owner or admin is visible'}`
+                                  : item.token
+                                    ? 'Nothing to ask'
+                                    : 'Checking evidence…'
+                          }${item.result === 'sent' ? ' · Sent' : item.result === 'failed' ? ' · Not sent' : ''}</small
+                        ></span
+                      >
+                    </label>
+                  </li>`
+              )}
+            </ul>`
+          : html`<p>No machine in this view has a gap an owner can fix.</p>`
+      }
+      ${this.askMessage ? html`<p role="status">${this.askMessage}</p>` : nothing}
+      <footer>
+        <sl-button @click=${() => this.closeAsk()}
+          >${this.askMessage ? 'Close' : 'Cancel'}</sl-button
+        >
+        ${
+          this.askMessage
+            ? nothing
+            : html`<sl-button
+                variant="primary"
+                ?disabled=${this.askBusy || !items.some((i) => i.send)}
+                ?loading=${this.askBusy}
+                @click=${() => this.sendAsk()}
+                >Send requests</sl-button
+              >`
+        }
+      </footer>
+    </dialog>`;
+  }
+
+  render() {
+    if (this.session && !this.session.enabled) return nothing;
+    void this.tick;
+    const permissions = this.session?.permissions ?? null;
+    const shape = {
+      ...devicesShape(this.session ? permissions : [], this.manageFleet),
+      state: headerSentence(this.account),
+    };
+    if (this.session && !this.allowed)
+      return html`<console-route-skeleton
+        .shape=${{ ...shape, state: 'Compare recent reports with the machines you expect.', action: undefined, more: undefined, filters: undefined, columns: undefined }}
+        .busy=${false}
+      >
+        <p role="alert">
+          You cannot see devices here. An account admin can review your access.
+          <a href="/console">Home</a>
+        </p>
+      </console-route-skeleton>`;
+    const pager = this.pager;
+    const ready = pager?.ready ?? false;
+    const empty = ready && !pager!.rows.length;
+    const age = pager?.staleSince;
+    return html`<console-route-skeleton
+        .shape=${shape}
+        .busy=${!ready && !pager?.pageFailed}
+        .empty=${empty && !this.filtered}
+        .count=${pager?.count}
+        @click=${(e: Event) => {
+          const target = e.composedPath()[0];
+          if (
+            target instanceof HTMLAnchorElement &&
+            new URL(target.href).searchParams.get('dialog') === 'ask-owners'
+          ) {
+            e.preventDefault();
+            target.closest('details')?.removeAttribute('open');
+            void this.openAsk();
+          }
+        }}
+      >
+        <div slot="lead">${this.renderStrip()}</div>
+        ${this.renderFilters()}
+        <div slot="notice">
+          ${this.renderCompare()}
+          ${
+            pager?.pageFailed || pager?.countFailed
+              ? html`<div role="alert">
+                  ${pager.pageFailed ? 'Could not load devices.' : 'Could not load the count.'}
+                  ${age ? `Showing results saved ${new Date(age).toLocaleString()}.` : nothing}
+                  <sl-button size="small" @click=${() => pager.retry()}
+                    >Retry</sl-button
+                  >
+                </div>`
+              : nothing
+          }
+        </div>
+        ${
+          empty
+            ? html`<div class="empty">
+                <p>
+                  ${this.filtered ? 'No machine matches these filters.' : 'Onboard agents to see which machines are reporting.'}
+                </p>
+                ${
+                  this.filtered
+                    ? this.filterLink('Clear filters', {})
+                    : this.can('manage_agents')
+                      ? html`<a href="/console/agents?dialog=onboard"
+                          >Onboard agents</a
+                        >`
+                      : nothing
+                }
+              </div>`
+            : ready
+              ? html`<console-windowed-list
+                  label="Devices"
+                  .columns=${shape.columns}
+                  .count=${pager!.count}
+                  .rows=${pager!.rows}
+                  .sort=${this.query.sort}
+                  .present=${(row: DeviceRow) => this.present(row)}
+                  .more=${pager!.hasMore}
+                  .fetching=${pager!.loading}
+                  @load-more=${() => pager!.loadMore()}
+                  @sort-change=${(e: CustomEvent<string>) => this.setQuery({ sort: e.detail })}
+                ></console-windowed-list>`
+              : nothing
+        }
+        <details class="limits">
+          <summary>What this page can and cannot prove</summary>
+          <p>
+            Covered means an authenticated inventory report arrived in this
+            window. A settings receipt shows delivery only. Neither shows that
+            an agent loaded an extension or that a check ran. Only a list of
+            expected machines gives a total; seats never count as machines.
+          </p>
+        </details>
+      </console-route-skeleton>
+      ${this.renderAsk()}`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'device-coverage': DeviceCoverage;
+  }
+}
