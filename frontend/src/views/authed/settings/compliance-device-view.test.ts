@@ -2,6 +2,12 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { NotFoundError } from '../../../discovery-devices-api';
 import './compliance-device-view';
+import { ConsoleReadCache } from '../../../console-read-cache';
+import { setConsoleSession } from '../../../console-session';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../../utils/console-preferences';
 import {
   sortDeviceExtensions,
   type ComplianceDeviceView,
@@ -334,5 +340,76 @@ describe('Codex managed policy on a device', () => {
       'Workspace (cloud) policy is not inspected on the device'
     );
     expect(summary).not.to.contain('Routed through Preloop by policy');
+  });
+
+  describe('same device, evidence tab toggled while mounted', () => {
+    let original: string;
+    let cache: ConsoleReadCache;
+    beforeEach(() => {
+      original = location.href;
+      cache = new ConsoleReadCache({
+        person: 'self',
+        effectivePerson: 'self',
+        account: 'account',
+        scope: 'account',
+        accessRevision: '1',
+      });
+      setNewConsoleForTest(true);
+      setConsoleSession({ enabled: true, permissions: null, cache });
+    });
+    afterEach(() => {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+      cache.dispose();
+      history.replaceState(history.state, '', original);
+    });
+
+    const path = `/console/devices/${FP}`;
+    // The router calls onBeforeEnter with the destination before it writes
+    // the address bar, so the view must read the search from its argument.
+    async function navigate(
+      el: ComplianceDeviceView,
+      search: string
+    ): Promise<void> {
+      el.onBeforeEnter({ params: { fingerprint: FP }, search });
+      history.pushState(history.state, '', path + search);
+      await el.updateComplete;
+    }
+
+    // protects=Check evidence and the Evidence panel's back link on one device
+    // fails_when=the view compares the old address and keeps the old panel
+    // no_claim=evidence content itself, covered by device-evidence tests
+    it('opens the evidence panel from the device page', async () => {
+      history.replaceState(history.state, '', path);
+      const d = deps();
+      const el = await render(d);
+      expect(q(el, '[data-testid="device-facts"]')).to.exist;
+      await navigate(el, '?tab=evidence');
+      await waitUntil(
+        () => q(el, 'device-evidence') !== null,
+        'evidence panel replaces the device page'
+      );
+      expect(q(el, '[data-testid="device-facts"]') === null).to.equal(true);
+    });
+
+    it('returns to the device page from the evidence panel', async () => {
+      history.replaceState(history.state, '', path + '?tab=evidence');
+      const device = sinon.spy(async () => DEVICE as never);
+      const el = await fixture<ComplianceDeviceView>(
+        html`<compliance-device-view
+          .deps=${deps({ device })}
+          .location=${{ params: { fingerprint: FP } }}
+        ></compliance-device-view>`
+      );
+      await waitUntil(() => q(el, 'device-evidence') !== null, 'evidence');
+      expect(device.called).to.equal(false);
+      await navigate(el, '');
+      await waitUntil(
+        () => q(el, '[data-testid="device-facts"]') !== null,
+        'device page replaces the evidence panel'
+      );
+      expect(device.calledOnce).to.equal(true);
+      expect(q(el, 'device-evidence') === null).to.equal(true);
+    });
   });
 });
