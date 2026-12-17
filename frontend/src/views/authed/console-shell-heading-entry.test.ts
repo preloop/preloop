@@ -235,6 +235,19 @@ class AgentTitlePage extends LitElement {
 }
 customElements.define('synthetic-agent-title-page', AgentTitlePage);
 
+// A synthetic page that, like a device page, renders its own native title.
+class DeviceTitlePage extends AgentTitlePage {
+  render(): unknown {
+    return this.ready
+      ? html`<button data-row>Row</button>
+          <header>
+            <h1 tabindex="-1" data-device-heading>Workstation 01</h1>
+          </header>`
+      : html`<p>Loading</p>`;
+  }
+}
+customElements.define('synthetic-device-title-page', DeviceTitlePage);
+
 describe('console-shell agent title focus', () => {
   const start = location.href;
   let fetchStub: sinon.SinonStub;
@@ -336,6 +349,83 @@ describe('console-shell agent title focus', () => {
       await waitUntil(
         () => titleFocused(page),
         'the cold title never took focus'
+      );
+    });
+
+  const deviceFocused = (page: LitElement): boolean => {
+    const h1 = page.shadowRoot?.querySelector('h1[data-device-heading]');
+    return !!h1 && page.shadowRoot!.activeElement === h1;
+  };
+
+  it('focuses a device title that renders after Enter on a Devices row', async () => {
+    const shell = (await fixture(
+      html`<console-shell></console-shell>`
+    )) as Shell;
+    await waitUntil(
+      () => shell._featuresLoaded && shell._permissionsLoaded,
+      'the frame did not load'
+    );
+    shell._newFrame = true;
+    await shell.updateComplete;
+    const page = document.createElement(
+      'synthetic-device-title-page'
+    ) as AgentTitlePage;
+    shell.appendChild(page);
+    history.pushState(null, '', '/console/devices/fp-1');
+    window.dispatchEvent(new CustomEvent(LOCATION_CHANGED));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    page.ready = true;
+    await waitUntil(
+      () => deviceFocused(page),
+      'the device title never took focus'
+    );
+  });
+
+  it('leaves a control a device page focused before its title settles', async () => {
+    const shell = (await fixture(
+      html`<console-shell></console-shell>`
+    )) as Shell;
+    await waitUntil(
+      () => shell._featuresLoaded && shell._permissionsLoaded,
+      'the frame did not load'
+    );
+    shell._newFrame = true;
+    await shell.updateComplete;
+    const page = document.createElement(
+      'synthetic-device-title-page'
+    ) as AgentTitlePage;
+    shell.appendChild(page);
+    history.pushState(null, '', '/console/devices/fp-1');
+    window.dispatchEvent(new CustomEvent(LOCATION_CHANGED));
+    page.ready = true;
+    await page.updateComplete;
+    page.shadowRoot!.querySelector<HTMLElement>('[data-row]')!.focus();
+    page.requestUpdate();
+    await page.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const row = page.shadowRoot!.querySelector('[data-row]');
+    expect(!!row && page.shadowRoot!.activeElement === row).to.equal(true);
+  });
+
+  for (const search of ['', '?tab=evidence'])
+    it(`focuses the device title on a cold load${search && ' of ' + search}`, async () => {
+      history.replaceState(null, '', '/console/devices/fp-1' + search);
+      setNewConsoleForTest(true);
+      const page = document.createElement(
+        'synthetic-device-title-page'
+      ) as AgentTitlePage;
+      const shell = (await fixture(
+        html`<console-shell>${page}</console-shell>`
+      )) as Shell;
+      await waitUntil(
+        () => shell._featuresLoaded && shell._permissionsLoaded,
+        'the frame did not load'
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      page.ready = true;
+      await waitUntil(
+        () => deviceFocused(page),
+        'the cold device title never took focus'
       );
     });
 });
