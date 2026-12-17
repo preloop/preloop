@@ -27,7 +27,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { getUserProfile } from '../api';
 import { consolePanelMotion } from '../console-transition';
-import { currentConsoleSession } from '../console-session';
+import { serverTranscriptionAllowed } from '../utils/speech-capture';
 import { recordRead } from '../views/authed/record-list';
 import { formatUsd } from '../utils/money';
 import {
@@ -1182,9 +1182,7 @@ export class PreloopAgentPanel extends LitElement {
    * checks; whether the account has a speech model is learnt on first use.
    */
   private get serverTranscription(): boolean {
-    return Boolean(
-      currentConsoleSession()?.permissions?.includes('view_ai_models')
-    );
+    return serverTranscriptionAllowed();
   }
 
   private async dictate(): Promise<void> {

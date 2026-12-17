@@ -58,6 +58,10 @@ import {
   joinDraft,
   SpeechCapture,
   audioRecordingAvailable,
+  browserSpeechConsent,
+  serverFailureMessage,
+  serverTranscriptionAllowed,
+  watchPageLeave,
   mediaFailure,
   speechRecognition,
   type CaptureSnapshot,
@@ -457,6 +461,22 @@ export class TalkComposer extends LitElement {
   @state()
   private voiceOffer = false;
 
+  /** How browser transcription works, shown before the first capture. */
+  @state()
+  private voiceConsent = false;
+
+  /**
+   * Why dictation or recording stopped. Shown above the field, before any
+   * offer it explains, so the two stay together on a phone.
+   */
+  @state()
+  private voiceError: string | null = null;
+
+  /** Waiting for the microphone permission of a chosen recording. */
+  private recordingStarting = false;
+  private releaseLeave: (() => void) | null = null;
+  private releaseScope: (() => void) | null = null;
+
   @state()
   private transcribing = false;
 
@@ -809,8 +829,29 @@ export class TalkComposer extends LitElement {
     this.sizeObserver.observe(host);
   }
 
+  connectedCallback(): void {
+    super.connectedCallback();
+    // A blur is not leaving (permission prompts blur the window); a hidden
+    // tab or page is. Capture ends then and never restarts by itself.
+    this.releaseLeave = watchPageLeave(() => this.leaveVoice());
+    // Another account, person or access revision: words meant for the old
+    // scope go, the typed draft stays.
+    this.releaseScope =
+      this.liveScope?.onDispose(() => {
+        if (this.voiceActive) {
+          this.cancelVoice();
+          this.setMessage(this.voiceBase);
+          this.statusMessage = null;
+        }
+      }) ?? null;
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.releaseLeave?.();
+    this.releaseLeave = null;
+    this.releaseScope?.();
+    this.releaseScope = null;
     this.sizeObserver?.disconnect();
     this.sizeObserver = undefined;
     this.sizedWidth = -1;
@@ -1108,7 +1149,7 @@ export class TalkComposer extends LitElement {
         changed.get('agent') !== undefined &&
         changed.get('agent')?.id !== this.agent?.id)
     ) {
-      if (this.listening || this.recordingFallback || this.transcribing) {
+      if (this.voiceActive) {
         this.cancelVoice();
         this.setMessage(this.voiceBase);
         this.statusMessage = null;
@@ -1203,11 +1244,24 @@ export class TalkComposer extends LitElement {
     return Boolean(Recognition && 'processLocally' in Recognition.prototype);
   }
 
-  private get mediaRecorderAvailable(): boolean {
-    return audioRecordingAvailable();
+  /**
+   * The opt-in server path: this browser can record and the person holds the
+   * permission the transcription endpoint checks.
+   */
+  private get serverPathAvailable(): boolean {
+    return audioRecordingAvailable() && serverTranscriptionAllowed();
   }
 
-  /** Mic button: stop whatever is running, or start on-device dictation. */
+  private get voiceActive(): boolean {
+    return (
+      this.listening ||
+      this.recordingFallback ||
+      this.recordingStarting ||
+      this.transcribing
+    );
+  }
+
+  /** Mic button: stop whatever is running, or start browser dictation. */
   private toggleVoice(): void {
     if (this.listening) this.capture.stop();
     else if (this.recordingFallback) void this.stopFallbackRecording();
@@ -1217,13 +1271,48 @@ export class TalkComposer extends LitElement {
   private startListening(): void {
     this.cancelVoice();
     this.controlError = null;
+    this.voiceError = null;
+    this.statusMessage = null;
     if (!this.localSpeechRecognitionAvailable) {
       // Never record without a choice: explain the server path first.
       this.offerServer(FAILURE_COPY.unsupported.message);
       return;
     }
+    if (!browserSpeechConsent.given) {
+      this.voiceConsent = true;
+      return;
+    }
     this.voiceBase = this.message;
     this.capture.start();
+  }
+
+  /** The person read how browser transcription works and chose it. */
+  private acceptBrowserSpeech(): void {
+    browserSpeechConsent.give();
+    this.voiceConsent = false;
+    this.startListening();
+  }
+
+  /**
+   * The person left the page: keep the words heard, drop a recording or a
+   * pending microphone request, send nothing and start nothing on return.
+   * A transcription already requested by Stop is left to finish.
+   */
+  private leaveVoice(): void {
+    if (this.listening) {
+      this.capture.interrupt();
+      this.statusMessage = null;
+      this.voiceError =
+        'Dictation stopped when you left the page. Review the words, or press the microphone to dictate again.';
+      return;
+    }
+    if (this.recordingFallback || this.recordingStarting) {
+      this.cancelVoice();
+      this.setMessage(this.voiceBase);
+      this.statusMessage = null;
+      this.voiceError =
+        'Recording stopped when you left the page. Nothing was sent.';
+    }
   }
 
   private onVoice(snapshot: CaptureSnapshot): void {
@@ -1242,7 +1331,7 @@ export class TalkComposer extends LitElement {
       if (snapshot.failure !== 'denied') this.offerServer(copy.message);
       else {
         this.statusMessage = null;
-        this.controlError = copy.message;
+        this.voiceError = copy.message;
       }
       return;
     }
@@ -1266,8 +1355,8 @@ export class TalkComposer extends LitElement {
   /** Show why speech failed and, where possible, the opt-in server path. */
   private offerServer(reason: string): void {
     this.statusMessage = null;
-    this.controlError = reason;
-    this.voiceOffer = this.mediaRecorderAvailable;
+    this.voiceError = reason;
+    this.voiceOffer = this.serverPathAvailable;
   }
 
   /** Abort speech and any recording; late results and audio are dropped. */
@@ -1277,32 +1366,41 @@ export class TalkComposer extends LitElement {
     this.recording.cancel();
     this.listening = false;
     this.recordingFallback = false;
+    this.recordingStarting = false;
     this.transcribing = false;
     this.voiceOffer = false;
+    this.voiceConsent = false;
   }
 
   private async startFallbackRecording(): Promise<void> {
     this.cancelVoice();
     const generation = this.voiceGeneration;
     this.controlError = null;
+    this.voiceError = null;
+    this.voiceBase = this.message;
     this.recording.onDeviceLost = () => {
       if (generation !== this.voiceGeneration) return;
       this.cancelVoice();
-      this.controlError = `${FAILURE_COPY.device.message} Nothing was sent.`;
+      this.voiceError = `${FAILURE_COPY.device.message} Nothing was sent.`;
       this.statusMessage = null;
     };
+    this.recordingStarting = true;
+    this.statusMessage =
+      'Allow the microphone when the browser asks. Recording starts after that.';
     try {
       await this.recording.start();
     } catch (error) {
       if (generation !== this.voiceGeneration) return;
-      this.controlError = FAILURE_COPY[mediaFailure(error)].message;
+      this.recordingStarting = false;
+      this.statusMessage = null;
+      this.voiceError = FAILURE_COPY[mediaFailure(error)].message;
       return;
     }
     if (generation !== this.voiceGeneration) {
       this.recording.cancel();
       return;
     }
-    this.voiceBase = this.message;
+    this.recordingStarting = false;
     this.recordingFallback = true;
     this.recognitionStartedAt = Date.now();
     this.statusMessage =
@@ -1316,7 +1414,7 @@ export class TalkComposer extends LitElement {
     const audio = await this.recording.stop();
     if (generation !== this.voiceGeneration) return;
     if (!audio) {
-      this.controlError = 'Nothing was recorded. Try again, or type.';
+      this.voiceError = 'Nothing was recorded. Try again, or type.';
       this.statusMessage = null;
       return;
     }
@@ -1329,7 +1427,7 @@ export class TalkComposer extends LitElement {
       if (generation !== this.voiceGeneration) return;
       const words = (response.text ?? '').trim();
       if (!words) {
-        this.controlError = 'No speech was heard in the recording.';
+        this.voiceError = 'No speech was heard in the recording.';
         this.statusMessage = null;
         return;
       }
@@ -1338,32 +1436,83 @@ export class TalkComposer extends LitElement {
       this.statusMessage = 'Voice captured. Review or send it.';
     } catch (error) {
       if (generation !== this.voiceGeneration) return;
-      const detail = error instanceof Error ? `: ${error.message}` : '';
-      this.controlError = `Preloop could not transcribe the recording${detail}. Type instead.`;
+      this.voiceError = serverFailureMessage(error);
       this.statusMessage = null;
     } finally {
       if (generation === this.voiceGeneration) this.transcribing = false;
     }
   }
 
+  /**
+   * Everything about dictation that needs a decision sits above the field,
+   * in reading order: why it stopped, then what the person may do instead.
+   */
   private renderVoiceOffer(): unknown {
-    if (!this.voiceOffer) return nothing;
+    if (this.voiceConsent)
+      return html`<div class="voice-offer" data-testid="composer-voice-consent">
+        <span
+          >Your browser turns your speech into text. Preloop asks it to do that
+          on this device; where the browser cannot, it may send the audio to its
+          own speech service. The words appear here to edit, and nothing reaches
+          the agent until you press Send.</span
+        >
+        <sl-button
+          size="small"
+          variant="primary"
+          data-testid="composer-voice-browser"
+          @click=${() => this.acceptBrowserSpeech()}
+          >Start dictation</sl-button
+        >
+        <sl-button
+          size="small"
+          data-testid="composer-voice-type"
+          @click=${() => this.dismissVoice()}
+          >Type instead</sl-button
+        >
+      </div>`;
+    if (!this.voiceError && !this.voiceOffer) return nothing;
     return html`<div class="voice-offer" data-testid="composer-voice-offer">
-      <span
-        >Or record once: when you stop, Preloop sends the recording to the
-        account's speech model and puts the words here to edit. Nothing reaches
-        the agent until you press Send.</span
-      >
-      <sl-button
-        size="small"
-        data-testid="composer-voice-server"
-        @click=${() => void this.startFallbackRecording()}
-        >Record for Preloop to transcribe</sl-button
-      >
-      <sl-button size="small" @click=${() => (this.voiceOffer = false)}
-        >Type instead</sl-button
-      >
+      ${
+        this.voiceError
+          ? html`<span
+              class="error"
+              role="alert"
+              data-testid="composer-voice-reason"
+              >${this.voiceError}</span
+            >`
+          : nothing
+      }
+      ${
+        this.voiceOffer
+          ? html`<span
+                >Or record once: when you press Stop, Preloop sends the
+                recording to the speech model configured for this account, which
+                turns it into words here to edit. Nothing reaches the agent
+                until you press Send.</span
+              >
+              <sl-button
+                size="small"
+                data-testid="composer-voice-server"
+                @click=${() => void this.startFallbackRecording()}
+                >Record for Preloop to transcribe</sl-button
+              >
+              <sl-button
+                size="small"
+                data-testid="composer-voice-type"
+                @click=${() => this.dismissVoice()}
+                >Type instead</sl-button
+              >`
+          : nothing
+      }
     </div>`;
+  }
+
+  /** Close the dictation notice and return to the typed draft. */
+  private dismissVoice(): void {
+    this.voiceConsent = false;
+    this.voiceOffer = false;
+    this.voiceError = null;
+    void this.updateComplete.then(() => this.textarea?.focus());
   }
 
   private get controlMode(): 'local' | 'remote' | 'queued' | 'offline' {
@@ -2756,9 +2905,12 @@ export class TalkComposer extends LitElement {
       !this.sendMessage &&
       !this.herdr &&
       this.agent?.supports_voice !== false &&
-      (this.localSpeechRecognitionAvailable || this.mediaRecorderAvailable);
+      (this.localSpeechRecognitionAvailable || this.serverPathAvailable);
     const listening =
-      this.listening || this.recordingFallback || this.transcribing;
+      this.listening ||
+      this.recordingFallback ||
+      this.recordingStarting ||
+      this.transcribing;
 
     const showControlRow = !this.sendMessage && this.controlRowVisible;
     const menu = this.sendMessage ? [] : this.menuCommands;

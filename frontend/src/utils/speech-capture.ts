@@ -11,7 +11,13 @@
  * `AudioRecording` is the opt-in server path: it records only after the
  * person chose it, releases the microphone on stop or cancel, and hands back
  * the audio for an explicit upload. It never uploads by itself.
+ *
+ * `watchPageLeave` reports the person leaving (tab hidden, page hidden or
+ * frozen, including a page kept in the back-forward cache) so every surface
+ * ends capture the same way, and never restarts it by itself on return.
  */
+import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
 
 interface RecognitionAlternative {
   transcript: string;
@@ -280,6 +286,28 @@ export class SpeechCapture {
     }, this.options.drainMs ?? 1500);
   }
 
+  /**
+   * The person left the page: end at once, keep the words already heard
+   * (as a finished capture) and ignore anything the browser sends later.
+   * Returns whether a capture was running.
+   */
+  interrupt(): boolean {
+    if (
+      this.phase !== 'starting' &&
+      this.phase !== 'listening' &&
+      this.phase !== 'stopping'
+    )
+      return false;
+    const words = this.text;
+    this.abort();
+    if (words) {
+      this.finals = [words];
+      this.phase = 'done';
+    }
+    this.emit();
+    return true;
+  }
+
   /** Discard this capture; late callbacks are ignored. */
   abort(): void {
     this.generation++;
@@ -469,3 +497,78 @@ export class AudioRecording {
     this.stream = null;
   }
 }
+
+/**
+ * Whether the person may use the opt-in server path. The transcription
+ * endpoint requires `view_ai_models`; offering the path without it would
+ * only end in a refusal after recording. Before identity resolves, no.
+ */
+export function serverTranscriptionAllowed(): boolean {
+  const session = currentConsoleSession();
+  return (
+    session !== null && hasPermission(session.permissions, 'view_ai_models')
+  );
+}
+
+/**
+ * What to tell the person when the account's speech model could not
+ * transcribe a recording. Each message says what to do next; nothing is
+ * retried or sent again by itself.
+ */
+export function serverFailureMessage(error: unknown): string {
+  const status = (error as { status?: number } | null)?.status;
+  if (status === 404)
+    return 'This account has no speech model to transcribe with. An admin can add one in Models. Type instead for now.';
+  if (status === 403)
+    return "You do not have access to this account's speech model. Type instead.";
+  if (status === 413)
+    return 'The recording is too long to transcribe. Record a shorter one, or type instead.';
+  if (status === 400)
+    return 'The speech model could not read the recording. Try again, or type instead.';
+  return "This account's speech model did not answer. Try again, or type instead.";
+}
+
+/** Why capture ended because the person left. */
+export type LeaveReason = 'hidden' | 'pagehide';
+
+/**
+ * Call `onLeave` when the tab is hidden or the page is hidden or frozen
+ * (navigating away, closing, or entering the back-forward cache). A window
+ * blur alone is not leaving: browser permission prompts blur the window.
+ * Returns the release.
+ */
+export function watchPageLeave(
+  onLeave: (reason: LeaveReason) => void
+): () => void {
+  const hidden = (): void => {
+    if (document.visibilityState === 'hidden') onLeave('hidden');
+  };
+  const pagehide = (): void => onLeave('pagehide');
+  document.addEventListener('visibilitychange', hidden);
+  window.addEventListener('pagehide', pagehide);
+  document.addEventListener('freeze', pagehide);
+  return () => {
+    document.removeEventListener('visibilitychange', hidden);
+    window.removeEventListener('pagehide', pagehide);
+    document.removeEventListener('freeze', pagehide);
+  };
+}
+
+let browserSpeechAccepted = false;
+
+/**
+ * The person read how browser transcription works and chose it, once per
+ * page load. Until then a surface explains it before any capture starts.
+ */
+export const browserSpeechConsent = {
+  get given(): boolean {
+    return browserSpeechAccepted;
+  },
+  give(): void {
+    browserSpeechAccepted = true;
+  },
+  /** Tests only: forget the choice. */
+  reset(): void {
+    browserSpeechAccepted = false;
+  },
+};
