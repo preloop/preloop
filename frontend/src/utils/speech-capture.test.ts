@@ -15,6 +15,7 @@ import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
 import {
   FakeMediaRecorder,
+  FakeMicrophonePermission,
   FakeRecognition,
   installFakeRecognition,
   installFakeRecorder,
@@ -23,19 +24,197 @@ import {
 describe('SpeechCapture', () => {
   let restore: () => void;
   let seen: CaptureSnapshot[];
-  const capture = (drainMs = 20): SpeechCapture =>
-    new SpeechCapture({
+  let current: SpeechCapture | undefined;
+  const capture = (drainMs = 20): SpeechCapture => {
+    current = new SpeechCapture({
       onChange: (s) => seen.push(s),
       lang: 'el-GR',
       drainMs,
     });
+    return current;
+  };
   beforeEach(() => {
     restore = installFakeRecognition();
     seen = [];
   });
   afterEach(() => {
+    current?.abort();
+    current = undefined;
     sinon.restore();
     restore();
+  });
+
+  for (const grant of ['already granted', 'change', 'focus']) {
+    it(`bounds silent startup after ${grant} without timing out a prompt`, async () => {
+      const clock = sinon.useFakeTimers();
+      const permission = FakeRecognition.permission;
+      if (grant === 'already granted') permission.state = 'granted';
+      const c = capture();
+      c.start();
+      const r = FakeRecognition.last!;
+      const stale = r.onresult!;
+      await Promise.resolve();
+      if (grant !== 'already granted') {
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+        clock.tick(120_000);
+        expect(c.phase).to.equal('starting');
+        if (grant === 'change') {
+          permission.change('granted');
+          expect(c.snapshot().permission).to.equal('granted');
+        } else permission.state = 'granted';
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+      }
+      clock.tick(6000);
+      expect(c.phase).to.equal('starting');
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+      clock.tick(2000);
+      expect(c.phase).to.equal('failed');
+      expect(c.failure).to.equal('startup');
+      expect(r.aborted).to.equal(1);
+      expect(r.started).to.equal(1);
+      expect(clock.countTimers()).to.equal(0);
+      c.start();
+      stale({
+        resultIndex: 0,
+        results: [{ isFinal: true, 0: { transcript: 'late' } }],
+      });
+      FakeRecognition.last!.say('retry');
+      expect(c.text).to.equal('retry');
+      c.abort();
+    });
+  }
+
+  it('rechecks when focus returns just before a silent permission update', async () => {
+    const clock = sinon.useFakeTimers();
+    const c = capture();
+    c.start();
+    await Promise.resolve();
+    window.dispatchEvent(new Event('focus'));
+    await Promise.resolve();
+    clock.tick(100);
+    FakeRecognition.permission.state = 'granted';
+    await clock.tickAsync(10_000);
+    expect(c.failure).to.equal('startup');
+    expect(clock.countTimers()).to.equal(0);
+  });
+
+  it('keeps waiting if a grant returns to prompt and fails closed on denial', async () => {
+    const clock = sinon.useFakeTimers();
+    const permission = FakeRecognition.permission;
+    permission.state = 'granted';
+    const c = capture();
+    c.start();
+    await Promise.resolve();
+    clock.tick(5000);
+    permission.change('prompt');
+    clock.tick(120_000);
+    expect(c.phase).to.equal('starting');
+    permission.change('granted');
+    permission.state = 'prompt'; // missed a second change
+    clock.tick(10_000);
+    expect(c.phase).to.equal('starting');
+    permission.change('denied');
+    expect(c.failure).to.equal('denied');
+    expect(clock.countTimers()).to.equal(0);
+  });
+
+  it('counts from a slow grant, ignores an older query and detaches on expiry', async () => {
+    const clock = sinon.useFakeTimers();
+    const older = Promise.withResolvers<PermissionStatus>();
+    const newer = Promise.withResolvers<PermissionStatus>();
+    const query = sinon.stub(navigator.permissions, 'query');
+    query.onFirstCall().returns(older.promise);
+    query.onSecondCall().returns(newer.promise);
+    const c = capture();
+    c.start();
+    expect(FakeRecognition.last!.started).to.equal(1);
+    clock.tick(60_000);
+    expect(c.phase).to.equal('starting');
+    window.dispatchEvent(new Event('focus'));
+    const permission = FakeRecognition.permission;
+    const remove = sinon.spy(permission, 'removeEventListener');
+    permission.state = 'granted';
+    newer.resolve(permission);
+    await Promise.resolve();
+    older.resolve(new FakeMicrophonePermission());
+    await Promise.resolve();
+    clock.tick(8000);
+    expect(c.failure).to.equal('startup');
+    expect(remove.calledOnce).to.be.true;
+    window.dispatchEvent(new Event('focus'));
+    expect(query.callCount).to.equal(2);
+    expect(clock.countTimers()).to.equal(0);
+  });
+
+  for (const action of [
+    'start',
+    'audio',
+    'result',
+    'stop',
+    'interrupt',
+    'abort',
+  ]) {
+    it(`releases startup monitoring on ${action} and ignores an in-flight reply`, async () => {
+      const clock = sinon.useFakeTimers();
+      const permission = FakeRecognition.permission;
+      const remove = sinon.spy(permission, 'removeEventListener');
+      const c = capture();
+      c.start();
+      const r = FakeRecognition.last!;
+      await Promise.resolve();
+      permission.change('granted');
+      const pending = Promise.withResolvers<PermissionStatus>();
+      const query = sinon
+        .stub(navigator.permissions, 'query')
+        .returns(pending.promise);
+      window.dispatchEvent(new Event('focus'));
+      if (action === 'start') r.onstart!();
+      if (action === 'audio') r.onaudiostart!();
+      if (action === 'result') r.say('words', false);
+      if (action === 'stop') c.stop();
+      if (action === 'interrupt') c.interrupt();
+      if (action === 'abort') c.abort();
+      expect(remove.calledOnce).to.be.true;
+      const snapshot = c.snapshot();
+      const late = new FakeMicrophonePermission();
+      late.state = 'denied';
+      pending.resolve(late);
+      await Promise.resolve();
+      permission.change('denied');
+      window.dispatchEvent(new Event('focus'));
+      clock.tick(10_000);
+      expect(query.calledOnce).to.be.true;
+      expect(c.snapshot()).to.deep.equal(snapshot);
+      c.abort();
+      expect(clock.countTimers()).to.equal(0);
+    });
+  }
+
+  it('drops a slow permission reply after retry, even while the next prompt is open', async () => {
+    const clock = sinon.useFakeTimers();
+    const first = Promise.withResolvers<PermissionStatus>();
+    const query = sinon.stub(navigator.permissions, 'query');
+    query.onFirstCall().returns(first.promise);
+    query.onSecondCall().resolves(FakeRecognition.permission);
+    const c = capture();
+    c.start();
+    c.stop();
+    c.start();
+    const late = new FakeMicrophonePermission();
+    late.state = 'granted';
+    first.resolve(late);
+    await Promise.resolve();
+    clock.tick(60_000);
+    expect(c.snapshot()).to.include({
+      phase: 'starting',
+      permission: 'prompt',
+    });
+    FakeRecognition.last!.allow();
+    expect(c.phase).to.equal('listening');
+    c.abort();
   });
 
   it('waits for permission, then drains a stalled empty capture and releases it', () => {

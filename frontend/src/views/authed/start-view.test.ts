@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
 import { invalidateApiCaches } from '../../api';
 import { setConsoleSession } from '../../console-session';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -202,33 +203,23 @@ describe('Start: What should Preloop do first?', () => {
       accessRevision: '1',
     });
     setConsoleSession({ enabled: true, permissions: null, cache });
-    const old = Object.getOwnPropertyDescriptor(window, 'SpeechRecognition');
-    const start = sinon.spy(),
-      abort = sinon.spy();
-    Object.defineProperty(window, 'SpeechRecognition', {
-      configurable: true,
-      value: class {
-        start = start;
-        abort = abort;
-      },
-    });
+    const restore = installFakeRecognition();
     try {
       const consent = sinon.stub(window, 'confirm').returns(false);
       const view = await mount();
       const mic = root(view).querySelector<HTMLButtonElement>('.mic')!;
       mic.click();
-      expect(start.called).to.be.false;
+      expect(FakeRecognition.instances).to.be.empty;
       consent.returns(true);
       mic.click();
-      expect(start.calledOnce).to.be.true;
+      expect(FakeRecognition.last!.started).to.equal(1);
       cache.dispose();
       await view.updateComplete;
-      expect(abort.calledOnce).to.be.true;
+      expect(FakeRecognition.last!.aborted).to.equal(1);
       expect(root(view).querySelector('.mic')).to.equal(null);
       expect(sent.some((row) => row.method !== 'GET')).to.be.false;
     } finally {
-      if (old) Object.defineProperty(window, 'SpeechRecognition', old);
-      else Reflect.deleteProperty(window, 'SpeechRecognition');
+      restore();
       setConsoleSession(null);
     }
   });
@@ -374,6 +365,90 @@ describe('Start: What should Preloop do first?', () => {
     const offer = (view: StartView) =>
       root(view).querySelector<HTMLButtonElement>('[data-testid="say-server"]');
     const writes = () => sent.filter((row) => row.method !== 'GET');
+
+    it('lets typing cancel a pending start when access cannot be queried', async () => {
+      Object.defineProperty(navigator, 'permissions', { value: undefined });
+      const view = await mount();
+      type(view, 'typed');
+      mic(view).click();
+      await view.updateComplete;
+      expect(status(view)).to.contain('Waiting for dictation');
+      expect(status(view)).to.contain('Press Stop to retry');
+      expect(mic(view).getAttribute('aria-pressed')).to.equal('false');
+      expect(input(view).readOnly).to.be.false;
+      type(view, 'edited');
+      const r = FakeRecognition.last!;
+      expect(r.aborted).to.equal(1);
+      r.allow();
+      r.say('late');
+      await view.updateComplete;
+      expect(input(view).value).to.equal('edited');
+      expect(recorder.requests()).to.equal(0);
+    });
+
+    it('keeps waiting and retry above phone tabs without scrolling on expiry', async () => {
+      signIn();
+      await setViewport({ width: 390, height: 844 });
+      try {
+        FakeRecognition.permission.state = 'granted';
+        const view = await mount();
+        // Reserve the header, bottom bar and a 34px safe area.
+        view.style.cssText =
+          'position:fixed;inset:54px 0 95px;overflow:auto;padding:16px';
+        const bottom = view.getBoundingClientRect().bottom;
+        const button = mic(view);
+        view.scrollTop = button.getBoundingClientRect().bottom - bottom + 18;
+        button.focus({ preventScroll: true });
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout'],
+        });
+        button.click();
+        await view.updateComplete;
+        await view.updateComplete;
+        const offset = view.scrollTop;
+        const feedback = () =>
+          root(view).querySelector('.voice')!.getBoundingClientRect();
+        expect(feedback().bottom).to.be.at.most(bottom);
+        clock.tick(22_300);
+        clock.restore();
+        await view.updateComplete;
+        expect(offer(view)).to.exist;
+        expect(view.scrollTop).to.equal(offset);
+        expect(root(view).activeElement).to.equal(button);
+        expect(feedback().bottom).to.be.at.most(bottom);
+        view.scrollTop = view.scrollHeight;
+        expect(feedback().bottom).to.be.at.most(bottom);
+        expect(feedback().top).to.be.at.least(view.getBoundingClientRect().top);
+      } finally {
+        await setViewport({ width: 1280, height: 800 });
+      }
+    });
+
+    it('recovers after a grant without recognition and keeps the draft', async () => {
+      signIn();
+      const view = await mount();
+      type(view, 'typed  ');
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      mic(view).click();
+      await view.updateComplete;
+      FakeRecognition.permission.change('granted');
+      window.dispatchEvent(new Event('focus'));
+      await view.updateComplete;
+      const waiting = status(view);
+      clock.tick(22_300);
+      clock.restore();
+      await view.updateComplete;
+      expect(status(view)).to.contain('Dictation didn’t start');
+      expect(waiting).to.contain('Microphone allowed');
+      expect(waiting).not.to.contain('Listening');
+      expect(input(view).readOnly).to.be.false;
+      expect(input(view).value).to.equal('typed  ');
+      expect(offer(view)).to.exist;
+      expect(recorder.requests()).to.equal(0);
+      expect(writes()).to.be.empty;
+    });
 
     for (const reason of ['Stop', 'aborted', 'stall']) {
       it(`recovers from an empty ${reason}, ignores late words and retries with the edited draft`, async () => {
