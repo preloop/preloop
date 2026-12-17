@@ -202,6 +202,36 @@ async def test_current_role_and_own_work_scope(
 
 
 @pytest.mark.asyncio
+async def test_nested_status_requires_current_membership(
+    db_session: Session,
+    manager: WebSocketManager,
+    test_user: models.User,
+    event: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A result-only update still needs a scoped run and an active reader."""
+    monkeypatch.setattr(auth_revocation, "publish_realtime", MagicMock())
+    monkeypatch.setattr(permissions, "_plugin_require_permission", None)
+    _, sink = await _connect(manager, test_user)
+    usage = {"total_tokens": 23, "cost": "0.42"}
+    frame = {
+        **event,
+        "type": "status_update",
+        "payload": {"result": {"response": {"usage": usage}}},
+    }
+    account = event["account_id"]
+    for fields in ({"execution_id": None}, {"flow_execution_id": str(uuid4())}):
+        await manager.broadcast_json({**frame, **fields}, account)
+    sink.send_text.assert_not_awaited()
+    await manager.broadcast_json(frame, account)
+    assert _last(sink) == frame
+    crud.crud_user.deactivate(db_session, user_id=test_user.id)
+    await manager.broadcast_json(frame, account)
+    assert sink.send_text.await_count == 2
+    assert _last(sink)["payload"]["result"]["response"]["usage"] == {"total_tokens": 23}
+
+
+@pytest.mark.asyncio
 async def test_delayed_account_denial_and_lookup_failure(
     manager: WebSocketManager,
     event: dict[str, Any],
@@ -312,7 +342,18 @@ async def test_dedicated_delivery_after_snapshot_and_close(
     status = {
         **event,
         "type": "status_update",
-        "payload": {"status": "STOPPED", "total_tokens": 12, "estimated_cost": 1.5},
+        "payload": {
+            "status": "STOPPED",
+            "total_tokens": 12,
+            "estimated_cost": 1.5,
+            "result": {"usage": {"cost": 1.5, "total_tokens": 12}},
+        },
+    }
+    # A later result-only update has no root amount to trigger a cost check.
+    result_only = {
+        **status,
+        "seq": 8,
+        "payload": {"result": status["payload"]["result"]},
     }
 
     def authorize(
@@ -338,7 +379,9 @@ async def test_dedicated_delivery_after_snapshot_and_close(
     async def receive() -> None:
         nonlocal blocked
         await queued
+        await forward(result_only)
         blocked = False
+        await forward({**result_only, "seq": 9})
         for field in ("account_id", "flow_id", "execution_id"):
             await forward({**event, field: str(uuid4())})
         await forward({**event, "consent_owner_id": str(test_user.id)})
@@ -353,10 +396,17 @@ async def test_dedicated_delivery_after_snapshot_and_close(
     await forward(event)
     frames = [call.args[0] for call in sink.send_json.await_args_list]
     assert [frame["type"] for frame in frames[:2]] == ["connected", "snapshot"]
-    assert frames[2]["payload"] == {"status": "STOPPED", "total_tokens": 12}
-    assert frames[3] == event
-    assert "estimated_cost" not in frames[4]["payload"]
-    assert len(frames) == 5
+    result = {"usage": {"total_tokens": 12}}
+    assert frames[2]["payload"] == {
+        "status": "STOPPED",
+        "total_tokens": 12,
+        "result": result,
+    }
+    assert frames[3] == {**result_only, "payload": {"result": result}}
+    assert frames[4] == {**result_only, "seq": 9}
+    assert frames[5] == event
+    assert "estimated_cost" not in frames[6]["payload"]
+    assert len(frames) == 7
 
 
 @pytest.mark.asyncio
@@ -428,6 +478,40 @@ def test_projection_preserves_ordinary_fields(
     frame = {"type": kind, "seq": 4, "payload": {**private, **ordinary}}
     assert without_execution_cost(frame) == {**frame, "payload": ordinary}
     assert frame["payload"] == {**private, **ordinary}
+
+
+def test_status_metering_in_provider_envelopes() -> None:
+    """Keep counters and tool input on the stored and live projections."""
+    from preloop.services.execution_visibility import without_event_cost
+
+    calls = [{"function": {"arguments": {"cost": 3}}}]
+    usage = {"total_tokens": 23}
+    priced = {**usage, "cost_usd": 0.0, "has_pricing": True}
+    frame = {
+        "type": "status_update",
+        "seq": 7,
+        "payload": {
+            "token_usage": priced,
+            "cost_priced_at": "2026-01-01T12:00:00Z",
+            "response": {"usageMetadata": priced},
+            "result": {
+                "choices": [{"message": {"usage": priced, "tool_calls": calls}}],
+                "estimated_cost": 0,
+            },
+        },
+    }
+    for project in (without_event_cost, without_execution_cost):
+        assert project(frame) == {
+            "type": "status_update",
+            "seq": 7,
+            "payload": {
+                "token_usage": usage,
+                "response": {"usageMetadata": usage},
+                "result": {
+                    "choices": [{"message": {"usage": usage, "tool_calls": calls}}]
+                },
+            },
+        }
 
 
 def test_tree_stop_keeps_outcomes() -> None:
