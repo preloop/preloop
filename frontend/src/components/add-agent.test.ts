@@ -443,6 +443,37 @@ describe('add-agent', () => {
     expect(primary(el).disabled).to.equal(true);
   });
 
+  const stepFocused = (el: HTMLElement): boolean =>
+    el.shadowRoot!.activeElement === $(el, '[data-step-status]');
+
+  it('lands on the step line when Continue opens Tools', async () => {
+    const el = await mount();
+    await waitUntil(() => $(el, 'input[name="display_name"]'));
+    await type(el, 'input[name="display_name"]', 'support-agent');
+    primary(el).focus();
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-list="reads"]'));
+    await el.updateComplete;
+    // Continue is disabled on Tools, so focus would otherwise fall away.
+    expect(primary(el).disabled).to.equal(true);
+    expect(stepFocused(el)).to.equal(true);
+    expect($(el, '[data-step-status]')!.textContent).to.contain(
+      'Step 2 of 4 · Tools'
+    );
+  });
+
+  it('lands on a step line that names a refused review', async () => {
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      json(review({ can_create: false }));
+    const el = await mount();
+    await toReview(el);
+    await el.updateComplete;
+    expect(stepFocused(el)).to.equal(true);
+    expect($(el, '[data-step-status]')!.textContent).to.contain(
+      'Step 3 of 4 · Review · This selection cannot be created.'
+    );
+  });
+
   it('sends a service sign-in only with the confirmation', async () => {
     handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
       json(
