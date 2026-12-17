@@ -1,6 +1,8 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
+import { consoleHref, consolePanel } from '../console-route-aliases';
 import { setConsoleSession, type ConsoleSession } from '../console-session';
 import { Router } from '../router';
 import type { MemberAccess } from '../services/tool-sets';
@@ -8,7 +10,14 @@ import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../utils/console-preferences';
+import {
+  clearRuleSuggestions,
+  pendingRuleSuggestions,
+  rememberRuleSuggestions,
+} from '../utils/pending-rule-suggestions';
 import { resumeSetupAddress, SETUP_RESUME } from './connection-setup-page';
+import { navOwner } from './console-navigation';
+import type { ToolsEditorComponent } from './tools-editor-component';
 import {
   anyOf,
   builtinTools,
@@ -46,6 +55,26 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
   let router: Router | undefined;
   let failed: string;
   let hold: Promise<void> | undefined;
+  let servers: {
+    id: string;
+    name: string;
+    status: string;
+    auth_type: string;
+  }[];
+  let serviceAllowed: boolean | undefined;
+  const setupBody = ():
+    HTMLElementTagNameMap['mcp-connection-setup'] | null | undefined =>
+    inner('connection-setup-page')?.querySelector('mcp-connection-setup');
+  const service = (): HTMLSelectElement | null | undefined =>
+    setupBody()?.shadowRoot?.querySelector<HTMLSelectElement>(
+      'li:first-child select'
+    );
+  const openSets = (): HTMLAnchorElement | null | undefined =>
+    setupBody()?.shadowRoot?.querySelector<HTMLAnchorElement>(
+      'a[href^="/console/tools/tool-sets"]'
+    );
+  const resume = (): HTMLAnchorElement | null | undefined =>
+    directory()?.querySelector<HTMLAnchorElement>('a[href*="setup=mcp"]');
   const directory = (): ShadowRoot | undefined =>
     inner('tool-sets-panel')?.querySelector('tool-set-directory')?.shadowRoot ??
     undefined;
@@ -94,6 +123,8 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     mine = { can_manage: true, assignments: [] };
     failed = '';
     hold = undefined;
+    serviceAllowed = undefined;
+    servers = [{ id: 's1', name: 'Docs', status: 'active', auth_type: 'none' }];
     localStorage.setItem('accessToken', 'test');
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(
@@ -101,7 +132,9 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
         location.origin
       );
       const path = url.pathname.replace(/^\/api\/v1/, '');
-      if (init?.method && init.method !== 'GET') {
+      const method =
+        init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (method !== 'GET') {
         writes.push(path);
         return Response.json({});
       }
@@ -113,10 +146,13 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
         return Response.json([]);
       if (path === '/auth/users/me')
         return Response.json({
-          id: 'u1',
-          username: 'jane',
+          id: 'operator',
+          account_id: 'account',
+          username: 'operator',
           permissions: session.permissions,
         });
+      if (path === '/tool-sets' && !mine.can_manage)
+        return Response.json({}, { status: 403 });
       if (path === '/approval-workflows' || path === '/tool-sets')
         return Response.json([]);
       if (path === '/account/governance-defaults')
@@ -128,6 +164,15 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
         return Response.json([
           builtin('read', { in_tool_sets: true }),
           builtin('update', { in_tool_sets: false }),
+          ...(serviceAllowed !== undefined
+            ? [
+                builtin('list', {
+                  source: 'mcp',
+                  source_id: 's1',
+                  in_tool_sets: serviceAllowed,
+                }),
+              ]
+            : []),
         ]);
       if (path === '/tools/summary')
         return Response.json([
@@ -135,10 +180,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
           builtin('estimate', { is_supported: false }),
           builtin('update_issue', { is_enabled: false }),
         ]);
-      if (path === '/mcp-servers')
-        return Response.json([
-          { id: 's1', name: 'Docs', status: 'active', auth_type: 'none' },
-        ]);
+      if (path === '/mcp-servers') return Response.json(servers);
       if (path === '/tool-sets/mine') {
         const snapshot = Response.json(mine);
         await hold;
@@ -165,6 +207,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     setConsoleSession(null);
     localStorage.removeItem('accessToken');
     sessionStorage.removeItem(SETUP_RESUME);
+    clearRuleSuggestions();
     history.replaceState(null, '', original);
   });
 
@@ -229,6 +272,21 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     expect(reads.some((r) => r.startsWith('/mcp-servers?'))).to.be.false;
   });
 
+  it('does not fetch or pass on a service when its inventory cannot be read', async () => {
+    session.permissions = ['view_tools'];
+    await start('?tab=clients&setup=mcp&setup_service=s1');
+    await waitUntil(() => setupBody());
+    expect(setupBody()!.serverId).to.equal('');
+    expect(service()).not.to.exist;
+    expect(reads).not.to.include('/mcp-servers');
+    expect(
+      inner('connection-setup-page')!.querySelector(
+        'nav a[href*="setup_service"]'
+      )
+    ).not.to.exist;
+    expect(writes).to.deep.equal([]);
+  });
+
   it('closes setup back to Tools and returns after provider sign-in', async () => {
     await start('?setup=mcp');
     await waitUntil(() =>
@@ -261,7 +319,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     await waitUntil(() =>
       inner('server-inventory')?.querySelector('connect-server')
     );
-    expect(sessionStorage.getItem(SETUP_RESUME)).to.equal('discovery:');
+    expect(sessionStorage.getItem(SETUP_RESUME)).to.match(/^discovery::/);
     inner('server-inventory')!
       .querySelector('connect-server')!
       .dispatchEvent(new CustomEvent('close-modal', { detail: true }));
@@ -329,14 +387,231 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     expect(writes).to.deep.equal([]);
   });
 
-  it('links Open Tool sets to the directory without opening Give access', async () => {
+  it('keeps explicit setup on Tools through link conversion, skeleton and mount', async () => {
+    await start('?tab=clients&setup=mcp');
+    await waitUntil(() => service());
+    for (const step of ['mcp', 'access']) {
+      const search = '?tab=clients&setup=' + step + '&editor=advanced#saved';
+      const params = new URLSearchParams(search.split('#')[0]);
+      const path = '/console/tools';
+      expect(consoleHref(path + search)).to.equal(path + search);
+      expect(navOwner(path, search.split('#')[0])).to.equal('tools');
+      expect(toolsRoute(path, params, session.permissions)?.heading).to.equal(
+        step === 'mcp' ? 'Connection setup' : 'Tool sets'
+      );
+      history.replaceState(null, '', path + search);
+      view.onAfterEnter();
+      await waitUntil(() => (step === 'mcp' ? service() : choices() === 2));
+      expect(root().querySelector('connections-view,view-header')).to.be.null;
+    }
+    expect(consoleHref('/console/tools?tab=clients')).to.equal(
+      '/console/agents/connections?tab=clients'
+    );
+    expect(
+      consolePanel(
+        '/console/agents/connections',
+        new URLSearchParams('setup=mcp')
+      )
+    ).to.equal('clients');
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('continues from Tool sets with only the selected service, including Back and Forward', async () => {
+    setNewConsoleForTest(true);
+    servers.push({ ...servers[0], id: 's2', name: 'Records' });
+    const url =
+      '/console/tools?tab=clients&setup=mcp&dialog=connect&return_url=ignored#saved';
+    history.replaceState(null, '', url);
+    const outlet = await fixture<HTMLDivElement>(html`<div></div>`);
+    router = new Router(outlet);
+    await router.setRoutes(
+      ['/console/tools', '/console/tools/tool-sets'].map((path) => ({
+        path,
+        component: 'tools-view',
+      }))
+    );
+    const mounted = (): boolean =>
+      !!(view = outlet.querySelector('tools-view')!);
+    await waitUntil(() => mounted() && openSets());
+    service()!.value = 's2';
+    service()!.dispatchEvent(new Event('change'));
+    await waitUntil(() => setupBody()?.serverId === 's2');
+    expect(openSets()!.textContent).to.contain('Open Tool sets');
+    expect(openSets()!.getAttribute('href')).to.equal(
+      '/console/tools/tool-sets?setup_return=mcp&setup_service=s2'
+    );
+    openSets()!.click();
+    await waitUntil(() => mounted() && resume());
+    expect(wizard()).not.to.exist;
+    expect(resume()!.getAttribute('href')).to.equal(
+      '/console/tools?setup=mcp&setup_service=s2'
+    );
+    await waitUntil(() => directory()?.querySelector('[data-create]'));
+    const create = directory()!.querySelector<HTMLElement>('[data-create]')!;
+    create.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => directory()?.querySelector('sl-dialog[open]'));
+    await sendKeys({ press: 'Escape' });
+    await waitUntil(() => !directory()?.querySelector('sl-dialog'));
+    expect(resume()!.search).to.equal('?setup=mcp&setup_service=s2');
+    history.back();
+    await waitUntil(() => mounted() && service()?.value === 's2');
+    expect(location.hash).to.equal('#saved');
+    history.forward();
+    await waitUntil(() => mounted() && resume());
+    resume()!.click();
+    await waitUntil(() => mounted() && service()?.value === 's2');
+    expect(location.search).to.equal('?setup=mcp&setup_service=s2');
+    expect(location.hash).to.equal('');
+    expect(reads.filter((r) => r === '/mcp-servers')).to.have.length(3);
+    expect(reads).not.to.include('/tool-sets/callers');
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('keeps disabled and unreadable services out of the directory handoff', async () => {
+    servers[0].status = 'disabled';
     await start('?setup=mcp&setup_service=s1');
-    const link = (): HTMLAnchorElement | null | undefined =>
-      inner('connection-setup-page')
-        ?.querySelector('mcp-connection-setup')
-        ?.shadowRoot?.querySelector('a[href="/console/tools/tool-sets"]');
-    await waitUntil(() => link());
-    expect(link()!.textContent).to.contain('Open Tool sets');
+    await waitUntil(() => openSets());
+    expect(setupBody()!.shadowRoot!.textContent).to.contain(
+      'service is disabled'
+    );
+    expect(openSets()!.search).to.equal('?setup_return=mcp');
+    servers = [];
+    setupBody()!.dispatchEvent(new CustomEvent('setup-refresh'));
+    await waitUntil(() => !service());
+    expect(setupBody()!.serverId).to.equal('');
+    expect(openSets()!.search).to.equal('?setup_return=mcp');
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('forgets pending sign-in across accounts and leaves a plain personal link on the server', async () => {
+    await start('?setup=mcp&setup_service=s1');
+    await waitUntil(() => service());
+    setupBody()!.dispatchEvent(
+      new CustomEvent('setup-personal-action', { detail: 's1' })
+    );
+    expect(sessionStorage.getItem(SETUP_RESUME)).to.include('personal:s1');
+    session = {
+      ...session,
+      cache: new ConsoleReadCache({ ...session.cache.scope, account: 'other' }),
+    };
+    setConsoleSession(session);
+    history.replaceState(
+      null,
+      '',
+      '/console/tools?connect=s1&result=connected'
+    );
+    view.onAfterEnter();
+    await waitUntil(() => inner('server-inventory'));
+    expect(setupBody()).not.to.exist;
+    expect(location.search).to.equal('?connect=s1&result=connected');
+    expect(sessionStorage.getItem(SETUP_RESUME)).to.be.null;
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('drops stale selections and never turns a return parameter into an action or URL', async () => {
+    await start(
+      '/tool-sets?setup_return=mcp&setup_service=gone&code=ignored&return_url=ignored#old'
+    );
+    await waitUntil(() => directory()?.querySelector('[data-give]'));
+    expect(resume()?.getAttribute('href')).to.equal(
+      '/console/tools?setup=mcp&setup_service=gone'
+    );
+    history.replaceState(null, '', resume()!.href);
+    view.onAfterEnter();
+    await waitUntil(() => openSets());
+    expect(service()!.value).to.equal('');
+    expect(setupBody()!.serverId).to.equal('');
+    expect(openSets()!.search).not.to.include('gone');
+    for (const search of [
+      'setup_return=https://example.com',
+      'setup_return=mcp&setup_service=bad%26dialog%3Dconnect',
+      'setup_service=s1',
+    ]) {
+      history.replaceState(null, '', '/console/tools/tool-sets?' + search);
+      view.onAfterEnter();
+      await waitUntil(() => directory()?.querySelector('[data-give]'));
+      expect(resume()?.href ?? '').not.to.match(/example|dialog|setup_service/);
+    }
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('consumes discovery-only once, including a newly saved server, without authorizing the member', async () => {
+    sessionStorage.setItem(SETUP_RESUME, 'discovery:');
+    rememberRuleSuggestions('s1');
+    await start('#setup_mcp=discovery');
+    await waitUntil(() => service()?.value === 's1');
+    expect(inner('connection-setup-page')?.textContent).to.include(
+      'Discovery sign-in completed'
+    );
+    expect(location.search).to.equal('?setup=mcp&setup_service=s1');
+    expect(location.hash).to.equal('');
+    expect(pendingRuleSuggestions()).to.be.null;
+    expect(sessionStorage.getItem(SETUP_RESUME)).to.be.null;
+    expect(
+      resumeSetupAddress(location.origin + '/console/tools#setup_mcp=discovery')
+    ).to.be.null;
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('keeps new server verification before continuing setup after a successful callback', async () => {
+    sessionStorage.setItem(SETUP_RESUME, 'discovery:');
+    rememberRuleSuggestions('s1');
+    await start('#setup_mcp=success');
+    await waitUntil(() => reads.includes('/mcp-servers/s1'));
+    expect(pendingRuleSuggestions()).to.be.null;
+    expect(sessionStorage.getItem(SETUP_RESUME)).to.be.null;
+    inner('server-inventory')!
+      .querySelector('connect-server')!
+      .dispatchEvent(new CustomEvent('close-modal'));
+    await waitUntil(() => service()?.value === 's1');
+    expect(location.search + location.hash).to.equal(
+      '?setup=mcp&setup_service=s1'
+    );
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('matches personal returns once without forwarding callback data or starting a grant', async () => {
+    sessionStorage.setItem(SETUP_RESUME, 'personal:s1');
+    await start(
+      '?connect=s1&result=connected&code=ignored&return_url=ignored#old'
+    );
+    await waitUntil(() => service()?.value === 's1');
+    expect(location.search + location.hash).to.equal(
+      '?setup=mcp&setup_service=s1'
+    );
+    expect(inner('connection-setup-page')?.textContent).not.to.include(
+      'sign-in completed'
+    );
+    for (const callback of [
+      '?connect=s2&result=failed',
+      '#setup_mcp=success',
+      '?connect=s1',
+      '?setup=access&connect=s1&result=failed',
+    ]) {
+      sessionStorage.setItem(SETUP_RESUME, 'personal:s1');
+      expect(resumeSetupAddress(location.origin + '/console/tools' + callback))
+        .to.be.null;
+    }
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('keeps discovery tied to the saved service and rejects mismatched callbacks', () => {
+    const tools = location.origin + '/console/tools';
+    sessionStorage.setItem(SETUP_RESUME, 'discovery:s1');
+    expect(
+      resumeSetupAddress(tools + '?code=ignored#setup_mcp=discovery')
+    ).to.equal(tools + '?setup=mcp&setup_service=s1#setup_mcp=discovery');
+    for (const suffix of [
+      '#setup_mcp=error&server=s2',
+      '#setup_mcp=unknown',
+      '?connect=s1&result=failed',
+      '?setup=access#setup_mcp=success',
+    ]) {
+      sessionStorage.setItem(SETUP_RESUME, 'discovery:s1');
+      expect(resumeSetupAddress(tools + suffix)).to.be.null;
+      expect(sessionStorage.getItem(SETUP_RESUME)).to.be.null;
+    }
     expect(writes).to.deep.equal([]);
   });
 
@@ -355,7 +630,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     await start('?editor=advanced&setup=access&set=missing');
     await waitUntil(() => choices() === 2);
     expect(root().querySelector('view-header')).not.to.exist;
-    wizard()!.querySelector('sl-button[variant=primary]')!.click();
+    wizard()!.querySelector<HTMLElement>('sl-button[variant=primary]')!.click();
     await waitUntil(() => wizard()?.textContent?.includes('enabled tool set'));
     expect(
       wizard()!.querySelector('sl-button[variant=primary]')
@@ -403,6 +678,38 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     enabled: true,
     slug: 'review',
   };
+  it('explains every assignment in setup and only copies a verified member endpoint', async () => {
+    mine = { can_manage: false, assignments: [direct, inherited] };
+    serviceAllowed = true;
+    await start('?setup=mcp&setup_service=s1');
+    const body = (): ShadowRoot | null | undefined => setupBody()?.shadowRoot;
+    await waitUntil(() => body()?.querySelector('code'));
+    expect(body()!.textContent).to.include('Reports');
+    expect(body()!.textContent).to.include('Team Support');
+    expect(body()!.textContent).to.include('Review');
+    expect(body()!.querySelector('code')!.textContent).to.equal(
+      location.origin + '/mcp/v1/sets/reports'
+    );
+    expect(
+      inner('connection-setup-page')!.querySelector(
+        'a[href="/console/tools?editor=advanced"]'
+      )
+    ).to.exist;
+    expect(openSets()).not.to.exist;
+    serviceAllowed = false;
+    setupBody()!.dispatchEvent(new CustomEvent('setup-refresh'));
+    await waitUntil(() =>
+      body()?.textContent?.includes('No tools from this service')
+    );
+    expect(body()!.querySelector('code')).to.be.null;
+    mine.assignments = [direct, { ...inherited, enabled: false }];
+    setupBody()!.dispatchEvent(new CustomEvent('setup-refresh'));
+    await waitUntil(() => body()?.textContent?.includes('disabled'));
+    expect(body()!.querySelector('code')).to.be.null;
+    session.cache.dispose();
+    await waitUntil(() => !setupBody());
+    expect(writes).to.deep.equal([]);
+  });
   it('opens the general setup with verified direct and inherited limits for non-managers', async () => {
     mine = { can_manage: false, assignments: [direct, inherited] };
     await start('');
@@ -492,9 +799,10 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     history.replaceState(null, '', link.href);
     view.onAfterEnter();
     const tools = (): string[] =>
-      (root().querySelector('tools-editor-component')?.tools ?? []).map(
-        (tool) => tool.name
-      );
+      (
+        root().querySelector<ToolsEditorComponent>('tools-editor-component')
+          ?.tools ?? []
+      ).map((tool) => tool.name);
     await waitUntil(() => root().textContent?.includes('Team Support'));
     expect(root().textContent).to.include('Direct assignment');
     expect(tools()).to.deep.equal(['read']);

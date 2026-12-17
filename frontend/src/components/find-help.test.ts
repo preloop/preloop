@@ -149,6 +149,24 @@ describe('Find help and Ask', () => {
     expect(go.called).to.equal(false);
   });
 
+  it('finds the MCP guides by Classic and New setup labels without a request', async () => {
+    const el = await find();
+    for (const [label, path] of [
+      ['Connection setup', 'getting-started/connect-mcp-client'],
+      ['Set up MCP', 'getting-started/connect-mcp-client'],
+      ['My provider sign-ins', 'tools/member-connections'],
+      ['Your connections', 'tools/member-connections'],
+      ['Upstream connection mode', 'tools/upstream-connection-modes'],
+      ['What you can call', 'tools/tool-sets'],
+    ]) {
+      await type(el, label);
+      expect(docRows(el)[0]?.dataset.href, label).to.equal(
+        DOCS_SITE + 'guide/' + path + '/'
+      );
+    }
+    expect(requests()).to.deep.equal([]);
+  });
+
   it('keeps only the latest words', async () => {
     const el = await find();
     await type(el, 'kill switch');

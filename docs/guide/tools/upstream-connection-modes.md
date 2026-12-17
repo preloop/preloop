@@ -1,14 +1,19 @@
 # Choose an upstream connection mode
 
-In **Tools**, add an MCP server or open its **Connection → Edit connection**
-form. **Shared connection** uses one provider credential across the account
-and is the default for existing servers.
+In the New UI, open **Tools → Servers** and choose **Connect a server** or
+open a server and choose **More → Edit server**. In Classic, add an MCP
+server in **Tools** or open **Connection → Edit connection**.
+
+**Shared service connection** in New and **Shared connection** in Classic
+use one provider credential across the account. This is the default for
+existing servers.
 
 Choose **Each member signs in** for a server using provider OAuth, a bearer
 token, or an API key. The administrator's configured credential becomes the
-**Discovery connection**. It lists tools for the account. Members can connect
-immediately under **Tools → Your connections**. A member without a connection gets a sign-in
-link before rule evaluation.
+**Discovery connection**. It lists tools for the account. Members sign in
+under **Agents → Connections → My provider sign-ins** in New or **Tools →
+Your connections** in Classic. A member without a connection gets a
+[personal sign-in link](member-connections.md) before rule evaluation.
 
 Tool settings, tool sets, access rules and approvals still apply account-wide.
 The provider can deny operations for a particular member even when Preloop
@@ -17,23 +22,17 @@ Choose **Revoke** to remove a member's provider credential and assignments.
 
 ## Agents and API keys
 
-As an administrator, open **Agents → Credentials → Upstream connections** or
-select a key under **Settings → API keys**. Each server lists the current
-choice, connection state and last use. **Tools → Connection** lists both
-members and machines for that server.
+In New, open **Agents → Connections** and expand **Provider sign-ins** for
+the agent or key. In Classic, open the agent's **Credentials** tab or the
+API key's detail page. Select
+**Assign connection** for the relevant server.
 
-- **Use own connection** lets a caller use a restricted credential. On an
-  OAuth server, choose **Sign in with a dedicated account** or **Use an API
-  key**. For a sign-in, check the provider-reported identity and confirm the
-  account before use. **Identity unverified** means the provider supplied no
-  username. For a key, paste only the key or scoped token issued for this
-  caller. The row shows which method is active.
-- **Assign member** to act on a member’s behalf. That member must sign in and
-  allow the request under **Tools → Your connections**. Reassigning requires
-  fresh consent. A legacy owner assignment works only for the same active owner.
-- **Replace** changes the selection. **Disconnect** removes the assignment and
-  any dedicated credential from Preloop. Revoke reusable credentials at the
-  provider too. A member’s own sign-in remains available to that member.
+| Selection | Authority used by the provider |
+| --- | --- |
+| Unassigned | Calls are refused. |
+| Owner | The current owner's connected provider account. |
+| Named member | The chosen member's grant after they choose **Allow connection**. |
+| Dedicated service connection | A separate credential supplied for this machine and server. |
 
 Starting a replacement sign-in immediately removes the old assignment, even
 if you cancel at the provider. To finish an interrupted sign-in for the same
@@ -42,16 +41,12 @@ replacement**. Choose **Replace** and enter a fresh key or explicitly choose
 a dedicated account. If a save fails without a clear result, refresh and check
 the assignment before taking another action.
 
-For OAuth servers in **Each member signs in** mode, set **Agent key header**
-under **Connection mode** in the server form. The default `Authorization`
-sends `Authorization: Bearer <key>`. Enter a custom header name such as
-`X-API-Key` to send `X-API-Key: <key>`. This setting applies to all dedicated
-keys on that server. Discovery and member calls continue to use OAuth.
-Clearing the field restores the default. Changing only this header preserves
-existing grants and sign-ins in progress. Servers configured with **API key
-header** as their authentication method still use the raw key in
-`auth_config.key_name` (default `X-API-Key`), even if that name is
-`Authorization`.
+An ordinary integration key without an interactive member binding needs an
+explicit assignment, even if its owner has connected. A refused call links to the key's **Upstream
+connections** section. An administrator can select **Owner** to use the owner's
+connection. Older keys without a recorded interactive binding also need an
+assignment. Flow execution keys also need an assignment unless they carry an
+authenticated managed-agent binding with its own assignment.
 
 Anyone who can run the caller can exercise the selected provider permissions.
 An unassigned agent or ordinary key cannot use its creator’s sign-in or the

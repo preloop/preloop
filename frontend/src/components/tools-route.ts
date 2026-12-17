@@ -1,17 +1,19 @@
 import { css, html, nothing } from 'lit';
-import { consolePanel } from '../console-route-aliases';
+import { consolePanel, toolsSetup } from '../console-route-aliases';
 import { pressConsoleLink } from '../console-transition';
 import { hasPermission, type UserPermissions } from '../permissions';
 import type { ConsoleColumn } from './console-windowed-list';
 import type { ConsoleRouteShape } from './console-route-skeleton';
 import { connectionsRoute } from '../views/authed/agent-routes';
 
+export { toolsSetup };
+
 /** Only the old advanced editor keeps the host's original panels. */
 export function useToolsDirectory(
   path: string,
   params: URLSearchParams
 ): boolean {
-  if (toolsSetup(params, path) === 'access') return true;
+  if (toolsSetup(params, path)) return true;
   const panel = consolePanel(path, params);
   return (
     (!panel ||
@@ -28,14 +30,28 @@ export function useToolsDirectory(
 export const setupState =
   'Connect an app to the gateway with the tools you may call.';
 
-/** Old Tools bookmarks open setup on the server or tool set directory. */
-export function toolsSetup(
-  params: URLSearchParams,
-  path = '/console/tools'
-): '' | 'mcp' | 'access' {
-  if (!/^\/console\/tools(?:\/tool-sets)?\/?$/.test(path)) return '';
-  const setup = params.get('setup');
-  return setup === 'mcp' || setup === 'access' ? setup : '';
+/** Carry only a service identifier between fixed destinations. */
+export function serviceQuery(id: string | null): string {
+  return id && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(id)
+    ? '&setup_service=' + id
+    : '';
+}
+
+export function setupHref(id: string | null): string {
+  return '/console/tools?setup=mcp' + serviceQuery(id);
+}
+
+export function setupReturn(params: URLSearchParams): boolean {
+  return params.get('setup_return') === 'mcp' && !params.has('setup');
+}
+
+export function continueSetup(params: URLSearchParams): unknown {
+  if (!setupReturn(params)) return nothing;
+  return html`<div class="links">
+    <a href=${setupHref(params.get('setup_service'))}
+      >← Continue connection setup</a
+    >
+  </div>`;
 }
 
 /** Repeated filter keys of old bookmarks and the list the API takes for each. */
@@ -127,16 +143,20 @@ export const toolColumns: ConsoleColumn[] = [
   { label: 'Server', sort: 'server' },
 ];
 
-export function tabs(active: string, warm?: () => void): unknown {
+export function tabs(
+  active: string,
+  warm?: () => void,
+  setsHref = '/console/tools/tool-sets'
+): unknown {
   return html`<nav aria-label="Tools">
     ${[
-      ['Servers', ''],
-      ['Tool sets', '/tool-sets'],
-      ['Native tools', '/native'],
+      ['Servers', '/console/tools'],
+      ['Tool sets', setsHref],
+      ['Native tools', '/console/tools/native'],
     ].map(
       ([label, path]) =>
         html`<a
-          href=${'/console/tools' + path}
+          href=${path}
           @pointerdown=${pressConsoleLink}
           aria-current=${active === label ? 'page' : 'false'}
           @focus=${label === 'Tool sets' ? (warm ?? nothing) : nothing}
@@ -720,8 +740,8 @@ export function toolsRoute(
 ): ConsoleRouteShape | undefined {
   if (!useToolsDirectory(path, params)) return;
   const setup = toolsSetup(params, path);
-  const panel = setup === 'access' ? 'tool-sets' : consolePanel(path, params);
-  if (panel === 'clients' && !setup) return connectionsRoute;
+  const panel = consolePanel(path, params);
+  if (panel === 'clients') return connectionsRoute;
   const can = (permission: string): boolean =>
     hasPermission(permissions, permission);
   if (setup === 'mcp')
@@ -860,6 +880,7 @@ export function toolsRoute(
         : [toolsLayout, placeholderStyles],
       content: html`<div class="page">
         ${tools ? html`<div class="links"><a href="/console/tools">← Tools</a></div>` : nothing}
+        ${sets ? continueSetup(params) : nothing}
         <header>
           <div>
             <h1 tabindex="-1">${heading}</h1>
