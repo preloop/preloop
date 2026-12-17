@@ -3122,7 +3122,8 @@ export async function getAccountAgent(
     lightweight?: boolean;
     session_limit?: number;
     session_offset?: number;
-  } = {}
+  } = {},
+  signal?: AbortSignal
 ): Promise<ManagedAgentDetailResponse> {
   const queryParams = new URLSearchParams();
   if (params.start_date) queryParams.set('start_date', params.start_date);
@@ -3135,7 +3136,8 @@ export async function getAccountAgent(
     queryParams.set('session_offset', String(params.session_offset));
   const queryStr = queryParams.toString();
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/agents/${agentId}${queryStr ? `?${queryStr}` : ''}`
+    `${REST_API_PREFIX}/agents/${agentId}${queryStr ? `?${queryStr}` : ''}`,
+    signal ? { signal, cache: 'no-store', passive: true } : undefined
   );
   if (!response.ok) {
     throw new Error('Failed to fetch managed agent');
@@ -5637,9 +5639,13 @@ export async function deleteApiKey(keyId: string) {
   }
 }
 
-export async function getApiKey(keyId: string): Promise<ApiKey> {
+export async function getApiKey(
+  keyId: string,
+  signal?: AbortSignal
+): Promise<ApiKey> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/auth/api-keys/${keyId}`
+    `${REST_API_PREFIX}/auth/api-keys/${keyId}`,
+    { cache: 'no-store', signal }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch API key');

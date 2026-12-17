@@ -16,6 +16,8 @@ import {
   mcpSignInSetup,
   type McpSetupClientId,
 } from '../../utils/ide-configs';
+import { knownState, memberConnection } from '../../utils/mcp-sign-in';
+import { assignmentHref } from './connection-binding';
 import { connectionsPath, when } from './agent-collection';
 import type { Connection } from './connections-view';
 import '../../components/what-this-allows';
@@ -28,6 +30,7 @@ interface Service {
   mode: string;
   auth: string;
   state?: string;
+  revision?: number;
   provider_identity?: string;
   assignment?: string;
   consented?: boolean;
@@ -36,7 +39,7 @@ interface Setup {
   checked_at: string;
   first_use?: string;
   member: string;
-  sets: { id: string; name: string }[];
+  sets: { id: string; name: string; slug?: string }[];
   bound: string | null;
   slug: string | null;
   agent_id?: string;
@@ -47,13 +50,49 @@ interface Setup {
 }
 const steps = ['Connection', 'Sign-in', 'Review', 'Verify'];
 const input = (e: Event): string => (e.target as HTMLInputElement).value;
-const serviceReady = (s: Service): boolean =>
-  s.mode !== 'per_member' ||
-  (s.assignment
-    ? s.state === 'connected' &&
-      s.assignment !== 'unassigned' &&
-      (s.assignment !== 'member' || s.consented === true)
-    : s.state === 'connected');
+function serviceReady(s: Service, machine: boolean): boolean {
+  if (s.mode === 'shared') return true;
+  if (s.mode !== 'per_member' || s.state !== 'connected') return false;
+  if (!machine) return !s.assignment;
+  return (
+    s.assignment === 'owner' ||
+    s.assignment === 'service' ||
+    (s.assignment === 'member' && s.consented === true)
+  );
+}
+
+function providerLabel(s: Service, machine: boolean): string {
+  if (s.mode === 'shared')
+    return !s.auth || s.auth === 'none'
+      ? 'No provider sign-in required'
+      : 'Shared connection';
+  if (s.mode !== 'per_member') return 'Status unavailable';
+  const state = memberConnection(knownState(s.state) ? s.state : null).label;
+  if (!machine)
+    return s.assignment
+      ? 'Status unavailable'
+      : state +
+          (s.state === 'connected' && s.provider_identity
+            ? ' as ' + s.provider_identity
+            : '');
+  switch (s.assignment) {
+    case 'unassigned':
+      return 'No connection assigned';
+    case 'owner':
+      return 'Owner connection · ' + state;
+    case 'member':
+      return (
+        'Named member · ' +
+        (s.consented ? 'consent recorded' : 'awaiting consent') +
+        ' · ' +
+        state
+      );
+    case 'service':
+      return 'Dedicated service connection · ' + state;
+    default:
+      return 'Provider assignment unavailable';
+  }
+}
 
 /** The provider round trip stays in a separate window. Drafts never leave this host. */
 @customElement('connect-agent')
@@ -77,7 +116,7 @@ export class ConnectAgent extends LitElement {
   private popup?: Window | null;
   private watch?: number;
   private baseline?: Setup;
-  private readonly life = new AbortController();
+  private life = new AbortController();
   static styles = [
     ...toolsStyles,
     css`
@@ -103,6 +142,11 @@ export class ConnectAgent extends LitElement {
         padding-inline: var(--sl-spacing-small);
         max-width: 100%;
         min-width: 0;
+      }
+      a {
+        display: inline-flex;
+        align-items: center;
+        min-height: var(--target);
       }
       .warning {
         border-left: 3px solid var(--sl-color-warning-600);
@@ -133,28 +177,31 @@ export class ConnectAgent extends LitElement {
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (!changed.has('session')) return;
-    this.managedFocus?.abort();
     this.release?.();
-    this.release = this.session.cache.onDispose(() => {
-      this.discovery = this.managed = false;
-      this.requestUpdate();
-    });
+    this.stop();
+    this.life = new AbortController();
+    this.release = this.session.cache.onDispose(() => this.stop());
     this.step = 0;
-    this.options = this.baseline = undefined;
-    this.managed = this.verified = this.confirmed = false;
     this.app = 'other';
     if (this.live) this.choose('app');
   }
   disconnectedCallback(): void {
-    this.managedFocus?.abort();
     this.release?.();
+    this.stop();
+    super.disconnectedCallback();
+  }
+  private stop(): void {
+    this.managedFocus?.abort();
+    this.options = this.baseline = undefined;
+    this.confirmed = this.verified = false;
     this.managed = this.discovery = false;
     this.generation++;
     this.life.abort();
     this.choices?.pager.disconnect();
     clearInterval(this.watch);
     this.popup?.close();
-    super.disconnectedCallback();
+    this.popup = null;
+    this.requestUpdate();
   }
   private get live(): boolean {
     return (
@@ -166,6 +213,7 @@ export class ConnectAgent extends LitElement {
   private choose(kind: 'app' | 'key'): void {
     this.discovery = false;
     this.kind = kind;
+    this.options = this.baseline = undefined;
     this.selected = this.endpoint = '';
     this.provider = 0;
     this.choices?.pager.disconnect();
@@ -190,23 +238,57 @@ export class ConnectAgent extends LitElement {
       );
       if (ticket !== this.generation || !this.live) return;
       const reviewed = this.checks.slice(0, this.provider);
+      const old = this.options;
+      const selection = this.endpoint || options.bound;
+      const set = options.sets.find((s) => s.id === selection);
+      const machine = this.kind === 'key' && !!this.selected;
+      const row = this.selectedRow;
       if (this.options && !this.sameAccess(options, this.options))
         this.discovery = false;
       if (
+        this.step > 0 &&
+        machine &&
+        row &&
+        options.agent_id &&
+        row.agent_id !== options.agent_id
+      ) {
+        this.step = 1;
+        this.provider = 0;
+        this.options = this.baseline = undefined;
+        this.confirmed = this.verified = false;
+        this.error =
+          'The agent for this key changed. Go back and choose the connection. Review the binding again.';
+        return;
+      }
+      if (
         options.member !== this.session.cache.scope.effectivePerson ||
-        ((this.endpoint || options.bound) && !options.slug)
+        machine !== !!options.agent_id ||
+        (machine &&
+          !hasPermission(this.session.permissions, 'manage_own_agents')) ||
+        (selection &&
+          (!set || !options.slug || (set.slug && set.slug !== options.slug))) ||
+        (this.endpoint && options.bound && this.endpoint !== options.bound) ||
+        (!selection && !!options.slug) ||
+        (this.selected &&
+          (!row ||
+            (row.tool_set_id ?? null) !== options.bound ||
+            (machine && row.agent_id !== options.agent_id)))
       )
         throw new Error('Connection unavailable');
       this.options = options;
+      this.confirmed = false;
       // Consenting to one service may coincide with a change to a previous one.
       if (
         this.step === 1 &&
-        JSON.stringify(reviewed) !==
-          JSON.stringify(this.checks.slice(0, this.provider))
+        ((old && !this.sameScope(options, old)) ||
+          JSON.stringify(reviewed) !==
+            JSON.stringify(this.checks.slice(0, this.provider)) ||
+          old?.servers[this.provider]?.id !== this.signIn?.id)
       ) {
         this.provider = 0;
         this.confirmed = false;
-        this.error = 'A previous provider changed. Check the accounts again.';
+        this.error =
+          'A provider or access limit changed. Check the accounts again.';
       }
       return options;
     } catch {
@@ -222,15 +304,26 @@ export class ConnectAgent extends LitElement {
       if (ticket === this.generation) this.busy = false;
     }
   }
-  private sameAccess(a: Setup, b: Setup): boolean {
+  private sameScope(a: Setup, b: Setup): boolean {
     return (
       a.slug === b.slug &&
       a.bound === b.bound &&
       a.member === b.member &&
       a.agent_id === b.agent_id &&
+      a.can_preview === b.can_preview &&
+      JSON.stringify(
+        a.sets.find((s) => s.id === (this.endpoint || a.bound))
+      ) ===
+        JSON.stringify(b.sets.find((s) => s.id === (this.endpoint || b.bound)))
+    );
+  }
+  private sameAccess(a: Setup, b: Setup): boolean {
+    return (
+      this.sameScope(a, b) &&
       JSON.stringify(a.servers) === JSON.stringify(b.servers)
     );
   }
+
   private get url(): string {
     return mcpEndpoint(this.options?.slug ?? '', this.discovery);
   }
@@ -239,26 +332,22 @@ export class ConnectAgent extends LitElement {
       ? discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))
       : nothing;
   }
+  private allowed(row: Connection): boolean {
+    return (
+      row.kind === this.kind &&
+      row.own &&
+      row.state === 'active' &&
+      row.user_id === this.session.cache.scope.effectivePerson &&
+      (this.kind === 'app' || !!row.agent_id)
+    );
+  }
   private get selectedRow(): Connection | undefined {
-    return this.choices?.pager.rows.find((c) => c.id === this.selected);
+    return this.choices?.pager.rows.find(
+      (c) => c.id === this.selected && this.allowed(c)
+    );
   }
   private get checks(): Service[] {
-    const servers = this.options?.servers || [];
-    const shared = servers.filter((s) => s.mode !== 'per_member');
-    return [
-      ...servers.filter((s) => s.mode === 'per_member'),
-      ...(shared.length
-        ? [
-            {
-              ...shared[0],
-              name:
-                shared.length === 1
-                  ? shared[0].name
-                  : shared.length + ' shared servers',
-            },
-          ]
-        : []),
-    ];
+    return this.options?.servers || [];
   }
   private get signIn(): Service | undefined {
     return this.checks[this.provider];
@@ -268,7 +357,16 @@ export class ConnectAgent extends LitElement {
     this.dispatchEvent(new Event('setup-close'));
   };
   private async oauth(s: Service): Promise<void> {
-    if (this.busy || !this.live) return;
+    if (
+      this.busy ||
+      !this.live ||
+      this.kind !== 'app' ||
+      s.assignment ||
+      this.signIn !== s ||
+      !knownState(s.state)
+    )
+      return;
+    const ticket = this.generation;
     const popup = window.open('about:blank', '_blank', 'popup');
     if (!popup) {
       this.error = 'Allow the sign-in window and try again.';
@@ -283,6 +381,7 @@ export class ConnectAgent extends LitElement {
         '/upstream-connections/' + s.id + '/authorize-token',
         { method: 'POST', cache: 'no-store', signal: this.life.signal }
       );
+      if (ticket !== this.generation) return;
       if (!this.live || popup.closed) {
         popup.close();
         this.busy = false;
@@ -315,13 +414,14 @@ export class ConnectAgent extends LitElement {
         clearInterval(this.watch);
         popup.close();
         this.confirmed = false;
-        void this.read().then(() => {
-          if (this.live && !success)
+        void this.read().then((fresh) => {
+          if (fresh && this.live && ticket + 1 === this.generation && !success)
             this.error = 'Sign-in did not finish. Your choices are still here.';
         });
       }, 350);
     } catch {
       popup.close();
+      if (ticket !== this.generation || !this.live) return;
       this.busy = false;
       this.error = 'Could not start sign-in. Try again.';
     }
@@ -329,9 +429,20 @@ export class ConnectAgent extends LitElement {
   private get ready(): boolean {
     if (this.busy || !this.options || this.choices?.pager.pageFailed)
       return false;
-    if (this.step === 0) return this.kind === 'app' || !!this.selectedRow;
+    if (this.step === 0) {
+      if (!this.selected) return this.kind === 'app';
+      const row = this.selectedRow;
+      return (
+        !!row &&
+        !this.choices?.pager.loading &&
+        (this.kind === 'app' || row.agent_id === this.options.agent_id)
+      );
+    }
     if (this.step === 1)
-      return !this.signIn || (serviceReady(this.signIn) && this.confirmed);
+      return (
+        !this.signIn ||
+        (serviceReady(this.signIn, this.kind === 'key') && this.confirmed)
+      );
     return true;
   }
   private async next(): Promise<void> {
@@ -356,7 +467,10 @@ export class ConnectAgent extends LitElement {
       const old = this.options!;
       const fresh = await this.read();
       if (!fresh) return;
-      if (!this.sameAccess(fresh, old) || !fresh.servers.every(serviceReady)) {
+      if (
+        !this.sameAccess(fresh, old) ||
+        !fresh.servers.every((s) => serviceReady(s, this.kind === 'key'))
+      ) {
         this.error =
           'A provider or access limit changed. Review sign-in again.';
         this.provider = 0;
@@ -372,12 +486,19 @@ export class ConnectAgent extends LitElement {
   private async verify(): Promise<void> {
     this.busy = true;
     this.session.cache.invalidate(connectionsPath, connectionsPath + '.count');
+    const ticket = this.generation;
     await this.choices?.pager.refresh();
-    if (!this.live) return;
-    if (!this.selected) {
-      this.busy = false;
+    if (!this.live || ticket !== this.generation) return;
+    if (
+      this.choices?.pager.pageFailed ||
+      (this.selected && !this.selectedRow)
+    ) {
+      this.discovery = this.verified = this.confirmed = this.busy = false;
+      this.step = this.provider = 0;
+      this.selected = this.endpoint = '';
+      this.baseline = this.options = undefined;
       this.error =
-        'Choose the exact registration after signing in to check its first call.';
+        'Could not verify this connection. Check your access and select it again.';
       return;
     }
     const result = await this.read();
@@ -390,6 +511,11 @@ export class ConnectAgent extends LitElement {
       this.step = 1;
       this.error =
         'This connection has different limits or sign-ins. Review the binding again.';
+      return;
+    }
+    if (!this.selected) {
+      this.error =
+        'Choose the exact registration after signing in to check its first call.';
       return;
     }
     this.verified =
@@ -428,7 +554,7 @@ export class ConnectAgent extends LitElement {
           <option value="">
             ${this.kind === 'app' ? 'Sign in with a new app' : 'Choose an agent key'}
           </option>
-          ${pager?.rows.map((r) => html`<option value=${r.id} ?selected=${this.selected === r.id}>${r.name} · ${r.subject}</option>`)}
+          ${pager?.rows.filter((r) => this.allowed(r)).map((r) => html`<option value=${r.id} ?selected=${this.selected === r.id}>${r.name} · ${r.subject}</option>`)}
         </select>
       </label>
       ${pager?.hasMore ? html`<sl-button size="small" @click=${() => pager.loadMore()}>Load more</sl-button>` : nothing}
@@ -537,6 +663,59 @@ export class ConnectAgent extends LitElement {
           : nothing
       }`;
   }
+  private providerHelp(s: Service, options: Setup): unknown {
+    if (s.mode === 'shared') {
+      return html`<p class="warning">
+        ${
+          !s.auth || s.auth === 'none'
+            ? 'This shared connection requires no provider credentials.'
+            : 'Calls use shared provider credentials.'
+        }
+        No call has been tested.
+      </p>`;
+    }
+    if (s.mode !== 'per_member') return nothing;
+    if (this.kind === 'key') {
+      if (serviceReady(s, true)) return nothing;
+      let help = 'An account admin can check the agent’s provider assignment.';
+      if (s.assignment === 'member') {
+        help = s.consented
+          ? 'Ask the named member to check their sign-in.'
+          : 'Only the named member can allow this agent in My provider sign-ins.';
+      } else if (s.assignment === 'owner') {
+        help =
+          'Ask an account admin to check the agent’s current owner. The owner can check their grant in My provider sign-ins.';
+      }
+      return html`<p class="warning">${help}</p>
+        ${
+          options.can_preview === true
+            ? html`<a href=${assignmentHref(this.selected, s.id)}
+                >Review agent assignment in Connections</a
+              >`
+            : nothing
+        }`;
+    }
+    if (s.assignment || !knownState(s.state)) return nothing;
+    const member = memberConnection(s.state);
+    return html`<p>
+        Only your sign-in for ${s.name} will be used under shared rules.
+        ${member.connected && !s.provider_identity ? 'The provider did not return an account label.' : nothing}
+      </p>
+      ${
+        s.auth === 'oauth'
+          ? html`<sl-button
+              size="small"
+              ?disabled=${this.busy}
+              @click=${() => this.oauth(s)}
+              >${member.connected ? 'Use another account' : member.action}</sl-button
+            >`
+          : html`<upstream-connections
+              .serverId=${s.id}
+              @member-connections-changed=${() => this.read()}
+            ></upstream-connections>`
+      }`;
+  }
+
   private providers(options: Setup): unknown {
     const s = this.signIn;
     if (!s)
@@ -544,32 +723,30 @@ export class ConnectAgent extends LitElement {
         No required provider sign-ins were found. If no server is available, ask
         an account admin for access.
       </p>`;
+    const machine = this.kind === 'key';
+    const shared = s.mode === 'shared';
+    const ready = serviceReady(s, machine);
     return html`<strong
         >${s.name} · ${this.provider + 1} of ${this.checks.length}</strong
       >
+      <p role="status">${providerLabel(s, machine)}</p>
+      ${this.providerHelp(s, options)}
       ${
-        s.mode !== 'per_member'
-          ? html`<p class="warning">
-              Calls use a shared connection for
-              ${options.servers
-                .filter((s) => s.mode !== 'per_member')
-                .map((s) => s.name)
-                .join(', ')}.
-              These servers will not use your personal sign-in.
-            </p>`
-          : s.assignment
-            ? html`<p>
-                Agent connection · ${s.assignment}.
-                ${serviceReady(s) ? '' : 'Waiting for assignment or consent. Check the agent’s provider sign-in in Connections.'}
-              </p>`
-            : html`<p>
-                  Only your sign-in for ${s.name} will be used under shared
-                  rules.
-                  ${s.state === 'connected' ? s.provider_identity || 'The provider did not return an account label.' : 'Missing sign-in.'}
-                </p>
-                ${s.auth === 'oauth' ? html`<sl-button size="small" ?disabled=${this.busy} @click=${() => this.oauth(s)}>${s.state === 'connected' ? 'Use another account' : 'Sign in'}</sl-button>` : html`<upstream-connections .serverId=${s.id}></upstream-connections>`}`
-      }
-      ${serviceReady(s) ? html`<sl-checkbox .checked=${this.confirmed} @sl-change=${(e: Event) => (this.confirmed = (e.target as HTMLInputElement).checked)}>I checked that this is the intended account for ${s.name}.</sl-checkbox>` : html`<sl-button size="small" ?disabled=${this.busy} @click=${() => this.read()}>Check sign-in</sl-button>`}`;
+        ready
+          ? html`<sl-checkbox
+              .checked=${this.confirmed}
+              @sl-change=${(e: Event) => (this.confirmed = (e.target as HTMLInputElement).checked)}
+            >
+              ${machine || shared ? 'I checked the connection for' : 'I checked that this is the intended account for'}
+              ${s.name}.</sl-checkbox
+            >`
+          : html`<sl-button
+              size="small"
+              ?disabled=${this.busy}
+              @click=${() => this.read()}
+              >${machine ? 'Check assignment' : 'Check sign-in'}</sl-button
+            >`
+      }`;
   }
   private review(options: Setup): unknown {
     const id = options.agent_id || this.selected.slice(4) || options.member;
@@ -582,7 +759,7 @@ export class ConnectAgent extends LitElement {
       </p>
       ${this.mode()}
       <code>${this.url}</code>
-      ${options.servers.map((s) => html`<span>${s.name} · ${s.assignment || s.provider_identity || (s.mode === 'per_member' ? 'Your sign-in' : 'Shared connection')}</span>`)}
+      ${options.servers.map((s) => html`<span>${s.name} · ${providerLabel(s, this.kind === 'key')}</span>`)}
       ${
         options.can_preview &&
         !(this.selected && this.endpoint && !options.bound && !options.agent_id)
@@ -680,7 +857,7 @@ export class ConnectAgent extends LitElement {
         <small class="steps" role="status"
           >Step ${this.step + 1} of 4 · ${steps[this.step]}</small
         >
-        ${this.step === 0 ? this.connection(o) : o ? (this.step === 1 ? this.providers(o) : this.step === 2 ? this.review(o) : this.check(o)) : nothing}
+        ${this.step === 0 ? this.connection(o) : o && !this.busy ? (this.step === 1 ? this.providers(o) : this.step === 2 ? this.review(o) : this.check(o)) : nothing}
         ${this.busy ? html`<sl-skeleton effect="none"></sl-skeleton>` : nothing}
         ${this.error ? html`<p role="alert">${this.error} ${!o ? html`<sl-button size="small" @click=${() => this.read()}>Retry</sl-button>` : nothing}</p>` : nothing}
       </div>

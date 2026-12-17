@@ -1495,6 +1495,259 @@ describe('Agents and connections directories', () => {
     await waitUntil(() => !!button(root, 'Check connection'));
     expect(api.calls.filter((c) => c.method !== 'GET')).to.have.length(1);
   });
+  describe('Provider assignment and recovery', () => {
+    const key = {
+      ...app,
+      kind: 'key',
+      id: 'key:batch',
+      agent_id: 'worker',
+      tool_set_id: null,
+    };
+    const provider = {
+      id: 'calendar',
+      name: 'Calendar',
+      auth: 'oauth',
+      mode: 'per_member',
+      state: 'connected',
+    };
+
+    async function wizard(
+      machine: boolean,
+      service: Record<string, unknown>,
+      manager = false,
+      setup: Record<string, unknown> = {}
+    ): Promise<ShadowRoot> {
+      api = mockApi({
+        routes: [
+          page(connections, [machine ? key : app]),
+          {
+            path: connections + '/setup',
+            body: ({ search }: RecordedCall) => ({
+              member: 'self',
+              sets: [],
+              bound: null,
+              slug: null,
+              can_preview: manager,
+              agent_id:
+                machine && search.includes('connection=') ? 'worker' : null,
+              servers: [service],
+              ...setup,
+            }),
+          },
+        ],
+      });
+      const el = await fixture(
+        html`<connect-agent .session=${session}></connect-agent>`
+      );
+      const root = el.shadowRoot!;
+      const choose = (index: number, value: string): void => {
+        const field = root.querySelectorAll('select')[index];
+        field.value = value;
+        field.dispatchEvent(new Event('change'));
+      };
+      if (machine) {
+        choose(0, 'key');
+        await waitUntil(
+          () => !!root.querySelector('option[value="key:batch"]')
+        );
+        choose(1, key.id);
+      }
+      await waitUntil(() => !button(root, 'Continue').hasAttribute('disabled'));
+      button(root, 'Continue').click();
+      await waitUntil(() => root.textContent?.includes('Step 2'));
+      return root;
+    }
+
+    for (const [state, label, action] of [
+      ['disconnected', 'Not connected', 'Sign in'],
+      ['connecting', 'Sign-in in progress', 'Reconnect'],
+      ['reconnect_required', 'Needs sign-in', 'Reconnect'],
+      ['expired', 'Status unavailable', ''],
+    ])
+      it('labels personal ' + state + ' without inventing access', async () => {
+        const root = await wizard(false, { ...provider, state });
+        expect(root.textContent).to.include(label);
+        expect(root.querySelector('sl-checkbox')).to.be.null;
+        if (action) expect(button(root, action)).to.exist;
+        else
+          expect(button(root, 'Sign in') || button(root, 'Reconnect')).to.be
+            .undefined;
+        expect(button(root, 'Continue')).to.have.property('disabled', true);
+        expect(api.calls.every((c) => c.method === 'GET')).to.be.true;
+      });
+
+    for (const [assignment, label, ready] of [
+      ['unassigned', 'No connection assigned', false],
+      ['owner', 'Owner connection', true],
+      ['service', 'Dedicated service connection', true],
+      ['member', 'awaiting consent', false],
+      ['unknown', 'Provider assignment unavailable', false],
+      [undefined, 'Provider assignment unavailable', false],
+    ] as const)
+      it(
+        'checks machine ' + String(assignment) + ' independently of the viewer',
+        async () => {
+          const root = await wizard(
+            true,
+            { ...provider, assignment, provider_identity: 'Operator grant' },
+            true
+          );
+          expect(root.textContent)
+            .to.include(label)
+            .and.not.include('Operator grant');
+          expect(root.querySelector('upstream-connections')).to.be.null;
+          expect(button(root, 'Sign in') || button(root, 'Use another account'))
+            .to.be.undefined;
+          expect(!!root.querySelector('sl-checkbox')).to.equal(ready);
+          if (!ready)
+            expect(root.querySelector('a')?.getAttribute('href')).to.equal(
+              '/console/agents/connections?identify=key%3Abatch&assign=calendar'
+            );
+          expect(api.calls.every((c) => c.method === 'GET')).to.be.true;
+        }
+      );
+    it('requires both named consent and a connected grant, with ordinary owner handoff', async () => {
+      const s = {
+        ...provider,
+        assignment: 'member',
+        consented: false,
+        state: 'disconnected',
+      };
+      const root = await wizard(true, s);
+      expect(root.querySelector('a')).to.be.null;
+      s.consented = true;
+      button(root, 'Check assignment').click();
+      await waitUntil(() => root.textContent?.includes('consent recorded'));
+      expect(root.querySelector('sl-checkbox')).to.be.null;
+      s.state = 'connected';
+      button(root, 'Check assignment').click();
+      await waitUntil(() => !!root.querySelector('sl-checkbox'));
+      expect(button(root, 'Continue')).to.have.property('disabled', true);
+    });
+    for (const change of [
+      { member: 'other' },
+      { slug: 'another-set' },
+      { agent_id: null },
+    ])
+      it(
+        'retires machine recovery on changed ' + Object.keys(change)[0],
+        async () => {
+          const setup = {};
+          const root = await wizard(
+            true,
+            { ...provider, assignment: 'unassigned' },
+            true,
+            setup
+          );
+          expect(root.querySelector('a')).to.exist;
+          Object.assign(setup, change);
+          button(root, 'Check assignment').click();
+          await waitUntil(() => !!root.querySelector('[role=alert]'));
+          expect(root.querySelector('a, sl-checkbox, sl-copy-button')).to.be
+            .null;
+          expect(button(root, 'Continue')).to.have.property('disabled', true);
+          expect(api.calls.every((c) => c.method === 'GET')).to.be.true;
+        }
+      );
+    for (const field of ['revision', 'provider_identity'] as const)
+      it('restarts review after a change of ' + field, async () => {
+        const s = { ...provider, provider_identity: 'Account A', revision: 1 };
+        const root = await wizard(false, s);
+        const check = root.querySelector('sl-checkbox')!;
+        check.checked = true;
+        check.dispatchEvent(new Event('sl-change'));
+        await waitUntil(
+          () => !button(root, 'Continue').hasAttribute('disabled')
+        );
+        button(root, 'Continue').click();
+        await waitUntil(() => !!button(root, 'Connect an agent'));
+        if (field === 'revision') s.revision++;
+        else s.provider_identity = 'Account B';
+        button(root, 'Connect an agent').click();
+        await waitUntil(() =>
+          root.textContent?.includes('Review sign-in again')
+        );
+        expect(root.querySelector('sl-checkbox')).to.have.property(
+          'checked',
+          false
+        );
+        expect(root.querySelector('sl-copy-button')).to.be.null;
+        expect(api.calls.every((c) => c.method === 'GET')).to.be.true;
+      });
+
+    it('shows only the current active agent through a manager assignment link', async () => {
+      let manager = true;
+      const row = { ...key, own: false, user_id: 'another' };
+      const upstream = '/api/v1/upstream-connections';
+      api = mockApi({
+        routes: [
+          {
+            path: connections,
+            body: ({ search }: RecordedCall) =>
+              search.includes('count=true')
+                ? { total: 1, matched: 1, can_manage: manager }
+                : { items: [row], nextCursor: null },
+          },
+          {
+            path: '/api/v1/agents/worker',
+            body: {
+              agent: {
+                id: 'worker',
+                lifecycle_state: 'active',
+                owner_user_id: 'owner',
+              },
+            },
+          },
+          {
+            path: upstream,
+            body: [
+              {
+                server_id: 'calendar',
+                name: 'Calendar',
+                can_administer: true,
+                state: 'connected',
+                auth_type: 'oauth',
+              },
+            ],
+          },
+          { path: upstream + '/calendar/members', body: [] },
+          {
+            path: upstream + '/calendar/assignments/agent/worker',
+            body: { mode: 'unassigned' },
+          },
+        ],
+      });
+      const el = await fixture(
+        html`<connections-view
+          .session=${session}
+          address="/console/agents/connections?identify=key%3Abatch&assign=calendar"
+        ></connections-view>`
+      );
+      const panel = () =>
+        el.shadowRoot!.querySelector('upstream-connections')?.shadowRoot;
+      await waitUntil(() => !!panel()?.querySelector('sl-button'));
+      expect(panel()?.activeElement).to.have.attribute(
+        'data-server',
+        'calendar'
+      );
+      expect(api.callsTo(/assignments\/key/)).to.have.length(0);
+      panel()!.querySelector('sl-button')!.click();
+      await waitUntil(() => !!panel()?.querySelector('form'));
+      manager = false;
+      (el as HTMLElement & { refresh: () => void }).refresh();
+      await waitUntil(() =>
+        el.shadowRoot!.textContent?.includes('assignment unavailable')
+      );
+      expect(panel()).to.be.undefined;
+      manager = true;
+      row.state = 'revoked';
+      (el as HTMLElement & { refresh: () => void }).refresh();
+      await waitUntil(() => api.callsTo(connections).length === 6);
+      expect(panel()).to.be.undefined;
+      expect(api.calls.every((c) => c.method === 'GET')).to.be.true;
+    });
+  });
+
   it('reviews the exact client assignment and rejects a stale binding', async () => {
     const projection = '/api/v1/tool-sets/projection';
     const route = '/api/v1/tool-sets/clients/self/editor';

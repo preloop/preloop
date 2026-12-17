@@ -1,9 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import {
-  resetConsolePreferencesForTest,
-  setNewConsoleForTest,
-} from '../utils/console-preferences';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import { UpstreamConnections } from './upstream-connections';
 import './upstream-connections';
 import { answerConfirmDialog } from '../utils/test-confirm-dialog';
@@ -1372,5 +1370,246 @@ describe('Machine connection choices', () => {
     expect(
       root.querySelector('a[href*="agents/worker"]')?.getAttribute('href')
     ).to.include('tab=credentials&assign=example');
+  });
+});
+
+describe('Machine connection recovery', () => {
+  const members = [
+    { user_id: 'first', username: 'Member A', state: 'connected' },
+    { user_id: 'second', username: 'Member B', state: 'reconnect_required' },
+  ];
+  let roster: typeof members;
+  let assignment: Record<string, unknown>;
+  let admin: boolean;
+  let writes: string[];
+  let denied: boolean;
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'example-session');
+    roster = members;
+    assignment = { mode: 'member', user_id: 'second', id: 'named' };
+    admin = true;
+    denied = false;
+    writes = [];
+    sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+      if ((init?.method || 'GET') !== 'GET') {
+        writes.push(String(url));
+        return Response.json({}, { status: 403 });
+      }
+      if (String(url).endsWith('/members')) return Response.json(roster);
+      if (String(url).includes('/assignments/'))
+        return denied
+          ? Response.json({}, { status: 404 })
+          : Response.json(assignment);
+      return Response.json([
+        {
+          server_id: 'calendar',
+          name: 'Calendar',
+          auth_type: 'oauth',
+          state: 'connected',
+          can_administer: admin,
+          provider_identity: 'Operator grant',
+        },
+      ]);
+    });
+  });
+  afterEach(() => {
+    sinon.restore();
+    localStorage.clear();
+    expect(writes).to.deep.equal([]);
+  });
+  async function mount(): Promise<UpstreamConnections> {
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections
+        kind="key"
+        principalId="first-key"
+        .ownerId=${'first'}
+      ></upstream-connections>`
+    );
+    await waitUntil(
+      () =>
+        !!panel.shadowRoot!.querySelector(
+          'sl-button, [role=alert], [role=status]'
+        )
+    );
+    return panel;
+  }
+  async function editor(
+    panel: UpstreamConnections
+  ): Promise<HTMLSelectElement> {
+    panel.shadowRoot!.querySelector('sl-button')!.click();
+    await panel.updateComplete;
+    return panel.shadowRoot!.querySelector<HTMLSelectElement>(
+      'select[name=user_id]'
+    )!;
+  }
+
+  it('restores a saved second member and discards the draft on retarget', async () => {
+    const panel = await mount();
+    const root = panel.shadowRoot!;
+    expect(root.textContent).to.include(
+      'Member B · awaiting consent · Needs sign-in'
+    );
+    expect((await editor(panel)).value).to.equal('second');
+    assignment = { mode: 'owner', user_id: 'first' };
+    panel.principalId = 'other-key';
+    await waitUntil(() => root.textContent!.includes('Owner connection'));
+    expect(root.querySelector('form')).to.be.null;
+    expect(root.textContent).not.to.include('Operator grant');
+  });
+  it('requires a deliberate replacement for a missing member', async () => {
+    roster = members.slice(0, 1);
+    const panel = await mount();
+    const select = await editor(panel);
+    expect(select.value).to.equal('');
+    expect(select.validity.valueMissing).to.equal(true);
+    expect(
+      panel.shadowRoot!.querySelector('sl-button[type=submit]')
+    ).to.have.property('disabled', true);
+  });
+  it('does not silently select the first member for a new assignment', async () => {
+    assignment = { mode: 'unassigned' };
+    const panel = await mount();
+    await editor(panel);
+    const mode = panel.shadowRoot!.querySelector('select')!;
+    mode.value = 'member';
+    mode.dispatchEvent(new Event('change'));
+    await panel.updateComplete;
+    expect(
+      panel.shadowRoot!.querySelector('select[name=user_id]')
+    ).to.have.property('value', '');
+  });
+  it('rejects a stale consent or member before submitting the assignment', async () => {
+    const panel = await mount();
+    await editor(panel);
+    roster = members.slice(0, 1);
+    panel.shadowRoot!.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !!panel.shadowRoot!.querySelector('[role=alert]'));
+    expect(panel.shadowRoot!.querySelector('form')).to.be.null;
+  });
+  it('uses the exact saved member and stops after a cancelled MFA challenge', async () => {
+    const panel = await mount();
+    const path =
+      '/api/v1/upstream-connections/calendar/assignments/key/first-key';
+    const refused = (window.fetch as sinon.SinonStub).withArgs(
+      path,
+      sinon.match({ method: 'PUT' })
+    );
+    refused.callsFake(async () =>
+      Response.json(
+        { detail: { code: 'step_up_required', methods: ['totp'] } },
+        { status: 401 }
+      )
+    );
+    await editor(panel);
+    panel.shadowRoot!.querySelector('form')!.requestSubmit();
+    await waitUntil(
+      () =>
+        !!document
+          .querySelector('step-up-dialog')
+          ?.shadowRoot?.querySelector('sl-button[slot=footer]')
+    );
+    const prompt = document.querySelector('step-up-dialog')!;
+    try {
+      prompt
+        .shadowRoot!.querySelector<HTMLElement>('sl-button[slot=footer]')!
+        .click();
+      await waitUntil(() => !!panel.shadowRoot!.querySelector('[role=alert]'));
+      expect(refused.calledOnce).to.equal(true);
+      expect(JSON.parse(refused.firstCall.args[1].body).user_id).to.equal(
+        'second'
+      );
+      expect(panel.shadowRoot!.querySelector('form')).to.be.null;
+    } finally {
+      prompt.remove();
+    }
+  });
+
+  it('does not show an old owner as connected after ownership changes', async () => {
+    assignment = { mode: 'owner', user_id: 'first' };
+    const panel = await mount();
+    await editor(panel);
+    panel.ownerId = 'second';
+    await waitUntil(() => !panel.shadowRoot!.querySelector('form'));
+    expect(panel.shadowRoot!.textContent).not.to.include('Connected');
+    expect(panel.shadowRoot!.textContent).to.include('Owner changed');
+  });
+  it('does not offer assignment for unknown or mismatched answers', async () => {
+    assignment = { mode: 'service', api_key_id: 'another-key' };
+    const panel = await mount();
+    expect(panel.shadowRoot!.querySelector('sl-button')).to.be.null;
+    expect(panel.shadowRoot!.textContent).to.include('unavailable');
+  });
+  it('never infers dedicated health from a personal grant', async () => {
+    assignment = { mode: 'service' };
+    const panel = await mount();
+    expect(panel.shadowRoot!.textContent).to.include(
+      'Dedicated service connection'
+    );
+    expect(panel.shadowRoot!.textContent).to.include('Status unavailable');
+    expect(panel.shadowRoot!.textContent).not.to.include('Connected');
+  });
+  it('hands an ordinary owner to an administrator without reading a roster', async () => {
+    admin = false;
+    const panel = await mount();
+    expect(panel.shadowRoot!.textContent).to.include('account admin');
+    expect(panel.shadowRoot!.querySelector('sl-button,form')).to.be.null;
+    expect((window.fetch as sinon.SinonStub).callCount).to.equal(1);
+  });
+  it('drops a client summary and its draft when the account changes', async () => {
+    const cache = new ConsoleReadCache({
+      account: 'account',
+      person: 'first',
+      effectivePerson: 'first',
+      scope: 'own',
+      accessRevision: 'one',
+    });
+    setConsoleSession({ cache, enabled: true, permissions: [] });
+    try {
+      const server = {
+        id: 'calendar',
+        name: 'Calendar',
+        auth_type: 'bearer',
+        connection_mode: 'per_member',
+        member_connection_state: 'disconnected',
+      };
+      const panel = await fixture<UpstreamConnections>(
+        html`<upstream-connections .summary=${server}></upstream-connections>`
+      );
+      const root = panel.shadowRoot!;
+      root.querySelector('sl-button')!.click();
+      await waitUntil(() => !!root.querySelector('form'));
+      setConsoleSession(null);
+      await panel.updateComplete;
+      expect(root.querySelector('form, sl-button')).to.be.null;
+      expect((window.fetch as sinon.SinonStub).called).to.be.false;
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  it('withdraws an editor after the server or management permission disappears', async () => {
+    const panel = await mount();
+    await editor(panel);
+    admin = false;
+    panel.shadowRoot!.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !!panel.shadowRoot!.querySelector('[role=alert]'));
+    expect(panel.shadowRoot!.querySelector('sl-button, form')).to.be.null;
+    admin = true;
+    panel.focusServer = 'missing';
+    await waitUntil(() =>
+      panel.shadowRoot!.textContent?.includes('Check the service')
+    );
+    expect(panel.shadowRoot!.querySelector('[data-server], form')).to.be.null;
+    expect(panel.shadowRoot!.activeElement).to.be.null;
+  });
+
+  it('removes controls when the refreshed assignment is unavailable', async () => {
+    const panel = await mount();
+    await editor(panel);
+    denied = true;
+    panel.inventory = [];
+    await waitUntil(() => !!panel.shadowRoot!.querySelector('[role=alert]'));
+    expect(panel.shadowRoot!.querySelector('sl-button,form')).to.be.null;
+    expect(panel.shadowRoot!.textContent).not.to.include('Member B');
   });
 });

@@ -4342,6 +4342,96 @@ describe('AgentDetailView', () => {
       }
     });
   });
+  for (const enabled of [false, true])
+    it(
+      (enabled ? 'New' : 'Classic') +
+        ' keeps one current provider assignment without remounting key reveal',
+      async () => {
+        setNewConsoleForTest(enabled);
+        const cache = new ConsoleReadCache({
+          person: 'user-1',
+          effectivePerson: 'user-1',
+          scope: 'account',
+          account: 'demo',
+          accessRevision: 'one',
+        });
+        setConsoleSession({
+          enabled,
+          cache,
+          permissions: ['view_agents', 'manage_account'],
+        });
+        const route = (tab: string) => ({
+          params: { agentId: 'agent-1' },
+          search: '?tab=' + tab,
+        });
+        try {
+          const el = document.createElement(
+            'agent-detail-view'
+          ) as AgentDetailView;
+          el.onBeforeEnter(route(enabled ? 'connections' : 'credentials'));
+          await fixture(el);
+          const root = el.shadowRoot!;
+          const panels = () => root.querySelectorAll('upstream-connections');
+          await waitUntil(() => panels().length === 1);
+          const card = root.querySelector('agent-credentials-card');
+          expect(card).to.exist;
+          for (const tab of enabled
+            ? ['rules', 'access', 'tools', 'credentials']
+            : ['tools', 'credentials']) {
+            el.onBeforeEnter(route(tab));
+            await el.updateComplete;
+            await waitUntil(() => panels().length === 1);
+            expect(panels()[0]).to.have.property('principalId', 'agent-1');
+            expect(root.querySelector('agent-credentials-card')).to.equal(card);
+          }
+          if (enabled) {
+            Object.assign(el, { pageIdentity: true });
+            await el.updateComplete;
+            expect(panels()).to.have.length(0);
+            Object.assign(el, { pageIdentity: false });
+            await el.updateComplete;
+          }
+          Object.assign(el, {
+            agent: { ...(el as any).agent, lifecycle_state: 'decommissioned' },
+          });
+          await el.updateComplete;
+          expect(panels()).to.have.length(0);
+          cache.dispose();
+          await el.updateComplete;
+          expect(root.querySelector('agent-credentials-card')).to.be.null;
+        } finally {
+          setConsoleSession(null);
+          resetConsolePreferencesForTest();
+        }
+      }
+    );
+
+  it('keeps the assignment independent of denied governance and drops it on failed identity refresh', async () => {
+    fetchStub
+      .withArgs('/api/v1/agents/agent-1/governance')
+      .callsFake(async () => Response.json({}, { status: 403 }));
+    const el = await fixture<AgentDetailView>(
+      html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
+    );
+    await waitUntil(() => !!(el as any).agent);
+    Object.assign(el, { activeTab: 'tools' });
+    await waitUntil(() => !!(el as any).editorContextError);
+    const root = el.shadowRoot!;
+    expect(root.querySelector('tools-editor-component')).to.be.null;
+    expect(root.querySelector('upstream-connections')).to.have.property(
+      'principalId',
+      'agent-1'
+    );
+    fetchStub
+      .withArgs(sinon.match(/agents\/agent-1\?include=&lightweight/))
+      .callsFake(async () => Response.json({}, { status: 403 }));
+    await (el as any).loadData(true);
+    await waitUntil(() =>
+      root.textContent?.includes('Provider assignments unavailable')
+    );
+    expect(root.querySelector('upstream-connections')).to.be.null;
+  });
+
   it('exposes the shared credential create action and hides keys for shared agents', async () => {
     const el = await fixture<AgentDetailView>(
       html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
