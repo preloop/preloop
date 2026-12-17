@@ -636,6 +636,7 @@ export class FlowExecutionView extends LitElement {
         .case-attempt,
         .case-run-details > summary,
         .case-side-buttons sl-button,
+        .case-more sl-button,
         .case-repair-links a {
           min-height: 44px;
           display: inline-flex;
@@ -1430,6 +1431,10 @@ export class FlowExecutionView extends LitElement {
     if (this.pendingAction && !this.pendingAction.current())
       this.dismissRunAction();
   }
+
+  /** Native review recovery: asking, then posting. Blocks a second click. */
+  @state()
+  private recovery: 'idle' | 'confirming' | 'sending' = 'idle';
 
   /**
    * Clock used to render the elapsed time of a still-running execution.
@@ -5236,7 +5241,10 @@ ${execution.resolved_input_prompt}</pre>
    * kebab beside it carries the two copy commands, which are about the page
    * rather than about the run.
    */
-  private renderHeaderActions(execution: FlowExecution) {
+  private renderHeaderActions(
+    execution: FlowExecution,
+    runCase: { canRetry: boolean } | null = null
+  ) {
     const sessionReference = execution.agent_session_reference;
     const awaitingAccess = !!this.pendingAction?.checkAccess;
     return html`
@@ -5254,11 +5262,14 @@ ${execution.resolved_input_prompt}</pre>
           }).filter(
             (action) =>
               (action.id !== 'open-session' || this.canViewSessions) &&
-              (action.id !== 'retry' || !awaitingAccess)
+              // The case reads execute rights from the server: a person who
+              // may only read the run is not offered Run again.
+              (action.id !== 'retry' || !runCase || runCase.canRetry)
           )}
         ></resource-actions>
         ${
-          this.canRecoverReview(execution) && !awaitingAccess
+          // The run case renders recovery itself, with its own guard.
+          !runCase && execution.native_review_recoverable && this.canEditFlows
             ? html`<sl-button
                 size="small"
                 ?loading=${!!this.pendingAction}
@@ -5919,7 +5930,22 @@ ${execution.resolved_input_prompt}</pre>
     ];
     const subjectUrl = executionSubjectUrl(execution);
     const failed = ['FAILED', 'TIMEOUT'].includes(execution.status);
-    const canRetry = data?.can_retry === true;
+    // The server says whether this person may execute; the shared predicate
+    // says whether this run may be retried at all (read-only reviews may not).
+    const canRetry = data?.can_retry === true && this.canRetry();
+    const recoverable = this.canRecoverReview(execution);
+    const recoverButton = (primary: boolean) =>
+      html`<sl-button
+        slot=${primary ? 'actions' : nothing}
+        size="small"
+        variant=${primary ? 'primary' : 'default'}
+        data-testid="recover-review"
+        ?loading=${this.recovery === 'sending'}
+        ?disabled=${this.recovery !== 'idle' || this.isRetrying}
+        @click=${(event: Event) =>
+          void this.recoverAppReview(event.currentTarget as HTMLElement)}
+        >Recover review</sl-button
+      >`;
     const copyLink = () =>
       this.copyToClipboard(
         location.origin + consoleHref(`/console/runs/${execution.id}`),
@@ -5943,27 +5969,29 @@ ${execution.resolved_input_prompt}</pre>
               @click=${() => (this.repairOpen = true)}
               >Fix and run again</sl-button
             >`
-          : verified && subjectUrl && isSafeSubjectUrl(subjectUrl)
-            ? html`<sl-button
-                slot="actions"
-                size="small"
-                variant="primary"
-                href=${subjectUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                >Open review</sl-button
-              >`
-            : !running
+          : recoverable
+            ? recoverButton(true)
+            : verified && subjectUrl && isSafeSubjectUrl(subjectUrl)
               ? html`<sl-button
                   slot="actions"
                   size="small"
                   variant="primary"
-                  @click=${() => this.selectCaseTab('output')}
-                  >Open output</sl-button
+                  href=${subjectUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Open review</sl-button
                 >`
-              : html`<sl-button slot="actions" size="small" @click=${copyLink}
-                  >Copy link</sl-button
-                >`;
+              : !running
+                ? html`<sl-button
+                    slot="actions"
+                    size="small"
+                    variant="primary"
+                    @click=${() => this.selectCaseTab('output')}
+                    >Open output</sl-button
+                  >`
+                : html`<sl-button slot="actions" size="small" @click=${copyLink}
+                    >Copy link</sl-button
+                  >`;
     const links = [...(data?.links ?? [])];
     const panel = (() => {
       switch (this.activeTab) {
@@ -6077,6 +6105,7 @@ ${execution.resolved_input_prompt}</pre>
                   >`
                 : nothing
             }
+            ${recoverable && failed && canRetry ? recoverButton(false) : nothing}
             <sl-button size="small" @click=${copyLink}>Copy link</sl-button>
             ${
               execution.trigger_event_details?._conversation_id
@@ -6089,7 +6118,9 @@ ${execution.resolved_input_prompt}</pre>
                 : nothing
             }
           </div>
-          <div class="case-more">${this.renderHeaderActions(execution)}</div>
+          <div class="case-more">
+            ${this.renderHeaderActions(execution, { canRetry: data ? data.can_retry : true })}
+          </div>
         </div>
       </work-case>
       ${this.renderRepairDialog(execution, errorLine)}`;
@@ -6323,74 +6354,91 @@ ${log.payload.content}</pre>
     );
   }
 
-  private canRecoverReview(row: FlowExecution): boolean {
+  /**
+   * Native App review recovery: a fresh review of the original pull request
+   * candidate, not a retry. The server computes eligibility (server pool, a
+   * failed, ERROR or TIMEOUT App review that is not itself a recovery) and
+   * refuses anything else; the page only offers it to people who may edit
+   * flows.
+   */
+  private canRecoverReview(execution: FlowExecution): boolean {
     return (
+      execution.native_review_recoverable === true &&
       this.canEditFlows &&
-      row.native_review_recoverable === true &&
-      ['FAILED', 'ERROR', 'TIMEOUT', 'TIMED_OUT'].includes(row.status)
+      ['FAILED', 'ERROR', 'TIMEOUT'].includes(execution.status)
     );
   }
 
+  /** Seam for tests: leaves the page for the recovered run. */
   protected openRecoveredRun(id: string): void {
-    window.location.href = consoleHref(
-      `/console/flows/executions/${encodeURIComponent(id)}`
-    );
+    const path = isNewConsole()
+      ? `/console/runs/${encodeURIComponent(id)}`
+      : `/console/flows/executions/${encodeURIComponent(id)}`;
+    window.location.href = consoleHref(path);
   }
 
-  private async recoverAppReview(row: FlowExecution): Promise<void> {
-    if (this.pendingAction || this.execution !== row || !row.id || !row.flow_id)
+  private async recoverAppReview(trigger?: HTMLElement) {
+    const id = this.executionId;
+    const execution = this.execution;
+    if (
+      !id ||
+      !execution ||
+      this.recovery !== 'idle' ||
+      this.isRetrying ||
+      !this.canRecoverReview(execution)
+    )
       return;
-    const { id, flow_id, status } = row;
-    const revision = row.paused_project_revision ?? null;
-    const generation = this.executionGeneration;
-    const controller = new AbortController();
-    const { signal } = controller;
-    // A detail refresh can replace the object without changing the run.
-    // A different visit to the same run must never inherit the question.
-    const current = () =>
-      !signal.aborted &&
-      this.isConnected &&
-      !this.loadingError &&
-      this.executionGeneration === generation &&
-      this.executionId?.toLowerCase() === id.toLowerCase() &&
-      this.execution?.id === id &&
-      this.execution.flow_id === flow_id &&
-      (!this.flow || this.flow.id === flow_id) &&
-      this.execution.status === status &&
-      (this.execution.paused_project_revision ?? null) === revision &&
-      this.canRecoverReview(this.execution) &&
-      this.recoveryAllowed();
-    if (!current()) return;
-    const ready = () =>
-      current() && !this.isLoading && this.hasRecoveryProfile();
-    const action: RunAction = { controller, current };
-    this.pendingAction = action;
+    this.recovery = 'confirming';
+    const scope = this.scope;
+    const abort = new AbortController();
+    const removeAbort = scope?.onDispose(() => abort.abort());
     try {
       const confirmed = await confirmDialog({
         signal,
         title: 'Recover GitHub App review',
         message: 'Start a fresh review of the original pull request candidate?',
         detail:
-          revision != null
-            ? `Automatic reviews are paused for this project. Authorize one review and publication under flow revision ${revision} for the unchanged head and base. Automatic triggers and CI access stay unchanged.`
-            : 'Preloop checks that the pull request is still open, its head and base are unchanged, and the original admission still applies.',
-        confirmLabel:
-          revision != null ? 'Authorize one review' : 'Recover review',
+          'This is not a retry of this run. Preloop first checks that the pull request is still open, its head and base are unchanged, and the original admission still applies; if any of that changed, nothing runs. This run stays as it is.',
+        confirmLabel: 'Recover review',
         cancelLabel: 'Cancel',
         variant: 'primary',
+        consoleForm: isNewConsole(),
+        returnFocusOnCancel: trigger,
+        signal: abort.signal,
       });
-      if (!confirmed) return;
-      const result = await recoverNativeReview(this.executionId);
-      window.location.href = consoleHref(
-        `/console/flows/executions/${result.id}`
-      );
+      // The page may have moved to another run, or lost access, meanwhile.
+      if (
+        !confirmed ||
+        abort.signal.aborted ||
+        this.executionId !== id ||
+        this.execution?.id !== id ||
+        !this.canRecoverReview(this.execution)
+      ) {
+        if (confirmed && this.executionId === id) {
+          showToast('This run can no longer be recovered.', 'warning');
+        }
+        return;
+      }
+      this.recovery = 'sending';
+      const result = await recoverNativeReview(id);
+      if (this.executionId !== id || scope?.disposed) return;
+      this.openRecoveredRun(result.id);
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : 'Failed to recover the review',
-        'danger'
-      );
+      if (this.executionId !== id) return;
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : 'The review could not be recovered.';
+      if ((error as { status?: number }).status === 403) {
+        this.canEditFlows = false;
+      }
+      showToast(message, 'danger');
+      // Eligibility may have changed on the server; show what holds now.
+      void this.fetchExecution();
+      trigger?.focus();
     } finally {
-      if (this.pendingAction === action) this.pendingAction = undefined;
+      removeAbort?.();
+      this.recovery = 'idle';
     }
   }
 

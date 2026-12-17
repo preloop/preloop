@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { invalidateApiCaches } from '../../api';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import './flow-execution-view';
 import type { FlowExecutionView } from './flow-execution-view';
 import type { WorkCase } from '../../components/work-case';
@@ -156,7 +157,8 @@ describe('FlowExecutionView in the new console', () => {
     exec: Record<string, unknown>,
     data: RunCase | number,
     gateway?: Promise<Response>,
-    permissions: string[] | null = null
+    permissions: string[] | null = null,
+    extra?: (url: string, method: string) => Promise<Response> | null
   ): void {
     retries = 0;
     fetchStub = sinon
@@ -164,6 +166,8 @@ describe('FlowExecutionView in the new console', () => {
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
+        const special = extra?.(url, method);
+        if (special) return special;
         if (url.endsWith('/api/v1/cases/run/exec-1'))
           return typeof data === 'number'
             ? json({ detail: 'x' }, data)
@@ -551,5 +555,340 @@ describe('FlowExecutionView in the new console', () => {
     expect(text(frame.shadowRoot)).not.to.include('visible to you');
     expect(text(frame.shadowRoot)).not.to.include('Checking how long');
     expect(frame.heading).to.include('PR reviewer');
+  });
+
+  describe('native review recovery', () => {
+    let recoverReply: () => Promise<Response>;
+    let recoveries = 0;
+    let opened: string[] = [];
+
+    function recoverable(overrides: Record<string, unknown> = {}) {
+      return execution({
+        status: 'ERROR',
+        native_review_recoverable: true,
+        ...overrides,
+      });
+    }
+
+    function stubRecovery(
+      exec: Record<string, unknown>,
+      data: RunCase,
+      permissions: string[] | null = null,
+      flow: Record<string, unknown> | null = null
+    ): void {
+      recoveries = 0;
+      opened = [];
+      recoverReply = async () => json({ id: 'exec-9', status: 'PENDING' });
+      stubFetch(exec, data, undefined, permissions, (url) => {
+        if (url.endsWith('/recover-native-review')) {
+          recoveries++;
+          return recoverReply();
+        }
+        if (flow && url.endsWith('/api/v1/flows/flow-1'))
+          return Promise.resolve(json(flow));
+        return null;
+      });
+    }
+
+    async function mountRecovery() {
+      const mounted = await mount();
+      sinon
+        .stub(
+          mounted.view as unknown as { openRecoveredRun(id: string): void },
+          'openRecoveredRun'
+        )
+        .callsFake((id: string) => {
+          opened.push(id);
+        });
+      await waitUntil(() =>
+        mounted.view.shadowRoot!.querySelector('[data-testid="recover-review"]')
+      );
+      return mounted;
+    }
+
+    function recoverButton(view: FlowExecutionView): HTMLElement & {
+      loading: boolean;
+      disabled: boolean;
+    } {
+      return view.shadowRoot!.querySelector('[data-testid="recover-review"]')!;
+    }
+
+    async function dialog(): Promise<HTMLElement> {
+      await waitUntil(() => {
+        const host = document.body.querySelector('confirm-dialog');
+        return host?.shadowRoot?.querySelector('sl-dialog[open]');
+      }, 'confirmation did not open');
+      return document.body.querySelector('confirm-dialog')! as HTMLElement;
+    }
+
+    async function answer(confirm: boolean): Promise<void> {
+      const host = await dialog();
+      host
+        .shadowRoot!.querySelector<HTMLElement>(
+          confirm
+            ? '[data-testid="confirm-dialog-confirm"]'
+            : 'sl-button.cancel'
+        )!
+        .click();
+    }
+
+    afterEach(() => resetConfirmDialogForTests());
+
+    it('offers Recover review as the primary on a read-only review that cannot retry', async () => {
+      stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
+      const { view } = await mountRecovery();
+      const button = recoverButton(view);
+      expect(button.getAttribute('slot')).to.equal('actions');
+      expect(button.textContent!.trim()).to.equal('Recover review');
+      // Never the ordinary retry under another name.
+      expect(text(view.shadowRoot)).not.to.include('Fix and run again');
+      expect(
+        view.shadowRoot!.querySelectorAll('[data-testid="recover-review"]')
+      ).to.have.length(1);
+      expect(text(view.shadowRoot)).not.to.include('Recover GitHub App review');
+    });
+
+    it('offers no Fix and run again on a read-only review', async () => {
+      stubRecovery(
+        recoverable({ status: 'FAILED' }),
+        runCase({ status: 'FAILED' }),
+        null,
+        {
+          id: 'flow-1',
+          name: 'PR reviewer',
+          git_clone_config: { publication_mode: 'read_only' },
+        }
+      );
+      const { view } = await mountRecovery();
+      await waitUntil(
+        () => recoverButton(view).getAttribute('slot') === 'actions',
+        'recovery did not become the primary'
+      );
+      expect(text(view.shadowRoot)).not.to.include('Fix and run again');
+    });
+
+    it('keeps Fix and run again primary and recovery beside it when both apply', async () => {
+      stubRecovery(
+        recoverable({ status: 'FAILED' }),
+        runCase({ status: 'FAILED' })
+      );
+      const { view } = await mountRecovery();
+      const primary = view.shadowRoot!.querySelector(
+        'work-case > [slot="actions"]'
+      )!;
+      expect(primary.textContent!.trim()).to.equal('Fix and run again');
+      expect(recoverButton(view).closest('.case-side-buttons')).to.exist;
+    });
+
+    for (const [why, exec, permissions] of [
+      ['without edit rights', recoverable(), ['view_flows', 'execute_flows']],
+      [
+        'when the server says not eligible',
+        recoverable({ native_review_recoverable: false }),
+        null,
+      ],
+      ['on a succeeded run', recoverable({ status: 'SUCCEEDED' }), null],
+    ] as const) {
+      it(`hides recovery ${why}`, async () => {
+        stubRecovery(
+          exec as Record<string, unknown>,
+          runCase({ status: String((exec as { status: string }).status) }),
+          permissions as string[] | null
+        );
+        const { view } = await mount();
+        await view.updateComplete;
+        expect(view.shadowRoot!.querySelector('[data-testid="recover-review"]'))
+          .not.to.exist;
+        expect(text(view.shadowRoot)).not.to.include(
+          'Recover GitHub App review'
+        );
+      });
+    }
+
+    it('asks honestly, posts once for repeated clicks and opens the new run', async () => {
+      stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
+      const { view } = await mountRecovery();
+      const button = recoverButton(view);
+      button.click();
+      button.click();
+      const host = await dialog();
+      const words = text(host.shadowRoot);
+      expect(words).to.include(
+        'Start a fresh review of the original pull request candidate?'
+      );
+      expect(words).to.include('This is not a retry of this run.');
+      expect(words).to.include('nothing runs');
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      recoverReply = async () => {
+        await gate;
+        return json({ id: 'exec-9', status: 'PENDING' });
+      };
+      await answer(true);
+      await waitUntil(() => recoveries === 1);
+      await view.updateComplete;
+      expect(recoverButton(view).loading).to.be.true;
+      recoverButton(view).click();
+      release();
+      await waitUntil(() => opened.length === 1);
+      expect(opened).to.deep.equal(['exec-9']);
+      expect(recoveries).to.equal(1);
+      expect(retries).to.equal(0);
+    });
+
+    it('sends nothing on cancel and returns focus to the button', async () => {
+      stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
+      const { view } = await mountRecovery();
+      const button = recoverButton(view);
+      button.focus();
+      button.click();
+      await answer(false);
+      await waitUntil(() => !recoverButton(view).disabled);
+      expect(recoveries).to.equal(0);
+      expect(opened).to.deep.equal([]);
+      await waitUntil(
+        () => view.shadowRoot!.activeElement === recoverButton(view),
+        'focus did not return to Recover review'
+      );
+    });
+
+    it('shows a refusal, stays on the run and re-reads eligibility', async () => {
+      stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
+      const { view } = await mountRecovery();
+      recoverReply = async () =>
+        json(
+          {
+            detail:
+              'The original pull request candidate is no longer open and unchanged on GitHub.',
+          },
+          409
+        );
+      const reads = () =>
+        fetchStub
+          .getCalls()
+          .filter((c) => String(c.args[0]).endsWith('/flows/executions/exec-1'))
+          .length;
+      const before = reads();
+      recoverButton(view).click();
+      await answer(true);
+      await waitUntil(() => recoveries === 1);
+      await waitUntil(() => reads() > before, 'eligibility was not re-read');
+      await waitUntil(() => !recoverButton(view).disabled);
+      expect(opened).to.deep.equal([]);
+      const toast = [...document.querySelectorAll('sl-alert')].map((a) =>
+        text(a)
+      );
+      expect(toast.join(' ')).to.include('no longer open and unchanged');
+    });
+
+    it('reads a credential refusal object as words', async () => {
+      stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
+      const { view } = await mountRecovery();
+      recoverReply = async () =>
+        json({ detail: { message: 'The model key was rejected.' } }, 409);
+      recoverButton(view).click();
+      await answer(true);
+      await waitUntil(() =>
+        [...document.querySelectorAll('sl-alert')].some((a) =>
+          text(a).includes('The model key was rejected.')
+        )
+      );
+      expect(
+        [...document.querySelectorAll('sl-alert')].some((a) =>
+          text(a).includes('[object Object]')
+        )
+      ).to.be.false;
+    });
+
+    it('drops the control when the server refuses for access', async () => {
+      stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
+      const { view } = await mountRecovery();
+      recoverReply = async () => json({ detail: 'Not allowed.' }, 403);
+      recoverButton(view).click();
+      await answer(true);
+      await waitUntil(
+        () => !view.shadowRoot!.querySelector('[data-testid="recover-review"]'),
+        'recovery stayed after access was lost'
+      );
+      expect(opened).to.deep.equal([]);
+    });
+
+    it('does not post when access is lost while asking', async () => {
+      const activate = (accessRevision: string, permissions: string[]) => {
+        const cache = new ConsoleReadCache({
+          person: 'editor',
+          effectivePerson: 'editor',
+          scope: 'account',
+          account: 'one',
+          accessRevision,
+        });
+        setConsoleSession({ enabled: true, cache, permissions });
+      };
+      activate('1', ['view_flows', 'edit_flows', 'execute_flows']);
+      stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
+      const { view } = await mountRecovery();
+      recoverButton(view).click();
+      await dialog();
+      activate('2', ['view_flows']);
+      await waitUntil(
+        () =>
+          !document.body
+            .querySelector('confirm-dialog')
+            ?.shadowRoot?.querySelector('sl-dialog[open]'),
+        'the question outlived the access'
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(recoveries).to.equal(0);
+      expect(opened).to.deep.equal([]);
+    });
+
+    it('does not post for a run the page has moved away from', async () => {
+      stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
+      const { view } = await mountRecovery();
+      recoverButton(view).click();
+      await dialog();
+      view.executionId = 'exec-other';
+      await answer(true);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(recoveries).to.equal(0);
+      expect(opened).to.deep.equal([]);
+    });
+
+    it('hands only the recovered run id to the navigation seam', async () => {
+      stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
+      const { view } = await mountRecovery();
+      recoverButton(view).click();
+      await answer(true);
+      await waitUntil(() => opened.length === 1);
+      // The seam receives the id; the page builds a run-case address.
+      expect(opened[0]).to.equal('exec-9');
+    });
+  });
+
+  it('keeps Run again on a succeeded case for a person who may execute', async () => {
+    stubFetch(
+      execution({ status: 'SUCCEEDED', error_message: null }),
+      runCase({ status: 'SUCCEEDED' })
+    );
+    const { view } = await mount();
+    const actions = view.shadowRoot!.querySelector(
+      '.case-more resource-actions'
+    ) as (HTMLElement & { actions: { id: string; label: string }[] }) | null;
+    expect(actions!.actions.map((a) => a.label)).to.include('Run again');
+  });
+
+  it('keeps Retry run on an ERROR case and drops it without execute rights', async () => {
+    stubFetch(
+      execution({ status: 'ERROR' }),
+      runCase({ status: 'ERROR', can_retry: false }),
+      undefined,
+      ['view_flows']
+    );
+    const { view } = await mount();
+    const actions = view.shadowRoot!.querySelector(
+      '.case-more resource-actions'
+    ) as HTMLElement & { actions: { id: string }[] };
+    expect(actions.actions.map((a) => a.id)).not.to.include('retry');
+    expect(text(view.shadowRoot)).not.to.include('Fix and run again');
   });
 });

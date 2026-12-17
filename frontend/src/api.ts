@@ -7864,7 +7864,14 @@ export async function recoverNativeReview(
   );
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.detail || 'Failed to recover the GitHub App review');
+    // Most refusals carry a sentence; a credential refusal carries an object.
+    const detail =
+      typeof error.detail === 'string'
+        ? error.detail
+        : typeof error.detail?.message === 'string'
+          ? error.detail.message
+          : 'Failed to recover the GitHub App review';
+    throw Object.assign(new Error(detail), { status: response.status });
   }
   return response.json();
 }
