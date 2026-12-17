@@ -8618,7 +8618,7 @@ paths:
       tags:
       - Account
       summary: List Account Gateway Requests
-      description: 'Every gateway request in the window, newest first, without content.
+      description: 'List reportable gateway requests, newest first, without content.
 
 
         Reads the usage rows, so requests whose content was never captured are

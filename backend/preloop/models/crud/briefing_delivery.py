@@ -12,7 +12,7 @@ from preloop.models import models
 from preloop.models.crud import overview_pulse as pulse
 from preloop.models.crud.briefing_traffic import model_scope, priced
 from preloop.models.crud.console_briefing import Read, Result, StalePageError, digest
-from preloop.models.crud.session_supervision import _owned_sessions
+from preloop.models.crud.spend_visibility import ordinary_usage
 
 LIMIT = pulse.SOURCE_ROW_LIMIT
 RUN: Any = models.FlowExecution
@@ -147,15 +147,37 @@ def _collect(read: Read, w: pulse.Window) -> Outputs:
     )
     if runs is not None:
         _flows(read, w, out)
-    sessions = None
     if "sessions" in read.rights:
         s = models.RuntimeSession
-        sessions = (
-            _owned_sessions(str(read.account), read.owner)
-            if read.owner
-            else select(s.id).where(s.account_id == read.account)
+        activity, artifact = (
+            models.RuntimeSessionActivity,
+            models.RuntimeSessionArtifact,
         )
-        for reader in (pulse._tool_call_outputs, pulse._artifact_outputs):
+        for reader, source, stamp, condition in (
+            (
+                pulse._tool_call_outputs,
+                activity,
+                activity.timestamp,
+                and_(
+                    activity.activity_type == "tool_call",
+                    activity.metadata_.has_key("work_ref"),
+                    activity.status.in_(pulse.WORK_REF_STATUSES),
+                ),
+            ),
+            (
+                pulse._artifact_outputs,
+                artifact,
+                artifact.created_at,
+                artifact.kind.in_(pulse.PUBLISHED_ARTIFACT_KINDS),
+            ),
+        ):
+            sessions = read.sessions(
+                source.runtime_session_id,
+                source.account_id == read.account,
+                stamp >= w.since_utc,
+                stamp < w.until_utc,
+                condition,
+            )
             items, capped = reader(
                 read.db, account_id=read.account, window=w, scope=s.id.in_(sessions)
             )
@@ -193,6 +215,16 @@ def _collect(read: Read, w: pulse.Window) -> Outputs:
                 )
     if "audit" in read.rights:
         e, d = models.OutcomeEvent, models.OutcomeDefinition
+        sessions = (
+            read.sessions(
+                e.runtime_session_id,
+                e.account_id == read.account,
+                e.occurred_at >= w.since_utc,
+                e.occurred_at < w.until_utc,
+            )
+            if "sessions" in read.rights
+            else None
+        )
         rows = read.db.execute(
             select(
                 e.definition_id,
@@ -262,13 +294,14 @@ def _attribute(read: Read, out: Outputs) -> None:
         ids = [UUID(p.removeprefix(prefix)) for p in produced if p.startswith(prefix)]
         if not ids:
             continue
+        selection = and_(
+            model_scope(read, read.window),
+            column.in_(ids),
+            u.flow_execution_id.is_(None) if prefix == "session:" else true(),
+        )
         for uid, total in read.db.execute(
             select(column, func.sum(u.estimated_cost))
-            .where(
-                model_scope(read, read.window),
-                column.in_(ids),
-                u.flow_execution_id.is_(None) if prefix == "session:" else true(),
-            )
+            .where(selection, ordinary_usage(read.account, selection))
             .group_by(column)
             .having(func.bool_and(priced()))
         ):

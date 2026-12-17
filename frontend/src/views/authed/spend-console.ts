@@ -24,7 +24,6 @@ import {
 import { repriceFacts, repriceStyles } from '../../components/reprice-usage';
 import { validFilterDate } from '../../utils/list-filter-url';
 import { currentConsoleSession } from '../../console-session';
-import { hasPermission } from '../../permissions';
 import { consoleHref } from '../../console-route-aliases';
 import '../../components/price-gap-fix';
 import { replaceListFilters } from '../../utils/list-filter-url';
@@ -42,6 +41,8 @@ import {
   type SpendSeries,
   type SpendWork,
   SpendReadError,
+  readSpend,
+  bindSpendScope,
   countSpendGroups,
   formatShare,
   formatTrend,
@@ -77,7 +78,7 @@ export const REPRICE_MAX_DAYS = 92;
 type Region<T> =
   | { status: 'loading'; value?: T }
   | { status: 'ready'; value: T; refreshing?: boolean }
-  | { status: 'error'; value?: T; message: string; noAccess: boolean };
+  | { status: 'error'; value?: T };
 
 /** Read the page selection from the URL, keeping unknown params untouched. */
 export function readSelection(search: string): {
@@ -641,7 +642,7 @@ export class SpendConsole extends LitElement {
   @state() private repriceError = '';
   @state() private repriceBusy = false;
   @state() private narrow = false;
-  /** A read answered 401 or 403: the whole page shows one denied state. */
+  /** A missing or revoked scope leaves a single denial for the whole page. */
   @state() private denied = false;
 
   private releaseScope?: () => void;
@@ -653,6 +654,8 @@ export class SpendConsole extends LitElement {
   }
 
   private reviewGeneration = 0;
+  private groupGeneration = 0;
+  private workGeneration = 0;
   private reads = new AbortController();
   private clearReview(): void {
     ++this.reviewGeneration;
@@ -681,32 +684,39 @@ export class SpendConsole extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.releaseScope = currentConsoleSession()?.cache.onDispose(() => {
-      this.clearReview();
-      this.repriceResult = null;
-      this.repriceOpen = false;
-      this.reads.abort();
-      this.attention = { status: 'loading' };
-      this.series = { status: 'loading' };
-      this.groups = { status: 'loading' };
-      this.work = { status: 'loading' };
-      this.count = null;
-    });
     this.media = window.matchMedia?.('(max-width: 767px)');
     this.media?.addEventListener?.('change', this.onMedia);
     this.onMedia();
-    this.loadAll();
-    const params = new URLSearchParams(location.search);
-    const since = params.get('reprice');
-    if (since && validFilterDate(since)) this.openReprice(since);
+    this.releaseScope = bindSpendScope(
+      () => {
+        this.loadAll();
+        const since = new URLSearchParams(location.search).get('reprice');
+        if (since && validFilterDate(since)) this.openReprice(since);
+      },
+      () => this.clearScope()
+    );
+  }
+
+  private clearScope(): void {
+    this.clearReview();
+    this.reviewOpen = false;
+    this.repriceResult = null;
+    this.repriceOpen = false;
+    this.reads.abort();
+    window.clearTimeout(this.searchTimer);
+    this.openKey = undefined;
+    this.attention = { status: 'loading' };
+    this.series = { status: 'loading' };
+    this.groups = { status: 'loading' };
+    this.work = { status: 'loading' };
+    this.count = null;
+    this.denied = true;
   }
 
   disconnectedCallback(): void {
     this.releaseScope?.();
-    this.clearReview();
-    this.reads.abort();
+    this.clearScope();
     this.media?.removeEventListener?.('change', this.onMedia);
-    window.clearTimeout(this.searchTimer);
     super.disconnectedCallback();
   }
 
@@ -725,10 +735,7 @@ export class SpendConsole extends LitElement {
     };
   }
 
-  /**
-   * Paint the cached answer at once, then refresh it. Without a console
-   * session (tests, the old frame) read straight through.
-   */
+  /** Paint a scoped cached answer at once, then refresh it. */
   private cached<T>(
     resource: string,
     filters: Record<string, string | number>,
@@ -736,18 +743,8 @@ export class SpendConsole extends LitElement {
     set: (region: Region<T>) => void,
     previous?: T
   ): void {
-    const reads = this.reads;
-    const signal = reads.signal;
-    const cache = currentConsoleSession()?.cache;
-    let hit: T | undefined;
-    let refresh: Promise<T>;
-    if (cache) {
-      const read = cache.read<T>({ resource, filters }, load, signal);
-      hit = read.hit?.value;
-      refresh = read.refresh;
-    } else {
-      refresh = load(signal);
-    }
+    const signal = this.reads.signal;
+    const { hit, refresh } = readSpend(signal, resource, filters, load);
     const shown = hit ?? previous;
     set(
       shown === undefined
@@ -758,24 +755,8 @@ export class SpendConsole extends LitElement {
       (value) => {
         if (!signal.aborted) set({ status: 'ready', value });
       },
-      (error: unknown) => {
-        const status = error instanceof SpendReadError ? error.status : 0;
-        // A refusal disposes the session cache before it reaches here, and
-        // the disposal aborts these reads. Keep the denial unless a newer
-        // load has replaced them, or the page would wait forever.
-        if ([401, 403].includes(status) && this.reads === reads) {
-          this.reviewOpen = false;
-          this.denied = true;
-          return;
-        }
-        if (signal.aborted) return;
-        set({
-          status: 'error',
-          value: [401, 403].includes(status) ? undefined : shown,
-          noAccess: [401, 403].includes(status),
-          message:
-            error instanceof Error ? error.message : 'Could not load Spend.',
-        });
+      () => {
+        if (!signal.aborted) set({ status: 'error', value: shown });
       }
     );
   }
@@ -791,14 +772,6 @@ export class SpendConsole extends LitElement {
     this.reads.abort();
     this.reads = new AbortController();
     this.denied = false;
-    // The shell already refuses Spend for a known profile without view_cost
-    // and keeps this view hidden. Reading anyway would only collect 403s that
-    // dispose the whole scope, so settle on the denial without a request.
-    const session = currentConsoleSession();
-    if (session && !hasPermission(session.permissions, 'view_cost')) {
-      this.denied = true;
-      return;
-    }
     this.loadSeries();
     this.loadAttention();
     this.loadGroups();
@@ -825,6 +798,8 @@ export class SpendConsole extends LitElement {
   }
 
   private loadGroups(): void {
+    const generation = ++this.groupGeneration;
+    ++this.workGeneration;
     const query = this.groupQuery;
     const filters = {
       ...this.periodFilters(),
@@ -838,7 +813,9 @@ export class SpendConsole extends LitElement {
       'spend.groups',
       filters,
       (signal) => getSpendGroups(query, signal),
-      (region) => (this.groups = region)
+      (region) => {
+        if (generation === this.groupGeneration) this.groups = region;
+      }
     );
     const countFilters = { ...filters, offset: 0, sort: '' };
     this.count = null;
@@ -847,6 +824,7 @@ export class SpendConsole extends LitElement {
       countFilters,
       (signal) => countSpendGroups(query, signal),
       (region) => {
+        if (generation !== this.groupGeneration) return;
         this.count = region.status === 'ready' ? region.value : null;
       }
     );
@@ -914,6 +892,7 @@ export class SpendConsole extends LitElement {
   }
 
   private loadWork(key: string | null, offset: number): void {
+    const generation = ++this.workGeneration;
     const previous = offset ? this.work.value : undefined;
     this.cached(
       'spend.work',
@@ -929,6 +908,7 @@ export class SpendConsole extends LitElement {
           signal
         ),
       (region) => {
+        if (generation !== this.workGeneration) return;
         if (region.status === 'ready' && previous && offset)
           region = {
             ...region,
@@ -948,6 +928,7 @@ export class SpendConsole extends LitElement {
   }
 
   openReprice(since?: string, through?: string): void {
+    if (this.reads.signal.aborted || !currentConsoleSession()) return;
     const series = this.series.value;
     const today = through ?? new Date().toISOString().slice(0, 10);
     const from = since ?? series?.window.start.slice(0, 10) ?? today;
@@ -1395,11 +1376,6 @@ export class SpendConsole extends LitElement {
 
   private renderError<T>(region: Region<T>, retry: () => void) {
     if (region.status !== 'error') return nothing;
-    if (region.noAccess)
-      return html`<div class="error" role="alert">
-        <span>An admin can grant the required access.</span>
-        <sl-button size="small" href="/console">Go back</sl-button>
-      </div>`;
     return html`<div class="error" role="alert">
       <span>Could not load Spend.</span>
       <sl-button size="small" @click=${retry}>Retry</sl-button>

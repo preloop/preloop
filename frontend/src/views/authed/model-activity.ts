@@ -76,14 +76,19 @@ export class ModelActivity {
         signal
       );
     // Keep searches and captured text local to this mounted tab.
-    if (query) {
-      this.privateCache = new ConsoleReadCache(cache.scope);
-      this.stop = cache.onDispose(() => this.privateCache?.dispose());
-    }
+    if (query) this.privateCache = new ConsoleReadCache(cache.scope);
     const excerpts = this.excerpts;
+    this.stop = cache.onDispose(() => {
+      excerpts.clear();
+      this.privateCache?.dispose();
+    });
     this.pager = new ConsolePager(
       this.privateCache || cache,
-      { resource: 'model.activity', filters: { model, kind }, range },
+      {
+        resource: 'model.activity',
+        filters: { model, kind, projection: 2 },
+        range,
+      },
       {
         async page(cursor, limit, signal) {
           const offset = Number(cursor);

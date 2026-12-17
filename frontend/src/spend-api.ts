@@ -8,6 +8,67 @@
  */
 import { extractErrorMessage, fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
+import {
+  consoleSessionReady,
+  consoleSessionResolving,
+  currentConsoleSession,
+} from './console-session';
+import { hasPermission } from './permissions';
+
+/** Bind the mounted report to the resolved membership until it is revoked. */
+export function bindSpendScope(
+  load: () => void,
+  clear: () => void
+): () => void {
+  let stopped = false;
+  let release: (() => void) | undefined;
+  const start = () => {
+    if (stopped) return;
+    const session = currentConsoleSession();
+    if (!session || !hasPermission(session.permissions, 'view_cost'))
+      return clear();
+    const { person, effectivePerson, account, scope } = session.cache.scope;
+    if (!person || !effectivePerson || !account || !scope) return clear();
+    release = session.cache.onDispose(clear);
+    load();
+  };
+  if (consoleSessionResolving()) void consoleSessionReady().then(start);
+  else start();
+  return () => {
+    stopped = true;
+    release?.();
+  };
+}
+
+/** Keep old report shapes out of both saved reads and in-flight refreshes. */
+export function readSpend<T>(
+  signal: AbortSignal,
+  resource: string,
+  filters: Record<string, string | number>,
+  load: (signal: AbortSignal) => Promise<T>
+): { hit?: T; refresh: Promise<T> } {
+  const cache = currentConsoleSession()?.cache;
+  if (!cache || signal.aborted)
+    return {
+      refresh: Promise.reject(new DOMException('Aborted', 'AbortError')),
+    };
+  const { hit, refresh } = cache.read<T>(
+    { resource, filters: { ...filters, projection: 2 } },
+    async (inner) => {
+      try {
+        return await load(inner);
+      } catch (error) {
+        // The shared cache already handles 401 and 403. A changed scope
+        // also invalidates independent counts and all pending pages.
+        if (error instanceof SpendReadError && error.status === 409)
+          cache.dispose();
+        throw error;
+      }
+    },
+    signal
+  );
+  return { hit: hit?.value, refresh };
+}
 
 export type SpendDimension = 'person' | 'agent' | 'flow' | 'model';
 export type SpendRange = 'period' | '24h' | '7d' | '30d' | '1y';
@@ -179,7 +240,7 @@ async function read<T>(
   const query = params.toString();
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}${path}${query ? '?' + query : ''}`,
-    { signal }
+    { signal, cache: 'no-store' }
   );
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
