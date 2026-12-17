@@ -92,7 +92,7 @@ def overview_reads(
         url("fleet/device-fleet"),
         url("users", skip=0, limit=100),
         url("audit-logs/overview", start_date=start_date, exceptions_limit=12),
-        url("flows/executions", limit=100),
+        url("flows/executions", part="page", limit=100),
         url(
             "account/gateway-usage/search",
             start_date=start_date,
@@ -118,14 +118,14 @@ def overview_reads(
         ),
         url("budget/policies"),
         url("account/gateway-usage/search", limit=12, include_total="false"),
-        url("flows/executions", limit=25, status="FAILED"),
+        url("flows/executions", part="page", limit=25, status="FAILED"),
         url(
             "runtime-sessions",
             start_date=iso(now - timedelta(days=7)),
             status="all",
             limit=100,
         ),
-        url("policies/notices/summary", days=7),
+        url("policies/notices/summary", days=7, include_blocks="true"),
         url("attention/extension-items", include_delivery_reports="true"),
         url(
             summary,
@@ -140,7 +140,6 @@ def overview_reads(
         ),
         url("attention/spend-outliers"),
         url("attention/dismissals"),
-        url("mcp-findings"),
     ]
 
 

@@ -63,16 +63,18 @@ export function summariseAttentionItems(
   };
 }
 
-export function publishAttentionSummary(items: AttentionItem[]): void {
-  const summary = summariseAttentionItems(items);
+/** A revoked scope has no summary. An answered empty list has a count of zero. */
+export function publishAttentionSummary(items: AttentionItem[] | null): void {
+  const summary = items === null ? null : summariseAttentionItems(items);
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(summary));
+    if (summary === null) sessionStorage.removeItem(STORAGE_KEY);
+    else sessionStorage.setItem(STORAGE_KEY, JSON.stringify(summary));
   } catch {
     // A full or blocked sessionStorage costs the header its memory across
     // route changes, nothing else.
   }
   window.dispatchEvent(
-    new CustomEvent<AttentionSummary>(ATTENTION_SUMMARY_EVENT, {
+    new CustomEvent<AttentionSummary | null>(ATTENTION_SUMMARY_EVENT, {
       detail: summary,
     })
   );
