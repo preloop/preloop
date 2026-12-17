@@ -131,7 +131,11 @@ export type AllowanceHint = 'unknown' | 'open' | 'held' | 'spent';
  */
 export function allowanceHint(
   catalog: {
-    models: Array<{ id: string; available: boolean }>;
+    models: Array<{
+      id: string;
+      available: boolean;
+      own_alias_shadowing?: boolean;
+    }>;
     allowance: {
       remaining_usd: number | null;
       held_usd: number | null;
@@ -145,6 +149,7 @@ export function allowanceHint(
   if (
     !listed ||
     !listed.available ||
+    listed.own_alias_shadowing === true ||
     allowance.coverage !== 'known' ||
     allowance.remaining_usd === null ||
     !Number.isFinite(Number(allowance.remaining_usd))
@@ -156,7 +161,10 @@ export function allowanceHint(
 
 /**
  * One sentence on who pays for a turn, before anything is sent. The personal
- * daily limit sits in the footer facts beside it.
+ * daily limit sits in the footer facts beside it. The account allowance is
+ * named only when the hosted catalog verified it: a deployment default alone
+ * does not prove a metered balance, and prepaid credit may still pay once
+ * the allowance is used.
  */
 export function payerCopy(
   access: AgentAccess,
@@ -165,9 +173,10 @@ export function payerCopy(
   if (access.model_source === 'own')
     return 'Uses the account’s own model, billed by its provider.';
   if (access.model_source !== 'built_in') return null;
+  if (hint === 'unknown') return 'Uses the built-in model.';
   const note =
     hint === 'spent'
-      ? ' The allowance looks used up, so Send may be refused.'
+      ? ' The allowance looks used up; Send may be refused unless prepaid credit covers it.'
       : hint === 'held'
         ? ' Calls in progress are holding the allowance; Send may wait.'
         : '';
@@ -635,6 +644,8 @@ export class PreloopAgentPanel extends LitElement {
   @state() private requestingAccess = false;
   @state() access: AgentAccess | null = null;
   @state() private allowance: AllowanceHint = 'unknown';
+  /** Only the latest allowance read may set the hint, success or failure. */
+  private allowanceRead = 0;
   @state() loadError = '';
   private retryAccess = false;
   @state() events: AgentEvents | null = null;
@@ -1057,6 +1068,7 @@ export class PreloopAgentPanel extends LitElement {
     access: AgentAccess,
     generation: number
   ): Promise<void> {
+    const read = ++this.allowanceRead;
     this.allowance = 'unknown';
     if (
       !access.available ||
@@ -1065,13 +1077,17 @@ export class PreloopAgentPanel extends LitElement {
     )
       return;
     try {
+      const latest = (): boolean =>
+        read === this.allowanceRead &&
+        generation === this.generation &&
+        this.access === access;
       if ((await getFeatures()).features.hosted_models !== true) return;
-      if (generation !== this.generation || !this.open) return;
+      if (!latest() || !this.open) return;
       const catalog = await getHostedModels();
-      if (generation !== this.generation || this.access !== access) return;
-      this.allowance = allowanceHint(catalog, access.model_id);
+      if (latest()) this.allowance = allowanceHint(catalog, access.model_id);
     } catch {
-      this.allowance = 'unknown';
+      // A failed read says nothing, and a stale one never clears a newer
+      // answer: the hint was reset to unknown when this read began.
     }
   }
 
@@ -1216,9 +1232,9 @@ export class PreloopAgentPanel extends LitElement {
       const message = error instanceof Error ? error.message : '';
       this.notice =
         status === 402
-          ? 'The built-in model allowance cannot cover this turn. Your words are kept.'
+          ? 'The built-in model allowance and any prepaid credit cannot cover this turn. Your words are kept.'
           : status === 429
-            ? 'Too many requests right now. Your words are kept; try again shortly.'
+            ? 'Send is held for now, by calls in progress or a rate limit. Your words are kept; try again shortly.'
             : status === 403
               ? message || 'Your role does not allow this.'
               : status === 409
