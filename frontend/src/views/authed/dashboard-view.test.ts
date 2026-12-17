@@ -1605,6 +1605,32 @@ describe('DashboardView', () => {
       ).to.exist;
     });
 
+    it('uses only the owner profile for the hint and withdraws it on account change', async () => {
+      mePermissions = ['view_agents', 'view_flows'];
+      agentsResponse = { ...agentsResponse, total: 0, items: [] };
+      flowsResponse = [];
+      flowExecutionsResponse = [];
+      runtimeSessionsResponse = { items: [], total: 0 };
+      const element = await mountDashboard();
+      const hint = (): boolean =>
+        !!element.shadowRoot
+          ?.querySelector('.welcome-container')
+          ?.textContent?.includes('tester@example.com');
+      await waitUntil(hint);
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) =>
+            /\/api\/v1\/(users|invitations)(?:[/?]|$)/.test(
+              String(call.args[0])
+            )
+          )
+      ).to.equal(false);
+      invalidateApiCaches();
+      await element.updateComplete;
+      expect(hint()).to.equal(false);
+    });
+
     it('remembers a dismissed get-started card even before any agent exists', async () => {
       // An admin who starts with policies or teams dismisses the takeover,
       // goes elsewhere and comes back: it must not take the Overview again.
