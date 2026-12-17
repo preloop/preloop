@@ -9,7 +9,6 @@ import {
   sortLabels,
   stateLabels,
 } from '../views/authed/session-criteria';
-import './session-embedding-settings';
 
 export function filterFields(
   f: SessionViewFilters,
@@ -18,8 +17,7 @@ export function filterFields(
   workspaces: Map<string, string>,
   costs: boolean,
   change: (next: SessionViewFilters) => void,
-  settings: boolean,
-  toggle: () => void
+  openSettings: () => void
 ): TemplateResult {
   const kinds = new Set([
     ...Object.keys(AGENT_KIND_PRESENTATION),
@@ -135,8 +133,7 @@ export function filterFields(
           : nothing
       }
     </div>
-    <button class="link" aria-expanded=${settings} @click=${toggle}>
-      ${settings ? 'Hide semantic search settings' : 'Semantic search settings'}
-    </button>
-    ${settings ? html`<session-embedding-settings></session-embedding-settings>` : nothing}`;
+    <button class="link search-settings" @click=${openSettings}>
+      Semantic search settings
+    </button>`;
 }
