@@ -1058,7 +1058,7 @@ describe('DashboardView', () => {
     expect(urls).to.include('/api/v1/flows/summary');
     // Raised from 10 in wave 6: the Inventory Flows tab counts runs and
     // failures per flow across the range, not the last five runs.
-    expect(urls).to.include('/api/v1/flows/executions?limit=100');
+    expect(urls).to.include('/api/v1/flows/executions?part=page&limit=100');
     expect(urls.some((url) => url.startsWith('/api/v1/approval-requests'))).to
       .be.true;
 
