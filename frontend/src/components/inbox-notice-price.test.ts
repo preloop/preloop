@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { sendKeys } from '@web/test-runner-commands';
 import type { InboxRow } from '../console-inbox-item';
 import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
 import './inbox-notice';
@@ -941,5 +942,105 @@ describe('price-gap-repair', () => {
     await element.show();
     await element.updateComplete;
     expect(body(element)).to.contain('was saved after the dialog closed');
+  });
+
+  describe('focus', () => {
+    /** The deepest focused element, through shadow roots. */
+    function deepActive(): Element | null {
+      let active = document.activeElement;
+      while (active?.shadowRoot?.activeElement)
+        active = active.shadowRoot.activeElement;
+      return active;
+    }
+
+    const panel = (element: PriceGapRepair) =>
+      element
+        .shadowRoot!.querySelector('sl-dialog')
+        ?.shadowRoot?.querySelector('[part~="panel"]') ?? null;
+
+    async function mountWithTrigger(): Promise<{
+      element: PriceGapRepair;
+      trigger: HTMLButtonElement;
+    }> {
+      const host = await fixture<HTMLDivElement>(
+        html`<div>
+          <button type="button">Price past requests</button>
+          <price-gap-repair .gapId=${`price:${ALIAS}`}></price-gap-repair>
+        </div>`
+      );
+      const trigger = host.querySelector('button')!;
+      trigger.focus();
+      return { element: host.querySelector('price-gap-repair')!, trigger };
+    }
+
+    /** Hold the gap read until the test answers it. */
+    function heldGap(): (reply: Response) => void {
+      let answer: (reply: Response) => void = () => {};
+      route({
+        'GET /api/v1/console/price-gaps': () =>
+          new Promise<Response>((resolve) => (answer = resolve)) as never,
+      });
+      return (reply) => answer(reply);
+    }
+
+    it('takes focus into the dialog while the gap still loads', async () => {
+      const answer = heldGap();
+      const { element, trigger } = await mountWithTrigger();
+      void element.show();
+      await waitUntil(() => deepActive() === panel(element));
+      expect(deepActive()).to.not.equal(trigger);
+      expect(panel(element)!.getAttribute('aria-modal')).to.equal('true');
+      answer(json({ items: [offer] }));
+      // The rates arrive while focus still sits on the dialog: the first rate.
+      const rate = () =>
+        (deepActive()?.getRootNode() as ShadowRoot | null)?.host ?? null;
+      await waitUntil(() => rate()?.localName === 'sl-input');
+      expect(rate()!.getAttribute('data-field')).to.equal('input');
+      expect(writes()).to.be.empty;
+    });
+
+    it('leaves a control the person moved to when the rates arrive', async () => {
+      const answer = heldGap();
+      const { element } = await mountWithTrigger();
+      void element.show();
+      await waitUntil(() => deepActive() === panel(element));
+      const cancel = footer(element, 'Cancel')!;
+      cancel.focus();
+      const moved = deepActive();
+      answer(json({ items: [offer] }));
+      await waitUntil(() => body(element).includes('example-provider'));
+      await element.updateComplete;
+      expect(deepActive()).to.equal(moved);
+    });
+
+    it('keeps focus in the dialog on a late refusal, then returns it on Escape', async () => {
+      const answer = heldGap();
+      const { element, trigger } = await mountWithTrigger();
+      void element.show();
+      await waitUntil(() => deepActive() === panel(element));
+      answer(json({ detail: 'no' }, 403));
+      await waitUntil(() => body(element).includes('Could not load'));
+      await element.updateComplete;
+      expect(deepActive()).to.equal(panel(element));
+      await sendKeys({ press: 'Escape' });
+      await waitUntil(() => document.activeElement === trigger);
+      expect(writes()).to.be.empty;
+    });
+
+    it('returns focus to the trigger after Cancel, also after a Retry', async () => {
+      const answer = heldGap();
+      const { element, trigger } = await mountWithTrigger();
+      void element.show();
+      await waitUntil(() => deepActive() === panel(element));
+      answer(json({ detail: 'down' }, 503));
+      await waitUntil(() => Boolean(footer(element, 'Retry')));
+      footer(element, 'Retry')!.focus();
+      happy();
+      footer(element, 'Retry')!.click();
+      await waitUntil(() => body(element).includes('example-provider'));
+      footer(element, 'Cancel')!.click();
+      await waitUntil(() => document.activeElement === trigger);
+      expect(writes()).to.be.empty;
+    });
   });
 });

@@ -963,6 +963,7 @@ export class AIModelDetailView extends LitElement {
   private unsubscribePreferences?: () => void;
   private historyVersion = 0;
   private resetDetail(): void {
+    this.releaseFirstRate?.();
     ++this.loadGeneration;
     this.controller?.abort();
     this.controller = undefined;
@@ -1557,6 +1558,7 @@ export class AIModelDetailView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.releaseFirstRate?.();
     this.unsubscribePreferences?.();
     this.resetDetail();
     this.initialized = false;
@@ -2451,21 +2453,75 @@ export class AIModelDetailView extends LitElement {
     };
   }
 
+  /** Ends the arrival hold of {@link holdFirstRate}, if one is armed. */
+  private releaseFirstRate: (() => void) | null = null;
+
+  /**
+   * Put focus on the first rate of the price form that just opened, unless
+   * the person has since chosen another control. Free are: nothing focused,
+   * the control that opened the form, and, for an arrival from a Set price
+   * link (no trigger), the page title the frame focuses on arrival.
+   */
+  private async focusFirstRate(trigger: Element | null): Promise<void> {
+    const input = this.renderRoot.querySelector<
+      HTMLElement & { updateComplete?: Promise<unknown> }
+    >('[data-testid=price-input]');
+    if (!input || !this.pricingEditOpen) return;
+    await input.updateComplete;
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement)
+      active = active.shadowRoot.activeElement;
+    const host = (active?.getRootNode() as ShadowRoot | null)?.host ?? null;
+    const free =
+      !active ||
+      active === document.body ||
+      (trigger !== null && (active === trigger || host === trigger)) ||
+      (trigger === null && active.localName === 'h1');
+    if (!free || !input.isConnected || !this.pricingEditOpen) return;
+    input.focus();
+    if (trigger === null) this.holdFirstRate(input);
+  }
+
+  /**
+   * On arrival the frame focuses the page title once the title announces
+   * itself, which can come after the form took focus. Return that one focus
+   * to the first rate. The first key or pointer press ends the hold, so a
+   * title the person moves to keeps focus.
+   */
+  private holdFirstRate(input: HTMLElement): void {
+    this.releaseFirstRate?.();
+    const header = this.renderRoot.querySelector('view-header');
+    if (!header) return;
+    const release = (): void => {
+      header.removeEventListener('focusin', restore);
+      window.removeEventListener('keydown', release, true);
+      window.removeEventListener('pointerdown', release, true);
+      if (this.releaseFirstRate === release) this.releaseFirstRate = null;
+    };
+    const restore = (focus: Event): void => {
+      const target = focus.composedPath()[0];
+      if (!(target instanceof HTMLElement) || target.localName !== 'h1') return;
+      release();
+      if (input.isConnected && this.pricingEditOpen) input.focus();
+    };
+    header.addEventListener('focusin', restore);
+    window.addEventListener('keydown', release, true);
+    window.addEventListener('pointerdown', release, true);
+    this.releaseFirstRate = release;
+  }
+
   private priceInputValue(value: number | null | undefined): string {
     return typeof value === 'number' ? String(value) : '';
   }
 
-  private openPriceEditor = () => {
+  private openPriceEditor = (event?: Event) => {
     if (this.redesigned) {
       if (!this.canEditPrice) return;
       this.tab = 'pricing';
       this.showActivity();
       replaceListFilters({ tab: 'pricing', pricing: 'edit' });
-      void this.updateComplete.then(() =>
-        this.renderRoot
-          .querySelector<HTMLElement>('[data-testid=price-input]')
-          ?.focus()
-      );
+      const trigger = (event?.currentTarget as Element | null) ?? null;
+      void this.updateComplete.then(() => this.focusFirstRate(trigger));
     }
     this.resetPriceDraft();
     this.pricingError = null;
