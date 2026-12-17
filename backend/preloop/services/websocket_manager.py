@@ -27,7 +27,7 @@ from preloop.services.account_realtime import (
     PRESENCE_PERSON_SUBJECTS,
 )
 from preloop.services.execution_visibility import without_event_usage
-from preloop.services.realtime_visibility import log_visible
+from preloop.services.realtime_visibility import event_visible, matches_subject
 
 from preloop.sync.tasks import notify_admins
 
@@ -367,25 +367,9 @@ async def persist_execution_log(execution_id: str, log_data: dict) -> None:
     NATS runs each subscription's callbacks in its own worker. Waiting here
     pauses only the persister, not the client reader or realtime subscriptions.
     """
-    persistence_id = str(uuid.uuid4())
-    payload = log_data.get("payload") or {}
-    container_id, ordinal = (
-        payload.get("docker_container_id"),
-        payload.get("docker_log_ordinal"),
-    )
-    if (
-        log_data.get("type") == "agent_log_line"
-        and isinstance(container_id, str)
-        and len(container_id) == 64
-        and type(ordinal) is int
-        and ordinal > 0
-    ):
-        from preloop.models.crud.flow_execution_log import docker_log_id
+    from preloop.services.execution_realtime import persistence_entry
 
-        persistence_id = docker_log_id(execution_id, container_id, ordinal)
-    await get_log_queue().put(
-        (execution_id, {**log_data, "_persistence_id": persistence_id})
-    )
+    await get_log_queue().put(persistence_entry(execution_id, log_data))
 
 
 @dataclass(frozen=True)
@@ -633,15 +617,14 @@ class WebSocketManager:
     @classmethod
     def resolve_topic(cls, data: dict) -> Optional[str]:
         """Resolve a routing topic from one outgoing message."""
+        message_type = data.get("type")
+        if isinstance(message_type, str) and message_type.startswith("approval_"):
+            return "approvals"
         explicit_topic = cls.normalize_topic(data.get("topic"))
         if explicit_topic:
             return explicit_topic
-
-        message_type = data.get("type")
         if not message_type:
             return None
-        if message_type.startswith("approval_"):
-            return "approvals"
         if message_type.startswith("runner_"):
             return "runners"
         if message_type == "activity_update":
@@ -718,6 +701,14 @@ class WebSocketManager:
             message: Message to broadcast
             account_id: If provided, only send to connections with matching account_id
         """
+        if message.lstrip().startswith(("{", "[")):
+            try:
+                data = json.loads(message)
+            except ValueError:
+                return
+            if isinstance(data, dict):
+                await self.broadcast_json(data, account_id=account_id)
+            return
         sent_count = 0
         for connection_id, connection in list(self.active_connections.items()):
             # If account_id is specified, only send to connections with matching account
@@ -762,8 +753,12 @@ class WebSocketManager:
         """
         # Skip logging for high-frequency message types when no one is listening
         # to avoid log spam that can crash the pod
+        if not self.active_connections:
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("No active realtime connections")
+            return
         msg_type = data.get("type", "unknown")
-        if msg_type == "agent_log_line" and not await log_visible(data, account_id):
+        if not await event_visible(data, account_id):
             return
         high_freq_types = {
             "agent_log_line",
@@ -924,19 +919,15 @@ async def nats_consumer(manager: "WebSocketManager"):
             data = json.loads(msg.data.decode())
 
             account_id = data.get("account_id")
-            if msg.subject.startswith("flow-updates."):
-                if (
-                    not account_id
-                    or msg.subject != f"flow-updates.{data.get('execution_id')}"
-                ):
-                    return
+            if not matches_subject(msg.subject, data):
+                return
             if account_id:
                 await manager.broadcast_json(data, account_id=str(account_id))
             elif msg.subject == "admin.activity":
                 await manager.broadcast_json(data)
 
         except json.JSONDecodeError:
-            error_msg = f"Received non-JSON message from NATS: {msg.data.decode()}"
+            error_msg = "Received a malformed realtime message."
             logger.warning("Received non-JSON NATS message: bytes=%s", len(msg.data))
             _spawn_admin_alert(
                 subject="[Preloop Alert] Malformed NATS Message Dropped",
@@ -946,7 +937,7 @@ async def nats_consumer(manager: "WebSocketManager"):
             logger.error(f"Error processing NATS message: {type(e).__name__}")
             _spawn_admin_alert(
                 subject="[Preloop Alert] NATS Message Processing Failed",
-                message=f"An exception occurred while processing a NATS message: {str(e)}",
+                message=f"Realtime message processing failed: {type(e).__name__}",
             )
 
     async def persistence_handler(msg: Msg):

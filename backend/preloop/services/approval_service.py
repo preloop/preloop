@@ -792,9 +792,16 @@ class ApprovalService:
                 "timestamp": utc_isoformat(datetime.utcnow()),
             }
 
-            # Include extra data if provided (for quorum progress, etc.)
+            # Quorum updates may add fields but cannot replace the stored route.
             if extra_data:
-                update_data.update(extra_data)
+                update_data = {**extra_data, **update_data}
+
+            # A linked run may have a narrower audience than this topic.
+            # Webhooks and the stored decision are independent of live delivery.
+            from preloop.services.realtime_visibility import event_visible
+
+            if not await event_visible(update_data, str(approval_request.account_id)):
+                return
 
             # Publish to NATS subject for approval updates
             subject = "approval-updates"

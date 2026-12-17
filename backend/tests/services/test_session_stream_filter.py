@@ -1,6 +1,8 @@
 """A session-attached socket only receives its session's events (#1149)."""
 
 from typing import Any
+from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import pytest
 
@@ -58,9 +60,10 @@ class _Socket:
 async def test_broadcast_applies_the_filter_only_to_attached_sockets() -> None:
     manager = WebSocketManager()
     console, attached, foreign = _Socket(), _Socket(), _Socket()
+    owner_account = str(uuid4())
     for name, socket, account in (
-        ("console", console, "acct"),
-        ("attached", attached, "acct"),
+        ("console", console, owner_account),
+        ("attached", attached, owner_account),
         ("foreign", foreign, "other"),
     ):
         manager.active_connections[name] = socket  # type: ignore[assignment]
@@ -71,8 +74,13 @@ async def test_broadcast_applies_the_filter_only_to_attached_sockets() -> None:
 
     mine: dict[str, Any] = {"topic": "runtime_sessions", "runtime_session_id": SESSION}
     theirs: dict[str, Any] = {"topic": "runtime_sessions", "runtime_session_id": OTHER}
-    await manager.broadcast_json(mine, account_id="acct")
-    await manager.broadcast_json(theirs, account_id="acct")
+    db = MagicMock()
+    db.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "session_source_type": "managed_agent"
+    }
+    with patch("preloop.services.db_executor.get_db_session", lambda: iter([db])):
+        await manager.broadcast_json(mine, account_id=owner_account)
+        await manager.broadcast_json(theirs, account_id=owner_account)
 
     assert len(console.sent) == 2
     assert len(attached.sent) == 1 and SESSION in attached.sent[0]

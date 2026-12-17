@@ -2212,6 +2212,27 @@ class OpenAIGatewayService:
         runtime_session_id = self._resolve_runtime_session()
         managed_agent_id = self._resolve_managed_agent_id()
 
+        # There may be no runtime session or usage row at request start.
+        # Keep the authenticated links for the realtime delivery check.
+        key = self.auth_context.api_key
+        context = (key.context_data or {}) if key else {}
+        if (
+            not isinstance(context, dict)
+            or context.get("builtin_agent")
+            or context.get("conversation_id")
+        ):
+            return
+        principal = context.get("runtime_principal") or {}
+        if not isinstance(principal, dict):
+            return
+        execution = context.get("flow_execution_id")
+        if principal.get("type") == "flow_execution":
+            if not principal.get("id") or (
+                execution and str(execution) != str(principal["id"])
+            ):
+                return
+            execution = principal["id"]
+
         _emit_account_event_nonblocking(
             build_account_event(
                 account_id=str(self.auth_context.account_id),
@@ -2235,9 +2256,10 @@ class OpenAIGatewayService:
                     },
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 },
-                runtime_session_id=runtime_session_id,
-                execution_id=None,
-                flow_id=None,
+                runtime_session_id=runtime_session_id
+                or context.get("runtime_session_id"),
+                execution_id=execution,
+                flow_id=context.get("flow_id"),
             )
         )
 
