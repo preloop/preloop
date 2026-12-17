@@ -27,6 +27,7 @@ from preloop.services.flow_result_schema import validate_result_document
 from preloop.services.review_completion_evidence import result_sha256
 from preloop.utils import permissions
 
+from tests.endpoints.test_delivery_reports import _flow as _report_flow
 from tests.endpoints.test_flow_execution_totals import _create_flow, _gateway_row
 
 
@@ -671,6 +672,8 @@ async def test_delivery_report_cost(
             rows = client.get("/delivery-reports").json()["items"]
             row = next(item for item in rows if item["id"] == str(run.id))
             assert row["cost_usd"] == page["cost_usd"] == price
+            assert all(item["cost_withheld"] is not allowed for item in rows)
+            assert page["cost_withheld"] is not allowed
             assert page["report"] == {**expected, "proposal_actions": {}}
             assert client.get(path).json()["result"] == expected
             standalone = client.get(f"{path}/result").json()
@@ -686,3 +689,59 @@ async def test_delivery_report_cost(
                 == expected
             )
     assert run.result == report == event["payload"]["result"]
+
+
+@pytest.mark.parametrize(
+    ("access", "amount", "visible_price"),
+    [("owner", 0, 0), ("owner", False, None), ("viewer", 0, None), ("veto", 0, None)],
+)
+def test_legacy_delivery_report_cost(
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    access: str,
+    amount: int | bool,
+    visible_price: int | None,
+) -> None:
+    """A dedicated report can predate the finalizer's schema and source markers."""
+    user = test_viewer_user if access == "viewer" else test_user
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    assert has_permission(user, "view_flows", db_session)
+    assert has_permission(user, "view_cost", db_session) == (access != "viewer")
+    if access == "veto":
+        monkeypatch.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda context, action, resource: account_hooks.Decision(
+                "deny" if action == "view_cost" else "allow"
+            ),
+        )
+    flow = _report_flow(db_session, user.account_id, report=True)
+    report = {
+        "spend": {"cost_usd": amount, "limit_usd": 7, "total_tokens": 15},
+        "shipped": [{"ref": "example/app#1", "cost_usd": 0.25}],
+        "delta": {"previous_report": {"spend_usd": 1.5, "shipped": 2}},
+        "report_markdown": "This run had a $7.00 ceiling.",
+        "proposal_actions": {},
+    }
+    run = crud.crud_flow_execution.create(
+        db_session, _run(flow_id=flow.id, result=deepcopy(report))
+    )
+    with _reader(db_session, user) as client:
+        page = client.get(f"/delivery-reports/{run.id}").json()
+        (row,) = client.get("/delivery-reports").json()["items"]
+    withheld = access != "owner"
+    assert page["report"] == (
+        {
+            "spend": {"total_tokens": 15},
+            "shipped": [{"ref": "example/app#1"}],
+            "delta": {"previous_report": {"shipped": 2}},
+            "proposal_actions": {},
+        }
+        if withheld
+        else report
+    )
+    assert row["cost_usd"] == page["cost_usd"] == visible_price
+    assert row["cost_withheld"] is page["cost_withheld"] is withheld
+    assert run.result == report

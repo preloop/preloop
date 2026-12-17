@@ -35,7 +35,11 @@ class DeliveryReportRow(BaseModel):
     closed_unverified: int = 0
     proposals: int = 0
     cost_usd: Optional[float] = Field(
-        None, description="Gateway spend; null when the gateway could not price it."
+        None, description="Gateway spend in USD. Null when withheld or unknown."
+    )
+    cost_withheld: bool = Field(
+        default=False,
+        description="Spend is restricted for this reader, regardless of pricing.",
     )
 
 
