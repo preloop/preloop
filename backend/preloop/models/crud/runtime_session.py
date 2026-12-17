@@ -433,16 +433,40 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         session_source_type: str,
         session_source_id: str,
         for_execution: bool = False,
+        for_upsert: bool = False,
     ) -> Optional[RuntimeSession]:
-        """Resolve a shared source, or the execution worker's own runtime."""
-        query = db.query(self.model).filter(
+        """Resolve a shared source, or the execution worker's own runtime.
+
+        Raises:
+            ValueError: An upsert targets an existing, unavailable session.
+        """
+        source = (
             self.model.account_id == account_id,
             self.model.session_source_type == session_source_type,
             self.model.session_source_id == session_source_id,
         )
-        if not for_execution:
-            query = query.filter(ordinary_session_id(self.model.id, account_id))
-        return query.first()
+        if for_execution:
+            return db.query(self.model).filter(*source).first()
+        visible = ordinary_session_id(self.model.id, account_id)
+        if not for_upsert:
+            return db.query(self.model).filter(*source, visible).first()
+
+        # Check occupancy and visibility in one snapshot. A separate existence
+        # check can mistake a concurrent insert for a hidden session and prevent
+        # the caller's unique-constraint retry. The marker keeps a hidden
+        # match distinct from no result without loading the protected row.
+        occupied = select(self.model.id).where(*source).subquery()
+        row = db.execute(
+            select(self.model, literal(True))
+            .select_from(occupied)
+            .outerjoin(self.model, and_(self.model.id == occupied.c.id, visible))
+        ).one_or_none()
+        if row is None:
+            return None
+        session: RuntimeSession | None = row[0]
+        if session is None:
+            raise ValueError("Runtime source unavailable")
+        return session
 
     def client_source(
         self, db: Session, *, account_id: str, kind: str, identity: str
@@ -1118,21 +1142,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             session_source_type=session_source_type,
             session_source_id=session_source_id,
             for_execution=for_execution,
+            for_upsert=not for_execution,
         )
         if db_obj is None:
-            # A filtered source must never fall through to a duplicate INSERT.
-            if (
-                not for_execution
-                and db.scalar(
-                    select(self.model.id).where(
-                        self.model.account_id == account_id,
-                        self.model.session_source_type == session_source_type,
-                        self.model.session_source_id == session_source_id,
-                    )
-                )
-                is not None
-            ):
-                raise ValueError("Runtime source unavailable")
             is_account_first_session = (
                 db.query(self.model.id)
                 .filter(self.model.account_id == account_id)

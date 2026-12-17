@@ -62,6 +62,7 @@ class EventScope:
     flow_id: UUID | None = None
     session_id: UUID | None = None
     account_notice: bool = False
+    related_sessions: frozenset[UUID] = frozenset()
 
 
 async def delivery_scope(
@@ -96,6 +97,8 @@ async def delivery_scope(
         return None
     payload = event.get("payload")
     payload = payload if isinstance(payload, dict) else {}
+    if payload.get("account_id", account_id) != account_id:
+        return None
     ids = [
         row[key]
         for row in (event, payload)
@@ -124,11 +127,18 @@ async def delivery_scope(
             and flow is None
             and not refs.runs
             and not refs.flows
-            and "seq" not in event
-            and "lifecycle_seq" not in event
-            and event.get("sequence_domain") != "execution"
+            and not any(
+                "seq" in row
+                or "lifecycle_seq" in row
+                or row.get("sequence_domain") in ("execution", "lifecycle")
+                for row in (event, payload)
+            )
         ):
-            return EventScope(session_id=session, account_notice=True)
+            return EventScope(
+                session_id=session,
+                account_notice=True,
+                related_sessions=frozenset(refs.sessions),
+            )
         return None
     if not run or not flow or any(value != str(run) for value in ids):
         return None
@@ -271,17 +281,12 @@ class ExecutionRecipient:
             or user.person_id != self.person_id
         ):
             return None
-        if self.key_id is not None:
-            require_active_identity(db, user)
-            key = self._current_key(db)
-            if key is None:
-                return None
-            user._auth_api_key = key  # type: ignore[attr-defined]
-        else:
-            claims = self.claims
+        # If both credentials were bound at authentication, neither can
+        # substitute for the other after revocation.
+        claims = self.claims
+        if claims is not None:
             if (
-                claims is None
-                or claims.sub != str(user.id)
+                claims.sub != str(user.id)
                 or claims.refresh
                 or claims.claims.get("purpose")
                 or (
@@ -293,6 +298,15 @@ class ExecutionRecipient:
             context = reject_revoked_token(db, user, claims)
             enforce_enrollment_session(context, None)
             user._auth_token_data = claims  # type: ignore[attr-defined]
+        elif self.key_id is not None:
+            require_active_identity(db, user)
+        else:
+            return None
+        if self.key_id is not None:
+            key = self._current_key(db)
+            if key is None:
+                return None
+            user._auth_api_key = key  # type: ignore[attr-defined]
         return user
 
     def _can_read_run(self, db: Session, user: models.User, scope: EventScope) -> bool:
@@ -379,7 +393,9 @@ class ExecutionRecipient:
             return Delivery.DROP
         if scope.execution_id and not self._can_read_run(db, user, scope):
             return Delivery.DROP
-        sessions = {scope.session_id} if scope.session_id else set()
+        sessions = set(scope.related_sessions)
+        if scope.session_id:
+            sessions.add(scope.session_id)
         if attached is not None:
             sessions.add(UUID(attached))
         if sessions and (

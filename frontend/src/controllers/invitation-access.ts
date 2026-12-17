@@ -1,4 +1,4 @@
-import { sameInvitationAccess } from './invitation-session';
+import { sameMembership, sameInvitationAccess } from './invitation-session';
 import type { LitElement, ReactiveController } from 'lit';
 import {
   getFeatures,
@@ -23,6 +23,8 @@ export function visibleHost(host: HTMLElement): boolean {
 /** Keep directory requests and edit controls on the same verified profile. */
 export class InvitationAccess implements ReactiveController {
   private profile?: UserProfile;
+  private previous?: UserProfile;
+  private session: string | null = null;
   private unsubscribe?: () => void;
   private visible = false;
   private readonly observer = new ResizeObserver(() => {
@@ -37,10 +39,18 @@ export class InvitationAccess implements ReactiveController {
   constructor(
     private readonly host: LitElement,
     private readonly page: InvitePage,
-    private readonly clear: () => void,
+    private readonly clear: (keepEditor: boolean) => void,
     private readonly ready: (features?: FeaturesResponse) => void
   ) {
     host.addController(this);
+  }
+
+  // Only the editor may stay mounted. Row actions and directory reads
+  // have no authority until the new profile and features have resolved.
+  get keepEditor(): boolean {
+    return (
+      !!this.previous && canInvite(this.previous, this.previous, this.page)
+    );
   }
 
   get loaded(): boolean {
@@ -71,14 +81,21 @@ export class InvitationAccess implements ReactiveController {
   }
 
   current(generation: number): boolean {
-    return generation === this.generation && visibleHost(this.host);
+    return (
+      generation === this.generation &&
+      this.session === localStorage.getItem('accessToken') &&
+      visibleHost(this.host)
+    );
   }
 
   hostConnected(): void {
     this.observer.observe(this.host);
+    this.session = localStorage.getItem('accessToken');
     this.unsubscribe = onApiCachesInvalidated((reason) => {
-      if (reason !== 'refresh') this.reset();
-      else ++this.generation; // Invalidate reads and row actions without closing the editor.
+      this.session = localStorage.getItem('accessToken');
+      this.reset(
+        reason === 'refresh' && !!this.session && visibleHost(this.host)
+      );
       const generation = this.generation;
       // The API drops its cached profile after notifying reset hooks.
       queueMicrotask(() => {
@@ -103,10 +120,11 @@ export class InvitationAccess implements ReactiveController {
     void this.load();
   }
 
-  private reset(): void {
+  private reset(renewing = false): void {
     ++this.generation;
+    this.previous = renewing ? (this.profile ?? this.previous) : undefined;
     this.profile = undefined;
-    this.clear();
+    this.clear(this.keepEditor);
     this.host.requestUpdate();
   }
 
@@ -118,24 +136,34 @@ export class InvitationAccess implements ReactiveController {
       getUserProfile().catch(() => undefined),
       getFeatures().catch(() => undefined),
     ]);
-    if (generation !== this.generation || request !== this.request) return;
+    if (!this.current(generation) || request !== this.request) return;
+    const previous = this.previous ?? this.profile;
+    this.previous = undefined;
     if (
-      this.profile &&
-      (!profile || !sameInvitationAccess(this.profile, profile))
-    )
-      this.reset();
+      previous &&
+      (!profile ||
+        !sameMembership(previous, profile) ||
+        !features?.features ||
+        (canInvite(previous, previous, this.page) &&
+          !sameInvitationAccess(previous, profile)))
+    ) {
+      if (profile && !sameInvitationAccess(previous, profile))
+        discardInviteDraft(this.page);
+      this.profile = undefined;
+      this.clear(false);
+      this.ready();
+      this.host.requestUpdate();
+      return;
+    }
+    if (!this.visible) return;
     if (
-      this.visible &&
-      visibleHost(this.host) &&
       profile &&
-      (!canInvite(profile) ||
-        (this.page === 'users' &&
-          !hasPermission(profile.permissions, 'view_users')) ||
+      (!canInvite(profile, profile, this.page) ||
         (features && !features.features?.user_management))
     ) {
       discardInviteDraft(this.page);
+      if (previous) this.clear(false);
     }
-    if (!this.visible || !visibleHost(this.host)) return;
     this.profile = profile?.enroll_only ? undefined : profile;
     this.ready(features);
     this.host.requestUpdate();

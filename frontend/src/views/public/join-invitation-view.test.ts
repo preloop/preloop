@@ -2,6 +2,7 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import './join-invitation-view';
+import type { JoinInvitationView } from './join-invitation-view';
 
 describe('Joining with an existing account', () => {
   let requests: sinon.SinonStub;
@@ -54,6 +55,151 @@ describe('Joining with an existing account', () => {
     );
     return view.shadowRoot!;
   }
+  function renewOn(path: string): sinon.SinonStub {
+    localStorage.setItem('accessToken', 'current');
+    localStorage.setItem('refreshToken', 'original');
+    requests
+      .withArgs('/api/v1/auth/refresh')
+      .callsFake(async () =>
+        Response.json({ access_token: 'renewed', refresh_token: 'next' })
+      );
+    const call = requests.withArgs('/api/v1/' + path);
+    call.onFirstCall().resolves(new Response(null, { status: 401 }));
+    return call;
+  }
+
+  it('offers explicit Join when the profile lookup renews the session', async () => {
+    renewOn('auth/users/me');
+    const root = await mount();
+    expect(root.textContent).to.contain('Join Example');
+    expect(sessionStorage.getItem('pendingInvitation')).to.equal(
+      'test-invitation'
+    );
+    expect(
+      requests.withArgs('/api/v1/invitations/accept/existing').called
+    ).to.equal(false);
+    expect(navigate.called).to.equal(false);
+  });
+
+  it('keeps an explicit Join available after an authentication refusal without replaying it', async () => {
+    const accept = renewOn('invitations/accept/existing');
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('Join Example');
+    expect(accept.callCount).to.equal(1);
+    expect(navigate.called).to.equal(false);
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => navigate.calledWith('/console'));
+    expect(accept.callCount).to.equal(2);
+  });
+
+  it('preserves confirmed membership through switch renewal and retries only the switch', async () => {
+    const switches = renewOn('auth/switch-account');
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.textContent)
+      .to.include('You joined Example')
+      .and.include('Open workspace');
+    expect(sessionStorage.getItem('pendingInvitation')).to.equal(null);
+    expect(switches.callCount).to.equal(1);
+    expect(navigate.called).to.equal(false);
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => navigate.calledWith('/console'));
+    expect(switches.callCount).to.equal(2);
+    expect(
+      requests.withArgs('/api/v1/invitations/accept/existing').callCount
+    ).to.equal(1);
+  });
+
+  it('keeps a successful response during renewal without replaying or switching until asked', async () => {
+    localStorage.setItem('accessToken', 'current');
+    const root = await mount();
+    const accept = requests.withArgs('/api/v1/invitations/accept/existing');
+    let reply!: (result: Response) => void;
+    accept.returns(new Promise<Response>((resolve) => (reply = resolve)));
+    const action = root.querySelector<HTMLElement>('sl-button')!;
+    action.click();
+    await waitUntil(() => accept.calledOnce);
+    let verify!: (result: Response) => void;
+    const profileRead = requests.withArgs('/api/v1/auth/users/me');
+    profileRead.returns(new Promise<Response>((resolve) => (verify = resolve)));
+    invalidateApiCaches('refresh');
+    await waitUntil(() => profileRead.calledTwice);
+    reply(Response.json({ account_id: 'workspace' }));
+    await waitUntil(() => !sessionStorage.getItem('pendingInvitation'));
+    action.click();
+    expect(root.querySelector('sl-button')).to.be.null;
+    expect(requests.withArgs('/api/v1/auth/switch-account').called).to.equal(
+      false
+    );
+    verify(Response.json(profile));
+    await waitUntil(() => root.querySelector('sl-button'));
+    expect(root.textContent).to.contain('Open workspace');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => navigate.calledWith('/console'));
+    expect(accept.callCount).to.equal(1);
+    expect(requests.withArgs('/api/v1/auth/switch-account').callCount).to.equal(
+      1
+    );
+  });
+
+  for (const change of [
+    'same',
+    'membership',
+    'account',
+    'person',
+    'email',
+    'failure',
+  ]) {
+    it(
+      'revalidates a switch-only retry after ' + change + ' on renewal',
+      async () => {
+        localStorage.setItem('accessToken', 'current');
+        const root = await mount();
+        const switches = requests.withArgs('/api/v1/auth/switch-account');
+        switches.onFirstCall().resolves(new Response(null, { status: 503 }));
+        root.querySelector<HTMLElement>('sl-button')!.click();
+        await waitUntil(() => root.textContent!.includes('Open workspace'));
+        const profileRead = requests.withArgs('/api/v1/auth/users/me');
+        profileRead.resolves(
+          Response.json(
+            {
+              ...profile,
+              id: change === 'membership' ? 'changed' : profile.id,
+              account_id: change === 'account' ? 'changed' : profile.account_id,
+              person_id: change === 'person' ? 'changed' : profile.person_id,
+              email: change === 'email' ? 'changed@example.com' : profile.email,
+            },
+            { status: change === 'failure' ? 503 : 200 }
+          )
+        );
+        invalidateApiCaches('refresh');
+        await waitUntil(
+          () => profileRead.calledTwice && !root.querySelector('[role=status]')
+        );
+        expect(navigate.called).to.equal(false);
+        expect(sessionStorage.getItem('pendingInvitation')).to.equal(null);
+        expect(switches.callCount).to.equal(1);
+        if (change === 'same') {
+          expect(root.textContent)
+            .to.include('You joined Example')
+            .and.include('Open workspace');
+          root.querySelector<HTMLElement>('sl-button')!.click();
+          await waitUntil(() => navigate.calledWith('/console'));
+          expect(switches.callCount).to.equal(2);
+        } else {
+          expect(root.querySelector('sl-button')).to.be.null;
+          expect(root.textContent).not.to.include('Example');
+        }
+        expect(
+          requests.withArgs('/api/v1/invitations/accept/existing').callCount
+        ).to.equal(1);
+      }
+    );
+  }
+
   it('offers sign-in without redeeming the invitation', async () => {
     const root = await mount();
     expect(root.textContent).to.contain('Sign in to accept');
@@ -152,6 +298,28 @@ describe('Joining with an existing account', () => {
     expect(!!root.querySelector('sl-button')).to.equal(false);
     expect(requests.callCount).to.equal(3);
     expect(sessionStorage.getItem('pendingInvitation')).to.equal(null);
+  });
+
+  it('does not apply a held switch after storage changes but before its event arrives', async () => {
+    localStorage.setItem('accessToken', 'current');
+    let reply!: (result: Response) => void;
+    const switches = requests.withArgs('/api/v1/auth/switch-account');
+    switches.returns(new Promise<Response>((resolve) => (reply = resolve)));
+    const root = await mount();
+    const view = root.host as JoinInvitationView;
+    const joining = view['accept']();
+    await waitUntil(() => switches.calledOnce);
+    localStorage.setItem('accessToken', 'replacement');
+    localStorage.setItem('refreshToken', 'replacement-pair');
+    reply(Response.json({ access_token: 'late', refresh_token: 'late-pair' }));
+    await joining;
+    await view.updateComplete;
+    expect(localStorage.getItem('accessToken')).to.equal('replacement');
+    expect(localStorage.getItem('refreshToken')).to.equal('replacement-pair');
+    expect(sessionStorage.getItem('pendingInvitation')).to.be.null;
+    expect(navigate.called).to.equal(false);
+    expect(!!root.querySelector('sl-button')).to.equal(false);
+    expect(switches.callCount).to.equal(1);
   });
 
   for (const change of [
@@ -278,9 +446,19 @@ describe('Joining with an existing account', () => {
         root.querySelector<HTMLElement>('sl-button')!.click();
       expect(joins).to.equal(0);
       click();
-      await waitUntil(() => root.textContent!.includes('Open workspace'));
+      // A refused POST requires a fresh click after verification.
+      if (stage !== 'load') {
+        await waitUntil(() => root.querySelector('[role=alert]'));
+        expect(joins).to.equal(stage === 'switch' ? 1 : 0);
+        expect(switches).to.equal(0);
+        click();
+      }
+      await waitUntil(() => root.textContent!.includes('Try again'));
+      expect(switches).to.equal(1);
       invalidateApiCaches('refresh');
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await (root.host as JoinInvitationView).updateComplete;
+      expect(root.querySelector('sl-button')).to.be.null;
+      await waitUntil(() => root.textContent!.includes('Open workspace'));
       click();
       await waitUntil(() => navigate.called);
       expect(renewed).to.equal(true);

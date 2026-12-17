@@ -279,6 +279,15 @@ describe('Mobile tools and execution lists', () => {
         expect(root.querySelector('.execution-summaries')).to.not.exist;
         expect(root.querySelectorAll('resource-actions')).to.have.length(3);
       }
+      const table = root.querySelector('table')!;
+      expect(table.querySelectorAll('tbody tr')).to.have.length(3);
+      expect(table.querySelector('token-figures')).to.be.null;
+      expect(table.querySelector('thead')!.textContent).not.to.match(
+        /cost|tokens|spend/i
+      );
+      for (const row of table.querySelectorAll('tbody tr')) {
+        expect(row.textContent).not.to.include('0.04');
+      }
     });
   }
 });

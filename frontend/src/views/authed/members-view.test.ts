@@ -684,6 +684,7 @@ describe('members-view', () => {
     'invite only',
     'revoked',
     'replacement',
+    'missing person',
     'renewal',
   ]) {
     it(`validates the marked return without sending (${mode})`, async () => {
@@ -743,6 +744,7 @@ describe('members-view', () => {
         JSON.stringify({
           id: 'm',
           account_id: 'a',
+          person_id: mode === 'missing person' ? undefined : 'p',
           created: Date.now(),
           emails: 'first@example.com',
           roleIds: ['exec'],
@@ -765,7 +767,11 @@ describe('members-view', () => {
           ? el.shadowRoot!.querySelector('invite-several')!
           : el;
         const editor = host.shadowRoot!.querySelector('invite-person')!;
-        if (mode === 'revoked' || mode === 'replacement')
+        if (
+          mode === 'revoked' ||
+          mode === 'replacement' ||
+          mode === 'missing person'
+        )
           expect(editor?.open ?? false).to.equal(false);
         else {
           await waitUntil(() => editor.open && editor['sets'] !== null);

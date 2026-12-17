@@ -17,18 +17,14 @@ function grants(profile: Owner): string | null {
     : JSON.stringify([...profile.permissions].sort());
 }
 
-export function sameInvitationAccess(
-  before: Owner,
-  after: UserProfile
-): boolean {
+export function sameMembership(before: Owner, after: UserProfile): boolean {
   return (
     !!before.id &&
     !!before.account_id &&
     before.id === after.id &&
     before.account_id === after.account_id &&
     (before.person_id || before.id) === (after.person_id || after.id) &&
-    !after.enroll_only &&
-    grants(before) === grants(after)
+    !after.enroll_only
   );
 }
 
@@ -45,6 +41,13 @@ export function sessionOwner(
   };
 }
 
+export function sameInvitationAccess(
+  before: Owner,
+  after: UserProfile
+): boolean {
+  return sameMembership(before, after) && grants(before) === grants(after);
+}
+
 /** Hold actions during renewal. A changed membership or grant retires the editor. */
 export class InvitationSession implements ReactiveController {
   private unsubscribe?: () => void;
@@ -56,7 +59,8 @@ export class InvitationSession implements ReactiveController {
   constructor(
     host: LitElement,
     private readonly owner: () => Owner | undefined,
-    private readonly retire: () => void
+    private readonly retire: () => void,
+    private readonly onRefresh?: () => void
   ) {
     host.addController(this);
   }
@@ -72,10 +76,12 @@ export class InvitationSession implements ReactiveController {
       this.accessToken = localStorage.getItem('accessToken');
       const revision = ++this.revision;
       this.check = undefined;
-      if (reason !== 'refresh') {
+      if (reason !== 'refresh' || !this.accessToken) {
         this.retire();
         return;
       }
+      // Suspend controls synchronously, including any in-flight write retry.
+      this.onRefresh?.();
       const before = this.owner();
       // The initial profile read already rechecks the renewed identity.
       if (!before) return;
