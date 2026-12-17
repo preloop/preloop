@@ -1,7 +1,11 @@
 """Tests for API usage model and CRUD operations."""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy.orm import Session
+
+from preloop.models import models
 from preloop.models.crud import (
     crud_ai_model,
     crud_api_usage,
@@ -11,6 +15,7 @@ from preloop.models.crud import (
 )
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
+from tests.flow_fixtures import flow_run
 
 
 def test_log_request(db_session, create_account, create_user):
@@ -301,7 +306,11 @@ def test_get_user_stats_with_account_id(db_session, create_account, create_user)
     assert matching_stats[0]["request_count"] >= 2
 
 
-def test_gateway_usage_filters_by_ai_model_id(db_session, create_account, create_user):
+def test_gateway_usage_filters_by_ai_model_id(
+    db_session: Session,
+    create_account: Callable[[], models.Account],
+    create_user: Callable[..., models.User],
+) -> None:
     """Gateway usage aggregations should honor ai_model_id filters."""
     account = create_account()
     user = create_user(account=account)
@@ -313,7 +322,7 @@ def test_gateway_usage_filters_by_ai_model_id(db_session, create_account, create
             "model_identifier": "gpt-5",
             "api_key": "secret-a",
         },
-        account_id=account.id,
+        account_id=str(account.id),
     )
     ai_model_b = crud_ai_model.create_with_account(
         db=db_session,
@@ -323,15 +332,17 @@ def test_gateway_usage_filters_by_ai_model_id(db_session, create_account, create
             "model_identifier": "gpt-5.4",
             "api_key": "secret-b",
         },
-        account_id=account.id,
+        account_id=str(account.id),
     )
+    _, run_a = flow_run(db_session, account.id, "Flow A")
+    _, run_b = flow_run(db_session, account.id, "Flow B")
     session_a = crud_runtime_session.upsert_by_source(
         db_session,
         account_id=account.id,
         session_source_type="custom",
         session_source_id="session-a",
         runtime_principal_type="flow_execution",
-        runtime_principal_id="flow-a",
+        runtime_principal_id=str(run_a.id),
         runtime_principal_name="Flow A",
         started_at=datetime.now(timezone.utc),
         last_activity_at=datetime.now(timezone.utc),
@@ -342,7 +353,7 @@ def test_gateway_usage_filters_by_ai_model_id(db_session, create_account, create
         session_source_type="custom",
         session_source_id="session-b",
         runtime_principal_type="flow_execution",
-        runtime_principal_id="flow-b",
+        runtime_principal_id=str(run_b.id),
         runtime_principal_name="Flow B",
         started_at=datetime.now(timezone.utc),
         last_activity_at=datetime.now(timezone.utc),
