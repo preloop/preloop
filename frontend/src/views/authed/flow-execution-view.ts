@@ -3,7 +3,11 @@ import { runtimeSessionPathRedirect } from '../../utils/runtime-session-route';
 import { openSessionWindow, sessionHref } from '../../utils/session-window';
 import { currentConsoleSession } from '../../console-session';
 import { pageTitle } from '../../utils/page-title';
-import { isNewConsole } from '../../utils/console-preferences';
+import {
+  isNewConsole,
+  preparedConsoleFrame,
+  subscribeConsolePreferences,
+} from '../../utils/console-preferences';
 import '../../components/work-case';
 import type { CaseStep, CaseTab, ChipTone } from '../../components/work-case';
 import { formatElapsedCompact } from '../../utils/duration';
@@ -1682,7 +1686,9 @@ export class FlowExecutionView extends LitElement {
   @state() private canEditRules = false;
 
   @state() private canViewCost = false;
+  @state() private canCheckSavedAnswer = false;
   @state() private canViewApprovals = false;
+  private accessWithdrawn = false;
   private accessReady?: Promise<void>;
   private scope = currentConsoleSession()?.cache;
   private removeScopeListener?: () => void;
@@ -1690,20 +1696,26 @@ export class FlowExecutionView extends LitElement {
   private resolveAccess(): void {
     const session = currentConsoleSession();
     const scope = (this.scope = session?.cache);
+    const frame = preparedConsoleFrame();
+    const member = frame?.profile;
+    this.accessWithdrawn = false;
     this.removeScopeListener?.();
-    this.removeScopeListener = scope?.onDispose(() => {
+    const withdraw = (): void => {
+      this.accessWithdrawn = true;
       this.invalidateExecutionRequests();
       this.runCaseAbort?.abort();
       this.runCase = null;
       this.runCaseKey = '';
       this.runCaseError = false;
       this.execution = null;
+      this.flow = null;
       this.hostSessions = null;
       this.gatewayEvents = [];
       this.transcriptEvents = [];
       this.tokenUsage = null;
       this.totalTokens = this.budgetUsed = 0;
       this.hasPricing = this.canViewCost = this.canViewApprovals = false;
+      this.canCheckSavedAnswer = false;
       this.canViewSessions =
         this.canEditFlows =
         this.canEditTrackers =
@@ -1714,15 +1726,33 @@ export class FlowExecutionView extends LitElement {
       this.unsubscribeState?.();
       this.unsubscribeState = undefined;
       this.requestUpdate();
-    });
-    const profile = session ? Promise.resolve(session) : getUserProfile();
+    };
+    this.removeScopeListener = scope
+      ? scope.onDispose(withdraw)
+      : subscribeConsolePreferences((change) => {
+          if (change === 'reset') withdraw();
+        });
+    const access = session ?? member;
+    if (
+      !isNewConsole() &&
+      ((frame && !access) ||
+        member?.enroll_only ||
+        (access && !hasPermission(access.permissions, 'view_flows')))
+    ) {
+      withdraw();
+      this.loadingError = 'You cannot see runs in this scope.';
+      return;
+    }
+    const profile = access ? Promise.resolve(access) : getUserProfile();
     this.accessReady = profile
       .then((user) => {
         if (
           !this.isConnected ||
+          this.accessWithdrawn ||
           scope?.disposed ||
           this.scope !== scope ||
-          !user
+          !user ||
+          (user.permissions !== null && !Array.isArray(user.permissions))
         )
           return;
         this.canViewSessions = hasPermission(
@@ -1730,6 +1760,18 @@ export class FlowExecutionView extends LitElement {
           'view_runtime_sessions'
         );
         this.canEditFlows = hasPermission(user.permissions, 'edit_flows');
+        // The session has permissions but no role. Only use an owner flag
+        // from the same membership. The server verifies the actual role.
+        const membership = scope?.scope;
+        const owner = membership
+          ? member?.id === membership.effectivePerson &&
+            member.account_id === membership.account &&
+            member.is_account_owner
+          : 'is_account_owner' in user && user.is_account_owner;
+        this.canCheckSavedAnswer =
+          owner === true ||
+          user.permissions?.includes('manage_account') === true ||
+          user.permissions === null;
         this.canEditRules = hasPermission(user.permissions, 'manage_policies');
         this.canEditTrackers = hasPermission(user.permissions, 'edit_trackers');
         this.canViewCost = hasPermission(user.permissions, 'view_cost');
@@ -1739,6 +1781,7 @@ export class FlowExecutionView extends LitElement {
         );
       })
       .catch(() => {
+        this.canCheckSavedAnswer = false;
         this.canEditFlows =
           this.canViewCost =
           this.canViewApprovals =
@@ -1848,7 +1891,7 @@ export class FlowExecutionView extends LitElement {
     // When executionId property changes, fetch execution data
     const renewed = this.scope?.disposed && !!currentConsoleSession();
     if (renewed && this.isConnected) this.resolveAccess();
-    if (this.scope?.disposed) return;
+    if (this.scope?.disposed || this.accessWithdrawn) return;
     if ((renewed || changedProperties.has('executionId')) && this.executionId) {
       this.invalidateExecutionRequests();
       this.unsubscribe?.();
@@ -2605,7 +2648,7 @@ export class FlowExecutionView extends LitElement {
       this.isConnected &&
       this.executionId === executionId &&
       this.executionGeneration === generation;
-    if (!executionId) return;
+    if (!executionId || this.accessWithdrawn) return;
 
     this.isLoading = true;
     this.isLoadingGatewayEvents = true;
@@ -4149,6 +4192,40 @@ export class FlowExecutionView extends LitElement {
     `;
   }
 
+  /**
+   * Limit the manual check to plausible saved reviews. Only a preview can
+   * verify capture, revision, inspection and publication evidence.
+   */
+  private showSavedAnswerCheck(execution: FlowExecution): boolean {
+    if (
+      isNewConsole() ||
+      !this.canCheckSavedAnswer ||
+      execution.refinalization ||
+      execution.stop_source ||
+      execution.stop_reason ||
+      !execution.result ||
+      this.flow?.id !== execution.flow_id ||
+      this.flow.git_clone_config?.publication_mode !== 'read_only'
+    )
+      return false;
+    const category = execution.failure_category;
+    const recoverable = [
+      'model_transient',
+      'result_selection_failed',
+      'execution_error',
+      'orchestration_error',
+    ].includes(category ?? '');
+    if (execution.status === 'FAILED') return recoverable;
+    // Only an unselected native/file envelope can yield a different answer
+    // for a run that already succeeded.
+    const answers = execution.result._preloop_native_result_candidates_v1;
+    return (
+      execution.status === 'SUCCEEDED' &&
+      (category == null || recoverable) &&
+      !!(answers?.native || answers?.file)
+    );
+  }
+
   private renderOutputPanel(execution: FlowExecution) {
     const stopReason = automaticStopReason(execution);
     const hasAnything =
@@ -4243,6 +4320,14 @@ export class FlowExecutionView extends LitElement {
         }
         ${this.renderIncompleteReview(execution)}
         ${renderResultSchemaErrors(execution.result_schema_validation)}
+        ${
+          this.showSavedAnswerCheck(execution)
+            ? html`<execution-refinalize
+                .executionId=${execution.id}
+                @execution-refinalized=${() => void this.fetchExecution()}
+              ></execution-refinalize>`
+            : nothing
+        }
         ${
           execution.platform_review
             ? html`<execution-platform-review
@@ -5403,12 +5488,10 @@ ${execution.resolved_input_prompt}</pre>
           ></preloop-execution-tree>
           ${this.renderOperatorNotes(execution)}
           ${
-            ['FAILED', 'SUCCEEDED'].includes(execution.status) ||
             execution.refinalization
               ? html`<execution-refinalize
                   .executionId=${execution.id}
-                  .mark=${execution.refinalization ?? null}
-                  @execution-refinalized=${() => void this.fetchExecution()}
+                  .mark=${execution.refinalization}
                 ></execution-refinalize>`
               : nothing
           }
