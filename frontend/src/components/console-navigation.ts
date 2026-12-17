@@ -642,7 +642,13 @@ export class ConsoleNavigation extends LitElement {
   @state() private _moreOpen = false;
   @state() private _loadFailed = false;
   @state() private _saveFailed = false;
-  @state() private _group: NavEntryId | null = null;
+  /**
+   * Groups the person expanded. Each opens and closes on its own; the set
+   * survives route changes and the drawer, and is cleared on a scope change.
+   */
+  @state() private _groups: ReadonlySet<NavEntryId> = new Set();
+  /** Owner whose branch was last revealed, so a collapse sticks until it changes. */
+  private _revealed: NavEntryId | null = null;
   private _trigger?: HTMLElement;
   private _unsubscribe?: () => void;
   private _sidebar!: Sidebar;
@@ -945,13 +951,10 @@ export class ConsoleNavigation extends LitElement {
       changed.has('open')
     ) {
       this._moreOpen = false;
-      // Keep the selected subpage visible when navigating within its group.
-      if (
-        this._scope !== saved.scope ||
-        changed.has('open') ||
-        this._group !== this.owner
-      )
-        this._group = null;
+      if (this._scope !== saved.scope) {
+        this._groups = new Set();
+        this._revealed = null;
+      }
     }
     this._scope = saved.scope;
     this._ready = !!saved.scope && mask?.scope === saved.scope && !this.loading;
@@ -964,6 +967,38 @@ export class ConsoleNavigation extends LitElement {
     };
     this._sidebar = growNavigation(this.tree, mask, saved, current);
     this._actions = growNavigation(this.foot, mask, saved, current);
+    this._keepGroups();
+  }
+
+  /**
+   * Reveal the active branch once per owner and drop groups the person can
+   * no longer see, so nothing open leaks across permissions or scopes.
+   */
+  private _keepGroups(): void {
+    const visible = new Set(
+      [...this._sidebar.visible, ...this._actions.visible]
+        .filter((entry) => entry.links.some((l) => l.href !== entry.href))
+        .map((entry) => entry.id)
+    );
+    const next = new Set([...this._groups].filter((id) => visible.has(id)));
+    const owner = this._sidebar.owner ?? this._actions.owner;
+    if (owner && owner !== this._revealed && visible.has(owner)) {
+      next.add(owner);
+      this._revealed = owner;
+    } else if (!owner) {
+      this._revealed = null;
+    }
+    if (
+      next.size !== this._groups.size ||
+      [...next].some((id) => !this._groups.has(id))
+    )
+      this._groups = next;
+  }
+
+  private _toggleGroup(id: NavEntryId): void {
+    const next = new Set(this._groups);
+    if (!next.delete(id)) next.add(id);
+    this._groups = next;
   }
 
   protected updated(changed: Map<string, unknown>): void {
@@ -1065,7 +1100,8 @@ export class ConsoleNavigation extends LitElement {
 
   private _item(
     entry: NavEntry,
-    extra: TemplateResult | typeof nothing
+    extra: TemplateResult | typeof nothing,
+    place: 'static' | 'vnav' = 'static'
   ): TemplateResult {
     const current = (this._sidebar.owner ?? this._actions.owner) === entry.id;
     const item = html`<a
@@ -1094,15 +1130,17 @@ export class ConsoleNavigation extends LitElement {
     >`;
     const links = entry.links.filter((link) => link.href !== entry.href);
     if (!links.length) return item;
-    const expanded = this._group === entry.id;
+    const expanded = this._groups.has(entry.id);
+    const panel = `${place}-group-${entry.id}`;
     return html`<div class="group-row">
         ${item}
         <button
           class="expand"
           type="button"
           aria-expanded=${expanded}
+          aria-controls=${panel}
           aria-label="More ${entry.label} pages"
-          @click=${() => (this._group = expanded ? null : entry.id)}
+          @click=${() => this._toggleGroup(entry.id)}
         >
           <sl-icon
             name=${expanded ? 'chevron-up' : 'chevron-down'}
@@ -1112,7 +1150,12 @@ export class ConsoleNavigation extends LitElement {
       </div>
       ${
         expanded
-          ? html`<div class="more-panel">
+          ? html`<div
+              class="more-panel"
+              id=${panel}
+              role="group"
+              aria-label="${entry.label} pages"
+            >
               ${links.map(
                 (link) =>
                   html`<a
@@ -1129,7 +1172,7 @@ export class ConsoleNavigation extends LitElement {
       }`;
   }
 
-  private _tree(): TemplateResult[] {
+  private _tree(place: 'static' | 'vnav'): TemplateResult[] {
     const items: TemplateResult[] = [];
     let section: string | undefined;
     for (const entry of this._sidebar.visible) {
@@ -1152,7 +1195,8 @@ export class ConsoleNavigation extends LitElement {
                 aria-label="${this.partial ? 'At least ' : ''}${this.waiting} waiting"
                 >${this.waiting}${this.partial ? '+' : ''}</span
               >`
-            : nothing
+            : nothing,
+          place
         )
       );
     }
@@ -1256,14 +1300,16 @@ export class ConsoleNavigation extends LitElement {
                     </div>`
                   : nothing
               }
-              ${this._tree()} ${this._more()}
+              ${this._tree(popup ? 'vnav' : 'static')} ${this._more()}
               ${this._loadFailed || this._saveFailed ? this._retry() : nothing}`
         }
       </nav>
       <nav class="foot" aria-label="Account actions">
         ${
           this._ready
-            ? this._actions.visible.map((entry) => this._item(entry, nothing))
+            ? this._actions.visible.map((entry) =>
+                this._item(entry, nothing, popup ? 'vnav' : 'static')
+              )
             : this._loadFailed
               ? nothing
               : this.foot.map(

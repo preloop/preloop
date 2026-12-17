@@ -152,7 +152,7 @@ export class BriefingUsage extends LitElement {
       .grid {
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        gap: var(--sl-spacing-small) var(--sl-spacing-x-large);
+        gap: var(--sl-spacing-large) var(--sl-spacing-x-large);
       }
       .budget {
         display: flex;
@@ -162,7 +162,7 @@ export class BriefingUsage extends LitElement {
       }
       .bar {
         column-gap: var(--sl-spacing-small);
-        margin-bottom: var(--sl-spacing-x-small);
+        margin-bottom: var(--sl-spacing-medium);
       }
       .grid > * {
         min-width: 0;
@@ -180,21 +180,28 @@ export class BriefingUsage extends LitElement {
       .budget .value {
         font-variant-numeric: tabular-nums;
       }
-      p.line {
-        margin: 0 0 2px;
-      }
-      p.line span + span::before {
-        content: ' · ';
+      /* The token split reads as a group of facts, not one dotted run. */
+      ul.line {
+        list-style: none;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-2x-small) var(--sl-spacing-large);
+        margin: 0 0 var(--sl-spacing-medium);
+        padding: 0;
+        line-height: var(--sl-line-height-normal);
       }
       ul.budgets > li {
-        padding-block: 2px;
+        padding-block: var(--sl-spacing-x-small);
+      }
+      .note {
+        margin-block: 0 var(--sl-spacing-small);
       }
       @container (min-width: 62rem) {
         .sparse {
           margin-inline-start: auto;
         }
       }
-      .line span {
+      .line li {
         display: inline-block;
       }
       .foot {
@@ -229,9 +236,7 @@ export class BriefingUsage extends LitElement {
         ? priorDelta(data.headline, data.prior, data.range)
         : null;
     const tokens = (value: number | null | undefined, label: string) =>
-      value != null
-        ? html`<span>${formatCount(value)} ${label}</span>`
-        : nothing;
+      value != null ? html`<li>${formatCount(value)} ${label}</li>` : nothing;
     const budgets = (d.budgets ?? []).filter((b) => !b.subject_id);
     const separate = budgets.filter((b) => !b.matches_range);
     const sharedMissing =
@@ -264,19 +269,20 @@ export class BriefingUsage extends LitElement {
         </div>
         ${
           current?.requests
-            ? html`<p class="line meta">
+            ? html`<ul class="line meta" aria-label="Usage facts">
                 ${
                   this.unit === 'tokens'
-                    ? html`<span
+                    ? html`<li
                         title=${current.dollars == null ? '' : formatUsdExact(current.dollars)}
-                        >${
+                      >
+                        ${
                           current.dollars == null
                             ? 'Price unavailable'
                             : formatUsd(current.dollars) + ' est.'
-                        }</span
-                      >`
+                        }
+                      </li>`
                     : current.tokens == null
-                      ? html`<span>Tokens not reported</span>`
+                      ? html`<li>Tokens not reported</li>`
                       : nothing
                 }
                 ${tokens(current.input, 'input')}
@@ -286,16 +292,16 @@ export class BriefingUsage extends LitElement {
                 ${tokens(current.reasoning, 'reasoning')}
                 ${
                   current.failed != null
-                    ? html`<span>${formatCount(current.failed)} failed</span>`
+                    ? html`<li>${formatCount(current.failed)} failed</li>`
                     : nothing
                 }
                 ${
                   d.tool_calls != null
-                    ? html`<span>${plural(d.tool_calls, 'tool call')}</span>`
+                    ? html`<li>${plural(d.tool_calls, 'tool call')}</li>`
                     : nothing
                 }
-                ${delta ? html`<span>${delta}</span>` : nothing}
-              </p>`
+                ${delta ? html`<li>${delta}</li>` : nothing}
+              </ul>`
             : d.tool_calls != null
               ? html`<p class="note">${plural(d.tool_calls, 'tool call')}</p>`
               : nothing
