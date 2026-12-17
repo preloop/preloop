@@ -343,6 +343,31 @@ describe('Device page (new console)', () => {
     await waitUntil(() => deep() === agents, 'Back restores the Agents tab');
   });
 
+  it('tells the frame once that the device title exists, across a tab change', async () => {
+    serve();
+    let ready = 0;
+    const count = (): void => {
+      ready++;
+    };
+    document.addEventListener('console-view-heading-ready', count);
+    try {
+      const { host, page } = await mount();
+      await waitUntil(() => text(page()).includes('Jane Doe'));
+      expect(page().querySelector('h1')!.hasAttribute('data-device-heading')).to
+        .be.true;
+      expect(ready).to.equal(1);
+      host.location = {
+        params: { fingerprint: FP },
+        search: '?tab=evidence',
+      } as typeof host.location;
+      await waitUntil(() => text(page()).includes('Evidence'));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(ready).to.equal(1);
+    } finally {
+      document.removeEventListener('console-view-heading-ready', count);
+    }
+  });
+
   it('keeps focus a person moved outside the page during a tab change', async () => {
     serve();
     const { host, page } = await mount();

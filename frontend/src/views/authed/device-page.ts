@@ -303,7 +303,22 @@ export class DevicePage extends LitElement {
     if (changed.has('fingerprint') && changed.get('fingerprint') !== undefined)
       void this.load();
     if (changed.has('tab') && changed.get('tab') !== undefined) this.focusTab();
+    // Tell the frame the title exists so a cold load or Enter on a Devices
+    // row can land on it. The frame keeps a control already focused here.
+    const heading = this.renderRoot.querySelector('h1[data-device-heading]');
+    if (heading && heading !== this.announcedHeading) {
+      this.announcedHeading = heading;
+      this.dispatchEvent(
+        new CustomEvent('console-view-heading-ready', {
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
   }
+
+  /** The title last announced to the frame. */
+  private announcedHeading: Element | null = null;
 
   /** The control that left each tab, so Back can return focus to it. */
   private returnFocus = new Map<DeviceTab, HTMLElement>();
@@ -858,7 +873,7 @@ export class DevicePage extends LitElement {
     if (this.summaryState === 'denied')
       return html`${crumbs}
         <header>
-          <div><h1 tabindex="-1">Device</h1></div>
+          <div><h1 tabindex="-1" data-device-heading>Device</h1></div>
         </header>
         <p role="alert">
           You cannot check evidence here. An account admin can review your
@@ -867,7 +882,7 @@ export class DevicePage extends LitElement {
     if (this.summaryState === 'missing' && !this.device)
       return html`${crumbs}
         <header>
-          <div><h1 tabindex="-1">Device</h1></div>
+          <div><h1 tabindex="-1" data-device-heading>Device</h1></div>
         </header>
         <p role="status" data-testid="not-found">
           No device with this identifier reports to this account.
@@ -877,7 +892,7 @@ export class DevicePage extends LitElement {
     return html`${crumbs}
       <header>
         <div>
-          <h1 tabindex="-1">
+          <h1 tabindex="-1" data-device-heading>
             ${title}${this.pendingLabel !== undefined ? html` <small>Saving…</small>` : nothing}
           </h1>
           ${loading ? html`<div class="skeleton" aria-busy="true"><sl-skeleton effect="none"></sl-skeleton></div>` : this.renderFacts(s)}
