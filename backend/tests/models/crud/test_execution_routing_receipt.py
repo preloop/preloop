@@ -85,6 +85,8 @@ def test_routing_receipt(
             "error_detail": "hidden",
             "upstream_retries": 2,
             "gateway_attempt": 3,
+            "gateway_request_id": "b" * 32,
+            "transport_attempts": 3,
         },
         direct=run.id,
         retry=True,
@@ -110,6 +112,8 @@ def test_routing_receipt(
     assert result["client_retries"] == 1 and result["upstream_retries"] == 2
     (request,) = result["requests"]
     assert request["credential_reference"] == "cred-" + "a" * 20
+    assert request["gateway_request_id"] == "b" * 32
+    assert request["transport_attempts"] == 3
     assert request["endpoint_host"] == "openrouter.ai"
     assert request["strict"] is True and request["managed"] is False
     assert (
@@ -154,6 +158,7 @@ def test_legacy_or_untrusted_metadata_is_not_routing_evidence() -> None:
         "preferences": {"only": ["private"]},
     }
     legacy = public_request(row)
+    assert legacy["transport_attempts"] is None and legacy["gateway_request_id"] is None
     assert legacy["strict"] is None and legacy["managed"] is None
     assert legacy["gateway_attempt"] is None and legacy["preferences"] is None
     assert "private" not in str(legacy)

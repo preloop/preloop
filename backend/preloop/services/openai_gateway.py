@@ -1558,6 +1558,7 @@ class OpenAIGatewayService:
         # It is deliberately NOT the ApiUsage primary key: the started event is
         # published before the usage row exists.
         self._gateway_request_id: Optional[str] = None
+        self._strict_dispatches: review_privacy.StrictDispatches | None = None
         self._first_model_response_at: Optional[str] = None
 
     @property
@@ -1643,6 +1644,7 @@ class OpenAIGatewayService:
         # usage recording. Re-arming here (rather than minting at first use)
         # keeps it request-scoped under the same discipline as the retry count.
         self._gateway_request_id = uuid.uuid4().hex
+        self._strict_dispatches = None
         self._first_model_response_at = None
         # Per-hop latency for runner-bound models (usage meta_data).
         self._request_perf_start = time.perf_counter()
@@ -9656,8 +9658,9 @@ class OpenAIGatewayService:
         retry_transient: bool = True,
         purpose: _GatewayCallPurpose = "gateway",
     ):
-        strict = review_privacy.strict_context(self.auth_context) is not None
-        if strict:
+        context = review_privacy.strict_context(self.auth_context)
+        dispatches = None
+        if context is not None:
             if (
                 purpose != "gateway"
                 or provider != "openai"
@@ -9665,6 +9668,11 @@ class OpenAIGatewayService:
             ):
                 raise review_privacy.blocked()
             review_privacy.enforce_route(self.auth_context, ai_model)
+            if self._strict_dispatches is None:
+                self._strict_dispatches = review_privacy.StrictDispatches(
+                    context.get("flow_execution_id"), self._gateway_request_id
+                )
+            dispatches = self._strict_dispatches
         # Capture the ORIGINAL tools before optimization strips any of them so
         # per-tool attribution covers the request as the client sent it.
         original_tools = payload.get("tools")
@@ -9767,12 +9775,13 @@ class OpenAIGatewayService:
             call_kwargs = dict(kwargs)
             if isinstance(self.upstream_backend, LiteLLMModelGatewayBackend):
                 call_kwargs["logger_fn"] = self._observe_litellm_call
-            if strict:
+            if dispatches is not None:
                 return review_privacy.checked_completion(
                     self.upstream_backend.completion,
                     ai_model,
                     call_kwargs,
                     self._observe_openrouter_stream,
+                    dispatches,
                 )
             return self.upstream_backend.completion(**call_kwargs)
 
@@ -12681,6 +12690,11 @@ class OpenAIGatewayService:
                 # a live surface can pair the start with THIS completion even
                 # while other requests overlap.
                 "gateway_request_id": self._gateway_request_id,
+                **(
+                    {"transport_attempts": self._strict_dispatches.count}
+                    if strict_review and self._strict_dispatches is not None
+                    else {}
+                ),
                 # Retries the GATEWAY made inside this one request after a
                 # transient upstream failure. Distinct from gateway_attempt /
                 # is_retry, which describe the CLIENT resending a request.

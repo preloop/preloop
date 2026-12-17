@@ -10,6 +10,7 @@ from preloop.services.model_route import _PUBLIC_HOSTS
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+\-]{0,199}")
 _PROVIDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ./_\-]{0,199}")
 _HOST = re.compile(r"[a-z0-9.:-]{1,253}")
+_REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 _REFERENCE = re.compile(r"cred-[a-f0-9]{20}")
 
 
@@ -49,8 +50,13 @@ def public_request(row: dict[str, Any]) -> dict[str, Any]:
     host = _identifier(snapshot.get("host"), _HOST)
     attempt = row["gateway_attempt"]
     strict = snapshot.get("strict")
+    count = row.get("transport_attempts")
     return {
         "id": row["id"],
+        "gateway_request_id": _identifier(row.get("gateway_request_id"), _REQUEST_ID),
+        "transport_attempts": count
+        if strict is True and type(count) is int and 0 <= count < 10**9
+        else None,
         "timestamp": row["timestamp"],
         "purpose": row["purpose"]
         if row["purpose"] in GATEWAY_USAGE_PURPOSES
