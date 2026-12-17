@@ -688,6 +688,9 @@ export class InboxNotice extends LitElement {
     if (this.busy) return;
     this.busy = true;
     this.error = '';
+    // Undo leaves with its receipt: when it held focus, hand focus to the
+    // Dismiss for me that comes back, never to the page.
+    const held = !!this.shadowRoot?.activeElement;
     try {
       await restorePriceGap(row.id);
       if (this.row !== row) return;
@@ -698,6 +701,20 @@ export class InboxNotice extends LitElement {
         'console.home.inbox'
       );
       refreshInboxCount();
+      // Dismiss for me is disabled while busy and could not take focus.
+      this.busy = false;
+      await this.updateComplete;
+      const lost =
+        !this.shadowRoot?.activeElement &&
+        (!document.activeElement || document.activeElement === document.body);
+      if (held && lost)
+        [
+          ...this.renderRoot.querySelectorAll<HTMLElement>(
+            'nav.actions button, nav.actions sl-button'
+          ),
+        ]
+          .find((b) => b.textContent?.includes('Dismiss for me'))
+          ?.focus({ focusVisible: true } as FocusOptions);
     } catch {
       if (this.row === row) this.error = 'Could not restore this notice.';
     } finally {

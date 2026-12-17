@@ -27,6 +27,7 @@ import { readLinkedFinding, type LinkedFinding } from '../../mcp-findings-api';
 import { LOCATION_CHANGED } from '../../router';
 import { confirmDialog } from '../../components/confirm-dialog';
 import '../../components/inbox-access';
+import '../../components/permission-denied';
 import '../../components/inbox-notice';
 import '../../components/price-gap-dismissed';
 import type { NoticeDismissDetail } from '../../components/inbox-notice';
@@ -226,6 +227,15 @@ export class InboxView extends LitElement {
   @state() private fresh = new Set<string>();
   @state() private spendAlerts = false;
   @state() private permissions: UserPermissions = undefined;
+  /**
+   * A read was refused (lost access or a changed scope) and the scope's
+   * cache ended. Nothing more will load into it, so the page says so
+   * instead of showing placeholders that never fill.
+   */
+  @state() private accessEnded = false;
+
+  /** How Check again reloads when no newer session exists. Tests replace it. */
+  static reloadPage = (): void => window.location.reload();
 
   private pager?: ConsolePager<InboxRow>;
   private cache?: ConsoleReadCache;
@@ -425,6 +435,12 @@ export class InboxView extends LitElement {
         color: var(--console-meta-color);
         min-height: 1.5em;
         min-inline-size: min(21ch, 100%);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        /* The words carry the busy state; the spinner would keep turning. */
+        .review-shown sl-spinner {
+          display: none;
+        }
       }
       .review-shown sl-spinner {
         font-size: var(--console-text-meta);
@@ -903,6 +919,7 @@ export class InboxView extends LitElement {
         this.permissions = undefined;
         this.setFinding(undefined);
         this.expanded = new Set();
+        this.accessEnded = true;
         this.tick++;
       })
     );
@@ -2496,8 +2513,37 @@ export class InboxView extends LitElement {
     </details>`;
   }
 
+  /**
+   * Check again after a refused read. A newer live session (the frame
+   * already moved on) gets a fresh Inbox in place; otherwise the page is
+   * reloaded so access is read from scratch. Only the person's press does
+   * this: there is no automatic retry.
+   */
+  private recheck = (): void => {
+    const session = currentConsoleSession();
+    if (session && session.cache !== this.cache && this.parentNode) {
+      const fresh = document.createElement('inbox-view');
+      fresh.location = this.location;
+      this.replaceWith(fresh);
+      return;
+    }
+    InboxView.reloadPage();
+  };
+
+  private renderAccessEnded(): unknown {
+    return html`<div class="page">
+      <permission-denied
+        title="Inbox is not available"
+        message="The Inbox stopped answering for this account, so nothing more is shown. Your access may have changed. Nothing was decided. Check again, or ask an account admin."
+        focus-heading
+        .retry=${this.recheck}
+      ></permission-denied>
+    </div>`;
+  }
+
   render(): unknown {
     void this.tick;
+    if (this.accessEnded) return this.renderAccessEnded();
     const waiting = this.filters.state === 'waiting';
     const native = (this.pager?.rows ?? []).some(
       (row) =>

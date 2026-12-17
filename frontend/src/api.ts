@@ -1847,7 +1847,10 @@ export async function dismissAttentionItem(
     }
   );
   if (!response.ok) {
-    throw new Error('Failed to dismiss item');
+    // The status tells a refusal (nothing written) from an unknown outcome.
+    throw Object.assign(new Error('Failed to dismiss item'), {
+      status: response.status,
+    });
   }
   return response.json();
 }
@@ -1858,7 +1861,9 @@ export async function restoreAttentionItem(itemId: string): Promise<void> {
     { method: 'DELETE' }
   );
   if (!response.ok) {
-    throw new Error('Failed to restore item');
+    throw Object.assign(new Error('Failed to restore item'), {
+      status: response.status,
+    });
   }
 }
 
