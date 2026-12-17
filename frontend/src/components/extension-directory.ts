@@ -25,6 +25,7 @@ import {
 } from './extension-evidence';
 import type { ConsoleRow } from './console-windowed-list';
 import { downloadText } from '../utils/records-format';
+import { plural } from '../views/authed/grouped-list';
 import { agentKindLabel } from '../utils/agent-kinds';
 import {
   fetchExtensionPolicyText,
@@ -710,11 +711,9 @@ export class ExtensionDirectory extends AgentCollection<Row> {
               <span class="count" aria-live="polite"
                 >${
                   counts && !mismatch
-                    ? html`${grouped ? d.pager.rows.length + (d.pager.rows.length === 1 ? ' group · ' : ' groups · ') : d.pager.rows.length + ' of '}${counts.matched}
-                        definitions
+                    ? html`${grouped ? d.pager.rows.length + (d.pager.rows.length === 1 ? ' group · ' : ' groups · ') : d.pager.rows.length + ' of '}${plural(counts.matched, 'definition')}
                         <small
-                          >${counts.installations}
-                          installations${counts.reported_only ? ' · ' + counts.reported_only + ' reported only' : ''}</small
+                          >${plural(counts.installations, 'installation')}${counts.reported_only ? ' · ' + counts.reported_only + ' reported only' : ''}</small
                         >`
                     : html`<sl-skeleton effect="none"></sl-skeleton>`
                 }</span

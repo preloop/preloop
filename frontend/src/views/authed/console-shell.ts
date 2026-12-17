@@ -2118,6 +2118,15 @@ export class ConsoleShell extends LitElement {
         root.matches('h1[data-agent-heading], h1[data-device-heading]')
       )
         return root;
+      // An extension definition sits one host deeper and keeps its routed
+      // host when only the identity changes, so the old title may still hold
+      // focus. The check below keeps any other control the page focused.
+      if (
+        this._newFrame &&
+        root instanceof HTMLElement &&
+        root.matches('h1[data-extension-heading]')
+      )
+        return root;
       // These two hosts render native titles. Keep any row or dialog the
       // leaf has already focused, including a restored history anchor.
       if (
@@ -2154,7 +2163,9 @@ export class ConsoleShell extends LitElement {
     const late =
       (heading.getRootNode() as ShadowRoot).host?.localName ===
         'console-route-skeleton' ||
-      heading.matches('[data-agent-heading], [data-device-heading]');
+      heading.matches(
+        '[data-agent-heading], [data-device-heading], [data-extension-heading]'
+      );
     let active: Element | null = late ? document.activeElement : null;
     while (active?.shadowRoot?.activeElement)
       active = active.shadowRoot.activeElement;
