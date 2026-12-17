@@ -280,4 +280,101 @@ describe('Docs index that fails to load', () => {
       root.querySelector<HTMLElement>('[data-kind="doc"]')!.dataset.href
     ).to.equal(REVIEW_DOCS);
   });
+
+  async function failingFind(results: boolean[]) {
+    const gates: Array<() => void> = [];
+    setDocsImportForTest(() => {
+      const ok = results.shift() ?? true;
+      return new Promise((resolve, reject) =>
+        gates.push(() =>
+          ok
+            ? resolve(import('../generated/docs-index'))
+            : reject(new Error('chunk failed'))
+        )
+      );
+    });
+    clearFindCache();
+    const el = await fixture<ConsoleFindDialog>(
+      html`<console-find-dialog scope="acct-one:one"></console-find-dialog>`
+    );
+    await el.open();
+    const root = el.shadowRoot!;
+    const input = root.querySelector<HTMLInputElement>('input.words')!;
+    input.value = QUESTION;
+    input.dispatchEvent(new Event('input'));
+    await waitUntil(() => gates.length === 1);
+    gates.shift()!();
+    await waitUntil(() =>
+      root.querySelector('[data-testid="find-docs-error"]')
+    );
+    const retry = () =>
+      root.querySelector<HTMLButtonElement>(
+        '[data-testid="find-docs-error"] button'
+      );
+    /** Activate Retry the way a keyboard does: focused, then a click. */
+    const press = async () => {
+      retry()!.focus();
+      retry()!.click();
+      await waitUntil(() => gates.length === 1);
+    };
+    const settle = async () => {
+      gates.shift()!();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await el.updateComplete;
+    };
+    /** Name where focus is, so a failure prints a word, not an element. */
+    const focused = (): string => {
+      const at = root.activeElement;
+      if (!at) return document.activeElement?.localName ?? 'none';
+      if (at === input) return 'input';
+      if (at === retry()) return 'retry';
+      return at.textContent?.trim() || at.localName;
+    };
+    return { el, root, input, retry, press, settle, focused };
+  }
+
+  it('keeps keyboard focus in Find when Retry succeeds and its button goes', async () => {
+    const { root, input, retry, press, settle, focused } = await failingFind([
+      false,
+    ]);
+    await press();
+    expect(focused()).to.equal('retry');
+    await settle();
+    expect(retry() === null).to.be.true;
+    expect(root.querySelectorAll('[data-kind="doc"]').length).to.be.above(0);
+    expect(focused()).to.equal('input');
+    expect(input.value).to.equal(QUESTION);
+  });
+
+  it('leaves focus on Retry when the second load fails too, then recovers', async () => {
+    const { retry, press, settle, focused } = await failingFind([false, false]);
+    await press();
+    await settle();
+    expect(retry() !== null).to.be.true;
+    expect(focused()).to.equal('retry');
+    await press();
+    await settle();
+    expect(focused()).to.equal('input');
+  });
+
+  it('never pulls back focus a person moved while Retry was loading', async () => {
+    const { root, press, settle, focused } = await failingFind([false]);
+    await press();
+    const cancel = root.querySelector<HTMLButtonElement>('footer button')!;
+    cancel.focus();
+    await settle();
+    expect(focused()).to.equal('Cancel');
+  });
+
+  it('does not take focus when Find closed while Retry was loading', async () => {
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    const { el, press, settle } = await failingFind([false]);
+    await press();
+    el.close();
+    outside.focus();
+    await settle();
+    expect(document.activeElement === outside).to.be.true;
+    outside.remove();
+  });
 });

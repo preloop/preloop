@@ -221,6 +221,71 @@ describe('console preferences', () => {
     await waitUntil(isNewConsole);
   });
 
+  it('rereads the choice when a newer scope’s mask overtakes a stale read', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    await loadNavigation();
+    const seen: string[] = [];
+    subscribeConsolePreferences(() => seen.push(getConsolePreferences().scope));
+    // Another tab moved this person to a new scope. The stale read is slow;
+    // the navigation mask of the new scope answers first.
+    server = { ...server, scope: 'other', revision: '5' };
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    fetch.callsFake(async (url) => {
+      if (String(url).endsWith('/navigation'))
+        return json({
+          scope: server.scope,
+          permission_revision: 'p2',
+          children: allowed,
+          exists: {},
+          sections: [],
+        });
+      await held;
+      return json(server);
+    });
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'preloop.console.changed' })
+    );
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await loadNavigation();
+    // The old scope is masked at once, before any new read lands.
+    expect(getConsolePreferences().scope).to.equal('');
+    expect(getNavigation()).to.equal(null);
+    finish();
+    await waitUntil(() => getConsolePreferences().scope === 'other');
+    expect(seen).to.include('');
+    expect(seen.indexOf('')).to.be.below(seen.indexOf('other'));
+  });
+
+  it('does not reread forever when the mask keeps naming another scope', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    await loadNavigation();
+    const reads = () =>
+      fetch
+        .getCalls()
+        .filter((call) => String(call.args[0]).endsWith('/console/me')).length;
+    fetch.callsFake(async (url) =>
+      String(url).endsWith('/navigation')
+        ? json({
+            scope: 'elsewhere',
+            permission_revision: 'p2',
+            children: allowed,
+            exists: {},
+            sections: [],
+          })
+        : json(server)
+    );
+    const before = reads();
+    await loadNavigation();
+    await waitUntil(() => getConsolePreferences().scope === 'one');
+    await loadNavigation();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(reads() - before).to.equal(1);
+    expect(getConsolePreferences().scope).to.equal('');
+  });
+
   it('waits for the draft guard, replaces a new-only URL and keeps only a safe return path', async () => {
     const outlet = document.createElement('div');
     let stay = true;

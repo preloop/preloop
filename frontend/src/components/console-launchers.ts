@@ -1486,8 +1486,18 @@ export class ConsoleFindDialog extends LitElement {
   private _loadDocs(): void {
     void loadDocsIndex().then(
       () => {
+        const retry = this.renderRoot.querySelector('button.retry');
+        const held = !!retry && this.shadowRoot?.activeElement === retry;
         this._docsFailed = false;
         this._docs = searchDocs(this._query);
+        // Retry leaves with the error. Only focus still on it moves, to the
+        // words, so the docs below are one arrow key away. Focus a person
+        // moved during the load, or a closed Find, is left alone.
+        if (held)
+          void this.updateComplete.then(() => {
+            if (this._open && !this.shadowRoot?.activeElement)
+              this._input?.focus({ preventScroll: true });
+          });
       },
       () => {
         this._docsFailed = true;
