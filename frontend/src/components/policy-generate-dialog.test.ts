@@ -361,6 +361,42 @@ describe('PolicyGenerateDialog', () => {
     expect(el.open).to.be.false;
   });
 
+  it('lists exact matches and flags risky allows before saving', async () => {
+    const matches = [
+      { server: 'Support', tool: 'list_cases', action: 'allow' },
+      {
+        server: 'Support',
+        tool: 'sync_cases',
+        action: 'allow',
+        write_warning: 'Server marks this tool as writable',
+      },
+      { server: 'Support', tool: 'archive_case', action: 'require_approval' },
+    ];
+    fetchStub.callsFake(async (url: string) =>
+      Response.json(
+        String(url).endsWith('/generate')
+          ? { yaml: 'tools: []', tool_matches: matches }
+          : { summary: '3 tools' }
+      )
+    );
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog
+        .open=${true}
+        currentYaml="tools: null"
+      ></policy-generate-dialog>`
+    );
+    await (el as any)._generate();
+    await el.updateComplete;
+    const list = el.shadowRoot!.querySelector('[data-testid="tool-matches"]')!;
+    expect(
+      [...list.querySelectorAll('code')].map((e) => e.textContent)
+    ).to.have.members(matches.map((m) => m.tool));
+    expect(list.querySelectorAll('[role=alert]')).to.have.length(1);
+    expect(list.querySelector('[role=alert]')!.textContent).to.contain(
+      'writable'
+    );
+  });
+
   it('shows the proposal in plain words before the exact rule and YAML', async () => {
     const yamlContent = 'version: "1.0"\nmetadata:\n  name: edited';
     const changes = [

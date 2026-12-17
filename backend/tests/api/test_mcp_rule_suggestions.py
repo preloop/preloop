@@ -698,7 +698,7 @@ def test_coverage_lines_count_the_rules_the_server_already_has(
     assert "existing rules" in body["otherwise_line"]
 
 
-def test_stripe_writes_keep_unannotated_tools(
+def test_stripe_writes_keep_uncertain_tools(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:
     """Missing hints keep even mixed-purpose tools in the approval draft."""
@@ -707,9 +707,16 @@ def test_stripe_writes_keep_unannotated_tools(
         client, server, instruction="all tools that change data need approval"
     )
     names = {tool["name"] for tool in STRIPE_TOOLS}
-    assert set(body["uncertain_tools"]) == names
-    assert {rule["tool"] for rule in body["rules"] if rule["ticked"]} == names
-    assert body["excluded_tools"] == []
+    reads = {
+        "list_available_accounts_or_orgs",
+        "search_stripe_documentation",
+        "stripe_api_read",
+        "stripe_api_search",
+    }
+    writes = {"stripe_api_write", "send_stripe_feedback"}
+    assert set(body["uncertain_tools"]) == names - reads - writes
+    assert {rule["tool"] for rule in body["rules"] if rule["ticked"]} == names - reads
+    assert set(body["excluded_tools"]) == reads
     assert body["dropped"] == []
     assert body["otherwise_line"] == (
         "Other calls follow your existing rules and account defaults."
@@ -1075,3 +1082,74 @@ def test_sql_presets(
         assert decision.action == action
         if action == "require_approval":
             assert decision.rule_context["sql_profile"] == {"argument": "query"}
+
+
+def test_read_write_generation_matches_inventory(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """An example-free allow from the model must not grant writes."""
+    tools = {
+        "support_create_view": {"readOnlyHint": False},
+        "support_update_view": {},
+        "support_delete_view": {"readOnlyHint": True, "destructiveHint": True},
+        "rewards_start_finder_search": {"readOnlyHint": False},
+        "rewards_get_campaign": {},
+        "support_list_issues": {"readOnlyHint": True},
+        "support_lookup": {"destructiveHint": True},
+        "support_sync": {},
+    }
+    server = _server(
+        db_session,
+        test_user,
+        tools=[
+            dict(name=name, description="", input_schema={}, annotations=hints)
+            for name, hints in tools.items()
+        ],
+    )
+    prompt = "Allow read-only tools and require approval for writes"
+    answer = 'rules: [{tool: support_create_view, action: allow, expression: "true"}]'
+    with (
+        patch(
+            "preloop.services.policy_generation.PolicyGenerationService._complete",
+            return_value=answer,
+        ),
+        patch(ASK, return_value=answer),
+    ):
+        response = client.post(
+            "/api/v1/policies/generate",
+            json={"prompt": prompt, "scope_mcp_server_name": server.name},
+        )
+        suggestions = _suggest(client, server, instruction=prompt)
+    assert response.status_code == 200, response.text
+    reads = {"rewards_get_campaign", "support_list_issues"}
+    expected = {
+        name: "allow" if name in reads else "require_approval" for name in tools
+    }
+    assert {
+        c["tool"]: c["rules"][0]["action"] for c in response.json()["changes"]
+    } == expected
+    assert {rule["tool"]: rule["action"] for rule in suggestions["rules"]} == expected
+    coverage = _suggest(client, server, instruction="Require approval for all writes")
+    assert set(coverage["excluded_tools"]) == reads
+    assert coverage["uncertain_tools"] == ["support_sync"]
+
+
+def test_revision_checks_model_selection_and_explicit_allows(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """Reject an incorrect read selection, and warn on an intentional write grant."""
+    server = _server(db_session, test_user)
+    answer = 'rules: [{tool: create_refund, action: allow, expression: "true"}]'
+    with patch(ASK, return_value=answer):
+        result = _suggest(
+            client, server, instruction="Please allow tools that do not change data"
+        )
+    assert not result["rules"]
+    assert "create_refund" in result["message"]
+    explicit = _suggest(client, server, instruction="Allow writes")
+    assert {rule["tool"] for rule in explicit["rules"]} == {
+        "create_refund",
+        "delete_customer",
+    }
+    assert all(rule["write_warning"] for rule in explicit["rules"])
+    assert "create_refund" not in (explicit["reads_line"] or "")

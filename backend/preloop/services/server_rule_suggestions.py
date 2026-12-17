@@ -62,6 +62,12 @@ from preloop.services.policy_references import (
     find_reference_problems,
     render_inventory_block,
 )
+from preloop.services.tool_access_intent import (
+    Action,
+    class_action,
+    class_actions,
+    intent_problem,
+)
 from preloop.services.rule_edit import (
     OUTCOME_WORDS,
     SCOPED_SYSTEM_PROMPT,
@@ -77,17 +83,8 @@ from preloop.services.rule_edit import (
 
 logger = logging.getLogger(__name__)
 
-Action = Literal["allow", "require_approval", "deny"]
-
 #: First match wins; this is the order suggested rules are saved in.
 _ORDER = {"deny": 0, "require_approval": 1, "allow": 2}
-
-#: Tool names that read rather than change something.
-_READ_RE = re.compile(
-    r"(^|_)(get|list|read|search|retrieve|fetch|find|query|lookup|details?|"
-    r"describe|view|show|documentation|analytics)(_|$)",
-    re.IGNORECASE,
-)
 
 OTHERWISE_WITH_EXISTING = (
     "Everything else follows your existing rules, or runs if none apply."
@@ -125,6 +122,7 @@ class SuggestedRule(DraftRule):
     """A suggested rule that passed every check, in plain words."""
 
     id: str
+    write_warning: str | None = None
     sentence: str = Field(..., description="The rule in plain words")
 
 
@@ -891,7 +889,9 @@ class RuleSuggestionService:
             instruction=(instruction or "").strip() or None,
         )
         if model is not None and server is not None and server.tools:
-            if approval_class(plan.instruction):
+            if approval_class(plan.instruction) or class_actions(
+                plan.instruction or "", server.name
+            ):
                 return plan
             if plan.instruction and server.catalog and server.catalog.examples:
                 plan.edit = self._draft_edit(plan, server, plan.instruction)
@@ -977,6 +977,36 @@ class RuleSuggestionService:
                 )
         return presets
 
+    def class_suggestions(
+        self, plan: SuggestionPlan, actions: dict[str, Action]
+    ) -> RuleSuggestions:
+        """Build the complete preview for explicit, unconditional tool classes."""
+        assert plan.server is not None
+        candidates = []
+        for tool in plan.server.tools.values():
+            action = class_action(actions, tool.access.kind)
+            if action:
+                candidates.append(
+                    self._suggested(
+                        plan, DraftRule(tool=tool.name, action=action), True
+                    )
+                )
+        result = self._finish(
+            plan,
+            candidates,
+            [],
+            origin="revision",
+            origin_line="Based on server annotations and tool names",
+            require_examples=False,
+        )
+        result.otherwise_line = (
+            "Other calls follow your existing rules and account defaults."
+        )
+        result.reads_line = None
+        if not result.rules:
+            result.message = "No tools match the requested access class."
+        return result
+
     def classify_tools(
         self,
         plan: SuggestionPlan,
@@ -1000,15 +1030,14 @@ class RuleSuggestionService:
         for name in names[start:end]:
             tool = server.tools[name]
             hints = tool.annotations or {}
-            read_only = hints.get("readOnlyHint")
             destructive = hints.get("destructiveHint")
-            if category in {"writes", "deletes"} and read_only is True:
-                selected[tool.name] = False
-            elif category == "writes" and (read_only is False or destructive is True):
-                selected[tool.name] = True
-            elif category == "writes":
-                selected[tool.name] = True
-                uncertain.append(tool.name)
+            access = tool.access.kind
+            if category == "writes":
+                selected[name] = access != "read"
+                if access == "unknown":
+                    uncertain.append(name)
+            elif category == "deletes" and access == "read":
+                selected[name] = False
             elif category == "deletes" and destructive is False:
                 selected[tool.name] = False
             else:
@@ -1106,6 +1135,11 @@ class RuleSuggestionService:
             hints = server.tools[name].annotations or {}
             if category in {"writes", "deletes"} and hints.get("readOnlyHint") is True:
                 reason = "Marked read-only by the server"
+            elif (
+                category in {"writes", "deletes"}
+                and server.tools[name].access.kind == "read"
+            ):
+                reason = "Read operation by tool name"
             elif category == "deletes" and hints.get("destructiveHint") is False:
                 reason = "Marked non-destructive by the server"
             else:
@@ -1261,7 +1295,11 @@ class RuleSuggestionService:
         if expression and expression.lower() == "true":
             expression = None
         condition = ToolCondition(expression=expression or "true", action=rule.action)
+        tool = server.tools.get(rule.tool)
         return SuggestedRule(
+            write_warning=tool.access.warning
+            if tool and rule.action == "allow"
+            else None,
             id=uuid.uuid5(
                 uuid.NAMESPACE_URL, f"{rule.tool}|{expression}|{rule.action}"
             ).hex[:12],
@@ -1355,6 +1393,24 @@ class RuleSuggestionService:
             )
             for rule in rules
         ]
+        if revision and plan.instruction and plan.server:
+            for candidate in candidates:
+                tool = plan.server.tools.get(candidate.tool)
+                original = (
+                    candidate.tool,
+                    candidate.expression or "true",
+                    candidate.action,
+                )
+                if (
+                    tool
+                    and original not in before
+                    and intent_problem(
+                        plan.instruction, candidate.action, tool.access.kind
+                    )
+                ):
+                    return self.empty(
+                        plan, f"{tool.name} does not match the requested access class."
+                    )
         if revision:
             origin_line = f"Revised by {plan.model_name}"
         else:
@@ -1400,6 +1456,16 @@ class RuleSuggestionService:
                     )
             edit = assemble(current, scope, proposal)
             for (_, tool), conditions in edit.added.items():
+                target = server.tools.get(tool)
+                if target and any(
+                    intent_problem(
+                        plan.instruction or "", str(c.action), target.access.kind
+                    )
+                    for c in conditions
+                ):
+                    raise RuleEditError(
+                        f"{tool} does not match the requested access class."
+                    )
                 check_amount_omissions(server, tool, conditions)
             before = [self._suggested(plan, r, r.ticked) for r in plan.draft]
             ticks = {(r.tool, r.expression, r.action): r.ticked for r in before}
@@ -1532,7 +1598,7 @@ def _reads_line(
     reads = [
         name
         for name, tool in server.tools.items()
-        if _READ_RE.search(tool.upstream_name) and name not in gated
+        if tool.access.kind == "read" and not tool.access.warning and name not in gated
     ]
     if not reads:
         return None

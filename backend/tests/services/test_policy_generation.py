@@ -1435,3 +1435,82 @@ class TestGeneratePolicyFromAuditEndpoint:
 
         assert result.yaml == VALID_POLICY_YAML
         instance._summarise_external_logs.assert_called_once_with(logs)
+
+
+@pytest.mark.parametrize(
+    "verb",
+    "create update delete cancel archive send pay refund invite deploy set add remove".split(),
+)
+def test_write_verb_beats_read_token_and_warns_even_when_hinted_read(verb: str) -> None:
+    """Check mixed names, camel case, server prefixes and conflicting evidence."""
+    from preloop.services.tool_access_intent import classify_tool
+
+    for name in (
+        f"records_{verb}_view",
+        f"listAnd{verb.title()}Items",
+        f"API.{verb.upper()}-item",
+    ):
+        assert classify_tool(name).kind == "write"
+        annotated = classify_tool(name, {"readOnlyHint": True})
+        assert annotated.kind == "read"
+        assert annotated.warning and verb in annotated.warning
+    assert classify_tool("get_settings").warning is None
+    assert classify_tool("get_case", {"readOnlyHint": False}).kind == "write"
+    assert classify_tool("sync", {"destructiveHint": False}).kind == "unknown"
+
+
+def test_preview_evaluates_name_predicate_and_flags_only_matching_allows() -> None:
+    """Use actual CEL matching within the rule's server scope."""
+    inventory = _inventory(
+        {
+            "support": {"delete_view": {}, "list_views": {}, "lookup": {}},
+            "other": {"update_view": {}},
+        }
+    )
+    inventory.servers["support"].tools["lookup"].annotations = {"destructiveHint": True}
+    draft = """
+version: "1.0"
+metadata: {name: demo}
+tools:
+  - name: lookup
+    source: support
+    conditions:
+      - {expression: "true", action: allow}
+sensitive_data:
+  rules:
+    - id: view-tools
+      "on": [tool.args]
+      scope: {servers: [support]}
+      condition: "tool.name.matches('.*_view$')"
+      action: deny
+"""
+    matches = PolicyGenerationService.tool_matches(draft, inventory, None, "")
+    assert [(m["tool"], m["action"]) for m in matches] == [
+        ("lookup", "allow"),
+        ("delete_view", "deny"),
+    ]
+    assert "destructive" in matches[0]["write_warning"]
+    assert matches[1]["write_warning"] is None
+    with pytest.raises(PolicyGenerationError, match="lookup"):
+        PolicyGenerationService.tool_matches(
+            draft, inventory, None, "Please allow only read-only calls on support"
+        )
+
+
+def test_whole_document_rejects_misclassified_allow() -> None:
+    """The model cannot allow a writer by labelling it as a read."""
+    inventory = _inventory({"support": {"get_case": {}}})
+    inventory.servers["support"].tools["get_case"].annotations = {"readOnlyHint": False}
+    draft = """
+version: "1.0"
+metadata: {name: demo}
+tools:
+  - name: get_case
+    source: support
+    conditions:
+      - {expression: "true", action: allow}
+"""
+    with pytest.raises(PolicyGenerationError, match="get_case"):
+        PolicyGenerationService.tool_matches(
+            draft, inventory, None, "Allow read-only tools"
+        )
