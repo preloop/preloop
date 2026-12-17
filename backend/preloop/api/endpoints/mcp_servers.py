@@ -1789,7 +1789,8 @@ return to Tools and start sign-in again.</p>
     back_label = "Back to Tools"
     if snapshot.agent_id:
         location = (
-            f"/console/agents/{snapshot.agent_id}?tab=tools&assign={snapshot.server_id}"
+            f"/console/agents/{snapshot.agent_id}"
+            f"?tab=credentials&assign={snapshot.server_id}"
         )
         back_label = "Back to agent"
     elif snapshot.api_key_id:
@@ -1797,10 +1798,6 @@ return to Tools and start sign-in again.</p>
         back_label = "Back to API key"
     elif snapshot.connection_id is not None:
         location = f"/console/tools?connect={snapshot.server_id}&result={'connected' if success else 'failed'}"
-    if snapshot.agent_id:
-        location = f"/console/agents/{snapshot.agent_id}?tab=credentials&assign={snapshot.server_id}"
-    elif snapshot.api_key_id:
-        location = f"/console/settings/api-keys/{snapshot.api_key_id}?assign={snapshot.server_id}"
     response: Response
     if error is not None:
         # Provider text belongs only to the browser that proved the binding.
