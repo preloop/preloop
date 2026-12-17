@@ -165,12 +165,18 @@ export class BuiltinTools extends LitElement {
                   : true
           ))
     );
-    const key: Record<string, (t: BuiltinTool) => string | number> = {
-      name: (t) => t.name,
-      state: (t) => state_(t),
-      rules: (t) => ruleCount(t),
+    // Only the listed sort names are honoured; anything else sorts by name.
+    const sort = f.sort;
+    const by = (t: BuiltinTool): string | number => {
+      switch (sort) {
+        case 'state':
+          return state_(t);
+        case 'rules':
+          return ruleCount(t);
+        default:
+          return t.name;
+      }
     };
-    const by = key[f.sort] || key.name;
     return rows.sort((a, b) => {
       const x = by(a);
       const y = by(b);

@@ -1,4 +1,4 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, oneEvent, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { pageTitle } from '../../utils/page-title';
@@ -110,6 +110,40 @@ async function mount(): Promise<MembersView> {
 function listText(el: MembersView): string {
   const list = el.shadowRoot!.querySelector('console-windowed-list')!;
   return (list.shadowRoot!.textContent ?? '').replace(/\s+/g, ' ');
+}
+
+/**
+ * Fails when any recorded request carries the typed address in its URL,
+ * body or headers, raw or in any of the encodings a request could use.
+ */
+async function expectNotSent(
+  fetch: sinon.SinonStub,
+  typed: string
+): Promise<void> {
+  const local = typed.slice(0, typed.indexOf('@'));
+  const forms = [
+    typed,
+    encodeURIComponent(typed),
+    encodeURI(typed),
+    new URLSearchParams({ q: typed }).toString().slice(2),
+    JSON.stringify(typed).slice(1, -1),
+    local,
+    encodeURIComponent(local),
+  ].map((f) => f.toLowerCase());
+  for (const c of fetch.getCalls()) {
+    const [input, init] = c.args as [RequestInfo | URL, RequestInit?];
+    const req = input instanceof Request ? input.clone() : null;
+    const text = [
+      req ? req.url : String(input),
+      req ? await req.text() : '',
+      init?.body == null ? '' : String(init.body),
+      JSON.stringify([...new Headers(req?.headers ?? init?.headers)]),
+    ]
+      .join('\n')
+      .toLowerCase();
+    for (const f of forms)
+      expect(text, 'a request carries ' + f).to.not.contain(f);
+  }
 }
 
 describe('members-view', () => {
@@ -466,19 +500,56 @@ describe('members-view', () => {
     const several = el.shadowRoot!.querySelector('invite-several')!;
     expect(several.open).to.equal(true);
     const area = several.shadowRoot!.querySelector('textarea')!;
-    area.value = 'one@example.com';
+    const before = fetch.callCount;
+    const typed = 'one+probe@example.com';
+    area.value = typed;
     area.dispatchEvent(new Event('input'));
-    // Nothing about the typed address leaves the page.
-    expect(
-      fetch.getCalls().some((c) => String(c.args[0]).includes('example.com'))
-    ).to.equal(false);
+    await several.updateComplete;
+    await el.updateComplete;
+    // Typing sends nothing at all.
+    expect(fetch.callCount).to.equal(before);
     cache.dispose();
     await el.updateComplete;
     await several.updateComplete;
+    // Nothing about the typed address leaves the page, before or after
+    // closing, in any part of any request and in any encoding.
+    await expectNotSent(fetch, typed);
     // The dialog leaves with the scope and forgets the draft.
     expect(
       el.shadowRoot!.querySelector('invite-several')?.open ?? false
     ).to.equal(false);
+    expect((several as unknown as { text: string }).text).to.equal('');
+    localStorage.removeItem('accessToken');
+  });
+
+  it('sends nothing about a draft typed into Invite several people and cancelled', async () => {
+    localStorage.setItem('accessToken', 't');
+    session(['view_users', 'invite_users']);
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(page())));
+    const el = await mount();
+    const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
+    [...skeleton.shadowRoot!.querySelectorAll<HTMLAnchorElement>('.more a')]
+      .find((a) => a.textContent === 'Invite several people')!
+      .click();
+    await el.updateComplete;
+    const several = el.shadowRoot!.querySelector('invite-several')!;
+    await several.updateComplete;
+    const before = fetch.callCount;
+    const typed = 'two+probe@example.com';
+    const area = several.shadowRoot!.querySelector('textarea')!;
+    area.value = typed;
+    area.dispatchEvent(new Event('input'));
+    await several.updateComplete;
+    expect(fetch.callCount).to.equal(before);
+    const closed = oneEvent(several, 'invite-several-closed');
+    [...several.shadowRoot!.querySelectorAll('sl-button')]
+      .find((b) => b.textContent!.trim() === 'Cancel')!
+      .click();
+    await closed;
+    await el.updateComplete;
+    await expectNotSent(fetch, typed);
     expect((several as unknown as { text: string }).text).to.equal('');
     localStorage.removeItem('accessToken');
   });
