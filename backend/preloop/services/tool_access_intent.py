@@ -93,6 +93,36 @@ _REVIEW = (
 )
 
 
+def _requires_review(text: str) -> bool:
+    """Check approval language while preserving separate requirements.
+
+    Remove only an explicit waiver or a resource noun directly following
+    the write target. A later qualifier still governs that same grant.
+    """
+    text = re.sub(
+        r"(?<!not )(?<!never )(?<!cannot )\bwithout "
+        r"(?:asking(?: for)? |needing |requiring |obtaining )?"
+        r"(?:(?:any|prior|extra|further|human|manual|additional|explicit) )*"
+        r"(?:pre[- ]?)?(?:approval|confirmation|review|asking|sign[- ]?off)\b",
+        " ",
+        text,
+    )
+    # In "writes to permission sets" the noun modifies the resource.
+    # "Subject to approval" and "wait for approval" have a different
+    # attachment. A standalone "for review" or "for review by ..." is
+    # also a gate and must stay in the text.
+    text = re.sub(
+        rf"\b(?:{_WRITE_WORDS}){_NOUN} (?:to|for|in) (?:the |a |an )?"
+        r"(?:permission|consent|authorization|approval|review|confirmation) "
+        r"(?!(?:by|from|before|after|first|only|prior|if|when|once|is|has|"
+        r"and|or|but|as|of|to|with|without|required|needed|granted|pending)\b)"
+        r"(?=[a-z])",
+        " ",
+        text,
+    )
+    return bool(re.search(_REVIEW, text))
+
+
 def _normalize(prompt: str) -> str:
     """Normalize common ways of asking for tools that do not modify data."""
     text = " ".join(prompt.lower().split()).strip(".! ")
@@ -192,16 +222,7 @@ def intent_problem(prompt: str, action: str, kind: Access) -> bool:
     if actions:
         return actions.get(kind) != "allow"
 
-    # Exempt explicit waivers before looking for a review requirement.
-    # An ambiguous qualifier must never turn a gated write into an allow.
-    text = re.sub(
-        r"(?<!not )(?<!never )\bwithout (?:asking(?: for)? |requiring )?"
-        r"(?:human |manual )?"
-        r"(?:approval|confirmation|review|asking)\b",
-        "",
-        text,
-    )
-    if re.search(_REVIEW, text):
+    if _requires_review(text):
         return kind != "read"
     if re.search(
         r"\b(?:not|no|never|except|without|exclude|excluding|don't|cannot|"

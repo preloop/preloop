@@ -1647,3 +1647,50 @@ def test_explicit_write_grants(prompt: str) -> None:
 
     assert not intent_problem(prompt, "allow", "write")
     assert intent_problem(prompt, "allow", "unknown")
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Allow writes to permission sets",
+        "Allow writes for review moderation",
+        "Allow writes to consent forms",
+        "Allow writes to authorization records",
+        "Allow writes to the approval workflow",
+        "Allow writes to permission mappings",
+        "Allow writes without needing approval",
+        "Allow writes without prior approval",
+        "Allow writes without any approval",
+        "Allow writes without requiring any further human confirmation",
+        "Allow writes without extra manual review",
+        "Allow writes without pre-approval",
+    ],
+)
+def test_review_nouns_and_waivers_are_not_requirements(prompt: str) -> None:
+    """Distinguish a target or waived review from a required check."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    assert not intent_problem(prompt, "allow", "write")
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Allow writes to permission sets after approval",
+        "Allow writes to consent forms with prior confirmation",
+        "Allow writes subject to approval from a manager",
+        "Allow writes but wait for review first",
+        "Allow writes for review by a human",
+        "Allow writes on approval only",
+        "Allow writes without extra review but only after approval",
+        "Allow writes, never without prior approval",
+        "Allow writes but not without any approval",
+        "Allow writes only with the account owner's permission",
+        "Allow writes only if the manager approves",
+    ],
+)
+def test_approval_requirement_survives_other_nouns_and_waivers(prompt: str) -> None:
+    """A target or waiver cannot mask another explicit approval constraint."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    assert intent_problem(prompt, "allow", "write")
