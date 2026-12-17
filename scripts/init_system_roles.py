@@ -133,6 +133,10 @@ SYSTEM_PERMISSIONS: Dict[str, List[Dict[str, str]]] = {
     "mcp_servers": [
         {"name": "view_mcp_servers", "description": "View MCP servers"},
         {"name": "create_mcp_servers", "description": "Create new MCP servers"},
+        {
+            "name": "manage_own_mcp_servers",
+            "description": "Edit, connect, scan and delete servers you created",
+        },
         {"name": "edit_mcp_servers", "description": "Edit existing MCP servers"},
         {"name": "delete_mcp_servers", "description": "Delete MCP servers"},
         {

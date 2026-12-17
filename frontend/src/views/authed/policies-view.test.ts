@@ -474,6 +474,14 @@ describe('PoliciesView', () => {
       }
     });
   }
+  it('lets rule readers propose changes without reading approval workflows', async () => {
+    const element = await mountWithProfile(['view_policies', 'view_tools'], {
+      rbac: true,
+    });
+    const urls = fetchStub.getCalls().map((call) => String(call.args[0]));
+    expect(urls.some((url) => url.endsWith('/approval-workflows'))).to.be.false;
+    expect(element.shadowRoot!.textContent).to.include('Propose rule');
+  });
 
   it('hides the governance tab without the governance_review capability', async () => {
     const element = await mountWithProfile(['view_policies'], {});

@@ -5,6 +5,7 @@ import sinon from 'sinon';
 import '../../components/view-header.ts';
 import './approvals-view';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
+import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
 import { bulkActionButton, bulkCountText } from '../../utils/test-bulk-bar';
 import type { ApprovalsView } from './approvals-view';
 import type SlAlert from '@shoelace-style/shoelace/dist/components/alert/alert.js';
@@ -84,6 +85,61 @@ describe('ApprovalsView', () => {
       ...overrides,
     };
   }
+
+  it('reviews a human rule diff separately and respects cancellation and lost authority', async () => {
+    const queue = '/api/v1/policies/proposals';
+    fetchStub = createFetchStub();
+    fetchStub.withArgs(queue + '?offset=0').callsFake(async () =>
+      Response.json([
+        {
+          id: 'change',
+          kind: 'policy_change',
+          status: 'pending',
+          summary: { added: 0, changed: 1, removed: 0, loosens: false },
+          proposer: { user_id: 'member' },
+          expires_at: new Date(Date.now() + 3600000).toISOString(),
+          checks: { schema: 'passed', examples: [], warnings: [] },
+          simulation: { days: 7, compared: 1, changed: 1, sampled: 1 },
+          diff: {
+            changes: [
+              { path: '$.rules', old_value: 'allow', new_value: 'deny' },
+            ],
+          },
+        },
+      ])
+    );
+    fetchStub
+      .withArgs(queue + '/change/apply')
+      .callsFake(async () =>
+        Response.json({ detail: 'Policy management required' }, { status: 403 })
+      );
+    const el = await fixture<ApprovalsView>(
+      html`<approvals-view></approvals-view>`
+    );
+    const panel = () =>
+      el.shadowRoot!.querySelector('policy-proposals')?.shadowRoot;
+    const apply = () =>
+      panel()?.querySelector<HTMLElement>('sl-button[variant=primary]');
+    const writes = () =>
+      fetchStub
+        .getCalls()
+        .filter((c) => (c.args[1]?.method || 'GET') !== 'GET')
+        .map((c) => String(c.args[0]));
+    await waitUntil(() => !!apply());
+    panel()!.querySelector('details')!.open = true;
+    expect(panel()!.textContent).to.include('allow');
+    expect(panel()!.textContent).to.include('deny');
+    apply()!.click();
+    await answerConfirmDialog(false);
+    await nextFrame();
+    expect(writes()).to.eql([]);
+    apply()!.click();
+    await answerConfirmDialog(true);
+    await waitUntil(() =>
+      panel()?.textContent?.includes('Policy management required')
+    );
+    expect(writes()).to.eql([queue + '/change/apply']);
+  });
 
   it('shows intent alongside a summary and opens the argument reader', async () => {
     const element = await renderList([

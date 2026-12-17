@@ -256,3 +256,46 @@ def test_principal_usage_is_read_per_principal(
     assert len(usage_reads) == 1
     assert "LATERAL" in usage_reads[0]
     assert "row_number" not in usage_reads[0]
+
+
+def test_mcp_activity_ranks_agent_without_changing_latest_model(
+    db_session: Session, test_user: Any
+) -> None:
+    """Rank by the newest request while preserving model-only metering."""
+    account_id = str(test_user.account_id)
+    agent = _agent(
+        db_session,
+        test_user,
+        0,
+        seen_minutes_ago=90,
+        requests=1,
+        request_minutes_ago=60,
+    )
+    _agent(db_session, test_user, 1, seen_minutes_ago=5)
+    since = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+    for succeeded in (True, False):
+        crud_managed_agent.record_mcp_call(
+            db_session,
+            account_id=account_id,
+            agent_id=str(agent.id),
+            api_key_id=None,
+            succeeded=succeeded,
+            elapsed_ms=1,
+        )
+    db_session.flush()
+    page = crud_managed_agent.list_for_account(
+        db_session, account_id=account_id, status="all", limit=1
+    )
+    first = page["items"][0]
+    assert first["id"] == str(agent.id)
+    assert first["total_requests"] == 3
+    assert first["successful_requests"] == 2
+    assert first["failed_requests"] == 1
+    assert first["latest_model_alias"] == "model-a"
+    assert first["estimated_cost"] == pytest.approx(0.001)
+    recent = crud_managed_agent.get_usage_aggregate_for_account(
+        db_session, account_id=account_id, agent_id=str(agent.id), start_date=since
+    )
+    assert recent and recent["total_requests"] == 2
+    assert recent["model_requests"] == 0
+    assert recent["estimated_cost"] == 0

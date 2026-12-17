@@ -9704,11 +9704,15 @@ export async function cancelInvitation(
 // ============================================================================
 
 export async function getRoles(
-  isCurrent?: () => boolean
+  isCurrent?: () => boolean,
+  includePermissions = false
 ): Promise<import('./types').RoleListResponse> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/roles', {
-    isCurrent,
-  });
+  const response = await fetchWithAuth(
+    REST_API_PREFIX +
+      '/roles' +
+      (includePermissions ? '?include_permissions=true' : ''),
+    { isCurrent }
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch roles');
   }
@@ -9716,10 +9720,12 @@ export async function getRoles(
 }
 
 export async function getUserRoles(
-  userId: string
+  userId: string,
+  isCurrent?: () => boolean
 ): Promise<import('./types').Role[]> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/users/${userId}/roles`
+    `${REST_API_PREFIX}/users/${userId}/roles`,
+    { isCurrent }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch user roles');
@@ -9729,11 +9735,13 @@ export async function getUserRoles(
 
 export async function assignUserRole(
   userId: string,
-  roleId: string
+  roleId: string,
+  isCurrent?: () => boolean
 ): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/users/${userId}/roles`,
     {
+      isCurrent,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ role_id: roleId }),
@@ -9747,11 +9755,13 @@ export async function assignUserRole(
 
 export async function removeUserRole(
   userId: string,
-  roleId: string
+  roleId: string,
+  isCurrent?: () => boolean
 ): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/users/${userId}/roles/${roleId}`,
     {
+      isCurrent,
       method: 'DELETE',
     }
   );

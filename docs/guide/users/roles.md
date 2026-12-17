@@ -29,9 +29,50 @@ Assign roles to users and teams to control what they can do in your Preloop acco
 
 ---
 
+## Create a custom role
+
+An account owner or admin can open **Settings → Roles** or follow **Roles**
+from **Users**. Choose **Create role**, enter a name and select permissions
+by capability. Use the search field to find a permission. **Role preview**
+shows what this role alone allows and withholds. Check the person's other
+roles and teams too, since their permissions add up.
+
+Choose **Save role**, then select it when inviting someone or use **Manage
+roles** on an existing user or team. You can only grant permissions you
+hold. Editing the role affects everyone who has it. Before deleting it,
+remove assignments, clear pending invitations that use it and update any
+single sign-on (SSO) references. Change SSO defaults and group mappings
+before renaming a role they reference.
+
+### Let developers manage their own resources
+
+| Capability | Permissions to select |
+| --- | --- |
+| Create and manage their own agents | `view_agents`, `manage_own_agents` |
+| Connect a new MCP server | `view_mcp_servers`, `create_mcp_servers` |
+| Edit, connect, rescan or delete servers they created | `manage_own_mcp_servers` |
+| Read rules and see approval workflows | `view_tools`, `view_policies`, `view_approvals` |
+
+Leave account-wide server and agent management permissions unchecked.
+Servers created before ownership was recorded, or whose creator has left,
+require account-wide rights. A developer must have attached rules removed
+through review before deleting a protected resource.
+
+### Request a rule change
+
+Leave `manage_policies` unchecked to require review. In **Policies**, choose
+**Propose rule** or **Propose change** on an existing rule. Check the
+proposed edits in the rule editor and submit them. Use **Propose removal**
+to request deletion. Tool management alone does not grant direct rule writes.
+
+A policy manager opens the proposal in the **Inbox** and reviews the diff.
+Approval applies the reviewed change if the policy is still current. If it
+has changed, submit a fresh proposal. Declining leaves the policy unchanged.
+The audit log records who submitted the proposal and who decided it.
+
 ## System Roles
 
-Preloop Cloud and Preloop Enterprise provide the system roles below, plus account-specific custom roles. These roles are available to all accounts and cannot be modified.
+Preloop Cloud and Preloop Enterprise provide the following system roles. System roles cannot be modified.
 
 ### 1. Owner
 
@@ -426,9 +467,9 @@ available. Every member has full account access and there is no role picker.
 
 **Who can change roles:**
 
-- Owner can change anyone's role
-- Admin can change roles except Owner
-- No one else can change roles
+- Members with `assign_roles` can assign roles within their own permissions.
+- Only a direct owner can grant or remove ownership.
+- Only direct owners and admins can grant the Admin role.
 
 ---
 
@@ -484,32 +525,6 @@ All team members immediately get Editor permissions. See [Manage teams](managing
 ---
 
 ## Permission Hierarchies
-
-### Role Hierarchy
-
-Roles are hierarchical for role management purposes:
-
-```
-Owner (highest)
-  ↓
-Admin
-  ↓
-Editor
-  ↓
-Executor
-  ↓
-Tracker Manager
-  ↓
-Analyst
-  ↓
-Viewer (lowest)
-```
-
-**Rules:**
-
-- Owner can manage all roles
-- Admin can manage all roles except Owner
-- Others cannot manage roles
 
 ### Permission Combination
 

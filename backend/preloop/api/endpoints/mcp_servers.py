@@ -90,7 +90,12 @@ from preloop.services.mcp_tool_collisions import (
 )
 from preloop.utils.audit import log_config_change
 from preloop.utils.mcp_oauth_privacy import install_mcp_oauth_privacy
-from preloop.utils.permissions import ensure_permission_in_oss, require_permission
+from preloop.services.member_scope import ensure_rules_preserved
+from preloop.utils.permissions import (
+    ensure_permission_in_oss,
+    require_permission,
+    user_holds_permission,
+)
 
 MCPServer = models.MCPServer
 User = models.User
@@ -209,6 +214,7 @@ async def create_mcp_server(
             db,
             obj_in={
                 "account_id": current_user.account_id,
+                "owner_user_id": current_user.id,
                 "name": new_server.name,
                 "url": new_server.url,
                 "transport": new_server.transport,
@@ -506,6 +512,7 @@ def apply_mcp_server_starter_rules(
     # Sync route: FastAPI runs it in a worker thread, so the blocking
     # session never sits on the event loop.
     ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+    ensure_permission_in_oss(db, current_user, "manage_policies")
     account_id = str(current_user.account_id)
     server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
     if not server:
@@ -714,6 +721,7 @@ def save_mcp_server_suggested_rules(
             something the server does not have or does not type-check.
     """
     ensure_permission_in_oss(db, current_user, "manage_tools")
+    ensure_permission_in_oss(db, current_user, "manage_policies")
     account_id = str(current_user.account_id)
     server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
     if not server:
@@ -988,7 +996,9 @@ async def update_mcp_server(
         HTTPException: If server not found or update fails
     """
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
+        lambda: ensure_permission_in_oss(
+            db, current_user, "edit_mcp_servers", server_id=server_id
+        )
     )
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id), for_update=True
@@ -1097,7 +1107,9 @@ async def delete_mcp_server(
         HTTPException: If server not found or deletion fails
     """
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "delete_mcp_servers")
+        lambda: ensure_permission_in_oss(
+            db, current_user, "delete_mcp_servers", server_id=server_id
+        )
     )
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
@@ -1109,6 +1121,9 @@ async def delete_mcp_server(
             detail="MCP server not found or access denied",
         )
 
+    await run_db_off_loop(
+        lambda: ensure_rules_preserved(db, current_user, server_id=server_id)
+    )
     try:
         # Delete associated tool configurations first (CASCADE should handle this,
         # but we do it explicitly for better logging and to avoid orphaned configs)
@@ -1184,7 +1199,9 @@ async def scan_mcp_server(
         HTTPException: If server not found or scan fails
     """
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_mcp_servers")
+        lambda: ensure_permission_in_oss(
+            db, current_user, "manage_mcp_servers", server_id=server_id
+        )
     )
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
@@ -1332,7 +1349,9 @@ async def create_mcp_oauth_authorize_token(
     from preloop.api.loop_safety import run_db_off_loop
 
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
+        lambda: ensure_permission_in_oss(
+            db, current_user, "edit_mcp_servers", server_id=server_id
+        )
     )
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
@@ -1507,9 +1526,17 @@ async def mcp_server_oauth_authorize(
         ):
             raise HTTPException(404, "Member connection unavailable")
     else:
-        await run_db_off_loop(
-            lambda: ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
-        )
+
+        def check_edit_access() -> None:
+            """Recheck the issuing member when redeeming the short-lived token."""
+            if user_holds_permission(db, current_user, "edit_mcp_servers"):
+                return
+            if server.owner_user_id != current_user.id or not user_holds_permission(
+                db, current_user, "manage_own_mcp_servers"
+            ):
+                raise HTTPException(403, "Server edit permission required")
+
+        await run_db_off_loop(check_edit_access)
         if getattr(server, "connection_mode", None) == "per_member":
             from .upstream_connections import require_admin
 
@@ -1707,6 +1734,10 @@ return to Tools and start sign-in again.</p>
         back_label = "Back to API key"
     elif snapshot.connection_id is not None:
         location = f"/console/tools?connect={snapshot.server_id}&result={'connected' if success else 'failed'}"
+    if snapshot.agent_id:
+        location = f"/console/agents/{snapshot.agent_id}?tab=credentials&assign={snapshot.server_id}"
+    elif snapshot.api_key_id:
+        location = f"/console/settings/api-keys/{snapshot.api_key_id}?assign={snapshot.server_id}"
     response: Response
     if error is not None:
         # Provider text belongs only to the browser that proved the binding.
@@ -1754,7 +1785,7 @@ def disconnect_mcp_oauth(
 ) -> MCPServerResponse:
     """Remove local grants and pending transactions. No upstream revocation."""
     # A sync handler, so the session is only used on the worker thread.
-    ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
+    ensure_permission_in_oss(db, current_user, "edit_mcp_servers", server_id=server_id)
     existing = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
     )

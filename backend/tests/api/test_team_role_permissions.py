@@ -309,3 +309,12 @@ def test_get_user_permissions_custom_role_named_owner_is_not_all_powerful(
     )
 
     assert get_user_permissions(roleless_user, db_session) == []
+
+
+def test_unowned_custom_role_cannot_grant_access(
+    db_session: Session, roleless_user: User
+) -> None:
+    """Only real system roles may grant access without an account."""
+    role = _make_role(db_session, None, name="unscoped", permission=PERMISSION)
+    crud_user_role.assign_role(db_session, user_id=roleless_user.id, role_id=role.id)
+    assert _both(db_session, roleless_user) == (False, False)

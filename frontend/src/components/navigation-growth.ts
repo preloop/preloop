@@ -63,6 +63,7 @@ function child(id: NavEntryId, href: string): string {
   const path = legacyConsolePath(href);
   switch (id) {
     case 'people':
+      if (path === '/console/settings/roles') return 'roles';
       if (path === '/console/settings/teams') return 'teams';
       if (path === '/console/settings/invitations') return 'invitations';
       if (path === '/console/settings/access-grants') return 'grants';

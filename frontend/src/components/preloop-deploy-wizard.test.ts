@@ -115,6 +115,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     // agent "connects". Default: never connects (stays at 0).
     pollsUntilActive?: number;
     activeRequestCount?: number;
+    toolOnly?: boolean;
     usedCredential?: string;
   }) {
     const agentId = opts?.agentId || 'agent-123';
@@ -220,7 +221,10 @@ describe('PreloopDeployWizard custom agent path', () => {
                 total_requests: totalRequests,
                 last_seen_at: '2026-01-01T00:00:00Z',
               },
-              aggregate: { total_requests: totalRequests },
+              aggregate: {
+                total_requests: totalRequests,
+                model_requests: opts?.toolOnly ? 0 : totalRequests,
+              },
               usage_by_model: [],
               activity_by_server: [],
               activity_by_tool: [],
@@ -1221,6 +1225,23 @@ describe('PreloopDeployWizard custom agent path', () => {
     // The flow still completes through to the result screen.
     expect((el as any).customSubStep).to.equal('result');
     (el as any).cancelFirstDataPolling();
+  });
+
+  it('keeps waiting after a tool call without model traffic or use of the issued credential', async () => {
+    stubApi({ pollsUntilActive: 1, toolOnly: true });
+    const el = await goToModelStep([gatewayModel('m1', 'Example')]);
+    (el as any).customSelectedModelIds = ['m1'];
+    await (el as any).handleCustomRegister();
+    try {
+      await waitUntil(() => pollCount > 0, 'first usage read', {
+        timeout: 6000,
+      });
+      await el.updateComplete;
+      expect((el as any).customConnState).to.equal('waiting');
+      expect(el.shadowRoot?.querySelector('[data-key]')).to.exist;
+    } finally {
+      (el as any).cancelFirstDataPolling();
+    }
   });
 
   it('waits for first data, then shows the captured call until dismissed', async () => {

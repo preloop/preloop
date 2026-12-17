@@ -148,6 +148,11 @@ const TREE: readonly EntrySpec[] = [
         allowed: (a) => a.feature('user_management') && a.can(['view_users']),
       },
       {
+        label: 'Roles',
+        href: '/console/people/roles',
+        allowed: (a) => a.feature('rbac') && a.can(['view_users']),
+      },
+      {
         label: 'Teams',
         href: '/console/people/teams',
         allowed: (a) => a.feature('team_management') && a.can(['view_teams']),
@@ -477,7 +482,7 @@ const OWNERS: ReadonlyArray<[RegExp, NavEntryId]> = [
     'agents',
   ],
   [
-    /^\/console\/settings\/(users|teams|invitations|access-grants)(\/|$)/,
+    /^\/console\/settings\/(users|roles|teams|invitations|access-grants)(\/|$)/,
     'people',
   ],
   [/^\/console\/settings\/(device-fleet|compliance\/devices)(\/|$)/, 'devices'],

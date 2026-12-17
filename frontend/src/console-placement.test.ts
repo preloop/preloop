@@ -51,6 +51,7 @@ const cases: [string, string, string, string | null, string?][] = [
     'people',
     'Members',
   ],
+  ['settings/roles', 'people/roles', 'roles-view', 'people', 'Roles'],
   ['settings/teams', 'people/teams', 'team-management-view', 'people', 'Teams'],
   [
     'settings/access-grants',
@@ -575,6 +576,7 @@ describe('console placement', () => {
       const page = consolePage(path, '', admin);
       expect(page.tabs.map((item) => item.label)).to.deep.equal([
         'Members',
+        'Roles',
         'Teams',
         'Access',
       ]);
@@ -589,6 +591,7 @@ describe('console placement', () => {
     );
     expect(reader.tabs.map((item) => item.label)).to.deep.equal([
       'Members',
+      'Roles',
       'Teams',
     ]);
     // Without the capability there is no Access page at all.

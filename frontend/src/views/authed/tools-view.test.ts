@@ -1233,6 +1233,72 @@ describe('ToolsView (approvals + conditions)', () => {
     expect((el as any).oauthAlert).to.equal(null);
   });
 
+  for (const modern of [false, true]) {
+    it(`rechecks own-server authority on edit in the Tools host (new frame: ${modern})`, async () => {
+      setNewConsoleForTest(modern);
+      const server = {
+        id: 'server',
+        name: 'Reports',
+        url: 'https://example.com/mcp',
+        status: 'active',
+        auth_type: 'oauth',
+        connection_mode: 'shared',
+        owner_user_id: 'viewer',
+      };
+      fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+        Response.json({
+          id: 'viewer',
+          account_id: 'account',
+          permissions: [
+            'view_tools',
+            'view_mcp_servers',
+            'manage_own_mcp_servers',
+          ],
+        })
+      );
+      fetchStub
+        .withArgs('/api/v1/mcp-servers')
+        .callsFake(async () => Response.json([server]));
+      let owner: string | null = null;
+      fetchStub
+        .withArgs('/api/v1/mcp-servers/server')
+        .callsFake(async () =>
+          Response.json({ ...server, owner_user_id: owner })
+        );
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        const root = el.shadowRoot!;
+        const editor = () =>
+          root.querySelector('tools-editor-component')?.shadowRoot;
+        const edit = () =>
+          editor()?.querySelector<HTMLElement>('[data-action="edit"]');
+        await waitUntil(() => !!edit());
+        edit()!.click();
+        await waitUntil(() =>
+          fetchStub.calledWith('/api/v1/mcp-servers/server')
+        );
+        await el.updateComplete;
+        expect(root.querySelector('mcp-server-form')).to.be.null;
+        owner = 'viewer';
+        edit()!.click();
+        await waitUntil(() => !!root.querySelector('mcp-server-form'));
+        expect(root.querySelector('mcp-server-form')).to.have.property(
+          'canManageConnections',
+          false
+        );
+        expect(
+          editor()!.querySelector(
+            '[data-action="add-rule"], .server-access-action'
+          )
+        ).to.be.null;
+        expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'PUT')).to
+          .be.false;
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
+
   it('fetches OAuth edit details on demand and preserves credential markers', async () => {
     const detail = {
       id: 'oauth-server',

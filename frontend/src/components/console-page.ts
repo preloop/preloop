@@ -80,14 +80,18 @@ export function consolePage(
       if (members || invitations)
         page.tabs.push({ ...(members ?? invitations)!, label: 'Members' });
       page.tabs.push(
-        ...links.filter((item) => ['Teams', 'Access'].includes(item.label))
+        ...links.filter((item) =>
+          ['Roles', 'Teams', 'Access'].includes(item.label)
+        )
       );
       page.current =
-        legacy === 'settings/teams'
-          ? 'Teams'
-          : legacy === 'settings/access-grants'
-            ? 'Access'
-            : 'Members';
+        legacy === 'settings/roles'
+          ? 'Roles'
+          : legacy === 'settings/teams'
+            ? 'Teams'
+            : legacy === 'settings/access-grants'
+              ? 'Access'
+              : 'Members';
       if (legacy === 'settings/users') page.title = 'People';
       if (page.current === 'Access') page.title = 'Access';
       if (page.current === 'Members' && members && invitations) {

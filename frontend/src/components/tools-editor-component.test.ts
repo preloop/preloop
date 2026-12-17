@@ -28,6 +28,47 @@ describe('ToolsEditorComponent – MCP server actions', () => {
     access_rules: [],
   };
 
+  it('requires both policy and tool management for direct writes', async () => {
+    for (const permissions of [
+      ['manage_tools'],
+      ['manage_policies'],
+      ['manage_tools', 'manage_policies'],
+    ]) {
+      const el = await fixture<ToolsEditorComponent>(html`
+        <tools-editor-component
+          .permissions=${permissions}
+          .mcpServers=${[server]}
+          .tools=${[tool]}
+        ></tools-editor-component>
+      `);
+      const allowed = permissions.length === 2;
+      expect(!!el.shadowRoot!.querySelector('[data-action=suggest]')).to.equal(
+        allowed
+      );
+      expect(!!el.shadowRoot!.querySelector('[data-action=add-rule]')).to.equal(
+        allowed
+      );
+    }
+  });
+
+  it('offers server actions only on a server created by the member', async () => {
+    for (const owner of ['member', 'other', null]) {
+      const el = await fixture<ToolsEditorComponent>(html`
+        <tools-editor-component
+          .memberId=${'member'}
+          .permissions=${['manage_own_mcp_servers']}
+          .mcpServers=${[{ ...server, owner_user_id: owner }]}
+          .tools=${[tool]}
+        ></tools-editor-component>
+      `);
+      for (const action of ['edit', 'refresh', 'delete']) {
+        expect(
+          !!el.shadowRoot!.querySelector('[data-action=' + action + ']')
+        ).to.equal(owner === 'member');
+      }
+    }
+  });
+
   for (const [state, label] of [
     ['connected', 'Disconnect discovery'],
     ['connecting', 'Cancel discovery sign-in'],

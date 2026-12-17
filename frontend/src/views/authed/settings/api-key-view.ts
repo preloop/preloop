@@ -259,7 +259,7 @@ export class ApiKeyView extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    if (this.keyId) {
+    if (this.keyId && !new URLSearchParams(location.search).has('assign')) {
       this.loadData();
     }
   }
@@ -680,6 +680,22 @@ export class ApiKeyView extends LitElement {
   }
 
   render() {
+    // A key's activity and governance belong to its creator. An administrator
+    // following an assignment link only needs the independently authorized panel.
+    if (
+      this.keyId &&
+      new URLSearchParams(location.search).has('assign') &&
+      !this.apiKey
+    ) {
+      return html`<div class="container">
+        <view-header headerText="API key"></view-header>
+        <upstream-connections
+          kind="key"
+          .principalId=${this.keyId}
+        ></upstream-connections>
+        <a href="/console/settings/api-keys">Back to API keys</a>
+      </div>`;
+    }
     if (this.loading) {
       return html`
         <div class="loading-container">
