@@ -7,11 +7,13 @@
 import { expect, fixtureCleanup, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
-import { invalidateApiCaches } from '../api';
+import { invalidateApiCaches, type UserProfile } from '../api';
 import {
+  type ConsoleNavigation,
+  type ConsolePreferences,
   resetConsolePreferencesForTest,
-  setNewConsoleForTest,
 } from '../utils/console-preferences';
+import type { ExtensionDefinition } from './extension-definition';
 import { path } from './extension-evidence';
 import './lit-app';
 
@@ -50,7 +52,9 @@ describe('extension definition history with the real router', () => {
     app.shadowRoot?.querySelector('main')?.querySelector('console-shell');
   const host = () => shell()?.querySelector(':scope > extension-detail-view');
   const definition = () =>
-    host()?.shadowRoot?.querySelector('extension-definition') ?? null;
+    host()?.shadowRoot?.querySelector<ExtensionDefinition>(
+      'extension-definition'
+    ) ?? null;
   const heading = () =>
     definition()?.shadowRoot?.querySelector<HTMLElement>('h1') ?? null;
 
@@ -108,7 +112,8 @@ describe('extension definition history with the real router', () => {
     };
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
-    setNewConsoleForTest(true);
+    // Let the real shell establish the session from the saved choice and scope.
+    const scope = 'membership-scope';
     sinon.stub(window, 'fetch').callsFake(async (input) => {
       const url = new URL(
         String(input instanceof Request ? input.url : input),
@@ -118,12 +123,40 @@ describe('extension definition history with the real router', () => {
       if (url.pathname.endsWith('/auth/users/me'))
         body = {
           id: 'member',
+          person_id: 'person',
           account_id: 'account',
-          username: 'jane',
-          email: 'jane@example.com',
+          username: 'member',
+          email: 'member@example.com',
           email_verified: true,
-          permissions: null,
-        };
+          team_ids: [],
+          permissions: ['view_agents'],
+        } satisfies UserProfile;
+      else if (url.pathname.endsWith('/features')) body = { features: {} };
+      else if (url.pathname.endsWith('/account/details'))
+        body = { id: 'account', organization_name: 'Example' };
+      else if (url.pathname.endsWith('/console/me'))
+        body = {
+          scope,
+          revision: '1',
+          new_console: true,
+          impersonating: false,
+          revealed: ['agents'],
+          show_everything: false,
+          sections: {},
+          home_tab: null,
+        } satisfies ConsolePreferences;
+      else if (url.pathname.endsWith('/console/navigation'))
+        body = {
+          scope,
+          permission_revision: '1',
+          children: {
+            home: ['briefing'],
+            inbox: ['attention'],
+            agents: ['agents'],
+          },
+          exists: {},
+          sections: [],
+        } satisfies ConsoleNavigation;
       else if (url.pathname.endsWith('/api/v1' + path)) {
         const id = url.searchParams.get('extension_id');
         if (url.searchParams.get('view') === 'review' && id) {
