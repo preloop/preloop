@@ -176,9 +176,14 @@ describe('console route aliases', () => {
       // A frame-only leaf (new Home, Start, plan) yields to the old page
       // while the old frame is selected.
       if (
-        ['briefing-view', 'start-view', 'rollout-plan', 'home-map'].includes(
-          leafRoute.component
-        )
+        [
+          'briefing-view',
+          'delivery-definition-view',
+          'start-view',
+          'rollout-plan',
+          'home-map',
+          'roles-view',
+        ].includes(leafRoute.component)
       ) {
         expect(leafRoute.matchesSearch?.(params)).to.equal(false);
         continue;
