@@ -3381,6 +3381,13 @@ async def update_account_managed_agent(
         if update.lifecycle_action not in {None, "decommission"}:
             raise HTTPException(422, "Flow choices apply only to offboarding")
         offboard_flows(db, current_user, agent, update.offboard_flows)
+    elif (
+        update.lifecycle_action == "decommission"
+        and crud_flow.has_unsupported_dependency(
+            db, account_id=account.id, agent_id=agent.id
+        )
+    ):
+        raise HTTPException(409, "The agent is still in use.")
     prior_lifecycle_state = agent.lifecycle_state
     previous_owner_user_id = str(agent.owner_user_id) if agent.owner_user_id else None
     previous_display_name = agent.display_name
@@ -3633,6 +3640,13 @@ async def delete_account_managed_agent(
     subscriptions = crud_ai_model.agent_subscription_models(
         db, account_id=account.id, agent_id=agent.id, for_update=detach_subscriptions
     )
+    if crud_flow.has_unsupported_dependency(
+        db,
+        account_id=account.id,
+        agent_id=agent.id,
+        model_ids={str(row.id) for row in subscriptions},
+    ):
+        raise HTTPException(409, "The agent or one of its models is still in use.")
     if subscriptions and not detach_subscriptions:
         raise HTTPException(
             409,

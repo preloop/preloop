@@ -10,9 +10,10 @@ from sqlalchemy.sql.expression import Grouping
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm import Query, Session, joinedload, load_only
 
-from .. import models, schemas
+from preloop.models import models, schemas
 from .base import CRUDBase
 from .flow_list import FlowListQuery
+from .flow_visibility import ordinary_flow
 from .name_search import NameSearch
 
 
@@ -56,6 +57,10 @@ class CRUDFlow(CRUDBase[models.Flow]):
         """Initialize with the Flow model."""
         super().__init__(model=models.Flow)
 
+    def _ordinary(self, db: Session) -> Query:
+        """Start all flow lookups with the same resource boundary."""
+        return db.query(self.model).filter(ordinary_flow())
+
     def lock_review_pair(
         self, db: Session, *, account_id: UUID, caller_id: UUID, target_id: UUID
     ) -> None:
@@ -63,6 +68,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         db.execute(
             select(models.Flow.id)
             .where(
+                ordinary_flow(),
                 models.Flow.account_id == account_id,
                 models.Flow.id.in_([caller_id, target_id]),
             )
@@ -86,6 +92,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
             select(models.Flow, run.start_time)
             .join(run, run.flow_id == models.Flow.id)
             .where(
+                ordinary_flow(),
                 models.Flow.id == flow_id,
                 models.Flow.account_id == account_id,
                 run.id == execution_id,
@@ -120,7 +127,9 @@ class CRUDFlow(CRUDBase[models.Flow]):
         enabled_only: bool = False,
     ) -> list[models.Flow]:
         """Resolve the intersection of account, grant and requested target."""
-        query = select(models.Flow).where(models.Flow.account_id == account_id)
+        query = select(models.Flow).where(
+            ordinary_flow(), models.Flow.account_id == account_id
+        )
         if exclude_ids:
             query = query.where(models.Flow.id.not_in(exclude_ids))
         if enabled_only:
@@ -175,7 +184,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
             The current ``config_revision``, or None when the flow is not found.
         """
         query = select(self.model.config_revision).where(
-            self.model.id == UUID(str(flow_id))
+            ordinary_flow(), self.model.id == UUID(str(flow_id))
         )
         if account_id is not None:
             query = query.where(self.model.account_id == UUID(str(account_id)))
@@ -240,11 +249,70 @@ class CRUDFlow(CRUDBase[models.Flow]):
         )
 
     @staticmethod
-    def _fallback_selection_filter(config: Any, keys: set[str]) -> Any:
+    def _fallback_selection_filter(
+        config: Any, keys: set[str], *, normalize: bool = False
+    ) -> Any:
         """Match an explicitly selected hosted fallback model."""
+        identifier = config["fallback_model_identifier"].astext
+        if normalize:
+            # The executor strips surrounding whitespace. Keep the existing
+            # exact slot matching for edits to ordinary configurations.
+            # Match Python str.strip() independently of the database locale.
+            whitespace = (
+                " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680"
+                "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009"
+                "\u200a\u2028\u2029\u202f\u205f\u3000"
+            )
+            identifier = func.btrim(identifier, whitespace)
         return (config["harness_fallback"].astext == "fallback_server") & (
-            config["fallback_model_identifier"].astext.in_(keys)
+            identifier.in_(keys)
         )
+
+    def _dependency_filter(
+        self,
+        *,
+        agent_id: UUID | None,
+        model_ids: set[str] | None,
+        fallback_keys: set[str] | None,
+        normalize_fallback: bool = False,
+    ) -> Any:
+        """Match explicit dependencies, including wrapped legacy selections."""
+        config = self._offboard_agent_config()
+        matches = [
+            self._model_selection_filter(key, config) for key in sorted(model_ids or ())
+        ]
+        if agent_id is not None:
+            matches.append(config["target_agent_id"].astext == str(agent_id))
+        if fallback_keys:
+            matches.append(
+                self._fallback_selection_filter(
+                    config, fallback_keys, normalize=normalize_fallback
+                )
+            )
+        return or_(False, *matches)
+
+    def has_unsupported_dependency(
+        self,
+        db: Session,
+        *,
+        account_id: UUID | str,
+        agent_id: UUID | None = None,
+        model_ids: set[str] | None = None,
+        fallback_keys: set[str] | None = None,
+    ) -> bool:
+        """Check even disabled dependencies without projecting a protected row."""
+        predicate = self._dependency_filter(
+            agent_id=agent_id,
+            model_ids=model_ids,
+            fallback_keys=fallback_keys,
+            normalize_fallback=True,
+        )
+        blocked = (
+            select(self.model.id)
+            .where(self.model.account_id == account_id, predicate, ~ordinary_flow())
+            .exists()
+        )
+        return bool(db.scalar(select(blocked)))
 
     def list_offboard_dependencies(
         self,
@@ -257,18 +325,12 @@ class CRUDFlow(CRUDBase[models.Flow]):
         for_update: bool = False,
     ) -> list[models.Flow]:
         """Find or lock flows that select the agent or any affected model."""
-        config = self._offboard_agent_config()
         query = (
-            db.query(self.model)
+            self._ordinary(db)
             .filter(
                 self.model.account_id == account_id,
-                or_(
-                    config["target_agent_id"].astext == str(agent_id),
-                    self._fallback_selection_filter(config, fallback_keys),
-                    *(
-                        self._model_selection_filter(key, config)
-                        for key in sorted(model_ids)
-                    ),
+                self._dependency_filter(
+                    agent_id=agent_id, model_ids=model_ids, fallback_keys=fallback_keys
                 ),
             )
             .order_by(self.model.id)
@@ -292,8 +354,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
 
         Match only supported configuration fields, never arbitrary JSON strings
         or historical execution snapshots. Disabled flows retain configuration.
-        ``limit=None`` returns every match (the delete check needs all of
-        them); ``with_agent_config`` loads the configuration in the same query.
+        ``limit=None`` returns every ordinary match. Destructive callers must
+        check has_unsupported_dependency first, even on a forced operation.
         """
         columns = [
             self.model.id,
@@ -312,7 +374,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
                 self._fallback_selection_filter(config, offboard_fallback_keys),
             )
         query = (
-            db.query(self.model)
+            self._ordinary(db)
             .options(load_only(*columns))
             .filter(
                 self.model.account_id == account_id,
@@ -377,7 +439,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Join the model and the credential columns its health reads, so a page
         of flows does not load one secret per model.
         """
-        return db.query(self.model).options(
+        return self._ordinary(db).options(
             joinedload(self.model.ai_model).options(self._health_secret_option())
         )
 
@@ -405,10 +467,13 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             The flow object if found, otherwise None.
         """
-        # Convert to string if UUID
-        id_str = str(id) if isinstance(id, UUID) else id
-
-        query = db.query(self.model).filter(cast(self.model.id, String) == id_str)
+        try:
+            flow_id = UUID(str(id))
+        except ValueError:
+            return None
+        if str(flow_id) != str(id):
+            return None
+        query = self._ordinary(db).filter(self.model.id == flow_id)
         if refresh or for_execution:
             query = query.populate_existing().options(joinedload(self.model.ai_model))
         if for_update:
@@ -457,7 +522,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         filter visibility before paging.
         """
         if lookup == "trigger":
-            query = db.query(self.model).options(
+            query = self._ordinary(db).options(
                 load_only(
                     self.model.id,
                     self.model.trigger_event_source,
@@ -485,7 +550,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
                     self.model.allowed_mcp_tools,
                 ]
             )
-            query = db.query(self.model).options(
+            query = self._ordinary(db).options(
                 load_only(
                     self.model.id,
                     self.model.account_id,
@@ -590,7 +655,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             The number of matching flows before authorizer filtering.
         """
-        query: Query = db.query(func.count(self.model.id))
+        query: Query = db.query(func.count(self.model.id)).filter(ordinary_flow())
         shared_ids: list[Any] = []
         if include_shared:
             from preloop.plugins.account_hooks import (
@@ -626,7 +691,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             Matching account-owned, non-preset flows, oldest first.
         """
-        query = db.query(self.model).filter(
+        query = self._ordinary(db).filter(
             self.model.account_id.isnot(None),
             self.model.is_preset.is_(False),
             self.model.created_by_user_id.is_(None),
@@ -693,7 +758,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
 
         Global presets are system-wide templates that are available to all accounts.
         """
-        query = db.query(self.model).filter(
+        query = self._ordinary(db).filter(
             self.model.is_preset,
             self.model.account_id.is_(None),
         )
@@ -716,7 +781,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         from sqlalchemy import or_
 
         account_id_str = str(account_id) if isinstance(account_id, UUID) else account_id
-        query = db.query(self.model).filter(
+        query = self._ordinary(db).filter(
             self.model.is_preset,
             or_(
                 self.model.account_id.is_(None),
@@ -740,6 +805,20 @@ class CRUDFlow(CRUDBase[models.Flow]):
             )
         return query.offset(skip).limit(limit).all()
 
+    def get_by_name_case_insensitive(
+        self, db: Session, *, name: str, account_id: str | UUID | None
+    ) -> models.Flow | None:
+        """Resolve a delegation reference during allowlist validation."""
+        return (
+            self._ordinary(db)
+            .filter(
+                func.lower(self.model.name) == name.lower(),
+                cast(self.model.account_id, String) == str(account_id),
+            )
+            .order_by(self.model.created_at.asc())
+            .first()
+        )
+
     def get_by_name_and_account(
         self,
         db: Session,
@@ -757,7 +836,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             Flow if found, None otherwise
         """
-        query = db.query(self.model).filter(self.model.name == name)
+        query = self._ordinary(db).filter(self.model.name == name)
         if account_id is None:
             query = query.filter(self.model.account_id.is_(None))
         else:
@@ -774,6 +853,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         if not names:
             return set()
         query = select(self.model.name).where(
+            ordinary_flow(),
             self.model.is_preset,
             self.model.account_id.is_(None),
             self.model.name.in_(names),
@@ -789,7 +869,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Retrieve a global preset by name.
         """
         return (
-            db.query(self.model)
+            self._ordinary(db)
             .filter(
                 self.model.name == name,
                 self.model.is_preset,
@@ -816,7 +896,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
             else source_preset_id
         )
         return (
-            db.query(self.model)
+            self._ordinary(db)
             .filter(
                 cast(self.model.account_id, String) == account_id_str,
                 cast(self.model.source_preset_id, String) == preset_id_str,
@@ -849,7 +929,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
             The subscribed flows, possibly empty.
         """
         rows = (
-            db.query(self.model)
+            self._ordinary(db)
             .filter(
                 cast(self.model.account_id, String) == str(account_id),
                 self.model.trigger_event_source == "flow_execution",
@@ -921,7 +1001,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
             # No project_id provided - match flows with no project filter
             project_match = wildcard_project
 
-        query = db.query(self.model).filter(
+        query = self._ordinary(db).filter(
             # Source matches exactly OR flow accepts any source (null)
             or_(
                 self.model.trigger_event_source == event_source,
@@ -946,7 +1026,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Used by the scheduler to reconcile cron jobs.
         """
         return (
-            db.query(self.model)
+            self._ordinary(db)
             .filter(
                 self.model.trigger_event_source == "schedule",
                 self.model.is_enabled.is_(True),
@@ -1255,7 +1335,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         account_id_str = str(account_id) if isinstance(account_id, UUID) else account_id
 
         db_flow = (
-            db.query(self.model)
+            self._ordinary(db)
             .filter(
                 cast(self.model.id, String) == id_str,
                 cast(self.model.account_id, String) == account_id_str,

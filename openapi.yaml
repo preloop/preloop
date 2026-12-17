@@ -13422,9 +13422,9 @@ paths:
       description: 'Counts by status, human approval inputs and mean response time.
 
 
-        Computed over every request of the account, so the page no longer has
+        Computed over the requests visible to this viewer in the account,
 
-        to load the whole history to count it.'
+        before paging.'
       operationId: get_approval_request_stats_api_v1_approval_requests_stats_get
       responses:
         '200':

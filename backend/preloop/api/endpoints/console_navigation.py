@@ -169,13 +169,19 @@ def read_waiting_count(
     db: Session = Depends(get_db_session),
 ) -> WaitingCount:
     """Count the pending Inbox preview independently of its first page."""
-    from preloop.api.endpoints.approval_requests import check_global_approval_permission
+    from preloop.api.endpoints.approval_requests import (
+        check_global_approval_permission,
+        consent_viewer,
+    )
 
     check_global_approval_permission(
         "view_approvals", current_user=user, db=db, request=request
     )
     count, expiry = crud_approval_request.waiting_count(
-        db, user=user, now=datetime.now(UTC).replace(tzinfo=None)
+        db,
+        user=user,
+        viewer_id=consent_viewer(user),
+        now=datetime.now(UTC).replace(tzinfo=None),
     )
     return WaitingCount(
         scope=console_preference.scope_key(user, operator),
