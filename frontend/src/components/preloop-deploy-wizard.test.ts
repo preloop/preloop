@@ -789,6 +789,62 @@ describe('PreloopDeployWizard custom agent path', () => {
     expect(root.querySelector('[name="allowed_models"]')).to.exist;
   });
 
+  for (const unavailable of ['tools/summary', 'mcp-servers']) {
+    it(`keeps registration available without ${unavailable}`, async () => {
+      fetchStub.callsFake(async (url: string) => {
+        if (url.endsWith('/' + unavailable))
+          return new Response(null, { status: 403 });
+        if (url.endsWith('/tool-sets/callers'))
+          return Response.json([
+            { kind: 'users', id: 'member', name: 'Member' },
+          ]);
+        if (url.endsWith('/tool-sets'))
+          return Response.json([
+            {
+              id: 'set',
+              slug: 'projects',
+              name: 'Projects',
+              enabled: true,
+              members: [],
+            },
+          ]);
+        return Response.json([]);
+      });
+      const el = await fixture<PreloopDeployWizard>(
+        html`<preloop-deploy-wizard
+          initial-path="custom"
+          .isAdmin=${true}
+        ></preloop-deploy-wizard>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('sl-option[value="member"]'));
+      expect(root.querySelector('sl-option[value="set"]')).to.exist;
+      enter(root, '[name="display_name"]', 'Test client');
+      root.querySelector<HTMLElement>('[data-create-set]')!.click();
+      await waitUntil(() => !!root.querySelector('[role="alert"]'));
+      expect(root.querySelector('tool-sets-panel')).to.be.null;
+      const button = root.querySelector<HTMLButtonElement>(
+        '.wizard-actions [variant="primary"]'
+      )!;
+      expect(button.disabled).to.be.false;
+      enter(root, '[name="usage"]', 'mcp');
+      await el.updateComplete;
+      expect(button.disabled).to.be.false;
+      enter(root, '[label="Tool set"]', 'set');
+      await waitUntil(() => !!root.querySelector('[data-empty-set]'));
+      expect(button.disabled).to.be.true;
+      const ack = root.querySelector<HTMLInputElement>('[data-empty-set]')!;
+      ack.checked = true;
+      ack.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+      expect(button.disabled).to.be.false;
+      stubApi();
+      button.click();
+      await waitUntil(() => !!root.querySelector('[data-key]'));
+      expect(root.textContent).to.include('/mcp/v1/sets/projects');
+    });
+  }
+
   it('checks effective access on the set selected in Tools and resets acknowledgement on change', async () => {
     const set = { enabled: true, members: [], include_builtins: true };
     fetchStub.callsFake(async (url: string) => {

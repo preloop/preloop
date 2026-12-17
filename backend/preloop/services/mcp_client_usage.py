@@ -29,7 +29,7 @@ def record_client_use(
 
 
 def record_agent_tool_use(key_id: str) -> None:
-    """Mark the authenticated agent credential used on tool calls, not discovery.
+    """Record successful tool calls by the authenticated agent credential.
 
     Durable MCP callers can run without a runtime session or metered model
     requests. The setup wizard watches this credential's last use instead.

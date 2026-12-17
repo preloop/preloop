@@ -567,6 +567,20 @@ def test_key_and_client_wire_boundaries(
             ).status_code
             == 200
         )
+        # An allowed route may still be refused by the account policy.
+        with patch(
+            "preloop.services.policy_evaluator.evaluate_policy_async",
+            AsyncMock(return_value=("deny", None, "Blocked")),
+        ):
+            blocked = rpc(
+                "/mcp/v1/sets/investigate/discovery",
+                "tools/call",
+                issued["token"],
+                "call_tool",
+                {"name": "desk_read", "arguments": {}},
+            )
+        assert blocked["result"]["isError"]
+        assert admin_client.get(credentials).json()[0]["last_used_at"] is None
         call = rpc(
             "/mcp/v1/sets/investigate", "tools/call", issued["token"], "desk_read"
         )
@@ -580,9 +594,24 @@ def test_key_and_client_wire_boundaries(
             == 204
         )
         assert "desk_read" in names("/mcp/v1", issued["token"])
+        fresh = admin_client.post(credentials, json={"name": "Discovery key"}).json()
+        hidden = rpc(
+            "/mcp/v1/discovery",
+            "tools/call",
+            fresh["token"],
+            "call_tool",
+            {"name": "not_listed", "arguments": {}},
+        )
+        assert hidden["result"]["isError"]
+        keys = {row["id"]: row for row in admin_client.get(credentials).json()}
+        assert keys[fresh["credential"]["id"]]["last_used_at"] is None
         bind = admin_client.put(f"{ROOT}/keys/{key_id}", json={"tool_set_id": set_id})
         assert bind.status_code == 204
-        listed_key = admin_client.get(credentials).json()[0]
+        listed_key = next(
+            row
+            for row in admin_client.get(credentials).json()
+            if row["api_key_id"] == key_id
+        )
         assert (listed_key["tool_set_id"], listed_key["tool_set_name"]) == (
             set_id,
             "Support",

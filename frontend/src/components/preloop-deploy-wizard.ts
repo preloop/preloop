@@ -160,7 +160,9 @@ export class PreloopDeployWizard extends LitElement {
   @state() private customUsage: AgentUsage = 'both';
   @state() private creatingSet = false;
   @state() private emptySetAccepted = false;
-  @state() private customTools: ToolSummary[] = [];
+  @state() private customTools: ToolSummary[] | null = null;
+  @state() private catalogueLoading = false;
+  @state() private catalogueError = false;
   @state() private customServers: { id: string; name: string }[] = [];
   @state() private customChoicesLoading = false;
   @state() private customChoicesError = '';
@@ -171,23 +173,47 @@ export class PreloopDeployWizard extends LitElement {
     this.customChoicesLoading = true;
     this.customChoicesError = '';
     try {
-      const [callers, sets, tools, servers] = await Promise.all([
+      const [callers, sets] = await Promise.all([
         toolSetRequest<Caller[]>('/callers', 'GET'),
         toolSetRequest<ToolSet[]>(),
-        getToolsSummary(),
-        getMCPServers(),
       ]);
       this.customOwners = callers.filter((caller) => caller.kind === 'users');
       this.customSets = sets;
-      this.customTools = tools;
-      this.customServers = servers;
-      if (this.initialSetSlug && !this.customSet)
-        this.customSet =
-          sets.find((set) => set.slug === this.initialSetSlug)?.id ?? '';
+      if (this.initialSetSlug && !this.customSet) {
+        this.selectCustomSet(
+          sets.find((set) => set.slug === this.initialSetSlug)?.id ?? ''
+        );
+      }
     } catch (error) {
       this.customChoicesError = (error as Error).message;
     } finally {
       this.customChoicesLoading = false;
+    }
+  }
+
+  /** A set preview needs tool summaries. Only the editor needs server access. */
+  private async loadCustomCatalogue(openEditor: boolean): Promise<void> {
+    if (this.catalogueLoading) return;
+    this.catalogueLoading = true;
+    this.catalogueError = false;
+    const generation = this.registrationGeneration;
+    try {
+      const [tools, servers] = await Promise.all([
+        this.customTools ?? getToolsSummary(),
+        openEditor ? getMCPServers() : [],
+      ]);
+      if (generation !== this.registrationGeneration) return;
+      this.customTools = tools;
+      if (openEditor) {
+        this.customServers = servers;
+        this.creatingSet = true;
+      }
+    } catch {
+      if (generation === this.registrationGeneration)
+        this.catalogueError = true;
+    } finally {
+      if (generation === this.registrationGeneration)
+        this.catalogueLoading = false;
     }
   }
 
@@ -196,16 +222,18 @@ export class PreloopDeployWizard extends LitElement {
     return this.customSets.find((set) => set.id === this.customSet);
   }
 
-  private get emptySet(): boolean {
+  private get needsSetAcknowledgement(): boolean {
     const set = this.assignedSet;
     return (
       !!set &&
-      !scopeDecisions(set, this.customTools).some((row) => row.included)
+      (!this.customTools ||
+        !scopeDecisions(set, this.customTools).some((row) => row.included))
     );
   }
 
   private selectCustomSet(id: string): void {
     this.customSet = id;
+    if (id && !this.customTools) void this.loadCustomCatalogue(false);
     this.emptySetAccepted = false;
   }
 
@@ -546,6 +574,9 @@ export class PreloopDeployWizard extends LitElement {
     this.call = null;
     this.customDisplayName = '';
     this.customOwner = '';
+    this.customTools = null;
+    this.catalogueLoading = false;
+    this.catalogueError = false;
     this.selectCustomSet('');
     this.customCredentialId = '';
     this.creatingSet = false;
@@ -647,7 +678,11 @@ export class PreloopDeployWizard extends LitElement {
    * MCP-only registration never sends bindings, including after Back.
    */
   private async handleCustomRegister(): Promise<void> {
-    if (this.customBusy || (this.emptySet && !this.emptySetAccepted)) return;
+    if (
+      this.customBusy ||
+      (this.needsSetAcknowledgement && !this.emptySetAccepted)
+    )
+      return;
     const generation = ++this.registrationGeneration;
     const displayName = this.customDisplayName.trim();
     if (!displayName) {
@@ -1370,7 +1405,10 @@ export class PreloopDeployWizard extends LitElement {
 
   private renderCustomToolSet() {
     const disabled =
-      this.customBusy || this.customChoicesLoading || !!this.customChoicesError;
+      this.customBusy ||
+      this.customChoicesLoading ||
+      this.catalogueLoading ||
+      !!this.customChoicesError;
     return html`
       <div class="wizard-field">
         <sl-select
@@ -1389,18 +1427,30 @@ export class PreloopDeployWizard extends LitElement {
           size="small"
           data-create-set
           ?disabled=${disabled}
-          @click=${() => (this.creatingSet = true)}
+          ?loading=${this.catalogueLoading}
+          @click=${() => this.loadCustomCatalogue(true)}
           >Create tool set</sl-button
         >
         ${
-          this.emptySet
+          this.catalogueError
+            ? html`<p role="alert">
+                Could not load the tool catalogue. You can still select a saved
+                set or retry Create tool set.
+              </p>`
+            : nothing
+        }
+        ${
+          this.needsSetAcknowledgement && !this.catalogueLoading
             ? html`<sl-checkbox
                 data-empty-set
                 .checked=${this.emptySetAccepted}
                 ?disabled=${this.customBusy}
                 @sl-change=${(event: Event) => (this.emptySetAccepted = (event.target as HTMLInputElement).checked)}
-                >I understand this set gives the agent access to zero
-                tools.</sl-checkbox
+                >${
+                  this.customTools
+                    ? 'I understand this set gives the agent access to zero tools.'
+                    : 'I understand the tool count is unavailable and this set may give the agent access to zero tools.'
+                }</sl-checkbox
               >`
             : nothing
         }
@@ -1409,7 +1459,7 @@ export class PreloopDeployWizard extends LitElement {
         this.creatingSet
           ? html`<tool-sets-panel
               create-only
-              .tools=${this.customTools}
+              .tools=${this.customTools ?? []}
               .servers=${this.customServers}
               @tool-set-cancel=${() => (this.creatingSet = false)}
               @tool-set-created=${({ detail }: CustomEvent<ToolSet>) => {
@@ -1427,8 +1477,9 @@ export class PreloopDeployWizard extends LitElement {
     const needsToolSetCheck =
       this.customUsage !== 'models' &&
       (this.customChoicesLoading ||
+        this.catalogueLoading ||
         !!this.customChoicesError ||
-        (this.emptySet && !this.emptySetAccepted));
+        (this.needsSetAcknowledgement && !this.emptySetAccepted));
     return html`
       ${this.renderStepHeader(
         'Name the agent',
