@@ -10,13 +10,19 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import type { MCPServer } from './mcp-server-card';
-import { memberConnection, type ConnectionState } from '../utils/mcp-sign-in';
+import {
+  memberConnection,
+  watchPendingSignIns,
+  type ConnectionState,
+} from '../utils/mcp-sign-in';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 
 interface Assignment {
   id: string;
   mode: string;
+  state?: ConnectionState;
+  sign_in_error?: string | null;
   user_id?: string;
   agent_id?: string;
   api_key_id?: string;
@@ -28,13 +34,14 @@ interface Connection {
   name: string;
   auth_type: string;
   state: ConnectionState;
+  sign_in_error?: string | null;
   can_administer: boolean;
   provider_identity?: string;
   assignments: Assignment[];
 }
 type SignInTarget = Pick<
   Connection,
-  'server_id' | 'name' | 'auth_type' | 'state'
+  'server_id' | 'name' | 'auth_type' | 'state' | 'sign_in_error'
 >;
 
 interface Member {
@@ -77,6 +84,22 @@ export class UpstreamConnections extends LitElement {
   @state() private error = '';
   @state() private busy = false;
   private generation = 0;
+
+  constructor() {
+    super();
+    watchPendingSignIns(
+      this,
+      () =>
+        !this.summary &&
+        !this.inventory &&
+        this.rows.some((row) =>
+          this.principalId
+            ? this.assigned[row.server_id]?.state === 'connecting'
+            : row.state === 'connecting'
+        ),
+      () => this.load(false)
+    );
+  }
 
   static styles = css`
     :host {
@@ -174,6 +197,8 @@ export class UpstreamConnections extends LitElement {
         return (
           !row ||
           row.state !== server.member_connection_state ||
+          (row.sign_in_error ?? null) !==
+            (server.member_sign_in_error ?? null) ||
           row.name !== server.name ||
           row.auth_type !== server.auth_type
         );
@@ -187,7 +212,7 @@ export class UpstreamConnections extends LitElement {
     );
   }
 
-  private async load(): Promise<void> {
+  private async load(scroll = true): Promise<void> {
     const generation = ++this.generation;
     try {
       const all: Connection[] = await request('');
@@ -213,9 +238,10 @@ export class UpstreamConnections extends LitElement {
       this.rows = rows;
       this.members = members;
       this.assigned = assigned;
+      if (!scroll) return;
       const params = new URLSearchParams(location.search);
       const target = params.get('connect');
-      if (this.principalId && this.kind === 'key') {
+      if (this.principalId) {
         const id = params.get('assign');
         if (id && rows.some((row) => row.server_id === id)) {
           await this.updateComplete;
@@ -250,9 +276,10 @@ export class UpstreamConnections extends LitElement {
           new CustomEvent('member-connections-changed', {
             bubbles: true,
             composed: true,
-            detail: this.rows.map(({ server_id, state }) => ({
+            detail: this.rows.map(({ server_id, state, sign_in_error }) => ({
               server_id,
               state,
+              sign_in_error,
             })),
           })
         );
@@ -346,7 +373,7 @@ export class UpstreamConnections extends LitElement {
   private action(row: SignInTarget, assignment?: Assignment): TemplateResult {
     const label = this.principalId
       ? 'Assign connection'
-      : memberConnection(row.state).action;
+      : memberConnection(row.state, row.sign_in_error).action;
     return html`<sl-button
       size="small"
       ?disabled=${this.busy}
@@ -366,8 +393,9 @@ export class UpstreamConnections extends LitElement {
       name: server.name,
       auth_type: server.auth_type,
       state: server.member_connection_state ?? 'disconnected',
+      sign_in_error: server.member_sign_in_error,
     };
-    const member = memberConnection(row.state);
+    const member = memberConnection(row.state, row.sign_in_error);
     return html`<span
       class="summary"
       @click=${(event: Event) => event.stopPropagation()}
@@ -396,9 +424,15 @@ export class UpstreamConnections extends LitElement {
     const assignee = this.members[row.server_id]?.find(
       (m) => m.user_id === assignment?.user_id
     );
-    const assignedState = assignee
-      ? ' · ' + memberConnection(assignee.state).label
-      : '';
+    const service =
+      assignment?.mode === 'service' && assignment.state
+        ? memberConnection(assignment.state, assignment.sign_in_error)
+        : null;
+    const assignedState = service
+      ? ' · ' + service.label
+      : assignee
+        ? ' · ' + memberConnection(assignee.state).label
+        : '';
     if (this.principalId && assignment?.mode === 'personal') {
       return html`<div class="row" data-server=${row.server_id}>
         <div class="title">
@@ -424,11 +458,23 @@ export class UpstreamConnections extends LitElement {
                         service: 'Dedicated service connection',
                       } as Record<string, string>
                     )[assignment?.mode] || 'No connection assigned'
-                : memberConnection(row.state).label +
-                  (row.provider_identity ? ' as ' + row.provider_identity : '')
+                : memberConnection(row.state, row.sign_in_error).label +
+                  (row.state === 'connected' && row.provider_identity
+                    ? ' as ' + row.provider_identity
+                    : '')
             }${assignedState}</small
           >
         </div>
+        ${
+          service && !service.connected && row.auth_type === 'oauth'
+            ? html`<sl-button
+                size="small"
+                ?disabled=${this.busy}
+                @click=${() => this.act(() => this.oauth(row, this.path(row)))}
+                >${service.action}</sl-button
+              >`
+            : nothing
+        }
         ${this.action(row, assignment)}
         ${!this.principalId && row.state !== 'disconnected' ? html`<sl-button size="small" @click=${() => this.act(() => request('/' + row.server_id, 'DELETE'))}>Disconnect</sl-button>` : nothing}
       </div>
