@@ -93,8 +93,10 @@ export class InboxAccess extends LitElement {
     `,
   ];
 
-  focusDecision(): void {
-    this.renderRoot.querySelector<HTMLElement>('sl-button')?.focus();
+  focusDecision(options?: FocusOptions): boolean {
+    const target = this.renderRoot.querySelector<HTMLElement>('sl-button');
+    target?.focus(options);
+    return Boolean(target);
   }
 
   private give(evidence: AccessEvidence, approved: boolean): void {
