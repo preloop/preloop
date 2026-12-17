@@ -85,6 +85,15 @@ class OAuthContextError(ValueError):
 
 
 @dataclass(frozen=True)
+class RegistrationFallback:
+    """Bind the one permitted registration retry to the original browser grant."""
+
+    user_id: UUID
+    auth_generation: int
+    metadata: dict[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True)
 class OAuthSnapshot:
     """Internal credential snapshot; never serialize or log its config."""
 
@@ -101,6 +110,7 @@ class OAuthSnapshot:
     discovery_only: bool = False
     agent_id: UUID | None = None
     api_key_id: UUID | None = None
+    fallback: RegistrationFallback | None = None
 
 
 def digest(value: str) -> str:
@@ -423,6 +433,7 @@ class CRUDUpstreamMCPOAuth:
         config: dict[str, Any],
         switch_shared: bool = False,
         server_url: str | None = None,
+        fallback_metadata: dict[str, Any] | None = None,
     ) -> None:
         server = self._server(db, snapshot.server_id, snapshot.account_id)
         row = self._selected(db, server, snapshot.connection_id)
@@ -433,10 +444,19 @@ class CRUDUpstreamMCPOAuth:
         user = (
             db.query(models.User)
             .filter_by(id=user_id, account_id=server.account_id, is_active=True)
+            .populate_existing()
             .one_or_none()
         )
         if user is None:
             raise OAuthContextError("OAuth initiating principal is unavailable.")
+        if snapshot.fallback and (
+            user.id != snapshot.fallback.user_id
+            or user.auth_generation != snapshot.fallback.auth_generation
+            or row.lease_id != snapshot.lease_id
+            or row.state != "connecting"
+            or fallback_metadata is not None
+        ):
+            raise OAuthContextError("OAuth registration context changed.")
         if server_url and server_url != server.url:
             # Member consent must never change the account's transport.
             if snapshot.connection_id is not None:
@@ -459,7 +479,7 @@ class CRUDUpstreamMCPOAuth:
             # leaving the console, in the same commit as the pending grant.
             if config.get("client_id") == client_metadata_url(config["redirect_uri"]):
                 method = "Client metadata document (CIMD)."
-            elif snapshot.config.get("client_id"):
+            elif snapshot.config.get("client_id") and not snapshot.fallback:
                 method = "Saved client ID."
             else:
                 method = "Dynamic registration (DCR)."
@@ -492,6 +512,7 @@ class CRUDUpstreamMCPOAuth:
                             "verifier": verifier,
                             "switch_shared": switch_shared,
                             "server_url": server_url,
+                            "fallback_metadata": fallback_metadata,
                         }
                     )
                 ),
@@ -583,6 +604,13 @@ class CRUDUpstreamMCPOAuth:
             server.transport,
             context["config"],
             verifier=context["verifier"],
+            fallback=RegistrationFallback(
+                transaction.user_id,
+                transaction.auth_generation,
+                context["fallback_metadata"],
+            )
+            if context.get("fallback_metadata")
+            else None,
             lease_id=row.lease_id,
             connection_id=transaction.connection_id,
             agent_id=row.agent_id

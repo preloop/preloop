@@ -54,11 +54,26 @@ parameters for the authorization request, such as
 `code_challenge_method`, `resource` or `scope`. When the issuer is
 `https://accounts.google.com`, `access_type=offline` and `prompt=consent` are
 sent by default so Google returns a refresh token; `authorization_params`
-overrides either value. Without a configured client ID, setup prefers a verified public client ID
+overrides either value.
+
+When neither `scope` nor `scopes` is configured, Preloop uses the Bearer
+challenge's `scope` for the verified protected resource. If the resource lists
+supported scopes, every requested scope must appear there. Preloop never
+requests the entire supported list just because it is advertised. For example,
+Inngest rejects a missing scope with `invalid_scope`. Its challenge includes
+write permissions. Configure a narrower scope to restrict the request.
+
+Without a configured client ID, setup prefers a verified public client ID
 metadata document when the issuer advertises support for one. It falls back to
 advertised RFC 7591 dynamic registration when the document is unavailable.
-Configure
-the external HTTPS `PRELOOP_URL` and allow anonymous GET requests to
+If the issuer rejects the automatically selected document with
+`invalid_client`, `invalid_client_metadata` or `unauthorized_client` on a
+verified callback or during code exchange, Preloop tries registration once.
+The browser starts a new authorization with fresh state, cookie and PKCE.
+User denials, scope errors and provider pages that never return to the
+callback do not trigger this retry.
+
+Configure the external HTTPS `PRELOOP_URL` and allow anonymous GET requests to
 `/api/v1/mcp-servers/oauth/client.json` through the reverse proxy. The issuer
 must be able to fetch that URL. Preloop checks that it serves the matching
 client document and exact callback before redirecting the browser.

@@ -876,7 +876,7 @@ def test_auth_probe_requires_create_permission(client: TestClient) -> None:
 
 @pytest.mark.asyncio
 async def test_catalog_discovery_reaches_authorization_redirect() -> None:
-    """Replay public GET responses captured on 2026-12-14 without provider I/O."""
+    """Replay Inngest discovery and redacted 2026-12-17 authorization results."""
     import json
     from pathlib import Path
     from urllib.parse import parse_qs, urlsplit
@@ -919,13 +919,61 @@ async def test_catalog_discovery_reaches_authorization_redirect() -> None:
     config = await configure_client({}, metadata, CALLBACK, http)
     redirect = urlsplit(authorization_url(config, "state", "verifier"))
     assert redirect._replace(query="").geturl() == origin + "/oauth/authorize"
-    assert parse_qs(redirect.query)["resource"] == [resource]
+    query = parse_qs(redirect.query)
+    assert query["resource"] == [resource]
+    assert query["client_id"] == [client_id]
+    challenge = responses[resource]["headers"]["www-authenticate"]
+    expected = challenge.split('scope="')[1].removesuffix('"')
+    outcomes = responses[origin + "/oauth/authorize"]
+    result = outcomes["with_challenge_scope" if "scope" in query else "without_scope"]
+    assert result["status"] == 302, result
+    assert query["scope"] == [expected]
     assert seen == [
         resource,
         origin + "/.well-known/oauth-protected-resource/mcp",
         origin + "/.well-known/oauth-authorization-server",
         client_id,
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("header", "configured", "expected"),
+    [
+        ('Bearer scope="read write"', {}, "read write"),
+        ('Basic realm="example", BEARER Scope="read"', {}, "read"),
+        ('Bearer scope="read write"', {"scope": "read"}, "read"),
+        ('Bearer scope="read write"', {"scopes": ["write"]}, "write"),
+        ('Bearer scope="read write"', {"scope": ""}, None),
+        ('Basic scope="write"', {}, None),
+        ('Bearer realm="example", Basic scope="write"', {}, None),
+        ('Bearer error_description="failed, scope=write"', {}, None),
+        ('Bearer scope="read admin"', {}, None),
+        ('Bearer scope="read", scope="write"', {}, None),
+        ('Bearer scope="read  write"', {}, None),
+        ('Bearer scope="read', {}, None),
+    ],
+)
+async def test_only_default_to_valid_bearer_scope(
+    provider: tuple[OAuthHTTP, dict, list],
+    header: str,
+    configured: dict[str, object],
+    expected: str | None,
+) -> None:
+    """Keep configured grants and ignore ambiguous or unrelated challenges."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.services.upstream_mcp_oauth import authorization_url, configure_client
+
+    http, routes, _ = provider
+    routes[RESOURCE][2]["WWW-Authenticate"] = header
+    routes[METADATA][1]["scopes_supported"] = ["read", "write"]
+    metadata = await discover(RESOURCE, {}, http)
+    config = await configure_client(
+        {"client_id": "explicit", **configured}, metadata, CALLBACK, http
+    )
+    query = parse_qs(urlsplit(authorization_url(config, "state", "verifier")).query)
+    assert query.get("scope") == ([expected] if expected else None)
 
 
 @pytest.mark.asyncio
