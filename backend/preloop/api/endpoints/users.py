@@ -358,6 +358,8 @@ class PersonRow(BaseModel):
     last_activity: datetime | None = None
     sign_in: MemberSignIn | None = None
     expires_at: datetime | None = None
+    sent_at: datetime | None = None
+    accepted_at: datetime | None = None
     invited_by: str | None = None
     accepted_user_id: str | None = None
     workflow_name: str | None = None
@@ -485,6 +487,8 @@ def _invitation_rows(
             tool_set_id=str(set_id) if set_id else None,
             tool_set_name=sets.get(set_id) if set_id else None,
             expires_at=row.expires_at,
+            sent_at=row.created_at,
+            accepted_at=row.accepted_at,
             invited_by=str(row.invited_by),
             accepted_user_id=str(row.accepted_by) if row.accepted_by else None,
         )

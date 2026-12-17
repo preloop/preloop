@@ -58,8 +58,9 @@ it('opens authorized forms without promoting role changes to Add', () => {
     '/console/people?dialog=invite',
     '/console/flows/trackers?dialog=connect',
   ]);
-  expect(catalogueActions(forms, catalogue, false)[0].href).to.contain(
-    'invitations?classic=1&dialog=invite'
+  // Invite-only roles reach the new dialog on the page invite_users opens.
+  expect(catalogueActions(forms, catalogue, false)[0].href).to.equal(
+    '/console/people/invitations?dialog=invite'
   );
   expect(roleActions(roleAccess, true, catalogue)[0].href).to.equal(
     '/console/people/roles?dialog=assign'
