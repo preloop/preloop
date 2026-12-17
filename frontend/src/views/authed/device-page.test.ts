@@ -224,7 +224,7 @@ describe('Device page (new console)', () => {
     ).to.have.length(1);
     expect(
       [...root.querySelectorAll('nav.tabs a')].map((a) => a.textContent!.trim())
-    ).to.deep.equal(['Agents', 'Extensions', 'Evidence']);
+    ).to.deep.equal(['Agents', 'Extensions', 'Evidence', 'Findings']);
     expect(text(root)).to.contain('Governed agents');
     expect(text(root)).to.contain('Open agent');
     expect(text(root)).to.contain('Discovered agents');
@@ -447,5 +447,135 @@ describe('Device page (new console)', () => {
       host.shadowRoot?.querySelector('[data-testid="device-facts"]')
     );
     expect(host.shadowRoot!.querySelector('device-page')).to.equal(null);
+  });
+
+  const finding = (
+    id: string,
+    state: string,
+    opened: string,
+    extra: Record<string, unknown> = {}
+  ) => ({
+    id,
+    rule: 'agent_quiet',
+    device_key: 'fp:' + FP,
+    user_id: null,
+    state,
+    opened_at: opened,
+    last_evaluated_at: '2026-12-16T23:00:00Z',
+    evidence: {},
+    limitation: 'Based on synthetic reports.',
+    title: 'Agent quiet ' + id,
+    detail: '',
+    href: '',
+    ...extra,
+  });
+
+  it("shows this machine's findings in a Findings tab, open first, without the classic list", async () => {
+    serve({ body: summary({ open_findings: 1 }) });
+    const findings = sinon
+      .stub()
+      .resolves([
+        finding('f-1', 'resolved', '2026-12-15T00:00:00Z'),
+        finding('f-2', 'open', '2026-12-14T00:00:00Z'),
+      ]);
+    const { page } = await mount('?tab=findings', deps({ findings }));
+    await waitUntil(() => page().querySelector('[data-finding]'));
+    const root = page();
+    expect(findings.firstCall.args[0]).to.equal(FP);
+    const tab = [...root.querySelectorAll('nav.tabs a')].find(
+      (a) => a.getAttribute('aria-current') === 'page'
+    )!;
+    expect(tab.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
+      'Findings · 1'
+    );
+    expect(
+      [...root.querySelectorAll('[data-finding]')].map((el) =>
+        el.getAttribute('data-finding')
+      )
+    ).to.deep.equal(['f-2', 'f-1']);
+    const panel = text(root.querySelector('[data-testid=device-findings]')!);
+    expect(panel).to.contain('Findings · 1 open');
+    expect(panel).to.contain('Open for');
+    expect(panel).to.contain('Resolved');
+    expect(
+      api!.calls.some((c) => c.path.includes('/fleet/device-fleet'))
+    ).to.equal(false);
+  });
+
+  it('keeps a refused findings read inside the tab and the page scope alive', async () => {
+    serve();
+    const { DirectoryError } = await import('../../components/tool-directory');
+    const findings = sinon.stub().rejects(new DirectoryError('No.', 403));
+    const { page } = await mount('?tab=findings', deps({ findings }));
+    await waitUntil(() =>
+      text(page()).includes('You cannot see fleet findings here.')
+    );
+    expect(session.cache.disposed).to.equal(false);
+  });
+
+  it('says when findings are unavailable and when the read fails, with Retry', async () => {
+    serve();
+    const { DirectoryError } = await import('../../components/tool-directory');
+    const findings = sinon.stub();
+    findings.onFirstCall().rejects(new DirectoryError('Missing', 404));
+    const first = await mount('?tab=findings', deps({ findings }));
+    await waitUntil(() =>
+      text(first.page()).includes('Fleet findings are not available')
+    );
+    session.cache.invalidate('device.findings');
+    findings.reset();
+    findings.rejects(new DirectoryError('Down', 500));
+    const second = await mount('?tab=findings', deps({ findings }));
+    await waitUntil(() =>
+      text(second.page()).includes('Could not load findings.')
+    );
+    findings.resolves([]);
+    second
+      .page()
+      .querySelector<HTMLElement>('[data-testid=device-findings] sl-button')!
+      .click();
+    await waitUntil(() =>
+      text(second.page()).includes('No findings for this machine.')
+    );
+  });
+
+  it('refuses findings without view_device_fleet and sends no read', async () => {
+    session.permissions = ['view_agents'];
+    serve();
+    const findings = sinon.stub().resolves([]);
+    const { page } = await mount(
+      '?tab=findings',
+      deps({ findings, fleet: async () => ({ view: false }) })
+    );
+    await waitUntil(() =>
+      text(page()).includes('You cannot see fleet findings here.')
+    );
+    expect(findings.called).to.equal(false);
+  });
+
+  it('drops a late findings reply from an earlier machine', async () => {
+    serve();
+    let release!: (rows: unknown[]) => void;
+    const findings = sinon.stub();
+    findings
+      .onFirstCall()
+      .returns(new Promise((resolve) => (release = resolve as never)));
+    findings
+      .onSecondCall()
+      .resolves([finding('new', 'open', '2026-12-16T00:00:00Z')]);
+    const { host, page } = await mount('?tab=findings', deps({ findings }));
+    await waitUntil(() => findings.calledOnce);
+    const devicePage =
+      host.shadowRoot!.querySelector<DevicePage>('device-page')!;
+    (devicePage as unknown as { findingsState: string }).findingsState = 'idle';
+    session.cache.invalidate('device.findings');
+    await devicePage.loadFindings();
+    release([finding('old', 'open', '2026-12-01T00:00:00Z')]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(
+      [...page().querySelectorAll('[data-finding]')].map((el) =>
+        el.getAttribute('data-finding')
+      )
+    ).to.deep.equal(['new']);
   });
 });

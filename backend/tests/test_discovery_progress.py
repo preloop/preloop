@@ -817,3 +817,143 @@ def test_unreadable_exact_in_both_counts(
     )
     assert client.get(ROOT + "/discovery-summary").json()["definitions"] == 1
     assert client.get(PROGRESS).json()["items"][0]["extensions"]["needs_decision"] == 1
+
+
+def test_runner_and_findings_filters(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runner presence and open findings filter, count and page in one scope."""
+    from preloop.models.crud import crud_user
+
+    db, user = db_session, test_user
+    enable(db, user)
+    monkeypatch.setattr(discovery_rule, "can_view_roster", lambda *_: True)
+    now = datetime.now(UTC)
+    fps = [f"{i + 1:064x}" for i in range(4)]
+    other = crud_account.create(
+        db, obj_in={"organization_name": "Other", "is_active": True}
+    )
+    outsider = crud_user.create(
+        db,
+        obj_in=dict(
+            account_id=other.id,
+            username=str(uuid4()),
+            email="other@example.com",
+            hashed_password="synthetic",
+        ),
+    )
+
+    def runner(
+        fp: str, *, fresh: bool, owner: models.User = user, retired: bool = False
+    ) -> None:
+        db.add(
+            models.FlowRunner(
+                account_id=owner.account_id,
+                registered_by_user_id=owner.id,
+                name=f"runner-{uuid4().hex[:6]}",
+                token_hash=uuid4().hex,
+                status="online" if fresh else "offline",
+                last_heartbeat=now if fresh else now - timedelta(days=1),
+                workstation_fingerprint=fp,
+                retired_at=now if retired else None,
+            )
+        )
+
+    # 0: online. 1: offline. 2: no runner of this account. 3: online and offline.
+    runner(fps[0], fresh=True)
+    runner(fps[1], fresh=False)
+    runner(fps[2], fresh=True, owner=outsider)
+    runner(fps[2], fresh=True, retired=True)
+    runner(fps[3], fresh=True)
+    runner(fps[3], fresh=False)
+    for fp in fps:
+        observe(db, user, fp)
+
+    def finding(account: UUID, fp: str, state: str, rule: str) -> None:
+        db.add(
+            models.FleetFinding(
+                account_id=account,
+                rule=rule,
+                subject_key=f"{rule}:{fp}",
+                device_key="fp:" + fp,
+                state=state,
+                opened_at=now,
+                last_evaluated_at=now,
+                evidence={},
+                limitation="Synthetic.",
+            )
+        )
+
+    finding(user.account_id, fps[0], "open", "agent_quiet")
+    finding(user.account_id, fps[0], "open", "stale_inventory")
+    finding(user.account_id, fps[1], "resolved", "agent_quiet")
+    finding(other.id, fps[2], "open", "agent_quiet")
+    db.commit()
+
+    counts = client.get(PROGRESS + "?count=true").json()
+    assert counts["runner_states"] == dict(
+        online=2, busy=0, idle=0, asleep=0, offline=1, never=1, with_offline=2
+    )
+    assert counts["open_findings"] == 1 and counts["open_finding_total"] == 2
+    rows = {r["fingerprint"]: r for r in client.get(PROGRESS).json()["items"]}
+    assert [rows[fp]["runner_state"] for fp in fps] == [
+        "online",
+        "offline",
+        "never",
+        "online",
+    ]
+    assert [rows[fp]["open_findings"] for fp in fps] == [2, 0, 0, 0]
+
+    # The filters intersect each other and the existing ones, count and page alike.
+    both = client.get(PROGRESS + "?runner=online&findings=open&count=true").json()
+    assert both["total"] == 1 and both["open_findings"] == 1
+    assert client.get(PROGRESS + "?runner=online&count=true").json()["total"] == 2
+    assert (
+        client.get(PROGRESS + "?runner=with_offline&state=missing&count=true").json()[
+            "total"
+        ]
+        == 0
+    )
+    first = client.get(PROGRESS + "?runner=with_offline&limit=1").json()
+    rest = client.get(
+        PROGRESS,
+        params={"runner": "with_offline", "limit": 1, "cursor": first["next_cursor"]},
+    ).json()
+    assert [r["fingerprint"] for r in first["items"] + rest["items"]] == [
+        fps[1],
+        fps[3],
+    ]
+    assert rest["next_cursor"] is None
+    # A cursor is bound to its filters.
+    assert (
+        client.get(
+            PROGRESS, params={"runner": "never", "cursor": first["next_cursor"]}
+        ).status_code
+        == 400
+    )
+    summary = client.get(ROOT + "/discovery-devices/" + fps[0] + "/summary").json()
+    assert summary["runner_state"] == "online" and summary["open_findings"] == 2
+
+    # Without fleet visibility findings are unknown, and their filter is refused.
+    monkeypatch.setattr(discovery_rule, "can_view_roster", lambda *_: False)
+    assert client.get(PROGRESS + "?findings=open").status_code == 403
+    assert client.get(PROGRESS + "?findings=open&count=true").status_code == 403
+    hidden = client.get(PROGRESS + "?count=true").json()
+    assert hidden["open_findings"] is None and hidden["open_finding_total"] is None
+    assert client.get(PROGRESS).json()["items"][0]["open_findings"] is None
+
+    # Without runner visibility presence is unknown, not "never".
+    eligible = discovery_rule.eligible
+    monkeypatch.setattr(
+        discovery_rule,
+        "eligible",
+        lambda db, user, permission="manage_agents": (
+            permission != "view_flows" and eligible(db, user, permission)
+        ),
+    )
+    assert client.get(PROGRESS + "?runner=never").status_code == 403
+    assert client.get(PROGRESS + "?count=true").json()["runner_states"] is None
+    assert client.get(PROGRESS).json()["items"][0]["runner_state"] is None
