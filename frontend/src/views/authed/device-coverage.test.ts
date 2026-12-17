@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { sendKeys } from '@web/test-runner-commands';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession, type ConsoleSession } from '../../console-session';
 import {
@@ -934,5 +935,93 @@ describe('Devices coverage (new console)', () => {
         a.textContent!.includes('Fleet detail and findings')
       )
     ).to.equal(false);
+  });
+
+  describe('Ask owners dismissal', () => {
+    const evidence = {
+      path: /\/evidence$/,
+      body: (call: RecordedCall) => ({
+        fingerprint: call.path.split('/')[5],
+        gaps: ['missing'],
+        token: 'a'.repeat(64),
+        recipients: [{ id: 'owner-1', name: 'Jane Doe', role: 'Owner' }],
+        assignments: [],
+      }),
+    };
+    const deepActive = (): Element | null => {
+      let active: Element | null = document.activeElement;
+      while (active?.shadowRoot?.activeElement)
+        active = active.shadowRoot.activeElement;
+      return active;
+    };
+    const skeleton = (root: ShadowRoot): ShadowRoot =>
+      root.querySelector('console-route-skeleton')!.shadowRoot!;
+
+    async function openFromMore(root: ShadowRoot): Promise<HTMLDialogElement> {
+      const summary =
+        skeleton(root).querySelector<HTMLElement>('.more summary')!;
+      summary.focus();
+      await sendKeys({ press: 'Enter' });
+      const askLink = (): HTMLAnchorElement | undefined =>
+        [
+          ...skeleton(root).querySelectorAll<HTMLAnchorElement>('.more a'),
+          ...root.querySelectorAll<HTMLAnchorElement>('a'),
+        ].find((a) => a.href.includes('dialog=ask-owners'));
+      await waitUntil(askLink, 'Ask owners link');
+      askLink()!.focus();
+      await sendKeys({ press: 'Enter' });
+      await waitUntil(() => root.querySelector('dialog')?.open, 'opens');
+      const dialog = root.querySelector('dialog')!;
+      await waitUntil(() => text(root).includes('Jane Doe · Owner'), 'rows');
+      return dialog;
+    }
+
+    for (const how of ['Escape', 'Cancel'] as const) {
+      it(`returns focus to More after ${how} from More`, async () => {
+        api = mockApi({ routes: [...routes(), evidence] });
+        const root = await mount();
+        await openFromMore(root);
+        if (how === 'Escape') await sendKeys({ press: 'Escape' });
+        else {
+          const cancel = [...root.querySelectorAll('dialog sl-button')].find(
+            (b) => b.textContent?.trim() === 'Cancel'
+          ) as HTMLElement;
+          cancel.focus();
+          await sendKeys({ press: 'Enter' });
+        }
+        await waitUntil(() => !root.querySelector('dialog'), 'dialog closes');
+        await new Promise((r) => setTimeout(r, 1000));
+        expect(
+          deepActive() === skeleton(root).querySelector('.more summary'),
+          `focus on More, not ${deepActive()?.tagName}`
+        ).to.equal(true);
+        expect(location.search).not.to.contain('dialog=');
+      });
+
+      it(`clears the address and lands on the heading after cold ${how}`, async () => {
+        history.replaceState(null, '', '/console/devices?dialog=ask-owners');
+        api = mockApi({ routes: [...routes(), evidence] });
+        const el = await fixture<DeviceCoverage>(
+          html`<device-coverage></device-coverage>`
+        );
+        const root = el.shadowRoot!;
+        await waitUntil(() => root.querySelector('dialog')?.open, 'opens');
+        await waitUntil(() => text(root).includes('Jane Doe · Owner'), 'rows');
+        if (how === 'Escape') await sendKeys({ press: 'Escape' });
+        else
+          (
+            [...root.querySelectorAll('dialog sl-button')].find(
+              (b) => b.textContent?.trim() === 'Cancel'
+            ) as HTMLElement
+          ).click();
+        await waitUntil(() => !root.querySelector('dialog'), 'dialog closes');
+        expect(location.search).not.to.contain('dialog=');
+        expect(
+          deepActive() === skeleton(root).querySelector('h1'),
+          `focus on the heading, not ${deepActive()?.tagName}`
+        ).to.equal(true);
+        expect(api.callsTo(/\/follow-up$/)).to.have.length(0);
+      });
+    }
   });
 });
