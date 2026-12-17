@@ -84,6 +84,41 @@ def test_conflicting_publication_configuration_rejected(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "instructions",
+    [
+        "Review the complete source diff and check the firmware manifest.",
+        "Require signature verification for every changed firmware image.",
+    ],
+)
+async def test_binary_scope_survives_without_shell_feedback(
+    review: tuple[Any, Any], instructions: str
+) -> None:
+    """The bound prompt separates scope from evidence and preserves flow policy."""
+    binding, flow = review
+    context = {"prompt": instructions}
+    with (
+        patch(
+            "preloop.models.crud.crud_ci_execution.authorize_dispatch",
+            return_value=binding,
+        ),
+        patch(
+            "preloop.models.crud.crud_tracker.get_by_id_and_account",
+            return_value=MagicMock(),
+        ),
+    ):
+        await prepare_read_only_review(
+            MagicMock(), flow, MagicMock(), context, mint=False
+        )
+    prompt = context["prompt"]
+    assert prompt.endswith(instructions)
+    assert "If the change cannot be read, report failure" in prompt
+    assert "unverified release checks as limitations" in prompt
+    assert "If any required check is incomplete, report failure" in prompt
+    assert "signature verification" in prompt.removesuffix(instructions)
+
+
+@pytest.mark.asyncio
 async def test_scoped_lease_binds_exact_repo_and_revision_without_broad_resolver(
     review: tuple[Any, Any],
 ) -> None:
