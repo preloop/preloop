@@ -204,6 +204,9 @@ import {
   type AgentAccessComparison,
 } from '../../services/agent-access';
 import { outcomeLabel } from '../../components/what-this-allows';
+import { keyed } from 'lit/directives/keyed.js';
+import { ApiError } from '../../api';
+import '../../components/agent-key-compare';
 import {
   type DesktopEndpoint,
   canTakeDesktopControl,
@@ -476,6 +479,8 @@ export class AgentDetailView extends LitElement {
     error: string;
     /** The comparison itself is not permitted: say so, keep the old save. */
     unavailable: boolean;
+    /** Why the last Confirm did not save; the dialog stays open. */
+    saveError?: string;
   } | null = null;
   private ownerReviewRead?: AbortController;
 
@@ -3051,16 +3056,107 @@ export class AgentDetailView extends LitElement {
   @state() private savingSessionConsent = false;
   @state() private sessionConsentError = '';
 
-  private async updateAgent(
-    changes: Parameters<typeof updateAccountAgent>[1]
+  /**
+   * New console: a session permission change waits for Save, checked against
+   * the saved access revision. Cancel discards it without a write.
+   */
+  @state() private consentReview: {
+    value: SessionStartConsent;
+    loading: boolean;
+    revision: string;
+    error: string;
+    /** The revision cannot be read here: save as before, without it. */
+    unavailable: boolean;
+  } | null = null;
+  private consentReviewRead?: AbortController;
+  /** Bumped on cancel so the select shows the saved value again. */
+  @state() private consentResets = 0;
+
+  private discardConsentReview(): void {
+    this.consentReviewRead?.abort();
+    this.consentReviewRead = undefined;
+    this.consentReview = null;
+    this.consentResets++;
+  }
+
+  private async reviewSessionConsent(
+    value: SessionStartConsent,
+    error = ''
   ): Promise<void> {
-    const scope = this.access?.scope ?? null;
-    await updateAccountAgent(this.agentId, changes);
-    forgetAgentSnapshots(scope);
+    if (!this.agentId) return;
+    this.consentReviewRead?.abort();
+    const read = new AbortController();
+    this.consentReviewRead = read;
+    const agentId = this.agentId;
+    this.sessionConsentError = '';
+    this.consentReview = {
+      value,
+      loading: true,
+      revision: '',
+      error,
+      unavailable: false,
+    };
+    try {
+      const saved = await readSavedAgentAccess(agentId, read.signal);
+      if (read.signal.aborted || agentId !== this.agentId) return;
+      this.consentReview = {
+        ...this.consentReview,
+        loading: false,
+        revision: saved.revision,
+      };
+    } catch (failure) {
+      if (read.signal.aborted || agentId !== this.agentId) return;
+      const status = failure instanceof AgentAccessError ? failure.status : 0;
+      const unavailable = status === 403 || status === 404;
+      this.consentReview = {
+        ...this.consentReview,
+        loading: false,
+        unavailable,
+        error: unavailable
+          ? error
+          : failure instanceof Error
+            ? failure.message
+            : 'Could not load a reliable preview.',
+      };
+    }
+  }
+
+  private async saveReviewedConsent(): Promise<void> {
+    const review = this.consentReview;
+    if (!this.agentId || !review || review.loading) return;
+    if (!review.revision && !review.unavailable) return;
+    this.savingSessionConsent = true;
+    try {
+      await updateAccountAgent(this.agentId, {
+        others_may_start_sessions: review.value,
+        ...(review.revision ? { access_revision: review.revision } : {}),
+      });
+      this.consentReview = null;
+      await this.loadData();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        // Saved access moved since the review: read it again, keep the edit.
+        void this.reviewSessionConsent(
+          review.value,
+          'Access changed since you reviewed it. Check the change again.'
+        );
+      } else if (this.consentReview === review) {
+        this.consentReview = {
+          ...review,
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Could not change who may start sessions',
+        };
+      }
+    } finally {
+      this.savingSessionConsent = false;
+    }
   }
 
   private async saveSessionConsent(value: SessionStartConsent): Promise<void> {
     if (!this.agentId) return;
+    if (this.comparesOwner) return this.reviewSessionConsent(value);
     this.savingSessionConsent = true;
     this.sessionConsentError = '';
     try {
@@ -3083,37 +3179,125 @@ export class AgentDetailView extends LitElement {
     if (!agent || agent.is_shared) return nothing;
     const owner =
       this.currentUserId != null && agent.owner_user_id === this.currentUserId;
+    const review = this.consentReview;
     return html`<div class="consent-row" data-testid="session-consent">
       <span class="consent-label">${SESSION_CONSENT_LABEL}</span>
-      <owner-consent-control
-        label=${SESSION_CONSENT_LABEL}
-        value=${agent.others_may_start_sessions ?? 'ask_me'}
-        .options=${SESSION_CONSENT_OPTIONS}
-        ?editable=${owner && !agent.read_only}
-        ?saving=${this.savingSessionConsent}
-        ownerOnly=${owner ? '' : SESSION_CONSENT_OWNER_ONLY}
-        error=${this.sessionConsentError}
-        @consent-change=${(
-          event: CustomEvent<{ value: SessionStartConsent }>
-        ) => void this.saveSessionConsent(event.detail.value)}
-      ></owner-consent-control>
+      ${keyed(
+        this.consentResets,
+        html`<owner-consent-control
+          label=${SESSION_CONSENT_LABEL}
+          value=${review?.value ?? agent.others_may_start_sessions ?? 'ask_me'}
+          .options=${SESSION_CONSENT_OPTIONS}
+          ?editable=${owner && !agent.read_only}
+          ?saving=${this.savingSessionConsent}
+          ownerOnly=${owner ? '' : SESSION_CONSENT_OWNER_ONLY}
+          error=${this.sessionConsentError}
+          @consent-change=${(
+            event: CustomEvent<{ value: SessionStartConsent }>
+          ) => void this.saveSessionConsent(event.detail.value)}
+        ></owner-consent-control>`
+      )}
+      ${owner && review ? this.renderConsentReview(review) : nothing}
+    </div>`;
+  }
+
+  private renderConsentReview(
+    review: NonNullable<typeof this.consentReview>
+  ): TemplateResult {
+    const saved = this.agent?.others_may_start_sessions ?? 'ask_me';
+    const label = (value: string): string =>
+      SESSION_CONSENT_OPTIONS.find((option) => option.value === value)?.label ??
+      value;
+    return html`<div class="consent-review" data-consent-review>
+      <p>
+        Saved ${label(saved)} · Proposed ${label(review.value)}. Nothing changes
+        until you save.
+      </p>
+      ${
+        review.loading
+          ? html`<sl-skeleton effect="none" aria-busy="true"></sl-skeleton>`
+          : review.unavailable
+            ? html`<p class="ap-meta">
+                Cannot tell yet how access changes. The saved setting is checked
+                again when you save.
+              </p>`
+            : nothing
+      }
+      ${
+        review.error
+          ? html`<p role="alert">
+              ${review.error}
+              ${
+                !review.loading && !review.revision && !review.unavailable
+                  ? html`<sl-button
+                      size="small"
+                      @click=${() => this.reviewSessionConsent(review.value)}
+                      >Check again</sl-button
+                    >`
+                  : nothing
+              }
+            </p>`
+          : nothing
+      }
+      <div class="consent-review-actions">
+        <sl-button
+          size="small"
+          variant="primary"
+          data-consent-save
+          ?disabled=${
+            review.loading ||
+            this.savingSessionConsent ||
+            (!review.revision && !review.unavailable)
+          }
+          ?loading=${this.savingSessionConsent}
+          @click=${() => void this.saveReviewedConsent()}
+          >Save</sl-button
+        >
+        <sl-button
+          size="small"
+          data-consent-cancel
+          ?disabled=${this.savingSessionConsent}
+          @click=${() => this.discardConsentReview()}
+          >Cancel</sl-button
+        >
+      </div>
     </div>`;
   }
 
   private async saveOwnerAssignment(): Promise<void> {
     if (!this.agentId) return;
     this.actionLoading = true;
+    const review = this.ownerReview;
+    const reviewed =
+      this.comparesOwner &&
+      !!review &&
+      review.owner === this.selectedOwnerUserId;
     try {
-      const review = this.ownerReview;
       await updateAccountAgent(this.agentId, {
         owner_user_id: this.selectedOwnerUserId || null,
         ...(review?.revision && review.owner === this.selectedOwnerUserId
           ? { access_revision: review.revision }
           : {}),
       });
+      this.changeOwnerDialogOpen = false;
       this.discardOwnerReview();
       await this.loadData();
     } catch (error) {
+      if (reviewed) {
+        // Keep the dialog and the choice; a stale review is read again.
+        const conflict = error instanceof ApiError && error.status === 409;
+        if (conflict) await this.reviewOwner();
+        if (this.ownerReview)
+          this.ownerReview = {
+            ...this.ownerReview,
+            saveError: conflict
+              ? 'Access changed since you reviewed it. Check the comparison again.'
+              : error instanceof Error
+                ? error.message
+                : 'Failed to update owner',
+          };
+        return;
+      }
       console.error('Failed to update owner:', error);
       this.error =
         error instanceof Error ? error.message : 'Failed to update owner';
@@ -3209,6 +3393,16 @@ export class AgentDetailView extends LitElement {
   private renderOwnerReview(): TemplateResult | typeof nothing {
     const review = this.ownerReview;
     if (!this.comparesOwner || !review) return nothing;
+    return html`${
+      review.saveError && !review.loading
+        ? html`<p role="alert" data-owner-save-error>${review.saveError}</p>`
+        : nothing
+    }${this.renderOwnerComparison(review)}`;
+  }
+
+  private renderOwnerComparison(
+    review: NonNullable<typeof this.ownerReview>
+  ): TemplateResult {
     if (review.loading)
       return html`<div aria-busy="true" data-owner-review>
         <sl-skeleton effect="none"></sl-skeleton>
@@ -5807,10 +6001,14 @@ export class AgentDetailView extends LitElement {
           (this.primaryAdmin ||
             currentConsoleSession()?.permissions?.includes('manage_account'))
             ? html`<effective-access-preview
-                collapsed
-                .subject=${{ kind: 'agent', id: agent.id }}
-                .subjectName=${agent.display_name}
-              ></effective-access-preview>`
+                  collapsed
+                  .subject=${{ kind: 'agent', id: agent.id }}
+                  .subjectName=${agent.display_name}
+                ></effective-access-preview>
+                <section class="ap-card ap-pad" data-agent-keys>
+                  <h2>Keys</h2>
+                  <agent-key-compare .agentId=${agent.id}></agent-key-compare>
+                </section>`
             : nothing
         }
         ${this.renderTabBodies()}`;
@@ -6834,11 +7032,14 @@ export class AgentDetailView extends LitElement {
               this.comparesOwner &&
               (!this.ownerReview ||
                 this.ownerReview.loading ||
+                this.actionLoading ||
                 !!this.ownerReview.error)
             }
+            ?loading=${this.comparesOwner && this.actionLoading}
             @click=${() => {
-              this.saveOwnerAssignment();
-              this.changeOwnerDialogOpen = false;
+              void this.saveOwnerAssignment();
+              // The new console keeps the dialog until the save lands.
+              if (!this.comparesOwner) this.changeOwnerDialogOpen = false;
             }}
             >Confirm</sl-button
           >
