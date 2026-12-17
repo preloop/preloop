@@ -1,4 +1,5 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession, type ConsoleSession } from '../console-session';
@@ -682,6 +683,179 @@ describe('Onboard agents (new console)', () => {
     root = await mount(address);
     await waitUntil(() => text(root).includes('outside the current scope'));
     expect(session.cache.disposed).to.equal(false);
+  });
+
+  // Only the managed-distribution read is refused; the CLI stays allowed.
+  function memberApi(delay?: Promise<void>): MockApi {
+    const m = mockApi({ routes: routes() });
+    m.stub.callsFake(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        String(input instanceof Request ? input.url : input),
+        location.origin
+      );
+      if (url.pathname === setup) {
+        if (delay) await delay;
+        if (url.searchParams.get('source') === 'mdm')
+          return Response.json(
+            { detail: 'Administrator required.' },
+            { status: 403 }
+          );
+        return Response.json(setupBody({ search: url.search } as RecordedCall));
+      }
+      if (url.pathname === progress) return Response.json(COUNTS);
+      return Response.json({ items: [], next_cursor: null });
+    });
+    return m;
+  }
+
+  for (const step of [2, 3, 4])
+    it(`Managed distribution refused at step ${step}: explains, keeps Back and offers the CLI by keyboard`, async () => {
+      session.permissions = ['view_agents', 'manage_own_agents'];
+      api = memberApi();
+      const root = await mount(
+        `/console/agents?dialog=onboard&source=mdm&step=${step}`
+      );
+      await waitUntil(() =>
+        text(root).includes('Managed distribution needs an admin')
+      );
+      expect(root.querySelector('[role=alert]')).to.exist;
+      // Not the whole-dialog denial, and nothing of the refused source.
+      expect(text(root)).not.to.contain('You cannot start discovery here');
+      expect(text(root)).not.to.contain('Preloop does not install software');
+      expect(text(root)).not.to.contain('preloop agents discover');
+      expect(button(root, 'Close')).not.to.exist;
+      const primary = root.querySelector('sl-button[variant=primary]')!;
+      expect(primary.hasAttribute('disabled')).to.equal(true);
+      if (step < 4) expect(button(root, 'Back')).to.exist;
+      const cli = button(root, 'Use the CLI on one machine')!;
+      expect(cli).to.exist;
+      cli.focus();
+      cli.click();
+      const url = lastGo();
+      expect(url.searchParams.get('source')).to.equal('cli');
+      expect(url.searchParams.get('step')).to.equal('2');
+      expect(session.cache.disposed).to.equal(false);
+    });
+
+  it('Managed distribution refused: Back and a change of source clear the refusal', async () => {
+    session.permissions = ['view_agents', 'manage_own_agents'];
+    api = memberApi();
+    const el = await fixture<OnboardAgents>(
+      html`<onboard-agents
+        .session=${session}
+        .address=${'/console/agents?dialog=onboard&source=mdm&step=2'}
+      ></onboard-agents>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() =>
+      text(root).includes('Managed distribution needs an admin')
+    );
+    button(root, 'Back')!.click();
+    expect(lastGo().searchParams.get('step')).to.equal('1');
+    el.address = '/console/agents?dialog=onboard&source=mdm&step=1';
+    await el.updateComplete;
+    expect(text(root)).not.to.contain('Managed distribution needs an admin');
+    expect(text(root)).to.contain('Claude organization');
+    el.address = '/console/agents?dialog=onboard&source=cli&step=2';
+    await waitUntil(() => text(root).includes('preloop agents discover'));
+    expect(text(root)).not.to.contain('Managed distribution needs an admin');
+    const primary = root.querySelector('sl-button[variant=primary]')!;
+    expect(primary.hasAttribute('disabled')).to.equal(false);
+  });
+
+  it('Managed distribution refused late: a stale reply never lands on the CLI, and CLI setup never shows under it', async () => {
+    session.permissions = ['view_agents', 'manage_own_agents'];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    api = memberApi(gate);
+    const el = await fixture<OnboardAgents>(
+      html`<onboard-agents
+        .session=${session}
+        .address=${'/console/agents?dialog=onboard&source=cli&step=2'}
+      ></onboard-agents>`
+    );
+    const root = el.shadowRoot!;
+    release();
+    await waitUntil(() => text(root).includes('preloop agents discover'));
+    // Change to managed distribution: the CLI setup is not kept under it.
+    let release2!: () => void;
+    api.restore();
+    api = memberApi(new Promise<void>((r) => (release2 = r)));
+    el.address = '/console/agents?dialog=onboard&source=mdm&step=2';
+    await el.updateComplete;
+    expect(
+      root.querySelector('sl-button[variant=primary]')!.hasAttribute('disabled')
+    ).to.equal(true);
+    // Leave before the refusal arrives: it must not land on the CLI.
+    el.address = '/console/agents?dialog=onboard&source=cli&step=2';
+    release2();
+    await waitUntil(() => text(root).includes('preloop agents discover'));
+    await nextFrame();
+    expect(text(root)).not.to.contain('Managed distribution needs an admin');
+    expect(text(root)).not.to.contain('You cannot start discovery here');
+  });
+
+  it('Managed distribution refused at 390 px keeps the explanation and the CLI route in view', async () => {
+    await setViewport({ width: 390, height: 844 });
+    session.permissions = ['view_agents', 'manage_own_agents'];
+    api = memberApi();
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=mdm&step=2'
+    );
+    await waitUntil(() =>
+      text(root).includes('Managed distribution needs an admin')
+    );
+    const cli = button(root, 'Use the CLI on one machine')!;
+    const box = cli.getBoundingClientRect();
+    expect(box.width).to.be.greaterThan(0);
+    expect(box.right).to.be.at.most(390);
+    await setViewport({ width: 1280, height: 800 });
+  });
+
+  it('signed out on managed distribution is never read as a source refusal', async () => {
+    api = mockApi({
+      routes: routes([
+        { path: setup, status: 401, body: { detail: 'Not signed in.' } },
+      ]),
+    });
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=mdm&step=2'
+    );
+    await waitUntil(() => api!.callsTo(setup).length > 0);
+    await nextFrame();
+    await nextFrame();
+    expect(button(root, 'Use the CLI on one machine')).not.to.exist;
+    expect(text(root)).not.to.contain('Managed distribution needs an admin');
+    expect(
+      root.querySelector('sl-button[variant=primary]')!.hasAttribute('disabled')
+    ).to.equal(true);
+  });
+
+  it('keeps the whole-dialog denial for a refused CLI setup', async () => {
+    api = mockApi({
+      routes: routes([
+        { path: setup, status: 403, body: { detail: 'Not allowed.' } },
+      ]),
+    });
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=cli&step=2'
+    );
+    await waitUntil(() =>
+      text(root).includes('You cannot start discovery here')
+    );
+    expect(button(root, 'Use the CLI on one machine')).not.to.exist;
+    expect(text(root)).not.to.contain('Managed distribution needs an admin');
+  });
+
+  it('an unrelated failure on managed distribution stays a generic error', async () => {
+    api = mockApi({
+      routes: routes([{ path: progress, status: 500, body: { detail: 'x' } }]),
+    });
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=mdm&step=2'
+    );
+    await waitUntil(() => text(root).includes('Could not load'));
+    expect(button(root, 'Use the CLI on one machine')).not.to.exist;
   });
 
   it('No access: without setup permission nothing is read', async () => {

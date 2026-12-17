@@ -442,8 +442,10 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
                   refuse
                     ? html`<div class="line">
                         <div>
-                          ${p.checkable} known definitions with a supported
-                          check · ${p.manual} need manual review
+                          ${p.checkable} known
+                          definition${p.checkable === 1 ? '' : 's'} with a
+                          supported check · ${p.manual}
+                          need${p.manual === 1 ? 's' : ''} manual review
                           ${p.examples.map((item) => html`<small>${item.name} · ${item.kind === 'mcp_server' ? 'MCP server' : item.kind} · ${item.devices} device${item.devices === 1 ? '' : 's'}</small>`)}
                           <small
                             >Existing denials stay in force where checked. A
