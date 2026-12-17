@@ -28,7 +28,12 @@ const profile: UserProfile = {
   email: 'member@example.com',
   email_verified: true,
   team_ids: [],
-  permissions: ['view_tools', 'view_mcp_servers', 'manage_account'],
+  permissions: [
+    'view_flows',
+    'view_tools',
+    'view_mcp_servers',
+    'manage_account',
+  ],
 };
 const access: MemberAccess = { can_manage: true, assignments: [] };
 const tools = [true, false].map((enabled) => ({
@@ -274,6 +279,14 @@ describe('Mobile tools and execution lists', () => {
         expect(root.querySelector('.execution-summaries')).to.not.exist;
         expect(root.querySelectorAll('resource-actions')).to.have.length(3);
       }
+      const costs = root.querySelectorAll(
+        'tbody td[title="Spend is restricted"]'
+      );
+      expect([...costs].map((cell) => cell.textContent?.trim())).to.deep.equal([
+        '-',
+        '-',
+        '-',
+      ]);
     });
   }
 });
