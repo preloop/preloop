@@ -26,7 +26,7 @@ import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, query, state } from 'lit/decorators.js';
 
 import consoleStyles from '../styles/console-styles.css?inline';
-import { getUserProfile } from '../api';
+import { getFeatures, getHostedModels, getUserProfile } from '../api';
 import { consolePanelMotion } from '../console-transition';
 import { serverTranscriptionAllowed } from '../utils/speech-capture';
 import { recordRead } from '../views/authed/record-list';
@@ -63,7 +63,10 @@ export interface AgentAccess {
   can_sessions?: boolean;
   effective_tools?: string[];
   flow_id?: string;
+  model_id?: string;
   model?: string;
+  /** Which model pays for a turn: the built-in one or the account's own. */
+  model_source?: 'built_in' | 'own' | null;
   daily_usd: number | string | null;
   remaining_usd: number | string | null;
 }
@@ -117,6 +120,60 @@ export const STARTERS: readonly string[] = [
 ];
 
 /** Why the agent cannot answer, in the words the person sees. */
+/** What the allowance read may truthfully add; `unknown` says nothing. */
+export type AllowanceHint = 'unknown' | 'open' | 'held' | 'spent';
+
+/**
+ * Read the account allowance from the hosted catalog for a built-in model.
+ * Only a known, verified answer counts; pending holds are told apart from a
+ * spent allowance, and anything unclear stays `unknown`. The gateway still
+ * decides each request.
+ */
+export function allowanceHint(
+  catalog: {
+    models: Array<{ id: string; available: boolean }>;
+    allowance: {
+      remaining_usd: number | null;
+      held_usd: number | null;
+      coverage: string;
+    };
+  },
+  modelId: string | undefined
+): AllowanceHint {
+  const { allowance } = catalog;
+  const listed = catalog.models.find((m) => m.id === modelId);
+  if (
+    !listed ||
+    !listed.available ||
+    allowance.coverage !== 'known' ||
+    allowance.remaining_usd === null ||
+    !Number.isFinite(Number(allowance.remaining_usd))
+  )
+    return 'unknown';
+  if (Number(allowance.remaining_usd) > 0) return 'open';
+  return Number(allowance.held_usd ?? 0) > 0 ? 'held' : 'spent';
+}
+
+/**
+ * One sentence on who pays for a turn, before anything is sent. The personal
+ * daily limit sits in the footer facts beside it.
+ */
+export function payerCopy(
+  access: AgentAccess,
+  hint: AllowanceHint
+): string | null {
+  if (access.model_source === 'own')
+    return 'Uses the account’s own model, billed by its provider.';
+  if (access.model_source !== 'built_in') return null;
+  const note =
+    hint === 'spent'
+      ? ' The allowance looks used up, so Send may be refused.'
+      : hint === 'held'
+        ? ' Calls in progress are holding the allowance; Send may wait.'
+        : '';
+  return `Uses the built-in model, paid from the account allowance.${note}`;
+}
+
 export function unavailableCopy(access: AgentAccess): {
   title: string;
   body: string;
@@ -132,14 +189,6 @@ export function unavailableCopy(access: AgentAccess): {
       return {
         title: 'You’ve reached your daily limit.',
         body: 'It resets at midnight UTC.',
-      };
-    case 'allowance':
-      return {
-        title: 'The account’s built-in model allowance is used up.',
-        body: 'Add credit, or set your own default model. Find still works.',
-        action: access.can_models
-          ? { label: 'Open Models', href: '/console/models' }
-          : undefined,
       };
     case 'no_model':
       return {
@@ -585,6 +634,7 @@ export class PreloopAgentPanel extends LitElement {
   @state() open = false;
   @state() private requestingAccess = false;
   @state() access: AgentAccess | null = null;
+  @state() private allowance: AllowanceHint = 'unknown';
   @state() loadError = '';
   private retryAccess = false;
   @state() events: AgentEvents | null = null;
@@ -965,6 +1015,7 @@ export class PreloopAgentPanel extends LitElement {
       }
       this.access = access;
       this.loadError = '';
+      void this.loadAllowance(access, generation);
       if (profile)
         this.person =
           (profile as { full_name?: string; username?: string }).full_name ||
@@ -994,6 +1045,33 @@ export class PreloopAgentPanel extends LitElement {
         status === 403
           ? 'Your role cannot start this conversation.'
           : 'Could not load Preloop agent.';
+    }
+  }
+
+  /**
+   * On panel entry only, and only where the person may see models, the
+   * deployment offers hosted models and the turn uses the built-in one.
+   * A failure says nothing rather than guessing.
+   */
+  private async loadAllowance(
+    access: AgentAccess,
+    generation: number
+  ): Promise<void> {
+    this.allowance = 'unknown';
+    if (
+      !access.available ||
+      access.model_source !== 'built_in' ||
+      !access.can_models
+    )
+      return;
+    try {
+      if ((await getFeatures()).features.hosted_models !== true) return;
+      if (generation !== this.generation || !this.open) return;
+      const catalog = await getHostedModels();
+      if (generation !== this.generation || this.access !== access) return;
+      this.allowance = allowanceHint(catalog, access.model_id);
+    } catch {
+      this.allowance = 'unknown';
     }
   }
 
@@ -1137,15 +1215,19 @@ export class PreloopAgentPanel extends LitElement {
       const status = (error as { status?: number }).status;
       const message = error instanceof Error ? error.message : '';
       this.notice =
-        status === 403
-          ? message || 'Your role does not allow this.'
-          : status === 409
-            ? message || 'Wait for this reply.'
-            : status === 422
-              ? message || 'Review your request.'
-              : status === 410
-                ? message || 'This conversation can no longer continue.'
-                : 'Could not verify yet. Check again.';
+        status === 402
+          ? 'The built-in model allowance cannot cover this turn. Your words are kept.'
+          : status === 429
+            ? 'Too many requests right now. Your words are kept; try again shortly.'
+            : status === 403
+              ? message || 'Your role does not allow this.'
+              : status === 409
+                ? message || 'Wait for this reply.'
+                : status === 422
+                  ? message || 'Review your request.'
+                  : status === 410
+                    ? message || 'This conversation can no longer continue.'
+                    : 'Could not verify yet. Check again.';
       if (status === 403) void this.loadAccess();
       if (status === 409) void this.refresh();
     } finally {
@@ -1408,6 +1490,7 @@ export class PreloopAgentPanel extends LitElement {
         events.state === 'failed');
     const remaining =
       access.remaining_usd === null ? null : Number(access.remaining_usd);
+    const payer = access.available ? payerCopy(access, this.allowance) : null;
     const review =
       !ended &&
       !this.draft &&
@@ -1427,6 +1510,11 @@ export class PreloopAgentPanel extends LitElement {
         }}
         @keydown=${this.onKeydown}
       ></textarea>
+      ${
+        !this.conversationId && !blocked && payer
+          ? html`<p class="meta" data-testid="agent-payer">${payer}</p>`
+          : nothing
+      }
       ${
         !this.conversationId && this.draft.trim() && !blocked
           ? html`<p class="meta" data-testid="agent-allowance">

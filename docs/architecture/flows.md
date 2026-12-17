@@ -1016,12 +1016,16 @@ daily USD cap. `PRELOOP_AGENT_DAILY_USD` can supply the initial cap.
 The account's own default model always wins, even when the person cannot see
 it. Only when the account has no default of its own, and the deployment provides
 hosted models, the agent uses the single enabled, non-retired built-in default
-whose tariff the hosted metering plugin accepts. Two candidates are ambiguous and
-nothing is guessed. Built-in requests pass the gateway's hosted allowance
-reservation as well as the per-person daily reservation. When the metering plugin
-reports the account allowance spent (optional `allowance_exhausted` hook), new
-sends are refused with the `allowance` reason; an unknown answer leaves the
-gateway reservation to decide.
+the gateway can price and bound. Two candidates are ambiguous and nothing is
+guessed. A built-in whose gateway alias one of the account's own models also uses
+is not offered: the gateway routes that alias to the own model first, so the
+agent would never book the built-in. Built-in requests pass the gateway's hosted
+allowance reservation as well as the per-person daily reservation. Admission does
+not read the account allowance: the metering service offers no such read, and the
+gateway's metered reservation decides each request (402 when the allowance cannot
+cover it, 429 while it is held by calls in progress). Eligibility reports
+`model_source` (`built_in` or `own`) so the panel can say before a send whether a
+turn draws on the account allowance or on the account's own provider.
 
 Each turn binds the authenticated owner, thread, worker attempt and permitted
 effects before retrieval. The broker keeps the owner's encrypted session outside

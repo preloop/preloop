@@ -132,6 +132,19 @@ def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None
     model: models.AIModel = visible[0]
     if model.account_id is None and not hosted_model_selectable(model):
         return None, "unpriced"
+    if model.account_id is None:
+        # The gateway resolves an alias to the account's own (or shared) model
+        # before a built-in one. A shadowed built-in would be routed to that
+        # other model, which the reservation pin then refuses, so it is never
+        # offered and never booked in its place.
+        alias = effective_gateway_alias(model)
+        if any(
+            m.account_id is not None and effective_gateway_alias(m) == alias
+            for m in crud_ai_model.get_selectable_for_account(
+                db, account_id=user.account_id, include_built_in=False
+            )
+        ):
+            return None, "incompatible"
     if (
         not effective_gateway_alias(model)
         or model.runner_id
@@ -154,42 +167,6 @@ def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None
     except ValueError:
         return None, "unpriced"
     return model, "ready"
-
-
-def hosted_allowance_exhausted(
-    db: Session, account_id: UUID, model: models.AIModel | None
-) -> bool:
-    """Ask the hosted metering plugin whether the account allowance is spent.
-
-    Only a deployment-provided model draws on the account allowance. The
-    gateway's own metered reservation stays authoritative for every request;
-    this read only names the reason ahead of time. Without a metering plugin,
-    or when billing is not enforced for the account, nothing is exhausted.
-
-    Args:
-        db: Database session.
-        account_id: Account whose allowance pays for the built-in model.
-        model: The resolved default model, if any.
-
-    Returns:
-        True only when the plugin positively reports no remaining allowance.
-    """
-    from preloop.plugins.base import get_plugin_manager
-    from preloop.services.billing_enforcement import entitlements_enforced
-    from preloop.services.model_gateway_budget import is_built_in_hosted_model
-
-    if model is None or not is_built_in_hosted_model(model):
-        return False
-    if not entitlements_enforced(account_id):
-        return False
-    meter = get_plugin_manager().get_service("hosted_spend")
-    check = getattr(meter, "allowance_exhausted", None) if meter else None
-    if not callable(check):
-        return False
-    try:
-        return check(db, account_id=account_id) is True
-    except Exception:  # noqa: BLE001 - the gateway reservation still decides
-        return False
 
 
 def rollout(db: Session, user: models.User) -> bool:
@@ -313,8 +290,6 @@ def eligibility(
         reason = "no_access"
     elif not remaining:
         reason = "daily_cap"
-    elif hosted_allowance_exhausted(db, user.account_id, model):
-        reason = "allowance"
     account = crud_account.get(db, id=user.account_id)
     return dict(
         account=account.organization_name if account else "",
@@ -339,6 +314,12 @@ def eligibility(
         model=model.name if model else None,
         model_id=model_id,
         model_status=model_status,
+        # Who pays for a turn: the deployment's built-in model draws on the
+        # account allowance, the account's own model on its own provider. The
+        # gateway's metered reservation stays the authority on the allowance.
+        model_source=(
+            None if model is None else "built_in" if model.account_id is None else "own"
+        ),
         effective_tools=[name for name in effective if name in tools],
         daily_usd=cap if member else None,
         remaining_usd=remaining if member else None,
@@ -368,11 +349,7 @@ def eligibility(
         ]
         if member and flag
         else [],
-        flow_id=(
-            flow.id
-            if flow and reason in {"daily_cap", "allowance", "available"}
-            else None
-        ),
+        flow_id=(flow.id if flow and reason in {"daily_cap", "available"} else None),
         history_flow_id=flow.id
         if (
             flow
@@ -428,7 +405,6 @@ def live_owner(
     if state["flow_id"] != row.flow_id or state["reason"] not in {
         "available",
         "daily_cap",
-        "allowance",
     }:
         raise HTTPException(403, "Agent access changed.")
     return user
