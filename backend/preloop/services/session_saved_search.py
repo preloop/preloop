@@ -30,14 +30,15 @@ from typing import Any, Dict, List, Optional, Tuple
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud import crud_api_key, crud_flow, crud_session_saved_search
 from preloop.models.models.session_saved_search import (
     FILTER_SCHEMA_VERSION,
     VIEW_SCHEMA_VERSION,
     VISIBILITY_ACCOUNT,
-    SessionSavedSearch,
 )
 from preloop.models.models.session_search_document import SOURCE_KINDS
+from preloop.schemas.session_reader import SessionViewFilters
 from preloop.schemas.session_saved_search import (
     FILTER_UNRESOLVED_API_KEY,
     FILTER_UNRESOLVED_FLOW,
@@ -48,7 +49,6 @@ from preloop.schemas.session_saved_search import (
     SessionSavedSearchRunResponse,
     SessionSavedSearchUnresolvedFilter,
 )
-from preloop.schemas.session_reader import SessionViewFilters
 from preloop.schemas.session_search import (
     SessionSearchFilters,
     SessionSearchRequest,
@@ -211,7 +211,7 @@ def unresolved_references(
 
 
 def to_read(
-    saved: SessionSavedSearch, *, caller_user_id: Any
+    saved: models.SessionSavedSearch, *, caller_user_id: Any
 ) -> SessionSavedSearchRead:
     """Present one saved search to the caller who asked for it.
 
@@ -246,7 +246,7 @@ def to_read(
     )
 
 
-def is_shared(saved: SessionSavedSearch) -> bool:
+def is_shared(saved: models.SessionSavedSearch) -> bool:
     """Whether this saved search is visible to the whole account."""
     return saved.visibility == VISIBILITY_ACCOUNT
 
@@ -255,9 +255,8 @@ def run_saved_search(
     db: Session,
     *,
     account_id: Any,
-    actor: session_search_audit.SearchActor,
-    withhold_gateway_cost: bool,
-    saved: SessionSavedSearch,
+    caller_user_id: Any,
+    saved: models.SessionSavedSearch,
     paging: SessionSavedSearchRunRequest,
     provider: Optional[EmbeddingProvider] = None,
     now: Optional[datetime] = None,
@@ -301,28 +300,19 @@ def run_saved_search(
         from preloop.services.member_scope import narrow_search_filters
 
         narrow_search_filters(request.filters, visible_principals)
-
-    read: SessionSavedSearchRead
-
-    def run() -> SessionSearchResponse:
-        """Snapshot even empty or degraded runs before the audit commits."""
-        nonlocal read
-        found = session_search.search_sessions(
-            db,
+    with crud_session_saved_search.run_reader(db) as reader:
+        response = session_search.search_sessions(
+            reader,
             account_id=account_id,
             request=request,
-            withhold_gateway_cost=withhold_gateway_cost,
             provider=provider,
             now=now,
         )
-        crud_session_saved_search.record_run(db, saved=saved, now=now)
-        read = to_read(saved, caller_user_id=actor.user_id)
-        crud_session_saved_search.commit(db)
-        return found
-
-    response = session_search_audit.audited_search(
-        db, account_id=account_id, request=request, actor=actor, run=run
-    )
+    # The run is recorded whatever came back. An empty or degraded answer is
+    # still somebody asking the question, which is what these counters are
+    # for.
+    crud_session_saved_search.record_run(db, saved=saved, now=now)
+    read = to_read(saved, caller_user_id=caller_user_id)
     return SessionSavedSearchRunResponse(
         saved_search=read,
         unresolved_filters=unresolved,

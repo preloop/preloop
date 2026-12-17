@@ -14,8 +14,10 @@ place.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, TypeAlias
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -28,9 +30,10 @@ from ..models.session_saved_search import (
     FILTER_SCHEMA_VERSION,
     VISIBILITY_ACCOUNT,
     VISIBILITY_PRIVATE,
-    SessionSavedSearch,
 )
 from .base import CRUDBase
+
+SessionSavedSearch: TypeAlias = models.SessionSavedSearch
 
 #: Columns a caller may change after the fact. Anything outside this set (the
 #: author, the account, the counters) is not editable, so an update route
@@ -62,9 +65,23 @@ class SessionSavedSearchNameConflictError(ValueError):
 class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
     """CRUD operations for :class:`SessionSavedSearch`."""
 
-    def commit(self, db: Session) -> None:
-        """Commit a flushed definition after the caller snapshots its response."""
+    @staticmethod
+    def commit(db: Session) -> None:
+        """Release the write only after the caller has captured its response."""
         db.commit()
+
+    @staticmethod
+    @contextmanager
+    def run_reader(db: Session) -> Iterator[Session]:
+        """Keep the saved definition locked across search-side commits.
+
+        Search auditing and embedding usage can commit independently. Contain
+        those commits in savepoints on the connection holding the row lock.
+        """
+        with Session(
+            bind=db.connection(), join_transaction_mode="create_savepoint"
+        ) as reader:
+            yield reader
 
     def create_for_user(
         self,
@@ -189,6 +206,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         account_id: Any,
         user_id: Any,
         saved_search_id: Any,
+        versions: tuple[int, ...] = (FILTER_SCHEMA_VERSION,),
         for_update: bool = False,
     ) -> Optional[SessionSavedSearch]:
         """Return a saved search this caller may see, or ``None``.
@@ -199,6 +217,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         statement = select(SessionSavedSearch).where(
             SessionSavedSearch.id == saved_search_id,
             SessionSavedSearch.account_id == account_id,
+            SessionSavedSearch.filters_version.in_(versions),
             self.visible_to(
                 owner_user_id=SessionSavedSearch.owner_user_id,
                 visibility=SessionSavedSearch.visibility,
@@ -207,7 +226,11 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         )
         if for_update:
             statement = statement.with_for_update()
-        return db.scalar(statement.execution_options(populate_existing=True))
+        return (
+            db.execute(statement.execution_options(populate_existing=True))
+            .scalars()
+            .one_or_none()
+        )
 
     def get_owned(
         self,
@@ -216,6 +239,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         account_id: Any,
         user_id: Any,
         saved_search_id: Any,
+        versions: tuple[int, ...] = (FILTER_SCHEMA_VERSION,),
     ) -> Optional[SessionSavedSearch]:
         """Lock a supported definition for an author edit or deletion."""
         statement = select(SessionSavedSearch).where(
@@ -223,6 +247,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
             SessionSavedSearch.account_id == account_id,
             SessionSavedSearch.filters_version == FILTER_SCHEMA_VERSION,
             SessionSavedSearch.owner_user_id == user_id,
+            SessionSavedSearch.filters_version.in_(versions),
         )
         # Serialize partial edits so two changes cannot jointly remove both
         # the query and the last meaningful filter.
@@ -242,6 +267,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         user_id: Any,
         limit: int = 50,
         offset: int = 0,
+        versions: tuple[int, ...] = (FILTER_SCHEMA_VERSION,),
     ) -> Tuple[List[SessionSavedSearch], int]:
         """Return the page of saved searches this caller may see, and the count.
 
@@ -251,6 +277,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         """
         visible = (
             SessionSavedSearch.account_id == account_id,
+            SessionSavedSearch.filters_version.in_(versions),
             self.visible_to(
                 owner_user_id=SessionSavedSearch.owner_user_id,
                 visibility=SessionSavedSearch.visibility,
@@ -265,6 +292,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         rows = (
             db.execute(
                 select(SessionSavedSearch)
+                .execution_options(populate_existing=True)
                 .where(*visible)
                 .execution_options(populate_existing=True)
                 .order_by(
