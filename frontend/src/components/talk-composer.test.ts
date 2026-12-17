@@ -7,6 +7,7 @@ import type { ManagedAgentSummary } from '../types';
 import {
   FakeRecognition,
   installFakeRecognition,
+  FakeMediaRecorder,
   installFakeRecorder,
   removeRecognition,
 } from '../utils/test-speech';
@@ -2348,6 +2349,26 @@ describe('talk-composer remote control parity', () => {
       expect(recorder.requests()).to.equal(1);
       expect(message(el)).to.equal('typed');
       expect(shown(el)).to.contain('Nothing was sent');
+    });
+
+    it('a recorder that fails to start releases the microphone and sends nothing', async () => {
+      restoreRecognition();
+      restoreRecognition = removeRecognition();
+      FakeMediaRecorder.failStart = true;
+      const el = await mount(agent());
+      await type(el, 'typed');
+      mic(el).click();
+      await el.updateComplete;
+      byId(el, 'composer-voice-server')!.click();
+      await waitUntil(() => shown(el).includes('Try again, or type instead'));
+      expect(recorder.tracks[0]!.stops).to.equal(1);
+      expect(FakeMediaRecorder.last!.starts).to.equal(1);
+      expect(uploads()).to.have.length(0);
+      expect(controlCalls(fetchStub)).to.have.length(0);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(recorder.requests()).to.equal(1);
+      expect(message(el)).to.equal('typed');
+      expect(mic(el).getAttribute('aria-pressed')).to.equal('false');
     });
 
     it('a grant that arrives after leaving opens no recording', async () => {

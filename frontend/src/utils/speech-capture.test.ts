@@ -12,6 +12,7 @@ import {
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
 import {
+  FakeMediaRecorder,
   FakeRecognition,
   installFakeRecognition,
   installFakeRecorder,
@@ -236,6 +237,120 @@ describe('AudioRecording', () => {
       fake.tracks[0]!.dispatchEvent(new Event('ended'));
       expect(lost).to.be.true;
       rec.cancel();
+    } finally {
+      fake.restore();
+    }
+  });
+
+  for (const fault of ['failConstruct', 'failStart'] as const) {
+    it(`a recorder that throws in setup (${fault}) releases the microphone once`, async () => {
+      const fake = installFakeRecorder();
+      try {
+        const rec = new AudioRecording();
+        let lost = 0;
+        rec.onDeviceLost = () => lost++;
+        FakeMediaRecorder[fault] = true;
+        let error: unknown = null;
+        await rec.start().catch((e: unknown) => (error = e));
+        expect(error).to.be.instanceOf(DOMException);
+        expect(mediaFailure(error)).to.equal('failed');
+        expect(rec.active).to.be.false;
+        expect(fake.tracks).to.have.length(1);
+        expect(fake.tracks[0]!.stops).to.equal(1);
+        expect(await rec.stop()).to.equal(null);
+        rec.cancel();
+        expect(fake.tracks[0]!.stops).to.equal(1);
+        // A late event from the failed attempt does nothing.
+        fake.tracks[0]!.dispatchEvent(new Event('ended'));
+        expect(lost).to.equal(0);
+        expect(fake.requests()).to.equal(1);
+      } finally {
+        fake.restore();
+      }
+    });
+  }
+
+  it('retry after a setup failure works and ignores the old attempt', async () => {
+    const fake = installFakeRecorder();
+    try {
+      const rec = new AudioRecording();
+      let lost = 0;
+      rec.onDeviceLost = () => lost++;
+      FakeMediaRecorder.failStart = true;
+      await rec.start().catch(() => undefined);
+      const old = FakeMediaRecorder.last!;
+      FakeMediaRecorder.failStart = false;
+      await rec.start();
+      expect(rec.active).to.be.true;
+      expect(fake.requests()).to.equal(2);
+      old.ondataavailable?.({ data: new Blob(['late']) });
+      old.onstop?.(new Event('stop'));
+      old.onerror?.(new Event('error'));
+      fake.tracks[0]!.dispatchEvent(new Event('ended'));
+      expect(lost).to.equal(0);
+      expect(rec.active).to.be.true;
+      expect(fake.tracks[1]!.stops).to.equal(0);
+      const audio = await rec.stop();
+      expect(await audio!.text()).to.equal('synthetic');
+      expect(fake.tracks[0]!.stops).to.equal(1);
+      expect(fake.tracks[1]!.stops).to.equal(1);
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('a recorder error while recording releases once and reports, nothing kept', async () => {
+    const fake = installFakeRecorder();
+    try {
+      const rec = new AudioRecording();
+      let lost = 0;
+      rec.onDeviceLost = () => lost++;
+      await rec.start();
+      const recorder = FakeMediaRecorder.last!;
+      recorder.ondataavailable?.({ data: new Blob(['partial']) });
+      recorder.fail();
+      expect(await rec.stop()).to.equal(null);
+      expect(lost).to.equal(1);
+      expect(rec.active).to.be.false;
+      expect(fake.tracks[0]!.stops).to.equal(1);
+      recorder.fail();
+      recorder.onstop?.(new Event('stop'));
+      expect(lost).to.equal(1);
+      expect(fake.tracks[0]!.stops).to.equal(1);
+      expect(recorder.starts).to.equal(1);
+      expect(fake.requests()).to.equal(1);
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('a cancelled permission request releases its late stream once', async () => {
+    const fake = installFakeRecorder();
+    try {
+      const rec = new AudioRecording();
+      const starting = rec.start();
+      rec.cancel();
+      let error: unknown = null;
+      await starting.catch((e: unknown) => (error = e));
+      expect((error as DOMException).name).to.equal('AbortError');
+      expect(fake.tracks[0]!.stops).to.equal(1);
+      expect(rec.active).to.be.false;
+      expect(FakeMediaRecorder.last).to.equal(undefined);
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('a denied permission request opens nothing', async () => {
+    const fake = installFakeRecorder('NotAllowedError');
+    try {
+      const rec = new AudioRecording();
+      let error: unknown = null;
+      await rec.start().catch((e: unknown) => (error = e));
+      expect(mediaFailure(error)).to.equal('denied');
+      expect(fake.tracks).to.have.length(0);
+      expect(rec.active).to.be.false;
+      expect(FakeMediaRecorder.last).to.equal(undefined);
     } finally {
       fake.restore();
     }
