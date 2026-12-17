@@ -109,6 +109,11 @@ describe('Sessions collection', () => {
     method: string,
     body: unknown
   ) => Response | Promise<Response>;
+  let other: (
+    url: string,
+    method: string,
+    body: unknown
+  ) => Response | Promise<Response> | undefined;
   const mount = (
     search = '',
     permissions: string[] | null = null
@@ -137,10 +142,13 @@ describe('Sessions collection', () => {
     read = (q) =>
       json(q.count_only ? { total: q.filters?.state ? 4 : 20418 } : page());
     views = () => json({ items: [view], total: 1 });
+    other = () => undefined;
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(String(input), location.origin).pathname;
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+      const answer = other(url, init?.method ?? 'GET', body);
+      if (answer) return answer;
       if (url === path) {
         requests.push(body);
         return read(body, init!.signal!);
@@ -985,6 +993,186 @@ describe('Sessions collection', () => {
     );
     button(d, 'Delete view').click();
     await waitUntil(() => removed);
+  });
+
+  describe('semantic search setting', () => {
+    const settingUrl = '/api/v1/runtime-sessions/settings/embedding';
+    const setting = (enabled = false) => ({
+      enabled,
+      scope: 'summaries_only',
+      scope_help: '',
+      provider: 'openai_compatible',
+      model_identifier: enabled ? 'example-embedding' : null,
+      base_url: enabled ? 'https://embeddings.example.com/v1' : null,
+      dimensions: 1536,
+      daily_cap_usd: null,
+      deployment_daily_cap_usd: 2,
+      deployment_embedding_enabled: true,
+      degraded_reason: null,
+      degraded_at: null,
+      corpus: {
+        vectors: 0,
+        model_vectors: 0,
+        pending: 0,
+        embedded_through: null,
+      },
+    });
+    let puts: unknown[];
+    let reading: () => Response | Promise<Response>;
+    let permissions: string[];
+    beforeEach(() => {
+      puts = [];
+      permissions = ['view_runtime_sessions', 'manage_budgets'];
+      reading = () => json(setting());
+      other = (url, method, body) => {
+        if (url === '/api/v1/auth/users/me')
+          return json({ username: 'operator', permissions });
+        if (url === settingUrl && method === 'PUT') {
+          puts.push(body);
+          return json(setting(true));
+        }
+        if (url === settingUrl) return reading();
+        return undefined;
+      };
+    });
+    const card = (d: SessionViews) =>
+      d.shadowRoot!.querySelector('session-embedding-settings');
+    const inner = <T extends HTMLElement = HTMLElement>(
+      d: SessionViews,
+      testid: string
+    ): T | null =>
+      card(d)?.shadowRoot?.querySelector<T>(`[data-testid="${testid}"]`) ??
+      null;
+
+    it('opens its own panel from Filters and returns with the draft and focus kept', async () => {
+      const el = await mount();
+      const d = dialogs(el);
+      await d.show('filters');
+      find(d, 'input[name=live]').click();
+      await d.updateComplete;
+      expect(card(d)).to.equal(null);
+      button(d, 'Semantic search settings').click();
+      await waitUntil(() => !!inner(d, 'embedding-card'));
+      expect(find(d, 'h2').textContent?.trim()).to.equal('Semantic search');
+      expect(d.shadowRoot!.activeElement).to.equal(find(d, 'h2'));
+      expect(button(d, 'Apply filters')).to.equal(undefined);
+      expect(puts).to.have.length(0);
+      button(d, 'Back to filters').click();
+      await waitUntil(() => !!button(d, 'Apply filters'));
+      expect(find<HTMLInputElement>(d, 'input[name=live]').checked).to.equal(
+        true
+      );
+      expect(d.shadowRoot!.activeElement).to.equal(
+        button(d, 'Semantic search settings')
+      );
+      expect(puts).to.have.length(0);
+    });
+
+    it('changes nothing until Save and then reruns the search words', async () => {
+      const el = await mount('?q=release');
+      await waitUntil(() => requests.some((q) => q.query === 'release'));
+      const d = dialogs(el);
+      await d.show('search');
+      await waitUntil(() => !!inner(d, 'embedding-save'));
+      const toggle = inner<HTMLInputElement>(d, 'embedding-enabled')!;
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event('sl-change'));
+      await (card(d) as unknown as { updateComplete: Promise<unknown> })
+        .updateComplete;
+      const model = card(d)!.shadowRoot!.querySelector<HTMLInputElement>(
+        '[data-testid="embedding-model"]'
+      );
+      if (model) {
+        model.value = 'example-embedding';
+        model.dispatchEvent(new Event('sl-input'));
+      }
+      const endpoint = card(d)!.shadowRoot!.querySelector<HTMLInputElement>(
+        '[data-testid="embedding-base-url"]'
+      );
+      if (endpoint) {
+        endpoint.value = 'https://embeddings.example.com/v1';
+        endpoint.dispatchEvent(new Event('sl-input'));
+      }
+      await nextFrame();
+      expect(puts).to.have.length(0);
+      const before = requests.filter((q) => q.query === 'release').length;
+      inner(d, 'embedding-save')!.click();
+      await waitUntil(() => puts.length === 1);
+      await waitUntil(
+        () => requests.filter((q) => q.query === 'release').length > before
+      );
+      expect(puts[0]).to.include({ enabled: true, scope: 'summaries_only' });
+    });
+
+    it('closes without saving anything', async () => {
+      const el = await mount();
+      const d = dialogs(el);
+      await d.show('search');
+      await waitUntil(() => !!inner(d, 'embedding-card'));
+      find<HTMLButtonElement>(d, 'button.close').click();
+      await waitUntil(() => !card(d));
+      expect(puts).to.have.length(0);
+    });
+
+    it('shows a reader the state without a way to change it', async () => {
+      permissions = ['view_runtime_sessions'];
+      const el = await mount();
+      const d = dialogs(el);
+      await d.show('search');
+      await waitUntil(() => !!inner(d, 'embedding-read-only'));
+      expect(inner(d, 'embedding-save')).to.equal(null);
+    });
+
+    it('says when the setting is unavailable instead of an empty panel', async () => {
+      reading = () => json({ detail: 'Not Found' }, 404);
+      const el = await mount();
+      const d = dialogs(el);
+      await d.show('search');
+      await waitUntil(() => !!inner(d, 'embedding-unavailable'));
+      expect(inner(d, 'embedding-card')).to.equal(null);
+    });
+
+    it('offers the setting from ranked matches only when semantic ranking did not run', async () => {
+      const ranked = (reasons: string[]) => ({
+        items: [],
+        content_search: {
+          query: 'release',
+          mode: 'hybrid',
+          effective_mode: 'keyword',
+          degraded: {
+            keyword: false,
+            semantic: reasons.length > 0,
+            reasons,
+            detail: null,
+          },
+          results: [],
+          total: 0,
+        },
+      });
+      let reasons = ['semantic_not_enabled'];
+      const base = other;
+      other = (url, method, body) =>
+        url === '/api/v1/runtime-sessions/find'
+          ? json(ranked(reasons))
+          : base(url, method, body);
+      const el = await mount('?q=release');
+      const d = dialogs(el);
+      await d.show('matches');
+      await waitUntil(() => !!button(d, 'Semantic search settings'));
+      button(d, 'Semantic search settings').click();
+      await waitUntil(() => !!inner(d, 'embedding-card'));
+      button(d, 'Back to ranked matches').click();
+      await waitUntil(
+        () => find(d, 'h2').textContent?.trim() === 'Ranked matches'
+      );
+      reasons = [];
+      await d.show('matches');
+      await nextFrame();
+      await waitUntil(
+        () => !find(d, '.body').getAttribute('aria-busy')?.includes('true')
+      );
+      expect(button(d, 'Semantic search settings')).to.equal(undefined);
+    });
   });
 
   it('keeps new results behind Refresh until requested', async () => {

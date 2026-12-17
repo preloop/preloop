@@ -34,6 +34,7 @@ import {
 } from '../views/authed/session-criteria';
 import { SessionViewAccess } from './session-view-access';
 import { filterFields } from './session-filters';
+import './session-embedding-settings';
 import { rankedMatches, sessionFacts } from './session-facts';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { sessionControls } from '../styles/session-controls';
@@ -48,6 +49,7 @@ const titles = {
   share: 'Share search words',
   details: 'Session details',
   matches: 'Ranked matches',
+  search: 'Semantic search',
 };
 type Panel = keyof typeof titles;
 export interface ViewSelection {
@@ -69,7 +71,9 @@ export class SessionViews extends LitElement {
   @state() private name = '';
   @state() private shared = false;
   @state() private draft: SessionViewFilters = { version: 2 };
-  @state() private settings = false;
+  /** The panel the semantic search setting was opened from, with its draft,
+   * so Back returns there without losing unapplied filters. */
+  @state() private back?: { panel: Panel; draft: SessionViewFilters };
   @state() private premium = true;
   @state() private agents = new Map<string, string>();
   @state() private workspaces = new Map<string, string>();
@@ -156,7 +160,8 @@ export class SessionViews extends LitElement {
     this.panel = panel;
     this.row = row;
     this.offset = this.total = 0;
-    this.loading = this.settings = false;
+    this.loading = false;
+    this.back = undefined;
     this.draft = { ...this.criteria.filters };
     this.editing = view ?? (panel === 'update' ? this.selected : undefined);
     this.shared = this.editing?.visibility === 'account';
@@ -534,6 +539,24 @@ export class SessionViews extends LitElement {
     </div>`;
   }
 
+  /** Swap the open panel for the semantic search setting, remembering the
+   * panel and its unapplied draft for Back. */
+  private async openSearchSettings(): Promise<void> {
+    const from = this.panel;
+    const draft = { ...this.draft };
+    await this.show('search');
+    if (from && from !== 'search') this.back = { panel: from, draft };
+  }
+
+  private returnFromSettings = async (): Promise<void> => {
+    const back = this.back;
+    if (!back) return;
+    await this.show(back.panel);
+    this.draft = back.draft;
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>('.search-settings')?.focus();
+  };
+
   private body(): unknown {
     switch (this.panel) {
       case 'views':
@@ -569,8 +592,7 @@ export class SessionViews extends LitElement {
           this.workspaces,
           this.can('view_cost'),
           (f) => (this.draft = f),
-          this.settings,
-          () => (this.settings = !this.settings)
+          () => void this.openSearchSettings()
         )}
         ${this.total > 50 ? html`<strong>Agents</strong>${this.pages()}` : nothing}
         ${
@@ -607,7 +629,28 @@ export class SessionViews extends LitElement {
             >${this.editing?.query ?? this.criteria.query}</strong
           >
           ${this.scoped && !this.editing ? html`<span class="meta">Ranked results cover up to 500 loaded runtime sessions.</span>` : nothing}
-          ${this.ranked ? rankedMatches(this.ranked, this.rows, this.extra) : nothing}${this.pages()}`;
+          ${this.ranked ? rankedMatches(this.ranked, this.rows, this.extra) : nothing}${this.pages()}
+          ${
+            this.ranked?.degraded?.reasons?.includes('semantic_not_enabled')
+              ? html`<span class="meta"
+                  >Semantic search is off for this account.
+                  <button
+                    class="link search-settings"
+                    @click=${() => void this.openSearchSettings()}
+                  >
+                    Semantic search settings
+                  </button></span
+                >`
+              : nothing
+          }`;
+      case 'search':
+        // The existing account control, unchanged: it applies its own read
+        // and manage permissions and saves only on its own Save button.
+        return html`<session-embedding-settings
+          explain
+          @session-embedding-changed=${() =>
+            this.dispatchEvent(new CustomEvent('search-settings-changed'))}
+        ></session-embedding-settings>`;
       case 'share':
         return html`The copied address includes your search words.
         ${this.preview(this.criteria)}`;
@@ -648,6 +691,14 @@ export class SessionViews extends LitElement {
           @click=${this.commit}
         >
           ${this.writing ? 'Saving…' : this.panel === 'edit' ? 'Save changes' : titles[this.panel]}
+        </button>`;
+      case 'search':
+        if (this.back)
+          return html`<button class="primary" @click=${this.returnFromSettings}>
+            ${this.back.panel === 'filters' ? 'Back to filters' : 'Back to ' + titles[this.back.panel].toLowerCase()}
+          </button>`;
+        return html`<button class="primary" @click=${() => this.dialog.close()}>
+          Close
         </button>`;
       default:
         return html`<button class="primary" @click=${() => this.dialog.close()}>
