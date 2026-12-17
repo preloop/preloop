@@ -64,6 +64,8 @@ describe('PreloopDeployWizard custom agent path', () => {
     activeRequestCount?: number;
     usedCredential?: string;
     selection?: { id: string };
+    // Active members returned by the owner recheck before registration.
+    owners?: string[];
   }) {
     const agentId = opts?.agentId || 'agent-123';
     const token = opts?.token || 'pl_gw_secret_token_value';
@@ -78,6 +80,11 @@ describe('PreloopDeployWizard custom agent path', () => {
           url.endsWith('/tool-sets/selection/' + opts.selection.id)
         )
           return Response.json(opts.selection);
+
+        if (url.endsWith('/tool-sets/callers'))
+          return Response.json(
+            (opts?.owners ?? []).map((id) => ({ kind: 'users', id, name: id }))
+          );
 
         // Model bindings replace.
         if (
@@ -495,6 +502,7 @@ describe('PreloopDeployWizard custom agent path', () => {
       agentId: 'agent-xyz',
       token: 'pl_gw_TESTTOKEN',
       selection: el['customSets'][0],
+      owners: ['member-1'],
     });
     (el as any).selectCustomSet('set-1');
     (el as any).customDisplayName = 'Support agent';
@@ -980,7 +988,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     ack.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
     expect(register.disabled).to.be.false;
-    stubApi({ selection: el['assignedSet'] });
+    stubApi({ selection: el['assignedSet'], owners: ['member'] });
     register.click();
     await waitUntil(() => !!root.querySelector('[data-key]'));
     expect(root.textContent).to.include('/mcp/v1/sets/new-projects');
