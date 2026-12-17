@@ -1,4 +1,5 @@
 import { consoleHref } from '../console-route-aliases';
+import { toolMatchStyles, toolMatchPreview } from './tool-match-preview';
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -10,6 +11,7 @@ import {
   type PolicyReferenceProblem,
   type PolicyExampleCheck,
   type PolicyToolChange,
+  type PolicyToolMatch,
 } from '../api';
 import { showToast } from './confirm-dialog';
 import { Router } from '../router';
@@ -153,6 +155,7 @@ export class PolicyGenerateDialog extends LitElement {
   @state() private _activeTab = 'prompt';
   @state() private _startDate = '';
   @state() private _endDate = '';
+  @state() private _matches: PolicyToolMatch[] = [];
   @state() private _changes: PolicyToolChange[] = [];
   @state() private _modelChanges: ModelIORule[] = [];
   @state() private _confirmEvery = false;
@@ -183,6 +186,7 @@ export class PolicyGenerateDialog extends LitElement {
 
   static styles = [
     consoleDialogStyles,
+    toolMatchStyles,
     css`
       :host {
         --dialog-width: 720px;
@@ -660,7 +664,7 @@ export class PolicyGenerateDialog extends LitElement {
             ? html`
                 <section class="result" data-testid="generate-result">
                   <h4>What this will do</h4>
-                  ${this._renderPlainWords()}
+                  ${toolMatchPreview(this._matches)} ${this._renderPlainWords()}
                   ${this._changes.flatMap((change) =>
                     change.rules
                       .filter((rule) => rule.new)
@@ -977,6 +981,7 @@ export class PolicyGenerateDialog extends LitElement {
     this._diffSummary = '';
     this._warnings = [];
     this._changes = [];
+    this._matches = [];
     this._confirmEvery = false;
     this._modelChanges = [];
     this._problems = [];
@@ -1030,6 +1035,7 @@ export class PolicyGenerateDialog extends LitElement {
       const current = await this._loadCurrentYaml();
       const prior = readDraft(current);
       const draft = readDraft(result.yaml);
+      this._matches = result.tool_matches ?? [];
       this._changes = withWorkflowRules(
         result.changes || [],
         prior.tools,
@@ -1140,6 +1146,7 @@ export class PolicyGenerateDialog extends LitElement {
 
   private _discard() {
     this._changes = [];
+    this._matches = [];
     this._checks = [];
     this._already = null;
     this._unchangedElsewhere = false;
@@ -1169,6 +1176,7 @@ export class PolicyGenerateDialog extends LitElement {
 
   private _resetGenerateState() {
     this._changes = [];
+    this._matches = [];
     this._checks = [];
     this._already = null;
     this._unchangedElsewhere = false;

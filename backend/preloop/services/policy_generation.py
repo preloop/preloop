@@ -39,13 +39,23 @@ from preloop.services.policy import export_current_policy
 from preloop.services.policy.loader import invalid_default_settings
 from preloop.services.policy.schema import (
     PolicyDocument,
+    PolicyMetadata,
     SensitiveDataConfig,
     ToolDefinition,
+    ToolCondition,
     is_known_tool_source,
+)
+from preloop.services.tool_access_intent import (
+    class_actions,
+    class_action,
+    classify_tool,
+    intent_problem,
 )
 from preloop.services.rule_edit import (
     SCOPED_SYSTEM_PROMPT,
     EditScope,
+    Proposal,
+    ProposedRule,
     RuleEditError,
     assemble,
     check_amount_omissions,
@@ -178,6 +188,7 @@ class PromptPlan:
     workflows: List[str] = field(default_factory=list)
     include_current_config: bool = True
     scope_mcp_server_name: Optional[str] = None
+    scope_tool_name: Optional[str] = None
 
 
 class PolicyGenerationService:
@@ -303,6 +314,7 @@ class PolicyGenerationService:
             current=current,
             include_current_config=include_current_config,
             scope_mcp_server_name=scope_mcp_server_name,
+            scope_tool_name=scope_tool_name,
         )
 
     def run_prompt(self, plan: PromptPlan) -> Dict[str, Any]:
@@ -311,6 +323,9 @@ class PolicyGenerationService:
         A scoped request comes back finished; the whole-document author's
         output still needs :meth:`finish_prompt` on the request's thread.
         """
+        grounded = self._class_edit(plan)
+        if grounded is not None:
+            return grounded
         if plan.scope is not None and plan.current is not None:
             return self._call_scoped(plan)
         return {
@@ -322,10 +337,196 @@ class PolicyGenerationService:
             )
         }
 
+    @staticmethod
+    def _class_edit(plan: PromptPlan) -> dict[str, Any] | None:
+        """Expand unconditional class instructions against the scoped inventory."""
+        if not plan.inventory.servers:
+            return None
+        base = (
+            plan.current
+            if plan.include_current_config
+            else PolicyDocument(metadata=PolicyMetadata(name="Generated Policy"))
+        )
+        if base is None:
+            return None
+        server = plan.scope.server if plan.scope else None
+        if plan.scope_mcp_server_name and not server:
+            server = plan.inventory._server(plan.scope_mcp_server_name)
+            if not server:
+                return None
+        actions = class_actions(plan.prompt, server.name if server else "")
+        if not actions:
+            return None
+        scope = EditScope(server=server)
+        rules = []
+        current = {tool_key(t): t for t in base.tools or []}
+        entries = [server] if server else plan.inventory.servers.values()
+        for entry in entries:
+            for tool in entry.tools.values():
+                key = (entry.name.lower(), tool.name)
+                if plan.scope and key not in plan.scope.tools:
+                    continue
+                if plan.scope_tool_name and tool.name != plan.scope_tool_name:
+                    continue
+                action = class_action(actions, tool.access.kind)
+                old = current.get(key)
+                if not action or (old and not old.enabled):
+                    continue
+                scope.tools.append(key)
+                # Retain argument-specific protections and existing blocks.
+                scope.concerned[key] = [
+                    i
+                    for i, c in enumerate((old.conditions or []) if old else [])
+                    if c.enabled
+                    and c.expression.strip() == "true"
+                    and c.action != "deny"
+                ]
+                rules.append(
+                    ProposedRule(
+                        tool.name,
+                        entry.name,
+                        ToolCondition(expression="true", action=action),
+                    )
+                )
+        if not rules:
+            raise PolicyGenerationError("No tools match the requested access class.")
+        try:
+            result = assemble(base, scope, Proposal(rules, {}))
+        except RuleEditError as exc:
+            raise PolicyGenerationError(str(exc)) from exc
+        return {
+            "yaml": yaml.safe_dump(
+                result.document.model_dump(mode="json", exclude_none=True),
+                sort_keys=False,
+            ),
+            "changes": describe_edit(result, plan.inventory),
+            "warnings": result.repairs,
+            "unchanged_elsewhere": plan.include_current_config,
+            "already": describe_concerned(base, scope, plan.inventory)
+            if result.unchanged
+            else None,
+        }
+
     def finish_prompt(self, plan: PromptPlan, result: Dict[str, Any]) -> Dict[str, Any]:
-        """Merge and describe a whole-document answer; a scoped one is done."""
-        if plan.scope is not None:
-            return result
+        """Review the final proposal, including model answers from either author."""
+        if plan.scope is None and "changes" not in result:
+            result = self._finish_document(plan, result)
+        result["tool_matches"] = self.tool_matches(
+            result["yaml"],
+            plan.inventory,
+            plan.current if plan.include_current_config else None,
+            plan.prompt,
+        )
+        return result
+
+    @staticmethod
+    def tool_matches(
+        yaml_text: str,
+        inventory: ToolInventory,
+        current: PolicyDocument | None,
+        prompt: str,
+    ) -> list[dict[str, Any]]:
+        """Resolve new rules against the same snapshot used for generation."""
+        from preloop.services.policy_evaluator import (
+            _evaluate_cel_condition_on_bindings,
+        )
+
+        document = PolicyDocument.model_validate(yaml.safe_load(yaml_text))
+        before = {tool_key(t): t for t in current.tools or []} if current else {}
+        matches: list[dict[str, Any]] = []
+
+        def record(source: str, name: str, action: str) -> None:
+            server, tool = inventory.find(source, name)
+            access = tool.access if tool else classify_tool(name)
+            actions = class_actions(prompt, source)
+            incompatible = (
+                action != class_action(actions, access.kind)
+                if actions
+                else intent_problem(prompt, action, access.kind)
+            )
+            if incompatible:
+                raise PolicyGenerationError(
+                    f"{name} does not match the requested access class. "
+                    "Try specifying the tools or actions explicitly."
+                )
+            matches.append(
+                dict(
+                    server=server.name if server else source,
+                    tool=name,
+                    action=action,
+                    write_warning=access.warning if action == "allow" else None,
+                )
+            )
+
+        for entry in document.tools or []:
+            old = before.get(tool_key(entry))
+            if not entry.enabled or entry == old:
+                continue
+            for condition in entry.conditions or []:
+                if not condition.enabled or condition.expression.lower() == "false":
+                    continue
+                if (
+                    old
+                    and old.enabled
+                    and any(
+                        c.enabled and same_rule(condition, c)
+                        for c in old.conditions or []
+                    )
+                ):
+                    continue
+                record(
+                    entry.source,
+                    entry.name,
+                    str(getattr(condition.action, "value", condition.action)),
+                )
+            if not entry.conditions and entry.approval_workflow:
+                record(entry.source, entry.name, "require_approval")
+
+        previous = (
+            current.sensitive_data.rules if current and current.sensitive_data else []
+        )
+        for rule in document.sensitive_data.rules if document.sensitive_data else []:
+            if not rule.enabled or not rule.condition or rule in previous:
+                continue
+            bindings = re.sub(
+                r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", "", rule.condition
+            )
+            if re.search(r"\bargs\b", bindings):
+                if re.search(r"\btool\b", bindings):
+                    raise PolicyGenerationError(
+                        "Use separate tool scopes for conditions that also depend on arguments."
+                    )
+                continue
+            initial = len(matches)
+            for server in inventory.servers.values():
+                for name in server.tools:
+                    if not rule.scope.matches(
+                        tool_name=name,
+                        server_name=server.name,
+                        managed_agent_id=next(iter(rule.scope.agents), None),
+                    ):
+                        continue
+                    try:
+                        matched = _evaluate_cel_condition_on_bindings(
+                            rule.condition,
+                            {"tool": {"name": name, "server": server.name}},
+                        )
+                    except ValueError as exc:
+                        raise PolicyGenerationError(
+                            "Could not preview the generated tool condition."
+                        ) from exc
+                    if matched:
+                        record(server.name, name, rule.action_value())
+            if len(matches) == initial and inventory.servers:
+                raise PolicyGenerationError(
+                    f"Rule {rule.id} matches no current MCP tools."
+                )
+        return matches
+
+    def _finish_document(
+        self, plan: PromptPlan, result: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Merge and describe a whole-document answer."""
         yaml_output = result["yaml"]
         if plan.include_current_config:
             yaml_output = self._merge_preserving_unrelated(

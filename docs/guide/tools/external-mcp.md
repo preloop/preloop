@@ -121,6 +121,21 @@ After adding the server:
 
 ![The Tools page with an external MCP server, its tools and the rules on each tool](../../assets/screenshots/guide/tools.png)
 
+### Let reads run without approval
+
+If a server supplies `readOnlyHint` annotations, look for **Reads run, writes
+need approval** in **Tool access** after discovery. For an existing server,
+open **Tools → MCP tools → Actions for your server → Write rules for multiple
+tools**. This works for custom servers, including OAuth connections.
+
+Expand **Run without approval** and **Need approval** to review the tool names
+before choosing **Apply preset**. Only an explicit `readOnlyHint: true` gets
+an allow rule. False or missing hints require approval. Check that you trust
+the provider's annotations and have a default approval workflow.
+
+The preset saves rules for the enabled tools shown. Review the split again
+when the server adds tools or changes its annotations.
+
 ---
 
 ## Example: Adding the Example MCP Server

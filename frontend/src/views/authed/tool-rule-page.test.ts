@@ -378,6 +378,36 @@ describe('Shared rule page', () => {
     );
     expect(rule.condition_type).to.equal('cel');
   });
+  it('carries a generated allow warning into the rule preview', async () => {
+    const target = { tool: tool.name, server: tool.source_name };
+    overrides['policies/generate'] = {
+      yaml: 'tools: []',
+      warnings: [],
+      tool_matches: [
+        { ...target, action: 'allow', write_warning: 'Write verb “refund”' },
+      ],
+      changes: [
+        {
+          ...target,
+          rules: [{ new: true, expression: 'true', action: 'allow' }],
+        },
+      ],
+    };
+    const page = await mount(url);
+    click(page, 'Describe in words');
+    await page.updateComplete;
+    const root = page.shadowRoot!;
+    input(root.querySelector('textarea')!, 'Allow all refunds');
+    await page.updateComplete;
+    click(page, 'Draft and check');
+    await waitUntil(() => root.querySelector('details pre'));
+    enter(page, url + '&step=decision');
+    await waitUntil(() => root.querySelector('[data-testid=tool-matches]'));
+    expect(
+      root.querySelector('[data-testid=tool-matches] [role=alert]')!.textContent
+    ).to.contain('refund');
+  });
+
   it('uses the scoped authoring API, shows the returned checks and YAML, and invalidates a changed prompt', async () => {
     overrides['policies/generate'] = {
       yaml: 'version: "1.0"\ntools: []',

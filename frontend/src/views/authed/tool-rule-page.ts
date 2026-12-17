@@ -64,6 +64,10 @@ import { activityCall, journeyId } from '../../utils/rule-source';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/approval-workflow-dialog';
 import '../../components/code-rule-presets';
+import {
+  toolMatchStyles,
+  toolMatchPreview,
+} from '../../components/tool-match-preview';
 import '../../components/policy-simulator';
 import '../../components/rule-call-preview';
 import '../../components/approval-intent-setting';
@@ -131,7 +135,7 @@ const stepFrom = (params: URLSearchParams): Step | undefined =>
 
 @customElement('tool-rule-page')
 export class ToolRulePage extends LitElement {
-  static styles = rulePageStyles;
+  static styles = [rulePageStyles, toolMatchStyles];
   @state() private draft = initialDraft();
   @state() private step: Step = 'scope';
   @state() private ready = false;
@@ -1113,6 +1117,12 @@ export class ToolRulePage extends LitElement {
         warnings: result.warnings,
         proposed: rule.expression ?? '',
         proposedAction: rule.action as Decision,
+        proposedWriteWarning: result.tool_matches?.find(
+          (m) =>
+            m.tool === tool.name &&
+            m.server === tool.source_name &&
+            m.action === 'allow'
+        )?.write_warning,
         proposalScope,
         action: rule.action as Decision,
         workflow: rule.approval_workflow
@@ -2145,7 +2155,8 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                     ></policy-simulator>`
                   : this.simulationUnavailable()
               }`
-          : html`${count > 1 ? html`<h3>Effect on recent calls</h3>` : nothing}
+          : html`${d.mode === 'words' && d.proposed !== undefined && d.proposalScope === JSON.stringify(d.keys) && count === 1 ? toolMatchPreview([{ server: serverName(this.tools[0]), tool: this.tools[0].name, action: d.action, write_warning: d.action === 'allow' ? d.proposedWriteWarning : null }]) : nothing}
+            ${count > 1 ? html`<h3>Effect on recent calls</h3>` : nothing}
             ${
               count > 3
                 ? html`<div class="split">

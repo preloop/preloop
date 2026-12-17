@@ -10439,7 +10439,15 @@ export interface PolicyExampleCheck {
   ok: boolean;
 }
 
+export interface PolicyToolMatch {
+  server: string;
+  tool: string;
+  action: string;
+  write_warning?: string | null;
+}
+
 export interface GeneratedPolicy {
+  tool_matches?: PolicyToolMatch[];
   yaml: string;
   warnings: string[];
   changes?: PolicyToolChange[];
@@ -11766,6 +11774,7 @@ export interface DraftRule {
 
 /** A suggested rule that passed every check, in plain words. */
 export interface SuggestedRule extends DraftRule {
+  write_warning?: string | null;
   id: string;
   sentence: string;
   ticked: boolean;
@@ -11866,14 +11875,19 @@ export interface SavedSuggestedRule {
 export async function saveSuggestedRules(
   serverId: string,
   rules: DraftRule[],
-  expectedRules?: Record<string, { id: string; action: string } | null>
+  expectedRules?: Record<string, { id: string; action: string } | null>,
+  readOnlyPreset?: boolean
 ): Promise<SavedSuggestedRule[]> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rules, expected_rules: expectedRules }),
+      body: JSON.stringify({
+        rules,
+        expected_rules: expectedRules,
+        read_only_preset: readOnlyPreset,
+      }),
     }
   );
   if (!response.ok) {

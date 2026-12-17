@@ -66,6 +66,7 @@ from preloop.services.mcp_catalog import (
     match_catalog_server,
 )
 from preloop.plugins.account_hooks import VISIBLE_MCP_SERVER, filter_viewable
+from preloop.services.tool_access_intent import class_actions
 from preloop.services.server_rule_suggestions import (
     NO_SUGGESTIONS,
     DraftRule,
@@ -572,6 +573,10 @@ class SaveSuggestedRulesRequest(BaseModel):
     """The suggested rules the user kept ticked."""
 
     rules: List[DraftRule] = Field(..., min_length=1, max_length=5000)
+    read_only_preset: bool = Field(
+        False,
+        description="Verify the reviewed actions against current read-only hints.",
+    )
     expected_rules: dict[str, ExpectedRule | None] | None = Field(
         None,
         description="For a bulk edit, the reviewed every-call rule per tool, or null if none.",
@@ -651,6 +656,9 @@ def suggest_mcp_server_rules(
     if plan.catalog is not None and plan.instruction is None:
         return service.curated(plan)
     category = approval_class(plan.instruction)
+    actions = class_actions(plan.instruction or "", plan.server.name)
+    if actions and category != "writes":
+        return service.class_suggestions(plan, actions)
     if category:
         try:
             return service.classify_tools(
@@ -733,6 +741,7 @@ def save_mcp_server_suggested_rules(
             server_row=server,
             rules=request.rules,
             expected_rules=request.expected_rules,
+            read_only_preset=request.read_only_preset,
             approval_workflow_id=str(request.approval_workflow_id)
             if request.approval_workflow_id
             else None,
