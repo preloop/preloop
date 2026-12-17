@@ -62,6 +62,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     // agent "connects". Default: never connects (stays at 0).
     pollsUntilActive?: number;
     activeRequestCount?: number;
+    usedCredential?: string;
   }) {
     const agentId = opts?.agentId || 'agent-123';
     const token = opts?.token || 'pl_gw_secret_token_value';
@@ -105,6 +106,12 @@ describe('PreloopDeployWizard custom agent path', () => {
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           );
+        }
+
+        if (url.endsWith('/credentials') && method === 'GET') {
+          return Response.json([
+            { id: opts?.usedCredential, last_used_at: '2026-01-01T00:00:00Z' },
+          ]);
         }
 
         // Credential mint must be checked before the bare /agents POST.
@@ -462,7 +469,16 @@ describe('PreloopDeployWizard custom agent path', () => {
     await el.updateComplete;
 
     (el as any).customOwner = 'member-1';
-    (el as any).customSets = [{ id: 'set-1', slug: 'support' }];
+    (el as any).customTools = [{ name: 'list_projects', source: 'builtin' }];
+    (el as any).customSets = [
+      {
+        id: 'set-1',
+        slug: 'support',
+        enabled: true,
+        include_builtins: true,
+        members: [],
+      },
+    ];
     (el as any).customSet = 'set-1';
     (el as any).customDisplayName = 'Support agent';
     await (el as any).handleCustomRegister();
@@ -714,7 +730,197 @@ describe('PreloopDeployWizard custom agent path', () => {
     return el;
   }
 
-  it('allows an MCP-only client to register without selecting a gateway model', async () => {
+  function enter(root: ShadowRoot, selector: string, value: string): void {
+    const field = root.querySelector<HTMLInputElement>(selector)!;
+    expect(field, selector).to.exist;
+    field.value = value;
+    field.dispatchEvent(
+      new Event(field.localName === 'sl-select' ? 'sl-change' : 'sl-input')
+    );
+  }
+
+  it('skips model bindings even after going back from selected models to MCP only', async () => {
+    stubApi({ usedCredential: 'cred-1' });
+    const el = await goToModelStep([gatewayModel('m1', 'Example')]);
+    const root = el.shadowRoot!;
+    enter(root, '[name="allowed_models"]', 'm1');
+    root.querySelector<HTMLElement>('.wizard-back')!.click();
+    await el.updateComplete;
+    enter(root, '[name="usage"]', 'mcp');
+    await el.updateComplete;
+    expect(root.textContent).to.include('Step 3 of 4');
+    root
+      .querySelector<HTMLElement>('.wizard-actions [variant="primary"]')!
+      .click();
+    await waitUntil(() => !!root.querySelector('[data-key]'));
+    expect(root.textContent).to.include('Step 4 of 4');
+    expect(root.textContent).to.include('MCP URL');
+    expect(root.textContent).to.include('Test a call');
+    expect(root.textContent).not.to.include('Configure a model');
+    const calls = fetchStub.getCalls();
+    expect(calls.some((c) => String(c.args[0]).endsWith('/model-bindings'))).to
+      .be.false;
+    const mint = calls.find((c) => String(c.args[0]).endsWith('/credentials'))!;
+    expect(JSON.parse(mint.args[1].body).scopes).to.eql([
+      'mcp:read',
+      'mcp:write',
+    ]);
+    await waitUntil(
+      () => !!root.querySelector('.conn-connected'),
+      'MCP connection',
+      { timeout: 6000 }
+    );
+    expect(root.querySelector('[data-key]')).to.be.null;
+  });
+
+  it('keeps the models step for models only', async () => {
+    stubApi();
+    const el = await goToModelStep([gatewayModel('m1', 'Example')]);
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLElement>('.wizard-back')!.click();
+    await el.updateComplete;
+    enter(root, '[name="usage"]', 'models');
+    await el.updateComplete;
+    expect(root.querySelector('sl-select[label="Tool set"]')).to.be.null;
+    root
+      .querySelector<HTMLElement>('.wizard-actions [variant="primary"]')!
+      .click();
+    await el.updateComplete;
+    expect(root.querySelector('[name="allowed_models"]')).to.exist;
+  });
+
+  it('checks effective access on the set selected in Tools and resets acknowledgement on change', async () => {
+    const set = { enabled: true, members: [], include_builtins: true };
+    fetchStub.callsFake(async (url: string) => {
+      if (url.endsWith('/tool-sets'))
+        return Response.json([
+          { ...set, id: '1', name: 'Reads', slug: 'reads', read_only: true },
+          { ...set, id: '2', name: 'All', slug: 'all' },
+        ]);
+      if (url.endsWith('/tools/summary'))
+        return Response.json([
+          { source: 'builtin', name: 'create_issue', read_only_hint: false },
+          {
+            source: 'builtin',
+            name: 'get_approval_status',
+            read_only_hint: true,
+          },
+        ]);
+      return Response.json([]);
+    });
+    const el = await fixture<PreloopDeployWizard>(
+      html`<preloop-deploy-wizard
+        initial-path="custom"
+        .isAdmin=${true}
+        .initialSetSlug=${'reads'}
+      ></preloop-deploy-wizard>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[data-empty-set]'));
+    const ack = root.querySelector<HTMLInputElement>('[data-empty-set]')!;
+    ack.checked = true;
+    ack.dispatchEvent(new Event('sl-change'));
+    enter(root, '[label="Tool set"]', '2');
+    await el.updateComplete;
+    expect(root.querySelector('[data-empty-set]')).to.be.null;
+    enter(root, '[label="Tool set"]', '1');
+    await el.updateComplete;
+    expect(root.querySelector('[data-empty-set]')).to.have.property(
+      'checked',
+      false
+    );
+  });
+
+  it('keeps agent fields through set cancellation, a failed save and creation', async () => {
+    let attempts = 0;
+    fetchStub.callsFake(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/tool-sets/callers'))
+        return Response.json([{ kind: 'users', id: 'member', name: 'Member' }]);
+      if (url.endsWith('/tools/summary'))
+        return Response.json([{ source: 'builtin', name: 'list_projects' }]);
+      if (url.endsWith('/tool-sets') && init?.method === 'POST') {
+        if (++attempts === 1)
+          return Response.json(
+            { detail: 'Slug already taken' },
+            { status: 409 }
+          );
+        return Response.json({
+          ...JSON.parse(init.body as string),
+          id: 'new-set',
+        });
+      }
+      return Response.json([]);
+    });
+    const el = await fixture<PreloopDeployWizard>(
+      html`<preloop-deploy-wizard
+        initial-path="custom"
+        .isAdmin=${true}
+      ></preloop-deploy-wizard>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('sl-option[value="member"]'));
+    enter(root, '[name="display_name"]', 'Test client');
+    enter(root, '[name="usage"]', 'mcp');
+    enter(root, '[label="Owner"]', 'member');
+    enter(root, '[label="Description"]', 'Read projects');
+    enter(root, '[name="tags"]', 'team=example');
+    const open = async (): Promise<ShadowRoot> => {
+      root.querySelector<HTMLElement>('[data-create-set]')!.click();
+      await waitUntil(
+        () =>
+          !!root
+            .querySelector('tool-sets-panel')
+            ?.shadowRoot?.querySelector('form')
+      );
+      return root.querySelector('tool-sets-panel')!.shadowRoot!;
+    };
+    const first = await open();
+    first.querySelector<HTMLElement>('footer sl-button:last-child')!.click();
+    await el.updateComplete;
+    expect(root.querySelector('tool-sets-panel')).to.be.null;
+    const editor = await open();
+    const submit = (): boolean =>
+      editor
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { cancelable: true }));
+    enter(editor, '[label="Name"]', 'Projects');
+    submit();
+    await waitUntil(() => !!editor.querySelector('[role="alert"]'));
+    expect(editor.textContent).to.include('Slug already taken');
+    enter(editor, '[label="Name"]', 'New projects');
+    submit();
+    await waitUntil(() => !root.querySelector('tool-sets-panel'));
+    const value = (selector: string): string =>
+      root.querySelector<HTMLInputElement>(selector)!.value;
+    expect(value('[label="Tool set"]')).to.equal('new-set');
+    expect(value('[name="display_name"]')).to.equal('Test client');
+    expect(value('[label="Owner"]')).to.equal('member');
+    expect(value('[label="Description"]')).to.equal('Read projects');
+    expect(value('[name="tags"]')).to.equal('team=example');
+    expect(value('[name="usage"]')).to.equal('mcp');
+    const register = root.querySelector<HTMLButtonElement>(
+      '.wizard-actions [variant="primary"]'
+    )!;
+    expect(register.disabled).to.be.true;
+    const ack = root.querySelector<HTMLInputElement>('[data-empty-set]')!;
+    ack.checked = true;
+    ack.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(register.disabled).to.be.false;
+    stubApi();
+    register.click();
+    await waitUntil(() => !!root.querySelector('[data-key]'));
+    expect(root.textContent).to.include('/mcp/v1/sets/new-projects');
+    const post = fetchStub
+      .getCalls()
+      .find((c) => String(c.args[0]).endsWith('/agents'))!;
+    expect(JSON.parse(post.args[1].body)).to.include({
+      tool_set_id: 'new-set',
+      owner_user_id: 'member',
+    });
+  });
+
+  it('allows registering without bindings when models will be configured later', async () => {
     stubApi();
     const el = await goToModelStep([
       gatewayModel('m1', 'gpt-4o', 'openai/gpt-4o'),

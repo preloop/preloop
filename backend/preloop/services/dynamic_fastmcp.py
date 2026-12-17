@@ -3177,6 +3177,16 @@ async def proxied_tool_wrapper({params_str}):
                 tool_calls=1,
             )
 
+        elif (
+            user_context.runtime_principal_type == "managed_agent"
+            and user_context.managed_agent_id
+            and user_context.api_key_id
+            and user_context.user_id is None
+        ):
+            from preloop.services.mcp_client_usage import record_agent_tool_use
+
+            await asyncio.to_thread(record_agent_tool_use, user_context.api_key_id)
+
         # Generate the correlation id before any check that can refuse the
         # call. Every outcome of this invocation — including a refusal that
         # never reaches the tool — must share one id so the usage row and the

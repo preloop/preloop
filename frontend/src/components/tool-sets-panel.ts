@@ -49,6 +49,8 @@ function sameMember(a: SetMember, b: SetMember) {
 
 @customElement('tool-sets-panel')
 export class ToolSetsPanel extends LitElement {
+  /** Embed only the new-set dialog when another form owns the selection. */
+  @property({ type: Boolean, attribute: 'create-only' }) createOnly = false;
   @property({ attribute: false }) tools: CatalogueTool[] = [];
   @property({ attribute: false }) servers: { id: string; name: string }[] = [];
   @state() private sets: ToolSet[] | null = null;
@@ -216,6 +218,11 @@ export class ToolSetsPanel extends LitElement {
   ];
   connectedCallback() {
     super.connectedCallback();
+    if (this.createOnly) {
+      this.edit();
+      this.creating = true;
+      return;
+    }
     // `/console/tools?setup=access` lands here with the wizard already open.
     this.granting =
       new URLSearchParams(window.location.search).get('setup') === 'access';
@@ -296,6 +303,12 @@ export class ToolSetsPanel extends LitElement {
         this.editing ? 'PUT' : 'POST',
         this.draft
       );
+      if (this.createOnly) {
+        this.dispatchEvent(
+          new CustomEvent('tool-set-created', { detail: saved })
+        );
+        return;
+      }
       this.selectToolSet(saved);
       await this.load();
     } catch (error) {
@@ -614,6 +627,11 @@ export class ToolSetsPanel extends LitElement {
     </div>`;
   }
 
+  private cancelCreation(): void {
+    if (this.createOnly) this.dispatchEvent(new CustomEvent('tool-set-cancel'));
+    else this.selectToolSet(this.selected);
+  }
+
   private editor() {
     const draft = this.draft;
     if (!draft) return nothing;
@@ -755,7 +773,7 @@ export class ToolSetsPanel extends LitElement {
           ?disabled=${!this.dirty || !draft.slug || !draft.name.trim()}
           >${this.creating ? 'Create tool set' : 'Save changes'}</sl-button
         >
-        ${this.creating ? html`<sl-button ?disabled=${this.busy} @click=${() => this.selectToolSet(this.selected)}>Cancel</sl-button>` : nothing}
+        ${this.creating ? html`<sl-button ?disabled=${this.busy} @click=${this.cancelCreation}>Cancel</sl-button>` : nothing}
       </footer>
     </form>`;
     return this.creating
@@ -764,7 +782,7 @@ export class ToolSetsPanel extends LitElement {
           label="New tool set"
           @sl-request-close=${(e: Event) => {
             if (this.busy) e.preventDefault();
-            else this.selectToolSet(this.selected);
+            else this.cancelCreation();
           }}
         >
           ${content}</sl-dialog
@@ -780,6 +798,7 @@ export class ToolSetsPanel extends LitElement {
       .replace(/^-|-$/g, '');
   }
   render() {
+    if (this.createOnly) return this.editor();
     const selected = this.selected;
     return html`<header>
         <label

@@ -291,6 +291,7 @@ def test_key_and_client_wire_boundaries(
     monkeypatch.setattr(mcp_http, "get_db", get_db)
     monkeypatch.setattr(dynamic_fastmcp, "get_db", get_db)
     monkeypatch.setattr(session, "get_session_factory", lambda: factory)
+    monkeypatch.setattr(mcp_client_usage, "get_session_factory", lambda: factory)
     monkeypatch.setattr(mcp_client_usage, "record_client_use", lambda *a, **kw: None)
     monkeypatch.setattr(mcp_http, "record_client_use", lambda *a, **kw: None)
     from mcp.types import TextContent
@@ -518,6 +519,21 @@ def test_key_and_client_wire_boundaries(
         assert agent_rows[0].details["runtime_principal_name"] == "Investigation worker"
         assert agent_rows[0].details["tool_set"] == "Investigate"
         assert agent_rows[0].details["tool_set_rule"] == "Read-only"
+        # Listing tools and rejected routes must leave the one-time setup
+        # key available until the agent actually reaches an allowed tool.
+        assert admin_client.get(credentials).json()[0]["last_used_at"] is None
+        assert (
+            admin_client.put(
+                f"{ROOT}/{investigate.json()['id']}",
+                json={**form, "name": "Investigate", "slug": "investigate"},
+            ).status_code
+            == 200
+        )
+        call = rpc(
+            "/mcp/v1/sets/investigate", "tools/call", issued["token"], "desk_read"
+        )
+        assert not call["result"].get("isError")
+        assert admin_client.get(credentials).json()[0]["last_used_at"] is not None
         # A credential-specific assignment also applies when the identity is unbound.
         assert (
             admin_client.put(
@@ -537,7 +553,7 @@ def test_key_and_client_wire_boundaries(
         assert rpc("/mcp/v1", "tools/call", issued["token"], "desk_read")["result"][
             "isError"
         ]
-        upstream.call_tool.assert_awaited_once()
+        assert upstream.call_tool.await_count == 2
 
 
 def test_held_approval_rechecks_binding_and_route(

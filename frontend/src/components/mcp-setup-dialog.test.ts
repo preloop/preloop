@@ -11,6 +11,45 @@ describe('Connect an agent', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('opens the managed custom wizard and discards it on close', async () => {
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => Response.json([]));
+    const el = await fixture<MCPSetupDialog>(
+      html`<mcp-setup-dialog open></mcp-setup-dialog>`
+    );
+    const root = el.shadowRoot!;
+    expect(
+      root.querySelector('sl-option[value="custom"]')?.textContent
+    ).to.include('Custom agent or any MCP client');
+    const select = root.querySelector<HTMLSelectElement>(
+      'sl-select[label="Agent"]'
+    )!;
+    select.value = 'custom';
+    select.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    const wizard = root.querySelector(
+      'preloop-deploy-wizard[initial-path="custom"]'
+    )!;
+    expect(wizard.shadowRoot!.textContent).to.include('Name the agent');
+    expect(root.querySelector('[data-create-key]')).to.be.null;
+    expect(fetch.calledWithMatch(sinon.match(/api-keys$/))).to.be.false;
+    const back = wizard.shadowRoot!.querySelector<HTMLElement>('.wizard-back')!;
+    await waitUntil(() => !!back.shadowRoot?.querySelector('button'));
+    back.click();
+    await el.updateComplete;
+    const again = root.querySelector<HTMLSelectElement>(
+      'sl-select[label="Agent"]'
+    )!;
+    again.value = 'custom';
+    again.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(root.querySelector('preloop-deploy-wizard')).to.exist;
+    el.open = false;
+    await el.updateComplete;
+    expect(root.querySelector('preloop-deploy-wizard')).to.be.null;
+  });
+
   it('uses the selected client and instance for direct MCP setup', () => {
     const origin = 'https://preloop.example.com';
     const key = 'example-key';
