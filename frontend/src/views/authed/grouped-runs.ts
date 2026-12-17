@@ -157,7 +157,6 @@ interface Visit extends PagePlace<RunsState> {
   groupPages: number;
   url: string;
   filtersOpen: boolean;
-  focusTop?: number;
   groupWindow: RunWindow;
   memberWindow: RunWindow;
 }
@@ -309,7 +308,6 @@ export class ConsoleRunsPage extends LitElement {
   private lastAnchor: string | null = null;
   private url = '';
   private visit = '';
-  private focusTop?: number;
   private departing = false;
   private groupWindow = new RunWindow();
   private memberWindow = new RunWindow();
@@ -415,7 +413,7 @@ export class ConsoleRunsPage extends LitElement {
   }
 
   private warm(id: string): void {
-    if (!this.allowed || this.cache.disposed) return;
+    if (this.restoring || !this.allowed || this.cache.disposed) return;
     void consoleRouteLoaders['flow-execution-view']().catch(() => undefined);
     if (currentConsoleSession()?.cache === this.cache)
       void readRunCase(id, this.lifetime.signal).refresh.catch(() => undefined);
@@ -506,7 +504,13 @@ export class ConsoleRunsPage extends LitElement {
         if (list && !list.failed && !list.loading) void list.more();
       }
     });
-    this.start(place?.open ?? null, place?.pages ?? 1, place?.groupPages ?? 1);
+    const loaded = this.start(
+      place?.open ?? null,
+      place?.pages ?? 1,
+      place?.groupPages ?? 1
+    );
+    const groups = this.groups;
+    const members = this.members;
     if (place) {
       this.groupWindow = place.groupWindow;
       this.memberWindow = place.memberWindow;
@@ -543,44 +547,38 @@ export class ConsoleRunsPage extends LitElement {
       if (page && !this.session.transitioned)
         this.cleanup.push(enterConsolePage(page));
       if (place) {
-        await this.until(
-          () => !!this.groups?.ready && (!place.open || !!this.members?.ready)
-        );
-        if (!this.isConnected) return;
-        await new Promise<void>((resolve) =>
-          requestAnimationFrame(() => resolve())
-        );
-        if (!this.isConnected) return;
-        const scroller = scrollerOf(this);
-        scroller.scrollTop = place.scroll;
-        // Let content-visibility lay out the newly visible rows before
-        // measuring the focused link. Scroll anchoring may adjust the offset.
-        await new Promise<void>((resolve) =>
-          requestAnimationFrame(() => resolve())
-        );
-        if (!this.isConnected) return;
-        scroller.scrollTop = place.scroll;
+        // A cached prefix may end before the saved window. Only wait for
+        // the missing chains, or the browser will clamp the offset.
+        if ((groups?.pages ?? 0) < place.groupPages) await loaded.groups;
+        if (place.open && (members?.pages ?? 0) < place.pages)
+          await loaded.members;
+        await this.updateComplete;
+        const current = () =>
+          this.isConnected &&
+          !this.cache.disposed &&
+          this.groups === groups &&
+          this.members === members;
+        const frame = () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve())
+          );
+        await frame();
+        if (current()) {
+          const scroller = scrollerOf(this);
+          scroller.scrollTop = place.scroll;
+          // Content visibility can change row heights on the first frame.
+          // The outlet can still be translating, so viewport coordinates
+          // would add the entrance animation to the saved scroll offset.
+          await frame();
+          if (current()) {
+            scroller.scrollTop = place.scroll;
+            if (place.focus)
+              this.anchor(place.focus)?.focus({ preventScroll: true });
+          }
+        }
         this.restoring = false;
         this.measure();
-      }
-      if (place?.focus) {
-        await this.until(() => !!this.anchor(place.focus!));
-        const target = this.anchor(place.focus);
-        if (target) {
-          target.focus({ preventScroll: true });
-          const bounds = target.getBoundingClientRect();
-          if (
-            place.focusTop !== undefined &&
-            place.focusTop >= 0 &&
-            place.focusTop < innerHeight
-          ) {
-            const scroller = scrollerOf(this);
-            scroller.scrollTop += bounds.top - place.focusTop;
-          } else if (bounds.bottom < 0 || bounds.top > innerHeight)
-            target.scrollIntoView?.({ block: 'center' });
-          this.measure();
-          return;
-        }
+        if (!current()) return;
       }
       const heading = this.renderRoot.querySelector('h1');
       if (heading && !this.shadowRoot?.activeElement)
@@ -600,7 +598,6 @@ export class ConsoleRunsPage extends LitElement {
         scroll: this.offset,
         groupWindow: this.groupWindow,
         memberWindow: this.memberWindow,
-        focusTop: this.focusTop,
         url: this.url,
         filtersOpen: this.filtersOpen,
         groupPages: this.groups?.pages ?? 1,
@@ -629,13 +626,6 @@ export class ConsoleRunsPage extends LitElement {
     );
   }
 
-  private async until(test: () => boolean, tries = 200): Promise<void> {
-    for (let i = 0; i < tries && this.isConnected && !test(); i++) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      await this.updateComplete;
-    }
-  }
-
   private keyFilters(extra: object = {}) {
     return cleanFilters({ ...runFilters(this.state), ...extra });
   }
@@ -646,7 +636,7 @@ export class ConsoleRunsPage extends LitElement {
     pages = 1,
     groupPages = 1,
     refresh = false
-  ): void {
+  ): { groups: Promise<void>; members?: Promise<void> } {
     const previous = refresh ? this.groups : undefined;
     if (!previous) this.groupWindow.clear();
     this.memberPages.clear();
@@ -689,11 +679,10 @@ export class ConsoleRunsPage extends LitElement {
       }
     );
     if (previous?.ready) this.groups.retain(previous);
-    if (this.state.asOf) {
-      this.readCount();
-      if (open) this.expand(open, pages);
-    }
-    void this.groups.load(Math.max(1, groupPages));
+    if (this.state.asOf) this.readCount();
+    const members =
+      this.state.asOf && open ? this.expand(open, pages) : undefined;
+    return { groups: this.groups.load(Math.max(1, groupPages)), members };
   }
 
   private readCount(): void {
@@ -730,7 +719,12 @@ export class ConsoleRunsPage extends LitElement {
     );
   }
 
-  private expand(key: string, pages = 1, force = false, refresh = false): void {
+  private expand(
+    key: string,
+    pages = 1,
+    force = false,
+    refresh = false
+  ): Promise<void> | undefined {
     const previous = refresh ? this.members : undefined;
     if (!previous) this.memberWindow.clear();
     if (this.open && this.members && !force)
@@ -761,7 +755,7 @@ export class ConsoleRunsPage extends LitElement {
       () => this.requestUpdate()
     );
     if (previous?.ready) this.members.retain(previous);
-    void this.members.load(
+    return this.members.load(
       Math.max(1, !force ? (this.memberPages.get(key) ?? pages) : pages)
     );
   }
@@ -1157,7 +1151,6 @@ export class ConsoleRunsPage extends LitElement {
     )
       return;
     this.lastAnchor = link + ':' + run.id;
-    this.focusTop = this.anchor(this.lastAnchor)?.getBoundingClientRect().top;
     this.departing = true;
     this.offset = scrollerOf(this).scrollTop;
   }
