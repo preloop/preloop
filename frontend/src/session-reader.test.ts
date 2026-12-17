@@ -175,6 +175,39 @@ describe('session reader data', () => {
     expect(mergeTurns(back, { ...page(1, 0), reset: true }).items).to.be.empty;
   });
 
+  it('negotiates both saved formats for every view operation', async () => {
+    api = mockApi({ fallback: { status: 200, body: {} } });
+    const signal = new AbortController().signal;
+    const draft = {
+      name: 'Current',
+      query: '',
+      filters: { version: 2, state: 'live' },
+      visibility: 'account',
+    } as const;
+    await sessionViews.list(50);
+    await sessionViews.get('one');
+    await sessionViews.create(draft);
+    await sessionViews.update('one', { name: 'Updated' });
+    await sessionViews.run('one', 'next');
+    await sessionViews.run('two', undefined, signal, 50);
+    await sessionViews.preview(
+      { saved_search_id: 'one', draft },
+      'peer',
+      signal
+    );
+    await sessionViews.remove('one');
+    const calls = api.calls.filter((call) => call.path.startsWith(saved));
+    expect(calls).to.have.length(8);
+    for (const call of calls) {
+      expect(
+        new URLSearchParams(call.search).get('max_filters_version')
+      ).to.equal('2');
+    }
+    expect(new URLSearchParams(calls[0].search).get('offset')).to.equal('50');
+    expect(calls[4].body).to.deep.equal({ limit: 50, cursor: 'next' });
+    expect(calls[5].body).to.deep.equal({ limit: 50, offset: 50 });
+  });
+
   it('defaults to private and rolls back a colliding label', async () => {
     api = mockApi({
       routes: [

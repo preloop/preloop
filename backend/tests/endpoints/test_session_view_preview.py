@@ -12,7 +12,12 @@ from preloop.models import models
 from preloop.models.crud import console_preference, crud_account, crud_user
 from preloop.plugins import account_hooks
 from tests.endpoints.test_agent_sessions import _session
-from tests.endpoints.test_session_saved_search_api import SAVED_URL, _act_as, _colleague
+from tests.endpoints.test_session_saved_search_api import (
+    SAVED_URL,
+    VIEW_PARAMS,
+    _act_as,
+    _colleague,
+)
 from tests.services import test_flow_conversations
 
 thread = test_flow_conversations.thread
@@ -68,7 +73,7 @@ def test_preview_matches_actual_view_and_turn(
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store"
     assert response.json() == {"definition": "allowed", "turn": "allowed"}
-    assert client.get(SAVED_URL).json()["items"] == []
+    assert client.get(SAVED_URL, params=VIEW_PARAMS).json()["items"] == []
     assert client.post(PREVIEW, json=_body(member, query="other")).json() == {
         "definition": "allowed",
         "turn": "indeterminate",
@@ -77,9 +82,10 @@ def test_preview_matches_actual_view_and_turn(
         "definition": "blocked",
         "turn": "indeterminate",
     }
-    saved = client.post(SAVED_URL, json=body["draft"]).json()
+    saved = client.post(SAVED_URL, params=VIEW_PARAMS, json=body["draft"]).json()
     path = SAVED_URL + "/" + saved["id"]
     body["saved_search_id"] = saved["id"]
+    assert client.post(PREVIEW, json=body).status_code == 404
     monkeypatch.setattr(
         "preloop.services.member_scope.members_have_full_access", lambda: False
     )
@@ -91,17 +97,21 @@ def test_preview_matches_actual_view_and_turn(
     crud_account.update(
         db_session, db_obj=account, obj_in={"members_view_others_work": False}
     )
-    assert client.post(PREVIEW, json=body).json() == {
+    assert client.post(PREVIEW, params=VIEW_PARAMS, json=body).json() == {
         "definition": "allowed",
         "turn": "blocked",
     }
-    assert client.get(path).json()["run_count"] == 0
+    assert client.get(path, params=VIEW_PARAMS).json()["run_count"] == 0
     _act_as(app, member)
-    assert client.get(path).status_code == 200
-    assert client.post(path + "/run").json()["search"]["items"] == []
+    assert client.get(path, params=VIEW_PARAMS).status_code == 200
+    assert (
+        client.post(path + "/run", params=VIEW_PARAMS).json()["search"]["items"] == []
+    )
     assert client.get(f"/api/v1/runtime-sessions/{row.id}/turns").status_code == 404
     monkeypatch.undo()
-    assert client.post(path + "/run").json()["search"]["items"][0]["id"] == str(row.id)
+    assert client.post(path + "/run", params=VIEW_PARAMS).json()["search"]["items"][0][
+        "id"
+    ] == str(row.id)
     assert client.get(f"/api/v1/runtime-sessions/{row.id}/turns").json()["items"]
 
 
@@ -206,7 +216,7 @@ def test_permission_revoked_after_preview(
 
     monkeypatch.setattr(permissions, "_plugin_require_permission", object())
     body = _body(member)
-    saved = client.post(SAVED_URL, json=body["draft"]).json()
+    saved = client.post(SAVED_URL, params=VIEW_PARAMS, json=body["draft"]).json()
     path = SAVED_URL + "/" + saved["id"]
     assert client.post(PREVIEW, json=body).json()["definition"] == "allowed"
     role = crud_role.get_by_name(db_session, name="viewer")
@@ -217,8 +227,8 @@ def test_permission_revoked_after_preview(
         "turn": "blocked",
     }
     _act_as(app, member)
-    assert client.get(path).status_code == 403
-    assert client.post(path + "/run").status_code == 403
+    assert client.get(path, params=VIEW_PARAMS).status_code == 403
+    assert client.post(path + "/run", params=VIEW_PARAMS).status_code == 403
     assert client.get(MEMBERS).status_code == 403
     assert client.post(PREVIEW, json=body).status_code == 403
 
@@ -270,15 +280,19 @@ def test_off_switch_delegation_and_wrong_author(
     """No privilege to preview another author's draft, even as administrator."""
     _act_as(app, member)
     body = _body(member)
-    shared = client.post(SAVED_URL, json=body["draft"]).json()
+    shared = client.post(SAVED_URL, params=VIEW_PARAMS, json=body["draft"]).json()
     private = client.post(
-        SAVED_URL, json={**body["draft"], "name": "Private", "visibility": "private"}
+        SAVED_URL,
+        params=VIEW_PARAMS,
+        json={**body["draft"], "name": "Private", "visibility": "private"},
     ).json()
     assert client.get(MEMBERS).status_code == 404
     _act_as(app, test_user)
     for saved in (private["id"], shared["id"], str(uuid4())):
         assert (
-            client.post(PREVIEW, json={**body, "saved_search_id": saved}).status_code
+            client.post(
+                PREVIEW, params=VIEW_PARAMS, json={**body, "saved_search_id": saved}
+            ).status_code
             == 404
         )
     monkeypatch.setattr(test_user, "_auth_impersonated", True, raising=False)
@@ -439,4 +453,7 @@ def test_read_only_preview_and_gateway_admin_boundary(
     _act_as(app, member)
     assert client.get(MEMBERS).status_code == 404
     assert client.post(PREVIEW, json=_body(test_user)).status_code == 404
-    assert client.post(SAVED_URL, json=body["draft"]).status_code == 201
+    assert (
+        client.post(SAVED_URL, params=VIEW_PARAMS, json=body["draft"]).status_code
+        == 201
+    )
