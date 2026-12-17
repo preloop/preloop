@@ -35,12 +35,17 @@ Run the complete fixture on every release candidate and after changing a
 model adapter, policy evaluator, tool or renderer. Use an isolated, migrated
 local PostgreSQL database with system roles. The tests supply synthetic
 memberships and fake transports. A skipped case, a missing suite or a failed
-assertion leaves release verification incomplete.
+assertion leaves release verification incomplete. The
+`agent_release_fixture` plugin maps each required case of the release test
+to the tests that prove it and fails the run if any mapped test is missing,
+deselected, skipped or failed.
 
 ```bash
 export PRELOOP_DISABLE_TELEMETRY=true
 export MODEL_PRICE_LIVE_LOOKUP_ENABLED=false LITELLM_LOCAL_MODEL_COST_MAP=true
 PYTHONPATH="$PWD/backend" .venv/bin/pytest -q \
+  -p tests.services.agent_release_fixture \
+  backend/tests/services/test_agent_release_manifest.py \
   backend/tests/services/test_agent_injection.py \
   backend/tests/services/test_agent_panel.py \
   backend/tests/services/test_action_plans.py \
