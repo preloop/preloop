@@ -19,8 +19,6 @@ export interface PriceGapHistorical {
   reason:
     | null
     | 'no_model_record'
-    | 'shared_model'
-    | 'attribution_uncertain'
     | 'ambiguous'
     | 'use_editor'
     | 'provider_unknown'

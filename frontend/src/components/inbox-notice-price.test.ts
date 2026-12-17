@@ -185,39 +185,12 @@ describe('inbox-notice: unpriced models', () => {
   it('offers pricing the exact past period only where it is safe', async () => {
     const admin = ['view_cost', 'edit_ai_models', 'manage_budgets'];
     const builtIn = {
-      cause: 'retired',
+      cause: 'built_in',
       ai_model_id: 'model-1',
-      can_edit_model: true,
-      past_price_target: true,
+      can_edit_model: false,
     };
     expect(button(await mount(gapRow(builtIn), admin), 'Price past requests'))
       .to.exist;
-    // A shared built-in model, or an alias-only match, is never offered.
-    for (const evidence of [
-      { ...builtIn, cause: 'built_in', past_price_target: false },
-      { ...builtIn, past_price_target: false },
-      { ...builtIn, past_price_target: undefined },
-      { ...builtIn, can_edit_model: false },
-    ])
-      expect(
-        button(await mount(gapRow(evidence), admin), 'Price past requests'),
-        JSON.stringify(evidence)
-      ).not.to.exist;
-    const shared = await mount(
-      gapRow({
-        ...builtIn,
-        cause: 'built_in',
-        past_price_target: false,
-        can_edit_model: false,
-      }),
-      admin
-    );
-    expect(text(shared)).to.contain('set for the whole instance');
-    const aliasOnly = await mount(
-      gapRow({ ...builtIn, past_price_target: false, can_edit_model: false }),
-      admin
-    );
-    expect(text(aliasOnly)).to.contain('do not name their model record');
     for (const evidence of [
       { cause: 'id_absent' },
       { cause: 'unavailable' },
@@ -400,26 +373,8 @@ describe('price-gap-repair', () => {
     });
   }
 
-  /** Every non-GET request the dialog made, in order. */
-  const writes = () =>
-    fetchStub
-      .getCalls()
-      .map((call) => ({
-        method: (call.args[1] as RequestInit | undefined)?.method ?? 'GET',
-        path: new URL(String(call.args[0]), location.href).pathname,
-        body: (call.args[1] as RequestInit | undefined)?.body,
-      }))
-      .filter((call) => call.method !== 'GET')
-      .filter(
-        (call) =>
-          !(
-            call.path === '/api/v1/cost/reprice' &&
-            JSON.parse(String(call.body)).dry_run === true
-          )
-      );
-
-  function happy(extra: Record<string, (init: RequestInit) => Response> = {}) {
-    const created: Record<string, unknown>[] = [];
+  it('shows the exact scope, previews, and applies only on confirmation', async () => {
+    const created: unknown[] = [];
     const reprices: Record<string, unknown>[] = [];
     route({
       'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
@@ -436,13 +391,7 @@ describe('price-gap-repair', () => {
             : { ...preview, dry_run: false, rows_updated: 3 }
         );
       },
-      ...extra,
     });
-    return { created, reprices };
-  }
-
-  it('reviews locally, saves only on its own confirmation, then applies by token', async () => {
-    const { created, reprices } = happy();
     const element = await open();
     expect(body(element)).to.contain('example-provider');
     expect(body(element)).to.contain('2026-11-02 09:30:00 UTC');
@@ -451,18 +400,11 @@ describe('price-gap-repair', () => {
     type(element, 0, '-1');
     footer(element, 'Review')!.click();
     await element.updateComplete;
+    expect(created).to.have.length(0);
     type(element, 0, '3');
     type(element, 1, '15');
     footer(element, 'Review')!.click();
-    await waitUntil(() => footer(element, 'Save historical price'));
-    // Review wrote nothing and previewed nothing.
-    expect(writes()).to.deep.equal([]);
-    expect(reprices).to.have.length(0);
-    expect(body(element)).to.contain('for exactly this period');
-    expect(body(element)).to.contain('every request of the account');
-    footer(element, 'Save historical price')!.click();
     await waitUntil(() => footer(element, 'Apply to past usage'));
-    expect(created).to.have.length(1);
     expect(created[0]).to.include({
       model_alias: ALIAS,
       provider_name: 'example-provider',
@@ -473,7 +415,6 @@ describe('price-gap-repair', () => {
       effective_until: '2026-11-05T09:30:01+00:00',
     });
     expect(reprices[0]).to.include({ dry_run: true, only_unpriced: true });
-    expect(body(element)).to.contain('The historical price is saved');
     expect(body(element)).to.contain('Actual charges and budget counters stay');
     expect(body(element)).not.to.contain('UTC UTC');
     footer(element, 'Apply to past usage')!.click();
@@ -484,104 +425,55 @@ describe('price-gap-repair', () => {
     });
   });
 
-  it('writes nothing when Review, Change price or Cancel is chosen', async () => {
-    happy();
-    const element = await open();
-    type(element, 0, '3');
-    footer(element, 'Review')!.click();
-    await waitUntil(() => footer(element, 'Change price'));
-    footer(element, 'Change price')!.click();
-    await waitUntil(() => footer(element, 'Review'));
-    footer(element, 'Review')!.click();
-    await waitUntil(() => footer(element, 'Save historical price'));
-    footer(element, 'Cancel')!.click();
-    await waitUntil(() => !element.shadowRoot!.querySelector('sl-dialog'));
-    expect(writes()).to.deep.equal([]);
-  });
-
-  it('never deletes a saved price and says how to remove it', async () => {
-    happy();
-    const element = await open();
-    type(element, 0, '3');
-    footer(element, 'Review')!.click();
-    await waitUntil(() => footer(element, 'Save historical price'));
-    footer(element, 'Save historical price')!.click();
-    await waitUntil(() => footer(element, 'Apply to past usage'));
-    expect(footer(element, 'Close')).to.exist;
-    expect(body(element)).to.contain('Spend settings > Price overrides');
-    footer(element, 'Close')!.click();
-    await waitUntil(() => !element.shadowRoot!.querySelector('sl-dialog'));
-    expect(writes().map((w) => `${w.method} ${w.path}`)).to.deep.equal([
-      'POST /api/v1/billing/cost/pricing-overrides',
-    ]);
-  });
-
-  it('saves nothing when the gap changed between Review and Save', async () => {
-    let reads = 0;
-    happy({
-      'GET /api/v1/console/price-gaps': () =>
-        json({
-          items: [
-            ++reads < 3
-              ? offer
-              : {
-                  ...offer,
-                  historical: {
-                    ...offer.historical,
-                    end: '2026-11-06T00:00:00+00:00',
-                  },
-                },
-          ],
-        }),
-    });
-    const element = await open();
-    type(element, 0, '3');
-    footer(element, 'Review')!.click();
-    await waitUntil(() => footer(element, 'Save historical price'));
-    footer(element, 'Save historical price')!.click();
-    await waitUntil(() => body(element).includes('Nothing was saved'));
-    expect(writes()).to.deep.equal([]);
-  });
-
-  it('keeps the save truthful when its outcome is unknown', async () => {
-    happy({
-      'POST /api/v1/billing/cost/pricing-overrides': () => {
-        throw new TypeError('network');
+  it('removes the draft price when the review is cancelled', async () => {
+    const deleted: string[] = [];
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
+      'POST /api/v1/billing/cost/pricing-overrides': () =>
+        json({ id: 'override-1' }),
+      'POST /api/v1/cost/reprice': () => json(preview),
+      'DELETE /api/v1/billing/cost/pricing-overrides/override-1': () => {
+        deleted.push('override-1');
+        return json(null, 204);
       },
     });
     const element = await open();
     type(element, 0, '3');
     footer(element, 'Review')!.click();
-    await waitUntil(() => footer(element, 'Save historical price'));
-    footer(element, 'Save historical price')!.click();
-    await waitUntil(() => body(element).includes('not known whether'));
-    expect(body(element)).not.to.contain('Nothing changed');
-    expect(footer(element, 'Save historical price')).not.to.exist;
-    expect(footer(element, 'Apply to past usage')).not.to.exist;
+    await waitUntil(() => footer(element, 'Apply to past usage'));
+    footer(element, 'Cancel')!.click();
+    await waitUntil(() => deleted.length === 1);
   });
 
-  it('reports a failed apply without removing the saved price', async () => {
-    happy({
+  it('rolls the draft back when the recalculation fails', async () => {
+    const deleted: string[] = [];
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
+      'POST /api/v1/billing/cost/pricing-overrides': () =>
+        json({ id: 'override-1' }),
       'POST /api/v1/cost/reprice': (init) =>
         JSON.parse(String(init.body)).dry_run
           ? json(preview)
           : json({ detail: 'failed' }, 500),
+      'DELETE /api/v1/billing/cost/pricing-overrides/override-1': () => {
+        deleted.push('override-1');
+        return json(null, 204);
+      },
     });
     const element = await open();
     type(element, 0, '3');
     footer(element, 'Review')!.click();
-    await waitUntil(() => footer(element, 'Save historical price'));
-    footer(element, 'Save historical price')!.click();
     await waitUntil(() => footer(element, 'Apply to past usage'));
     footer(element, 'Apply to past usage')!.click();
-    await waitUntil(() => body(element).includes('not known whether past'));
-    expect(body(element)).to.contain('The historical price is saved');
-    expect(writes().some((w) => w.method === 'DELETE')).to.equal(false);
-    expect(footer(element, 'Preview again')).to.exist;
+    await waitUntil(() => body(element).includes('Nothing changed'));
+    expect(deleted).to.deep.equal(['override-1']);
   });
 
-  it('asks for a new preview when the preview went stale', async () => {
-    happy({
+  it('asks for a new review when the preview went stale', async () => {
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
+      'POST /api/v1/billing/cost/pricing-overrides': () =>
+        json({ id: 'override-1' }),
       'POST /api/v1/cost/reprice': (init) =>
         JSON.parse(String(init.body)).dry_run
           ? json(preview)
@@ -590,13 +482,10 @@ describe('price-gap-repair', () => {
     const element = await open();
     type(element, 0, '3');
     footer(element, 'Review')!.click();
-    await waitUntil(() => footer(element, 'Save historical price'));
-    footer(element, 'Save historical price')!.click();
     await waitUntil(() => footer(element, 'Apply to past usage'));
     footer(element, 'Apply to past usage')!.click();
-    await waitUntil(() => body(element).includes('Preview again.'));
-    expect(footer(element, 'Preview again')).to.exist;
-    expect(footer(element, 'Save historical price')).not.to.exist;
+    await waitUntil(() => body(element).includes('Review the change again.'));
+    expect(footer(element, 'Review')).to.exist;
   });
 
   it('explains why a period cannot be priced', async () => {

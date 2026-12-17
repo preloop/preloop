@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "price_gap_dismissal"
-down_revision = "delivery_definition"
+down_revision = "agent_access"
 branch_labels = None
 depends_on = None
 

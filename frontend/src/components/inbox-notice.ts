@@ -592,10 +592,6 @@ export class InboxNotice extends LitElement {
     const last = Date.parse(String(e.last_at ?? ''));
     return (
       HISTORICAL_CAUSES.has(String(e.cause)) &&
-      // Only the account's own model, named by id in the requests: shared
-      // models take no account price, and an alias match is not certain.
-      e.past_price_target === true &&
-      e.can_edit_model === true &&
       typeof e.ai_model_id === 'string' &&
       providers.length === 1 &&
       Number.isFinite(first) &&
@@ -615,10 +611,6 @@ export class InboxNotice extends LitElement {
       return 'Past requests without a model you can open cannot be re-estimated here. Dismiss this notice once you have checked it.';
     if (cause === 'ambiguous')
       return 'Give each model its own alias on Models. Past requests stay as they are.';
-    if (cause === 'built_in')
-      return 'Built-in model prices are set for the whole instance, not per account. Past estimates stay as they are; dismiss this notice once you have checked it.';
-    if (HISTORICAL_CAUSES.has(cause) && e.past_price_target !== true)
-      return 'These requests do not name their model record, so no price is matched to them with certainty. Dismiss this notice once you have checked it.';
     const first = Date.parse(String(e.first_at ?? ''));
     const last = Date.parse(String(e.last_at ?? ''));
     if (
@@ -717,9 +709,7 @@ export class InboxNotice extends LitElement {
   private priceActions(): unknown {
     const editor = this.priceEditor();
     const e = this.evidence;
-    // Both can apply: the model's own price for later requests, and a price
-    // for exactly the past period.
-    const past = this.mayPricePast;
+    const past = !editor && this.mayPricePast;
     return html`${
       editor
         ? html`<a href=${editor}

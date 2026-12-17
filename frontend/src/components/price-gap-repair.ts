@@ -3,9 +3,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
-import { extractErrorMessage, fetchWithAuth } from '../api';
-import { REST_API_PREFIX } from '../api-path';
-import type { ModelPriceOverride, ModelPriceOverrideCreate } from '../types';
+import { createModelPriceOverride, deleteModelPriceOverride } from '../api';
 import { currentConsoleSession } from '../console-session';
 import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
 import {
@@ -25,44 +23,11 @@ type Step =
   | 'loading'
   | 'unavailable'
   | 'form'
-  | 'checking'
-  | 'confirm'
-  | 'saving'
-  | 'previewing'
+  | 'reviewing'
   | 'review'
   | 'applying'
   | 'done'
-  | 'saved'
   | 'failed';
-
-/** A save the server refused: nothing was stored. */
-class SaveRefused extends Error {}
-
-/**
- * Create the account price override. A 4xx reply is a refusal; no reply,
- * a timeout or a 5xx leaves the outcome unknown and is reported as such.
- */
-async function saveOverride(
-  data: ModelPriceOverrideCreate
-): Promise<ModelPriceOverride> {
-  const response = await fetchWithAuth(
-    REST_API_PREFIX + '/billing/cost/pricing-overrides',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    }
-  );
-  if (response.status >= 400 && response.status < 500) {
-    const body = await response.json().catch(() => ({}));
-    throw new SaveRefused(extractErrorMessage(body, 'The price was refused.'));
-  }
-  if (!response.ok) throw new Error('unknown outcome');
-  return response.json();
-}
-
-/** Where a saved price can be checked or removed again. */
-const OVERRIDES_PLACE = 'Spend settings > Price overrides';
 
 /** Rates as typed: USD per 1M tokens, and USD per request. */
 interface Draft {
@@ -79,10 +44,6 @@ export function unavailableText(reason: PriceGapHistorical['reason']): string {
   switch (reason) {
     case 'no_model_record':
       return 'These requests have no model you can open, so past estimates cannot be recalculated for them here.';
-    case 'shared_model':
-      return 'This is a built-in model shared by the instance. An account price cannot be set for it, so past estimates stay as they are.';
-    case 'attribution_uncertain':
-      return 'These requests do not name their model record, so a price cannot be matched to them with certainty.';
     case 'ambiguous':
       return 'More than one provider or model answers to this alias, so no price is matched to these requests.';
     case 'provider_unknown':
@@ -118,14 +79,12 @@ function amount(value: string): number | null {
 }
 
 /**
- * Price the exact past period of one unpriced model of this account whose
- * requests name it by id. Three separate steps, each confirmed: the rates
- * and period are reviewed locally with no write; Save historical price
- * stores an account price override for that model, provider, alias and UTC
- * window only; Apply to past usage then sends the server's dry-run preview
- * token. Nothing is written on Review, Change price or Cancel, and nothing
- * is removed automatically: a saved price is reported as saved, with where
- * to remove it.
+ * Price the exact past period of one unpriced model when its model record
+ * has no editor here (built-in, retired, turned off or renamed). Saves an
+ * account price override for that provider, alias and UTC window only,
+ * previews the account-wide recalculation, and applies it only after an
+ * explicit confirmation. Cancelling or a failed review removes the
+ * override again, so nothing changes without the person's confirmation.
  */
 @customElement('price-gap-repair')
 export class PriceGapRepair extends LitElement {
@@ -142,10 +101,8 @@ export class PriceGapRepair extends LitElement {
 
   @query('sl-dialog') private dialog?: HTMLElement & { open: boolean };
 
-  /** The override saved by Save historical price in this dialog. */
-  private savedId: string | null = null;
-  /** The save may have reached the server without a reply. */
-  private saveUncertain = false;
+  /** The override saved for the review, removed unless it is applied. */
+  private overrideId: string | null = null;
   private returnFocus: HTMLElement | null = null;
   private epoch = 0;
 
@@ -224,8 +181,6 @@ export class PriceGapRepair extends LitElement {
     this.error = '';
     this.preview = null;
     this.result = null;
-    this.savedId = null;
-    this.saveUncertain = false;
   }
 
   private get offer(): PriceGapHistorical | null {
@@ -257,81 +212,32 @@ export class PriceGapRepair extends LitElement {
     };
   }
 
-  /**
-   * Re-read the server's offer and check it still names the same model,
-   * provider, alias and period. Reads only.
-   */
-  private async freshOffer(): Promise<PriceGapHistorical | 'changed'> {
-    const shown = this.offer;
-    const gaps = await listPriceGaps({ includeDismissed: true });
-    const gap = gaps.find((g) => g.id === this.gapId) ?? null;
-    const now = gap?.historical;
-    if (
-      !shown ||
-      !gap ||
-      !now?.available ||
-      now.ai_model_id !== shown.ai_model_id ||
-      now.provider !== shown.provider ||
-      now.model_alias !== shown.model_alias ||
-      now.start !== shown.start ||
-      now.end !== shown.end
-    ) {
-      this.gap = gap;
-      return 'changed';
+  private async removeOverride(): Promise<void> {
+    const id = this.overrideId;
+    this.overrideId = null;
+    if (!id) return;
+    try {
+      await deleteModelPriceOverride(id);
+    } catch {
+      this.error =
+        'The draft price could not be removed. Remove it under Spend > Prices.';
     }
-    return now;
   }
 
-  /** Check the rates and the offer; nothing is written. */
+  /** Save the scoped draft price and read what the recalculation would do. */
   private async review(): Promise<void> {
+    const offer = this.offer;
     const rates = this.rates();
-    if (!this.offer || typeof rates === 'string') {
+    if (!offer || typeof rates === 'string') {
       this.error = typeof rates === 'string' ? rates : '';
       return;
     }
     const epoch = this.epoch;
-    this.step = 'checking';
+    this.step = 'reviewing';
     this.error = '';
     try {
-      const offer = await this.freshOffer();
-      if (epoch !== this.epoch) return;
-      if (offer === 'changed') {
-        this.step = this.gap?.historical.available ? 'form' : 'unavailable';
-        this.error = 'This price gap changed. Check the model and dates again.';
-        return;
-      }
-      this.step = 'confirm';
-    } catch {
-      if (epoch !== this.epoch) return;
-      this.error = 'Could not check this price gap. Nothing was saved.';
-      this.step = 'form';
-    }
-  }
-
-  /** The one write that stores the price, after its own confirmation. */
-  private async save(): Promise<void> {
-    const rates = this.rates();
-    if (!this.offer || typeof rates === 'string' || this.savedId) return;
-    const epoch = this.epoch;
-    this.step = 'saving';
-    this.error = '';
-    let offer: PriceGapHistorical | 'changed';
-    try {
-      offer = await this.freshOffer();
-    } catch {
-      if (epoch !== this.epoch) return;
-      this.error = 'Could not check this price gap. Nothing was saved.';
-      this.step = 'confirm';
-      return;
-    }
-    if (epoch !== this.epoch) return;
-    if (offer === 'changed' || offer.ai_model_id === null) {
-      this.step = this.gap?.historical.available ? 'form' : 'unavailable';
-      this.error = 'This price gap changed. Nothing was saved.';
-      return;
-    }
-    try {
-      const saved = await saveOverride({
+      await this.removeOverride();
+      const saved = await createModelPriceOverride({
         ai_model_id: offer.ai_model_id,
         provider_name: offer.provider,
         model_alias: offer.model_alias,
@@ -348,49 +254,29 @@ export class PriceGapRepair extends LitElement {
         is_active: true,
         notes: 'Historical price for unpriced requests',
       });
-      this.savedId = saved.id;
-    } catch (error) {
-      // A refusal with a reason was not saved; anything else may have been.
-      const refused = error instanceof SaveRefused;
-      this.saveUncertain = !refused;
-      if (epoch !== this.epoch) return;
-      this.error = refused
-        ? `Not saved. ${(error as Error).message}`
-        : `It is not known whether the price was saved. Check ${OVERRIDES_PLACE} before saving again.`;
-      this.step = refused ? 'confirm' : 'saved';
-      return;
-    }
-    // Saved, even if the dialog has closed since: the close says so.
-    if (epoch !== this.epoch) return;
-    await this.previewPast();
-  }
-
-  /** The server's dry run over the exact window; reads only. */
-  private async previewPast(): Promise<void> {
-    const offer = this.offer;
-    if (!offer || !this.savedId) return;
-    const epoch = this.epoch;
-    this.step = 'previewing';
-    this.error = '';
-    try {
+      this.overrideId = saved.id;
+      if (epoch !== this.epoch) return void this.removeOverride();
       const preview = await repricePastUsage({
         start_date: offer.start,
         end_date: offer.end,
         only_unpriced: true,
         dry_run: true,
       });
-      if (epoch !== this.epoch) return;
+      if (epoch !== this.epoch) return void this.removeOverride();
       this.preview = preview;
       this.step = 'review';
-    } catch {
+    } catch (error) {
+      await this.removeOverride();
       if (epoch !== this.epoch) return;
       this.error =
-        'The price is saved, but the preview of past estimates could not load.';
-      this.step = 'saved';
+        error instanceof Error && error.message
+          ? error.message
+          : 'Could not review this price.';
+      this.step = 'form';
     }
   }
 
-  /** Apply the reviewed recalculation with its preview token. */
+  /** Apply the reviewed recalculation; only this keeps the draft price. */
   private async apply(): Promise<void> {
     const offer = this.offer;
     const token = this.preview?.preview_token;
@@ -407,6 +293,7 @@ export class PriceGapRepair extends LitElement {
         preview_token: token,
       });
       if (epoch !== this.epoch) return;
+      this.overrideId = null;
       this.result = result;
       this.step = 'done';
       currentConsoleSession()?.cache?.invalidate(
@@ -417,41 +304,43 @@ export class PriceGapRepair extends LitElement {
       window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
     } catch (error) {
       if (epoch !== this.epoch) return;
-      this.preview = null;
       if (error instanceof SpendReadError && error.status === 409) {
-        // The estimates moved since the preview: preview again.
-        this.error = 'Past estimates changed since the preview. Preview again.';
-      } else if (error instanceof SpendReadError && error.status < 500) {
-        this.error = 'Past estimates were not changed.';
-      } else {
-        this.error =
-          'It is not known whether past estimates changed. Check Spend before applying again.';
+        // The rates or dates moved: keep the draft and ask for a new review.
+        this.preview = null;
+        this.error = 'Review the change again.';
+        this.step = 'form';
+        return;
       }
-      this.step = 'saved';
+      await this.removeOverride();
+      this.preview = null;
+      this.error =
+        'Could not apply to past usage. Nothing changed. Check again.';
+      this.step = 'form';
     }
   }
 
-  /** Back to the rates before anything is saved. */
-  private change(): void {
-    if (this.savedId) return;
+  /** Back to the rates: the reviewed draft is removed before a new review. */
+  private async change(): Promise<void> {
+    await this.removeOverride();
+    this.preview = null;
     this.step = 'form';
-    this.error = '';
   }
 
   private close(): void {
     if (this.dialog) this.dialog.open = false;
   }
 
-  private afterHide(event: Event): void {
+  private async afterHide(event: Event): Promise<void> {
     if (event.target !== event.currentTarget) return;
     this.epoch++;
     this.isOpen = false;
+    // Cancel discards the draft: an unapplied price never stays behind.
+    if (this.step !== 'done') await this.removeOverride();
     this.returnFocus?.focus();
     this.dispatchEvent(
       new CustomEvent('price-gap-repair-close', {
         bubbles: true,
         composed: true,
-        detail: { saved: Boolean(this.savedId) || this.saveUncertain },
       })
     );
   }
@@ -515,8 +404,6 @@ export class PriceGapRepair extends LitElement {
     }
     if (!offer) return nothing;
     const data = this.result ?? this.preview;
-    const editing = this.step === 'form' || this.step === 'checking';
-    const saved = Boolean(this.savedId);
     return html`<p>
         Price only these past requests. Later requests for this model are not
         priced by this.
@@ -529,37 +416,12 @@ export class PriceGapRepair extends LitElement {
         ${this.field('request', 'Per request')}
       </div>
       <p class="meta">USD. Blank is not charged. Zero means free.</p>
-      ${
-        editing
-          ? html`<p class="meta">Review saves nothing.</p>`
-          : this.step === 'confirm' || this.step === 'saving'
-            ? html`<p class="consequence" data-testid="save-consequence">
-                Save historical price adds an account price for this model and
-                provider for exactly this period. It is used for every request
-                of the account in this period once past estimates are
-                recalculated, which is a separate step. Actual charges and
-                budget counters stay as they are.
-              </p>`
-            : nothing
-      }
-      ${
-        saved && this.step !== 'done'
-          ? html`<p role="status" data-testid="price-saved">
-              The historical price is saved. Past estimates change only when you
-              apply it. To undo, remove it under ${OVERRIDES_PLACE}.
-            </p>`
-          : nothing
-      }
-      ${this.step === 'previewing' ? html`<p role="status">Previewing past estimates…</p>` : nothing}
       ${data ? repriceFacts(data, utcPlain(offer.start), utcPlain(offer.end)) : nothing}
-      ${
-        this.step === 'review' || this.step === 'applying'
-          ? html`<p class="consequence">
-              Apply to past usage changes estimates across the account for these
-              dates. Actual charges and budget counters stay as they are.
-            </p>`
-          : nothing
-      }
+      ${this.step === 'reviewing' ? html`<p role="status">Reviewing estimates…</p>` : nothing}
+      <p class="consequence">
+        This changes estimates across the account for these dates. Actual
+        charges and budget counters stay as they are.
+      </p>
       ${
         this.result
           ? html`<p role="status">
@@ -579,52 +441,36 @@ export class PriceGapRepair extends LitElement {
   private renderPrimary(): unknown {
     switch (this.step) {
       case 'form':
-      case 'checking':
+      case 'reviewing':
         return html`<sl-button
           slot="footer"
           variant="primary"
-          ?loading=${this.step === 'checking'}
+          ?loading=${this.step === 'reviewing'}
           @click=${() => void this.review()}
           >Review</sl-button
         >`;
-      case 'confirm':
-      case 'saving':
-        return html`<sl-button
-            slot="footer"
-            ?disabled=${this.step === 'saving'}
-            @click=${() => this.change()}
-            >Change price</sl-button
-          ><sl-button
-            slot="footer"
-            variant="primary"
-            ?loading=${this.step === 'saving'}
-            @click=${() => void this.save()}
-            >Save historical price</sl-button
-          >`;
       case 'review':
       case 'applying': {
         const empty =
           !this.preview ||
           this.preview.rows_examined === 0 ||
           this.preview.rows_examined === this.preview.rows_skipped;
+        const change = html`<sl-button
+          slot="footer"
+          ?disabled=${this.step === 'applying'}
+          @click=${() => void this.change()}
+          >Change price</sl-button
+        >`;
         return empty
-          ? nothing
-          : html`<sl-button
-              slot="footer"
-              variant="primary"
-              ?loading=${this.step === 'applying'}
-              @click=${() => void this.apply()}
-              >Apply to past usage</sl-button
-            >`;
+          ? change
+          : html`${change}<sl-button
+                slot="footer"
+                variant="primary"
+                ?loading=${this.step === 'applying'}
+                @click=${() => void this.apply()}
+                >Apply to past usage</sl-button
+              >`;
       }
-      case 'saved':
-        return this.savedId
-          ? html`<sl-button
-              slot="footer"
-              @click=${() => void this.previewPast()}
-              >Preview again</sl-button
-            >`
-          : nothing;
       case 'failed':
         return html`<sl-button slot="footer" @click=${() => void this.show()}
           >Retry</sl-button
@@ -636,7 +482,7 @@ export class PriceGapRepair extends LitElement {
 
   render(): unknown {
     if (!this.isOpen) return nothing;
-    const busy = this.step === 'saving' || this.step === 'applying';
+    const busy = this.step === 'reviewing' || this.step === 'applying';
     return html`<sl-dialog
       label="Price past requests"
       open
@@ -647,14 +493,7 @@ export class PriceGapRepair extends LitElement {
     >
       ${this.renderBody()}
       <sl-button slot="footer" ?disabled=${busy} @click=${() => this.close()}
-        >${
-          this.step === 'done' ||
-          this.step === 'unavailable' ||
-          this.savedId ||
-          this.saveUncertain
-            ? 'Close'
-            : 'Cancel'
-        }</sl-button
+        >${this.step === 'done' || this.step === 'unavailable' ? 'Close' : 'Cancel'}</sl-button
       >
       ${this.renderPrimary()}
     </sl-dialog>`;

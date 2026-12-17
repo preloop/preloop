@@ -382,23 +382,22 @@ def test_priced_and_zero_rows_are_not_gaps(db_session, test_user) -> None:
 
 
 def test_historical_pricing_is_exact_and_bounded(db_session, test_user) -> None:
-    own = model(db_session, test_user.account_id, meta={"retired": True})
-    unpriced(db_session, test_user, ai_model_id=own.id)
+    built_in = model(db_session, None)
+    unpriced(db_session, test_user, ai_model_id=built_in.id)
     unpriced(
         db_session,
         test_user,
-        ai_model_id=own.id,
+        ai_model_id=built_in.id,
         at=DAY + timedelta(days=3, microseconds=500),
     )
     [gap] = gaps(db_session, test_user, deployment_readable(test_user))
-    assert gap.cause == "retired"
     offer = price_gap.historical_pricing(
         gap, can_edit_prices=True, can_reprice=True, overrides=True
     )
     assert offer["available"] is True
     assert offer["provider"] == "example-provider"
     assert offer["model_alias"] == "example/legacy-model"
-    assert offer["ai_model_id"] == str(own.id)
+    assert offer["ai_model_id"] == str(built_in.id)
     assert offer["start"] == "2026-11-02T09:30:00+00:00"
     assert offer["end"] == "2026-11-05T09:30:01+00:00"
     for kwargs, reason in (
@@ -423,51 +422,6 @@ def test_historical_pricing_is_exact_and_bounded(db_session, test_user) -> None:
         )["reason"]
         == "window_too_long"
     )
-
-
-def test_shared_model_never_gets_a_historical_price(db_session, test_user) -> None:
-    """Account price overrides accept the account's own model ids only."""
-    shared = model(db_session, None)
-    unpriced(db_session, test_user, ai_model_id=shared.id)
-    [gap] = gaps(db_session, test_user, deployment_readable(test_user))
-    assert gap.cause == "built_in"
-    offer = price_gap.historical_pricing(
-        gap, can_edit_prices=True, can_reprice=True, overrides=True
-    )
-    assert (offer["available"], offer["reason"]) == (False, "shared_model")
-    page, _ = console_inbox.read_page(
-        db_session, test_user, EVERYTHING, kind="limits", limit=50
-    )
-    [row] = [r for r in page if r["id"].startswith("price:")]
-    assert row["evidence"]["past_price_target"] is False
-
-
-def test_alias_only_match_never_gets_a_historical_price(db_session, test_user) -> None:
-    """Requests that carry no model id are not priced by an alias match."""
-    model(db_session, test_user.account_id, meta={"retired": True})
-    unpriced(db_session, test_user)
-    [gap] = gaps(db_session, test_user, deployment_readable(test_user))
-    assert gap.cause == "retired"
-    offer = price_gap.historical_pricing(
-        gap, can_edit_prices=True, can_reprice=True, overrides=True
-    )
-    assert (offer["available"], offer["reason"]) == (False, "attribution_uncertain")
-
-
-def test_historical_price_needs_edit_authority_on_the_model(
-    db_session, test_user
-) -> None:
-    own = model(db_session, test_user.account_id, meta={"retired": True})
-    unpriced(db_session, test_user, ai_model_id=own.id)
-    read_only = ModelAccess(
-        readable=lambda m: m.account_id == test_user.account_id,
-        editable=lambda m: False,
-    )
-    [gap] = gaps(db_session, test_user, read_only)
-    offer = price_gap.historical_pricing(
-        gap, can_edit_prices=True, can_reprice=True, overrides=True
-    )
-    assert (offer["available"], offer["reason"]) == (False, "no_access")
 
 
 # --- Per-person dismissal --------------------------------------------------
