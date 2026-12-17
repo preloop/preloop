@@ -1,6 +1,7 @@
 """Tests for FlowExecutionOrchestrator."""
 
 from tests.credential_fixtures import ai_model_with_secret
+from tests.flow_fixtures import running_execution
 
 import json
 import io
@@ -47,6 +48,7 @@ from preloop.services.flow_orchestrator import (
 )
 from preloop.agents.base import AgentStatus, AgentExecutionResult
 from preloop.agents.container import AGENT_SESSION_SUFFIX_KEY, kubernetes_job_name
+from preloop.models import models
 from preloop.models.models import Flow, Account
 from preloop.models.models.user import User
 from preloop.models.schemas.flow import FlowCreate
@@ -137,16 +139,6 @@ def test_flow(db_session: Session, test_account: Account, test_user: User) -> Fl
 
 # Note: AIModel tests are skipped because ai_model table migration doesn't exist yet
 # Will be re-enabled once the migration is created
-
-
-@pytest.fixture
-def realtime_reads(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Resolve the run in the test transaction, invisible to another connection."""
-    lookup = AsyncMock(side_effect=lambda operation: operation(db_session))
-    monkeypatch.setattr(
-        "preloop.services.realtime_visibility.db_executor",
-        SimpleNamespace(run_db_async=lookup),
-    )
 
 
 @pytest.fixture
@@ -1145,8 +1137,8 @@ class TestFlowExecutionOrchestrator:
         db_session: Session,
         test_flow: Flow,
         test_user: User,
-        mock_nats_client,
-    ):
+        mock_nats_client: AsyncMock,
+    ) -> None:
         """Temporary flow credentials should use the primary account user and runtime context."""
         orchestrator = FlowExecutionOrchestrator(
             db=db_session,
@@ -1155,12 +1147,11 @@ class TestFlowExecutionOrchestrator:
             nats_client=mock_nats_client,
         )
         orchestrator.flow = test_flow
-        execution_id = uuid4()
-        orchestrator.execution_log = type(
-            "ExecutionLogStub", (), {"id": execution_id}
-        )()
+        execution = running_execution(db_session, test_flow)
+        execution_id = execution.id
 
-        token_value, token_id = orchestrator._create_temporary_api_token()
+        with patch.object(orchestrator, "execution_log", execution):
+            token_value, token_id = orchestrator._create_temporary_api_token()
 
         assert token_value is not None
         assert token_id is not None
@@ -1168,6 +1159,7 @@ class TestFlowExecutionOrchestrator:
         stored_key = crud_api_key.get(db_session, id=token_id)
         assert stored_key is not None
         assert stored_key.user_id == test_user.id
+        assert stored_key.account_id == test_user.account_id
         assert stored_key.key is None
         assert stored_key.key_hash is not None
         assert orchestrator.runtime_session is not None
@@ -1178,6 +1170,8 @@ class TestFlowExecutionOrchestrator:
             session_source_id=str(execution_id),
         )
         assert runtime_session is not None
+        assert runtime_session.id == orchestrator.runtime_session.id
+        assert stored_key.context_data is not None
         assert stored_key.context_data["flow_execution_id"] == str(execution_id)
         assert stored_key.context_data["runtime_session_id"] == str(runtime_session.id)
         assert stored_key.context_data["runtime_principal"]["type"] == "flow_execution"
@@ -1193,8 +1187,9 @@ class TestFlowExecutionOrchestrator:
         db_session: Session,
         test_flow: Flow,
         test_user: User,
-        mock_nats_client,
-    ):
+        mock_nats_client: AsyncMock,
+    ) -> None:
+        """Resolve the primary account user's key from its bearer value."""
         orchestrator = FlowExecutionOrchestrator(
             db=db_session,
             flow_id=test_flow.id,
@@ -1202,21 +1197,43 @@ class TestFlowExecutionOrchestrator:
             nats_client=mock_nats_client,
         )
         orchestrator.flow = test_flow
-        from uuid import uuid4
-
-        execution_id = uuid4()
-        orchestrator.execution_log = type(
-            "ExecutionLogStub", (), {"id": execution_id}
-        )()
-
-        token, key_id = orchestrator._create_temporary_api_token()
+        execution = running_execution(db_session, test_flow)
+        with patch.object(orchestrator, "execution_log", execution):
+            token, key_id = orchestrator._create_temporary_api_token()
         assert token is not None
+        assert key_id is not None
 
         from preloop.services.model_gateway_auth import authenticate_bearer_token
 
         res = await authenticate_bearer_token(token, db_session)
         assert res is not None
         assert res.user.id == test_user.id
+        assert res.account_id == test_user.account_id
+        assert res.api_key_id == key_id
+
+    def test_temporary_api_token_requires_existing_execution(
+        self, db_session: Session, test_flow: Flow, mock_nats_client: AsyncMock
+    ) -> None:
+        """Exercise the failure path for a run that was never saved."""
+        orchestrator = FlowExecutionOrchestrator(
+            db=db_session,
+            flow_id=test_flow.id,
+            trigger_event_data={"source": "test"},
+            nats_client=mock_nats_client,
+        )
+        orchestrator.flow = test_flow
+        unsaved = models.FlowExecution(
+            id=uuid4(), flow_id=test_flow.id, status="RUNNING"
+        )
+        with (
+            patch.object(orchestrator, "execution_log", unsaved),
+            patch(
+                "preloop.services.flow_orchestrator.create_flow_runtime_token"
+            ) as mint,
+        ):
+            assert orchestrator._create_temporary_api_token() == (None, None)
+        mint.assert_not_called()
+        assert orchestrator.runtime_session is None
 
     @pytest.mark.asyncio
     async def test_temporary_api_token_cleanup_token_not_found(
