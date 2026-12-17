@@ -3,7 +3,13 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { isTokenRefresh, tokenSubject } from '../api';
 import { consoleHref } from '../console-route-aliases';
 import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
-import { listPriceGaps, PriceGapError, type PriceGap } from '../price-gap-api';
+import { currentConsoleSession } from '../console-session';
+import {
+  PRICE_GAP_PAGE,
+  PriceGapError,
+  readPriceGaps,
+  type PriceGap,
+} from '../price-gap-api';
 import consoleStyles from '../styles/console-styles.css?inline';
 
 /**
@@ -34,24 +40,43 @@ function reasonOf(gap: PriceGap): string {
   }
 }
 
+/** What the server said about one alias for this person. */
+export type PriceGapAnswer = PriceGap | null | 'no_access' | 'unknown';
+
 /**
- * The one target for `alias` among the server's gaps for this person.
+ * The Inbox address of one price notice. The exact item id also travels as
+ * the search, so the Inbox reads that one notice even when the account has
+ * more gaps than its first page holds.
+ */
+function inboxItemHref(id: string): string {
+  const params = new URLSearchParams();
+  // The Inbox search holds 200 characters; a longer id is linked by item only.
+  if (id.length <= 200) params.set('q', id);
+  params.set('item', id);
+  return consoleHref('/console/inbox?' + params.toString());
+}
+
+/**
+ * The one target for `alias`, from the server's answer for that exact alias.
  *
  * @param alias - The unpriced model alias.
- * @param gaps - This person's gaps with dismissed ones marked, or the reason
- *   they could not be read.
+ * @param answer - This alias's gap with its dismissal marked, null when the
+ *   server answered that it has no open gap, or why it could not be read.
+ *   An array is the older whole-list shape and is searched for the alias.
  * @param back - Where the price editor returns to.
  */
 export function priceGapTarget(
   alias: string,
-  gaps: PriceGap[] | 'no_access' | 'unknown',
+  answer: PriceGapAnswer | PriceGap[],
   back: string
 ): PriceGapTarget {
-  if (gaps === 'no_access' || gaps === 'unknown') return { kind: gaps };
+  if (answer === 'no_access' || answer === 'unknown') return { kind: answer };
   const id = `price:${alias}`;
-  const gap = gaps.find((g) => g.id === id);
+  const gap = Array.isArray(answer)
+    ? (answer.find((g) => g.id === id) ?? null)
+    : answer;
   // Not an open gap for this person now: say so, link nowhere.
-  if (!gap) return { kind: 'closed' };
+  if (!gap || gap.id !== id) return { kind: 'closed' };
   if (gap.dismissed)
     return { kind: 'dismissed', href: consoleHref('/console/inbox') };
   if (gap.editor.available && gap.editor.ai_model_id)
@@ -62,27 +87,60 @@ export function priceGapTarget(
           `?pricing=edit&back=${encodeURIComponent(back)}`
       ),
     };
-  return {
-    kind: 'inbox',
-    href: consoleHref('/console/inbox?item=' + encodeURIComponent(id)),
-    reason: reasonOf(gap),
-  };
+  return { kind: 'inbox', href: inboxItemHref(id), reason: reasonOf(gap) };
 }
 
-// One read shared by every Fix price on the page, per person and scope.
-let shared: {
-  subject: string | null;
-  at: number;
-  promise: Promise<PriceGap[] | 'no_access' | 'unknown'>;
-} | null = null;
+/**
+ * Who is asking: the token's person and the shell's scoped read cache. The
+ * shell replaces that cache when the account, scope, impersonation or the
+ * person's permissions change, and disposes the old one.
+ */
+const scopeIds = new WeakMap<object, number>();
+let nextScopeId = 1;
+function scopeKey(): string {
+  const cache = currentConsoleSession()?.cache;
+  let scopeId = 0;
+  if (cache) {
+    let known = scopeIds.get(cache);
+    if (known === undefined) {
+      known = nextScopeId++;
+      scopeIds.set(cache, known);
+      // Scope or rights moved: drop every answer and clear shown links now.
+      // The shell installs the next session right after disposing this
+      // one, so the new ask waits one microtask to be keyed to it.
+      cache.onDispose(() => {
+        forgetPriceGapTargets();
+        queueMicrotask(() => window.dispatchEvent(new Event(RETRY_EVENT)));
+      });
+    }
+    scopeId = known;
+  }
+  return `${tokenSubject(localStorage.getItem('accessToken')) ?? ''}|${scopeId}`;
+}
+
+/** Answers are kept this long for one person and scope, never longer. */
 const FRESH_MS = 30_000;
+
+/**
+ * Answers per alias for one person, scope and epoch. Any change of either
+ * starts an empty store: no answer, link or name crosses it.
+ */
+let store: {
+  key: string;
+  epoch: number;
+  answers: Map<string, { at: number; promise: Promise<PriceGapAnswer> }>;
+  waiting: Map<string, (answer: PriceGapAnswer) => void>;
+  flushing: boolean;
+} | null = null;
+let epoch = 0;
 
 /** Every Fix price on the page asks again, through one shared read. */
 const RETRY_EVENT = 'price-gap-fix-retry';
 
-/** Forget the shared read: a gap was dismissed, restored or priced. */
+/** Forget every answer: a gap was dismissed, restored or priced. */
 export function forgetPriceGapTargets(): void {
-  shared = null;
+  epoch++;
+  store = null;
 }
 
 if (typeof window !== 'undefined') {
@@ -90,24 +148,76 @@ if (typeof window !== 'undefined') {
   window.addEventListener('auth-change', (event) => {
     if (!isTokenRefresh(event)) forgetPriceGapTargets();
   });
+  // Another tab may have priced, dismissed or restored a gap meanwhile.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') forgetPriceGapTargets();
+  });
 }
 
-function readGaps(): Promise<PriceGap[] | 'no_access' | 'unknown'> {
-  const subject = tokenSubject(localStorage.getItem('accessToken'));
-  if (shared && shared.subject === subject && Date.now() - shared.at < FRESH_MS)
-    return shared.promise;
-  const promise = listPriceGaps({ includeDismissed: true }).catch(
-    (error: unknown) =>
-      error instanceof PriceGapError && error.status === 403
-        ? ('no_access' as const)
-        : ('unknown' as const)
+/** The scope and epoch an answer belongs to; compare before showing it. */
+function currentTicket(): string {
+  return `${scopeKey()}#${epoch}`;
+}
+
+/** Send every alias asked in this task, 50 per read. */
+async function flush(target: NonNullable<typeof store>): Promise<void> {
+  // Let every Fix price of this render ask before the read leaves.
+  await Promise.resolve();
+  target.flushing = false;
+  const batch = [...target.waiting];
+  target.waiting.clear();
+  for (let i = 0; i < batch.length; i += PRICE_GAP_PAGE) {
+    const part = batch.slice(i, i + PRICE_GAP_PAGE);
+    let answers: (alias: string) => PriceGapAnswer;
+    try {
+      const page = await readPriceGaps({
+        aliases: part.map(([alias]) => alias),
+        includeDismissed: true,
+      });
+      const byId = new Map(page.items.map((gap) => [gap.id, gap]));
+      // Absent from a complete reply: no open gap. From an older server's
+      // bounded reply, absence proves nothing.
+      answers = (alias) =>
+        byId.get(`price:${alias}`) ?? (page.complete ? null : 'unknown');
+    } catch (error) {
+      const denied = error instanceof PriceGapError && error.status === 403;
+      answers = () => (denied ? 'no_access' : 'unknown');
+    }
+    for (const [alias, settle] of part) {
+      const answer = answers(alias);
+      // Refusals and unknown replies are not kept: the next ask reads again.
+      if ((answer === 'unknown' || answer === 'no_access') && store === target)
+        target.answers.delete(alias);
+      settle(answer);
+    }
+  }
+}
+
+/**
+ * The server's answer for one alias, shared by every Fix price that asks for
+ * it within {@link FRESH_MS} for the same person, scope and epoch.
+ */
+export function readPriceGapAnswer(alias: string): Promise<PriceGapAnswer> {
+  const key = scopeKey();
+  if (!store || store.key !== key || store.epoch !== epoch)
+    store = {
+      key,
+      epoch,
+      answers: new Map(),
+      waiting: new Map(),
+      flushing: false,
+    };
+  const known = store.answers.get(alias);
+  if (known && Date.now() - known.at < FRESH_MS) return known.promise;
+  const target = store;
+  const promise = new Promise<PriceGapAnswer>((resolve) =>
+    target.waiting.set(alias, resolve)
   );
-  const entry = { subject, at: Date.now(), promise };
-  shared = entry;
-  // A failed read is not kept: the next Fix price asks again.
-  void promise.then((result) => {
-    if (result === 'unknown' && shared === entry) shared = null;
-  });
+  target.answers.set(alias, { at: Date.now(), promise });
+  if (!target.flushing) {
+    target.flushing = true;
+    void flush(target);
+  }
   return promise;
 }
 
@@ -129,6 +239,8 @@ export class PriceGapFix extends LitElement {
   @property({ type: Boolean }) explain = false;
 
   @state() private target: PriceGapTarget | null = null;
+  /** The person, scope and epoch `target` was answered for. */
+  private ticket = '';
   private generation = 0;
 
   static styles = [
@@ -163,6 +275,10 @@ export class PriceGapFix extends LitElement {
     window.addEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.addEventListener('auth-change', this.reload);
     window.addEventListener(RETRY_EVENT, this.reload);
+    // Shown again (a reopened dialog or list): never keep an answer, or a
+    // pending ask, from before; reuse a fresh one only for the same scope.
+    if (this.hasUpdated && (!this.target || this.ticket !== currentTicket()))
+      void this.resolve();
   }
 
   disconnectedCallback(): void {
@@ -186,12 +302,22 @@ export class PriceGapFix extends LitElement {
   /** Ask the server for this alias's target. */
   async resolve(): Promise<void> {
     const generation = ++this.generation;
+    // Nothing of an earlier answer stays on screen while asking again.
     this.target = null;
-    const gaps = await readGaps();
-    if (generation !== this.generation) return;
+    if (!this.alias) return;
+    const ticket = currentTicket();
+    const answer = await readPriceGapAnswer(this.alias);
+    if (generation !== this.generation || !this.isConnected) return;
+    // The person, scope or epoch moved while the reply was out: that reply
+    // belongs to someone or something else. Ask again for the current one.
+    if (ticket !== currentTicket()) {
+      void this.resolve();
+      return;
+    }
+    this.ticket = ticket;
     this.target = priceGapTarget(
       this.alias,
-      gaps,
+      answer,
       this.back || location.pathname + location.search
     );
   }

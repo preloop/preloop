@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Sequence
 from uuid import UUID
 
 from sqlalchemy import String, cast, func
@@ -53,6 +53,13 @@ MAX_REPRICE_DAYS = 92
 
 #: Bound on gaps read per account: one row per alias.
 GAP_LIMIT = 500
+
+#: Bound on aliases one targeted read may name.
+ALIAS_LIMIT = 50
+
+#: Bound on one person's dismissals considered for their own list, newest
+#: first. Far above what a person dismisses by hand; it keeps the read finite.
+DISMISSAL_SCAN_LIMIT = 2000
 
 #: Decides, for one viewer, whether a model record may be named or edited.
 Reader = Callable[[models.AIModel], bool]
@@ -117,6 +124,7 @@ def read_gaps(
     account_id: UUID | str,
     end: datetime | None = None,
     limit: int = GAP_LIMIT,
+    aliases: Sequence[str] | None = None,
 ) -> list[PriceGap]:
     """Read every alias with unpriced past requests, most requests first.
 
@@ -128,6 +136,8 @@ def read_gaps(
         account_id: Account whose usage is read.
         end: Exclusive upper bound, defaults to now.
         limit: Aliases returned.
+        aliases: Read only these exact aliases, wherever they rank. Used to
+            answer for one alias beyond ``limit`` without reading them all.
 
     Returns:
         Undiagnosed gaps with their providers and model ids.
@@ -154,6 +164,12 @@ def read_gaps(
     )
     if end is not None:
         query = query.filter(usage.timestamp < _naive(end))
+    if aliases is not None:
+        wanted = sorted(set(aliases))
+        if not wanted:
+            return []
+        query = query.filter(alias.in_(wanted))
+        limit = min(limit, len(wanted))
     rows = (
         query.group_by(alias)
         .order_by(func.count(usage.id).desc(), alias.asc())
@@ -344,6 +360,7 @@ def diagnosed_gaps(
     end: datetime | None = None,
     readable: Reader = _nothing,
     editable: Reader = _nothing,
+    aliases: Sequence[str] | None = None,
 ) -> list[PriceGap]:
     """Read and diagnose every gap of an account for one viewer.
 
@@ -353,6 +370,7 @@ def diagnosed_gaps(
         end: Exclusive upper bound, defaults to now.
         readable: Whether the viewer may see a model record.
         editable: Whether the viewer may edit a model record's price.
+        aliases: Only these exact aliases (see :func:`read_gaps`).
 
     Returns:
         Diagnosed gaps, most unpriced requests first.
@@ -360,7 +378,7 @@ def diagnosed_gaps(
     return diagnose(
         db,
         account_id=account_id,
-        gaps=read_gaps(db, account_id=account_id, end=end),
+        gaps=read_gaps(db, account_id=account_id, end=end, aliases=aliases),
         readable=readable,
         editable=editable,
     )
@@ -473,6 +491,59 @@ def visible_gaps(
     return [gap for gap in gaps if not is_dismissed(gap, mine.get(gap.item_id))]
 
 
+def dismissed_page(
+    db: Session,
+    *,
+    account_id: UUID | str,
+    user_id: UUID | str,
+    readable: Reader = _nothing,
+    editable: Reader = _nothing,
+    offset: int = 0,
+    limit: int = ALIAS_LIMIT,
+) -> tuple[list[PriceGap], int]:
+    """One page of the gaps this person dismissed and still has hidden.
+
+    Read from the person's own dismissals, not from the account's top gaps,
+    so a dismissed alias ranked beyond :data:`GAP_LIMIT` is still listed and
+    can be restored. One grouped read covers every dismissed alias; nothing
+    is read per row. A dismissal whose gap changed, grew or closed is not
+    listed: the gap already shows again, or there is nothing to show.
+
+    Args:
+        db: Database session.
+        account_id: The person's account.
+        user_id: The person.
+        readable: Whether the person may see a model record.
+        editable: Whether the person may edit a model record's price.
+        offset: Rows skipped, newest unpriced request first.
+        limit: Rows returned; zero returns only the total.
+
+    Returns:
+        The page and the total number of hidden gaps.
+    """
+    row = models.PriceGapDismissal
+    stored = (
+        db.query(row)
+        .filter(row.account_id == account_id, row.user_id == user_id)
+        .order_by(row.updated_at.desc(), row.item_id.asc())
+        .limit(DISMISSAL_SCAN_LIMIT)
+        .all()
+    )
+    mine = {d.item_id: d for d in stored if d.item_id.startswith("price:")}
+    names = [item_id[len("price:") :] for item_id in mine]
+    gaps: list[PriceGap] = []
+    for start in range(0, len(names), GAP_LIMIT):
+        gaps.extend(
+            read_gaps(
+                db, account_id=account_id, aliases=names[start : start + GAP_LIMIT]
+            )
+        )
+    diagnose(db, account_id=account_id, gaps=gaps, readable=readable, editable=editable)
+    hidden = [gap for gap in gaps if is_dismissed(gap, mine.get(gap.item_id))]
+    hidden.sort(key=lambda gap: (-gap.last_at.timestamp(), gap.alias))
+    return hidden[offset : offset + limit], len(hidden)
+
+
 def dismiss(
     db: Session,
     *,
@@ -566,13 +637,17 @@ def restore(
 
 
 __all__ = [
+    "ALIAS_LIMIT",
     "CAUSES",
+    "DISMISSAL_SCAN_LIMIT",
+    "GAP_LIMIT",
     "MAX_REPRICE_DAYS",
     "OVERRIDE_CAUSES",
     "PriceGap",
     "diagnose",
     "diagnosed_gaps",
     "dismiss",
+    "dismissed_page",
     "dismissals_for",
     "historical_pricing",
     "is_dismissed",

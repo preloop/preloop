@@ -261,6 +261,8 @@ describe('Budget periods and delivery', () => {
               gap('example/no-record', null),
               gap('example/mine-dismissed', null, { dismissed: true }),
             ],
+            // A targeted read answers for every alias it was asked about.
+            complete: true,
           });
     history.replaceState({}, '', '/console/spend/budgets?policy=p1&dialog=set');
     const el = await mount(true);
@@ -281,8 +283,14 @@ describe('Budget periods and delivery', () => {
     ]);
     const hrefs = links.map((a) => new URL(a.href));
     expect(hrefs.some((u) => u.pathname === '/console/models')).to.be.false;
+    // No search anywhere; the Inbox link may only name its exact item.
     expect(
-      hrefs.some((u) => u.search.includes('q=') || u.search.includes('search='))
+      hrefs.some(
+        (u) =>
+          u.searchParams.has('search') ||
+          (u.searchParams.has('q') &&
+            u.searchParams.get('q') !== u.searchParams.get('item'))
+      )
     ).to.be.false;
     const editor = hrefs.find((u) => u.pathname === '/console/models/model-1')!;
     expect(editor.searchParams.get('pricing')).to.equal('edit');

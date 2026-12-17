@@ -815,3 +815,241 @@ def test_api_needs_spend_access(
     assert (
         client.delete(f"{URL}/dismissals/price:example/legacy-model").status_code == 403
     )
+
+
+# --- Beyond the first price-gap page (large accounts) ----------------------
+
+
+def crowd(db: Session, user: models.User, count: int = price_gap.GAP_LIMIT) -> None:
+    """``count`` busier aliases (two requests each) that fill the top page."""
+    db.add_all(
+        models.ApiUsage(
+            account_id=user.account_id,
+            user_id=user.id,
+            endpoint="/v1/chat/completions",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            action_type="model_gateway",
+            model_alias=f"example/busy-{n:04d}",
+            provider_name="example-provider",
+            prompt_tokens=1,
+            completion_tokens=1,
+            total_tokens=2,
+            timestamp=(DAY + timedelta(minutes=k)).replace(tzinfo=None),
+        )
+        for n in range(count)
+        for k in range(2)
+    )
+    db.flush()
+
+
+TAIL = "example/quiet-tail"
+
+
+def test_top_page_reports_it_is_incomplete_beyond_the_bound(
+    client: TestClient, db_session, test_user
+) -> None:
+    crowd(db_session, test_user)
+    unpriced(db_session, test_user, TAIL)
+    body = client.get(URL).json()
+    assert len(body["items"]) == price_gap.GAP_LIMIT
+    assert f"price:{TAIL}" not in {item["id"] for item in body["items"]}
+    # Missing from a bounded reply is not "no gap".
+    assert body["complete"] is False
+
+
+def test_small_account_top_page_is_complete(
+    client: TestClient, db_session, test_user
+) -> None:
+    unpriced(db_session, test_user)
+    body = client.get(URL).json()
+    assert body["complete"] is True and body["total"] == 1
+
+
+def test_alias_read_answers_beyond_the_bound(
+    client: TestClient, db_session, test_user
+) -> None:
+    crowd(db_session, test_user)
+    owned = model(db_session, test_user.account_id, alias=TAIL)
+    unpriced(db_session, test_user, TAIL, ai_model_id=owned.id)
+    body = client.get(
+        URL,
+        params={"alias": [TAIL, "example/never-used"], "include_dismissed": "true"},
+    ).json()
+    [item] = body["items"]
+    assert item["id"] == f"price:{TAIL}" and item["requests"] == 1
+    # The same diagnosis and editor rule as the top page, never a guess.
+    assert item["editor"] == {"available": True, "ai_model_id": str(owned.id)}
+    assert item["dismissed"] is False
+    # Exact: an alias with no gap is absent from a complete reply.
+    assert body["complete"] is True
+
+
+def test_alias_read_is_bounded_and_validated(
+    client: TestClient, db_session, test_user
+) -> None:
+    too_many = [f"example/a{n}" for n in range(price_gap.ALIAS_LIMIT + 1)]
+    assert client.get(URL, params={"alias": too_many}).status_code == 422
+    assert client.get(URL, params={"alias": ["x" * 256]}).status_code == 422
+    assert client.get(URL, params={"limit": 51, "dismissed": "only"}).status_code == (
+        422
+    )
+
+
+def test_alias_read_never_crosses_accounts(
+    client: TestClient, db_session, test_user
+) -> None:
+    other_account = models.Account(organization_name="Other example")
+    db_session.add(other_account)
+    db_session.flush()
+    db_session.add(
+        models.ApiUsage(
+            account_id=other_account.id,
+            endpoint="/v1/chat/completions",
+            method="POST",
+            status_code=200,
+            duration=0.2,
+            action_type="model_gateway",
+            model_alias=TAIL,
+            provider_name="example-provider",
+            prompt_tokens=1,
+            completion_tokens=1,
+            total_tokens=2,
+            timestamp=DAY.replace(tzinfo=None),
+        )
+    )
+    db_session.flush()
+    body = client.get(URL, params={"alias": [TAIL]}).json()
+    assert body["items"] == [] and body["complete"] is True
+    assert client.get(URL, params={"dismissed": "only"}).json()["total"] == 0
+
+
+def test_alias_read_needs_spend_access(
+    client: TestClient, db_session, test_user, monkeypatch
+) -> None:
+    unpriced(db_session, test_user, TAIL)
+    monkeypatch.setattr(
+        console_price_gaps,
+        "_rights",
+        lambda db, user: {
+            "view_cost": False,
+            "edit_ai_models": False,
+            "manage_budgets": False,
+            "overrides": False,
+        },
+    )
+    assert client.get(URL, params={"alias": [TAIL]}).status_code == 403
+    assert client.get(URL, params={"dismissed": "only"}).status_code == 403
+
+
+def _dismiss_via_api(client: TestClient, alias: str) -> None:
+    [item] = client.get(
+        URL, params={"alias": [alias], "include_dismissed": "true"}
+    ).json()["items"]
+    response = client.put(
+        f"{URL}/dismissals/{item['id']}",
+        json={"fingerprint": item["fingerprint"], "last_at": item["last_at"]},
+    )
+    assert response.status_code == 200
+
+
+def test_dismissal_beyond_the_bound_is_listed_and_restorable(
+    client: TestClient, db_session, test_user
+) -> None:
+    crowd(db_session, test_user)
+    unpriced(db_session, test_user, TAIL)
+    _dismiss_via_api(client, TAIL)
+    # The bounded top page cannot see it ...
+    top = client.get(URL, params={"include_dismissed": "true"}).json()["items"]
+    assert f"price:{TAIL}" not in {item["id"] for item in top}
+    # ... the person's own list does, with an independent count.
+    count = client.get(URL, params={"dismissed": "only", "limit": 0}).json()
+    assert (count["total"], count["items"]) == (1, [])
+    [row] = client.get(URL, params={"dismissed": "only"}).json()["items"]
+    assert row["id"] == f"price:{TAIL}" and row["dismissed"] is True
+    assert client.delete(f"{URL}/dismissals/price:{TAIL}").status_code == 204
+    assert client.get(URL, params={"dismissed": "only"}).json()["total"] == 0
+
+
+def test_personal_dismissed_list_pages_fifty_at_a_time(
+    client: TestClient, db_session, test_user
+) -> None:
+    owner = test_user
+    for n in range(53):
+        unpriced(db_session, owner, f"example/hidden-{n:02d}", at=DAY + timedelta(n))
+    gaps_now = gaps(db_session, owner)
+    for gap in gaps_now:
+        price_gap.dismiss(
+            db_session, account_id=owner.account_id, user_id=owner.id, gap=gap
+        )
+    first = client.get(URL, params={"dismissed": "only"}).json()
+    second = client.get(URL, params={"dismissed": "only", "offset": 50}).json()
+    assert first["total"] == second["total"] == 53
+    assert len(first["items"]) == 50 and len(second["items"]) == 3
+    # Newest unpriced request first, no row twice.
+    assert first["items"][0]["model_alias"] == "example/hidden-52"
+    ids = [i["id"] for i in first["items"] + second["items"]]
+    assert len(set(ids)) == 53
+
+
+def test_personal_list_skips_changed_and_closed_dismissals(
+    client: TestClient, db_session, test_user
+) -> None:
+    unpriced(db_session, test_user, "example/grows")
+    unpriced(db_session, test_user, "example/stays")
+    for gap in gaps(db_session, test_user):
+        price_gap.dismiss(
+            db_session, account_id=test_user.account_id, user_id=test_user.id, gap=gap
+        )
+    # A newer unpriced request shows "grows" again: no longer dismissed.
+    unpriced(db_session, test_user, "example/grows", at=DAY + timedelta(hours=1))
+    body = client.get(URL, params={"dismissed": "only"}).json()
+    assert [i["model_alias"] for i in body["items"]] == ["example/stays"]
+    assert body["total"] == 1
+
+
+def test_personal_list_is_per_person(client: TestClient, db_session, test_user) -> None:
+    unpriced(db_session, test_user, TAIL)
+    other = colleague(db_session, test_user)
+    [gap] = gaps(db_session, test_user)
+    price_gap.dismiss(
+        db_session, account_id=other.account_id, user_id=other.id, gap=gap
+    )
+    assert client.get(URL, params={"dismissed": "only"}).json()["total"] == 0
+
+
+def test_inbox_link_reaches_a_notice_beyond_the_bound(db_session, test_user) -> None:
+    crowd(db_session, test_user)
+    unpriced(db_session, test_user, TAIL)
+    assert f"price:{TAIL}" not in inbox_ids(db_session, test_user)
+    page, _ = console_inbox.read_page(
+        db_session, test_user, EVERYTHING, kind="limits", search=f"price:{TAIL}"
+    )
+    assert [row["id"] for row in page] == [f"price:{TAIL}"]
+    # Counted the same way, so the list and its count agree.
+    counts = console_inbox.read_counts(
+        db_session, test_user, EVERYTHING, search=f"price:{TAIL}"
+    )
+    assert counts["by_kind"]["limits"] == 1
+
+
+def test_inbox_link_respects_dismissal_and_access(db_session, test_user) -> None:
+    crowd(db_session, test_user)
+    unpriced(db_session, test_user, TAIL)
+    [gap] = price_gap.diagnosed_gaps(
+        db_session, account_id=test_user.account_id, aliases=[TAIL]
+    )
+    price_gap.dismiss(
+        db_session, account_id=test_user.account_id, user_id=test_user.id, gap=gap
+    )
+    search = f"price:{TAIL}"
+    page, _ = console_inbox.read_page(
+        db_session, test_user, EVERYTHING, kind="limits", search=search
+    )
+    assert page == []
+    no_cost = console_inbox.InboxAccess(view_cost=False, manage_budgets=False)
+    page, _ = console_inbox.read_page(
+        db_session, test_user, no_cost, kind="limits", search=search
+    )
+    assert page == []
