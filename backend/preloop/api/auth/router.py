@@ -908,6 +908,7 @@ def _person_for_token(session: Session, token: str, token_type: str) -> Any:
 async def verify_email(
     verification_data: EmailVerificationRequest,
     db: Session = Depends(get_db_session),
+    http_request: Request = None,  # type: ignore[assignment]
 ) -> Dict[str, Any]:
     """Verify a user's email address and sign the user in.
 
@@ -966,6 +967,7 @@ async def verify_email(
                     "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
                 }
             )
+            mark_auth_success(http_request, user.id, auth_context)
         return response
     except HTTPException:
         # "User not found" from _user_for_token is a real answer, not a
@@ -2697,6 +2699,7 @@ def _record_successful_login(
 async def complete_onboarding(
     request: OnboardingRequest,
     db: Session = Depends(get_db_session),
+    http_request: Request = None,  # type: ignore[assignment]
 ) -> Dict[str, str]:
     """Claim the account a completed checkout created.
 
@@ -2823,6 +2826,7 @@ async def complete_onboarding(
         auth_context=auth_context,
     )
 
+    mark_auth_success(http_request, user.id, auth_context)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,

@@ -669,8 +669,9 @@ ended the session or an earlier cleanup attempt failed.
 
 ## Optional browser security history
 
-Successful standard registration, password login, passkey sign-in, MFA completion
-and session refresh place the authenticated membership and verified login
+Successful standard registration, email verification with sign-in, onboarding,
+password login, OAuth password consent, passkey sign-in, MFA completion and
+session refresh place the authenticated membership and verified login
 session identifiers in request state. They are available only to server
 middleware. Failed sign-ins and incomplete challenges provide no observation.
 
