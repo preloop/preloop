@@ -13,6 +13,7 @@ import {
   settleConsoleSession,
 } from '../../../console-session';
 import { ConsoleReadCache } from '../../../console-read-cache';
+import { priceQuery, sameModelId } from '../model-data';
 
 import { unifiedWebSocketManager } from '../../../services/unified-websocket-manager';
 import '../../../setup-tests';
@@ -250,7 +251,7 @@ describe('AIModelDetailView', () => {
           if (summaryGate) await summaryGate;
           return new Response(
             JSON.stringify({
-              ai_model_id: 'model-1',
+              ai_model_id: modelPayload.id,
               model_name: 'Claude Sonnet Primary',
               provider_name: 'Anthropic',
               model_identifier: 'claude-sonnet-4',
@@ -1637,19 +1638,19 @@ describe('AIModelDetailView', () => {
     });
 
     /** Mount in the old frame or the new one, with editing allowed. */
-    function setupFrame(redesigned: boolean): void {
+    function setupFrame(redesigned: boolean | null): void {
       featureFlags = { model_price_overrides: true };
       pricingResponse.fetch_supported = true;
       pricingResponse.fetch_provider_label = 'OpenRouter';
       cache = new ConsoleReadCache({
         person: 'p',
         effectivePerson: 'p',
-        account: 'a',
+        account: 'abcd0000-0000-4000-8000-000000000004',
         scope: 'own',
         accessRevision: '1',
       });
-      setConsoleSession({ enabled: redesigned, permissions: null, cache });
-      setNewConsoleForTest(redesigned);
+      setConsoleSession({ enabled: !!redesigned, permissions: null, cache });
+      if (redesigned !== null) setNewConsoleForTest(redesigned);
       fetchStub
         .withArgs(sinon.match(/ai-models\/model-2/))
         .callsFake((url: string) => {
@@ -1694,8 +1695,133 @@ describe('AIModelDetailView', () => {
       expect(focused() === input.shadowRoot!.querySelector('input')).to.be.true;
     }
 
+    const uuid = 'abcd0000-0000-4000-8000-000000000001';
+    const upper = uuid.toUpperCase();
+    const other = 'abcd0000-0000-4000-8000-000000000002';
+
+    it('matches only complete, supported UUID spellings or exact opaque IDs', () => {
+      const compact = upper.replace(/-/g, '');
+      for (const id of [upper, compact, `{${upper}}`, `urn:uuid:${upper}`]) {
+        expect(sameModelId(id, uuid)).to.be.true;
+        expect(sameModelId(uuid, id)).to.be.true;
+        expect(sameModelId(other, id)).to.be.false;
+      }
+      for (const invalid of [
+        null,
+        undefined,
+        0,
+        [uuid],
+        '',
+        ' ',
+        uuid + '\n',
+        ' ' + upper,
+        upper.slice(1),
+        upper.replace('-', ''),
+        upper + '0',
+        `{${compact}}`,
+        `urn:uuid:${compact}`,
+        `URN:UUID:${upper}`,
+      ]) {
+        expect(sameModelId(uuid, invalid)).to.be.false;
+        expect(sameModelId(invalid, uuid)).to.be.false;
+      }
+      expect(sameModelId(null, null)).to.be.false;
+      expect(sameModelId('', '')).to.be.false;
+      expect(sameModelId('Model-A', 'Model-A')).to.be.true;
+      expect(sameModelId('Model-A', 'model-a')).to.be.false;
+      expect(sameModelId('Z' + upper.slice(1), 'z' + uuid.slice(1))).to.be
+        .false;
+    });
+
+    /** The UUID path parameter serializes back to lowercase in API replies. */
+    function serveModel(route: string): void {
+      modelPayload.id = uuid;
+      modelPayload.account_id = cache!.scope.account;
+      pricingQuote.ai_model_id = uuid;
+      Object.assign(pricingResponse, {
+        ai_model_id: uuid,
+        model_alias: modelPayload.meta_data.gateway.model_alias,
+        source: 'override',
+        override_id: 'abcd0000-0000-4000-8000-000000000003',
+        price: {
+          input_per_1m: 2.5,
+          output_per_1m: 8.75,
+          cached_input_per_1m: 0.25,
+          request_price: 0.004,
+        },
+      });
+      const path = '/api/v1/ai-models/' + encodeURIComponent(route);
+      fetchStub
+        .withArgs(sinon.match(path))
+        .callsFake((url: string) =>
+          fetchStub(url.replace(path, '/api/v1/ai-models/model-1'))
+        );
+    }
+
+    async function mountUuid(route = upper): Promise<AIModelDetailView> {
+      serveModel(route);
+      const element = await fixture<AIModelDetailView>(
+        html`<ai-model-detail-view .modelId=${route}></ai-model-detail-view>`
+      );
+      await waitUntil(
+        () => !!element['error'] || element['priceOverridesEnabled']
+      );
+      expect(element['error']).to.be.null;
+      expect(element['model']?.id).to.equal(uuid);
+      expect(element['pricing']?.ai_model_id).to.equal(uuid);
+      return element;
+    }
+
+    for (const choice of [null, false, true]) {
+      const frame = choice === null ? 'unset' : choice ? 'on' : 'off';
+      for (const [label, route] of [
+        ['upper', upper],
+        ['mixed', uuid.replace('abcd', 'aBcD')],
+        ['lower', uuid],
+      ]) {
+        it(`opens the ${label} case UUID price link with the switch ${frame}`, async () => {
+          setupFrame(choice);
+          const path = choice ? '/console/models/' : '/console/ai-models/';
+          history.replaceState(null, '', path + route + '?pricing=edit');
+          const element = await mountUuid(route);
+          await waitUntil(() => element['pricingEditOpen']);
+          expect(element['priceDraft']).to.include({
+            input: '2.5',
+            output: '8.75',
+            cachedInput: '0.25',
+            request: '0.004',
+          });
+          const input = q(element, 'price-input');
+          Object.assign(input, { value: '17' });
+          input.dispatchEvent(new CustomEvent('sl-input'));
+          await element['loadData']();
+          expect(element['priceDraft'].input).to.equal('17');
+          q(element, 'price-cancel').click();
+          await element.updateComplete;
+          await openByKeyboard(element);
+          expect(element['priceDraft'].input).to.equal('2.5');
+          expect(overrideWrites).to.be.empty;
+        });
+      }
+    }
+
     for (const redesigned of [false, true]) {
       const frame = redesigned ? 'new' : 'old';
+
+      it(`keeps an uppercase UUID read-only without edit permission in the ${frame} frame`, async () => {
+        setupFrame(redesigned);
+        setConsoleSession({
+          enabled: redesigned,
+          permissions: ['view_ai_models'],
+          cache: cache!,
+        });
+        history.replaceState(null, '', '?pricing=edit');
+        const element = await mountUuid();
+        expect(element['pricing']?.price.request_price).to.equal(0.004);
+        expect(element['canEditPrice']).to.be.false;
+        expect(!!q(element, 'price-form')).to.be.false;
+        expect(overrideWrites).to.be.empty;
+      });
 
       it(`returns focus to Edit price after Cancel in the ${frame} frame`, async () => {
         const element = await mountIn(redesigned);
@@ -1906,6 +2032,106 @@ describe('AIModelDetailView', () => {
         await new Promise((r) => setTimeout(r, 50));
         await element.updateComplete;
       };
+
+      for (const reply of [
+        'matching',
+        'model',
+        'alias',
+        'account',
+        'override',
+      ]) {
+        it(`checks the override reply before offering history in the ${frame} frame (${reply})`, async () => {
+          setupFrame(redesigned);
+          const element = await mountUuid();
+          await openByKeyboard(element);
+          await element['fetchProviderPrice']();
+          expect(element['priceDraft'].input).to.equal('2.75');
+          element['setPriceField']('effectiveFrom', '2026-08-01');
+          const gates = holdSaves();
+          const saved = element['savePrice']();
+          await waitUntil(() => gates.length === 1);
+          const { body } = overrideWrites[0];
+          expect(body.input_price_per_1k).to.equal(0.00275);
+          expect(body.ai_model_id.toLowerCase()).to.equal(uuid);
+          gates[0].release(
+            json({
+              ...body,
+              id: reply === 'override' ? other : pricingResponse.override_id,
+              account_id: reply === 'account' ? other : cache!.scope.account,
+              ai_model_id: reply === 'model' ? other : uuid,
+              model_alias:
+                reply === 'alias'
+                  ? body.model_alias.toUpperCase()
+                  : body.model_alias,
+            })
+          );
+          await saved;
+          await element.updateComplete;
+          expect(!!element['pricingNotice']).to.equal(reply === 'matching');
+          const offer = redesigned
+            ? element.shadowRoot!.querySelector('model-price-history')
+            : q(element, 'reprice-offer');
+          expect(!!offer).to.equal(reply === 'matching');
+          expect(repriceCalls).to.be.empty;
+        });
+      }
+
+      it(`rejects a different UUID on price and detail refresh in the ${frame} frame`, async () => {
+        setupFrame(redesigned);
+        const element = await mountUuid();
+        await openByKeyboard(element);
+        pricingResponse.ai_model_id = other;
+        await element['loadData']();
+        await waitUntil(() => !element['pricing']);
+        expect(cache!.peek(priceQuery(upper))).to.be.undefined;
+        expect(element['pricingEditOpen']).to.be.false;
+        pricingResponse.ai_model_id = uuid;
+        modelPayload.id = other;
+        await element['loadData']();
+        await waitUntil(() => !!element['error']);
+        expect(element['model']).to.be.null;
+        expect(element['canEditPrice']).to.be.false;
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`ignores the canonical Save reply after Back from a UUID link in the ${frame} frame`, async () => {
+        setupFrame(redesigned);
+        serveModel(upper);
+        const outlet = await fixture<HTMLDivElement>(html`<div></div>`);
+        const router = new Router(outlet);
+        const path = redesigned ? '/console/models/' : '/console/ai-models/';
+        try {
+          await router.setRoutes(
+            [{ path: path + ':modelId', component: 'ai-model-detail-view' }],
+            true
+          );
+          await router.render(path + 'model-2', { history: 'push' });
+          const element = outlet.firstElementChild as AIModelDetailView;
+          await waitUntil(() => element['canEditPrice']);
+          await router.render(path + upper, { history: 'push' });
+          await waitUntil(() => element['canEditPrice']);
+          const gates = holdSaves();
+          const { finished } = await startSave(element, '17');
+          history.back();
+          await waitUntil(() => element['pricing']?.ai_model_id === 'model-2');
+          expect(element['pricingEditOpen']).to.be.false;
+          await openByKeyboard(element);
+          gates[0].release(
+            json({
+              ...overrideWrites[0].body,
+              ai_model_id: uuid,
+              id: pricingResponse.override_id,
+            })
+          );
+          await finished;
+          expect(element['priceDraft'].input).to.equal('11');
+          expect(element['pricingNotice']).to.be.null;
+          expect(element['repriceSince']).to.be.null;
+          expect(overrideWrites).to.have.length(1);
+        } finally {
+          router.unsubscribe();
+        }
+      });
 
       it(`focuses the input on Enter and follows form order in the ${frame} frame`, async () => {
         const element = await mountIn(redesigned);

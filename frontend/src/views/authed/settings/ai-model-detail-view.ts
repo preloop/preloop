@@ -23,6 +23,7 @@ import {
   readPrice,
   priceQuery,
   returnToCase,
+  sameModelId,
 } from '../model-data';
 import { ModelActivity } from '../model-activity';
 import '../model-history';
@@ -1075,7 +1076,8 @@ export class AIModelDetailView extends LitElement {
       '/' + encodeURIComponent(id),
       signal
     );
-    if (model.id !== id) throw new SectionRefused('Could not load this model.');
+    if (!sameModelId(model?.id, id))
+      throw new SectionRefused('Could not load this model.');
     return model;
   }
 
@@ -1125,7 +1127,8 @@ export class AIModelDetailView extends LitElement {
       (s) => readPrice(id, s),
       priceSignal
     );
-    if (price.hit?.value.ai_model_id === id) this.pricing = price.hit.value;
+    if (price.hit && sameModelId(price.hit.value.ai_model_id, id))
+      this.pricing = price.hit.value;
     const summary = cache.read(
       { resource: 'model.usage', filters: { id }, range: this.selectedRange },
       async (s) => {
@@ -1617,12 +1620,12 @@ export class AIModelDetailView extends LitElement {
       unifiedWebSocketManager.subscribe(
         'gateway_activity',
         scheduleRefresh,
-        (message) => message?.payload?.ai_model_id === this.modelId
+        (message) => sameModelId(message?.payload?.ai_model_id, this.modelId)
       ),
       unifiedWebSocketManager.subscribe(
         'budget_health',
         scheduleRefresh,
-        (message) => message?.payload?.ai_model_id === this.modelId
+        (message) => sameModelId(message?.payload?.ai_model_id, this.modelId)
       ),
       unifiedWebSocketManager.subscribe(
         'runtime_sessions',
@@ -1687,7 +1690,8 @@ export class AIModelDetailView extends LitElement {
       return;
     }
 
-    if (this.model && this.model.id !== this.modelId) this.resetDetail();
+    if (this.model && !sameModelId(this.model.id, this.modelId))
+      this.resetDetail();
     // Both frames share the shell's lifetime for identity, account and access.
     const cache = currentConsoleSession()?.cache;
     this.release?.();
@@ -1719,7 +1723,7 @@ export class AIModelDetailView extends LitElement {
     const modelId = this.modelId;
     const isCurrent = () =>
       generation === this.loadGeneration && modelId === this.modelId;
-    if (this.model?.id !== modelId) {
+    if (!sameModelId(this.model?.id, modelId)) {
       this.summary = null;
       this.sessions = null;
       this.interactions = null;
@@ -2473,8 +2477,9 @@ export class AIModelDetailView extends LitElement {
     const session = currentConsoleSession();
     return (
       !this.denied &&
-      this.model?.id === this.modelId &&
-      this.pricing?.ai_model_id === this.modelId &&
+      !!this.model &&
+      sameModelId(this.model.id, this.modelId) &&
+      sameModelId(this.pricing?.ai_model_id, this.modelId) &&
       !this.model.is_built_in &&
       (!this.redesigned || (!this.model.read_only && !this.model.is_shared)) &&
       this.priceOverridesEnabled &&
@@ -2743,7 +2748,7 @@ export class AIModelDetailView extends LitElement {
         target.id
       );
       if (!this.activePriceTarget(target)) return;
-      if (quote.ai_model_id !== target.id) {
+      if (!sameModelId(quote?.ai_model_id, target.id)) {
         this.pricingError =
           'Could not confirm the provider price for this model.';
         return;
@@ -2867,7 +2872,7 @@ export class AIModelDetailView extends LitElement {
       if (!this.activePriceTarget(target)) return;
       this.invalidate();
       if (
-        saved.ai_model_id !== target.id ||
+        !sameModelId(saved?.ai_model_id, target.id) ||
         saved.model_alias !== target.alias ||
         (target.cache &&
           saved.account_id &&
@@ -4455,7 +4460,8 @@ export class AIModelDetailView extends LitElement {
           style="display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sl-spacing-small); min-width: 0;"
         >
           ${
-            this.model?.id === this.modelId &&
+            this.model &&
+            sameModelId(this.model.id, this.modelId) &&
             (this.model.account_id || this.model.is_shared)
               ? html` <capability-extension
                   name="resource-access"
