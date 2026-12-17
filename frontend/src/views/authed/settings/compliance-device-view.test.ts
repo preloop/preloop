@@ -376,40 +376,59 @@ describe('Codex managed policy on a device', () => {
       await el.updateComplete;
     }
 
+    const tabOf = (el: ComplianceDeviceView): string | undefined =>
+      (q(el, 'device-page') as (HTMLElement & { tab?: string }) | null)?.tab;
+
     // protects=Check evidence and the Evidence panel's back link on one device
-    // fails_when=the view compares the old address and keeps the old panel
+    // fails_when=the view compares the old address and keeps the old tab
     // no_claim=evidence content itself, covered by device-evidence tests
-    it('opens the evidence panel from the device page', async () => {
+    it('opens the evidence tab from the device page', async () => {
       history.replaceState(history.state, '', path);
-      const d = deps();
-      const el = await render(d);
-      expect(q(el, '[data-testid="device-facts"]')).to.exist;
-      await navigate(el, '?tab=evidence');
-      await waitUntil(
-        () => q(el, 'device-evidence') !== null,
-        'evidence panel replaces the device page'
+      const el = await fixture<ComplianceDeviceView>(
+        html`<compliance-device-view
+          .deps=${deps()}
+          .location=${{ params: { fingerprint: FP }, search: '' }}
+        ></compliance-device-view>`
       );
-      expect(q(el, '[data-testid="device-facts"]') === null).to.equal(true);
+      await waitUntil(() => tabOf(el) === 'agents', 'agents tab');
+      await navigate(el, '?tab=evidence');
+      await waitUntil(() => tabOf(el) === 'evidence', 'evidence tab');
     });
 
-    it('returns to the device page from the evidence panel', async () => {
+    it('returns to the agents tab from the evidence tab', async () => {
       history.replaceState(history.state, '', path + '?tab=evidence');
+      const el = await fixture<ComplianceDeviceView>(
+        html`<compliance-device-view
+          .deps=${deps()}
+          .location=${{ params: { fingerprint: FP }, search: '?tab=evidence' }}
+        ></compliance-device-view>`
+      );
+      await waitUntil(() => tabOf(el) === 'evidence', 'evidence tab');
+      await navigate(el, '');
+      await waitUntil(() => tabOf(el) === 'agents', 'agents tab');
+    });
+
+    // protects=the Classic device page link and the way back on one device
+    // fails_when=the same fingerprint skips the reload between frames
+    it('switches between the classic and rebuilt page', async () => {
+      history.replaceState(history.state, '', path);
       const device = sinon.spy(async () => DEVICE as never);
       const el = await fixture<ComplianceDeviceView>(
         html`<compliance-device-view
           .deps=${deps({ device })}
-          .location=${{ params: { fingerprint: FP } }}
+          .location=${{ params: { fingerprint: FP }, search: '' }}
         ></compliance-device-view>`
       );
-      await waitUntil(() => q(el, 'device-evidence') !== null, 'evidence');
-      expect(device.called).to.equal(false);
-      await navigate(el, '');
+      await waitUntil(() => q(el, 'device-page') !== null, 'rebuilt page');
+      await navigate(el, '?classic=1');
       await waitUntil(
         () => q(el, '[data-testid="device-facts"]') !== null,
-        'device page replaces the evidence panel'
+        'classic page'
       );
-      expect(device.calledOnce).to.equal(true);
-      expect(q(el, 'device-evidence') === null).to.equal(true);
+      expect(device.called).to.equal(true);
+      await navigate(el, '');
+      await waitUntil(() => q(el, 'device-page') !== null, 'rebuilt again');
+      expect(q(el, '[data-testid="device-facts"]') === null).to.equal(true);
     });
   });
 });

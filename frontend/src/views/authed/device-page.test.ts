@@ -1,0 +1,357 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession, type ConsoleSession } from '../../console-session';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
+import {
+  mockApi,
+  signInForTest,
+  type MockApi,
+} from '../../test-helpers/capability-api';
+import './settings/compliance-device-view';
+import type {
+  ComplianceDeviceView,
+  DeviceDetailDeps,
+} from './settings/compliance-device-view';
+import type { DevicePage } from './device-page';
+import { receiptSourceLabel } from '../../components/device-evidence';
+import { Router } from '../../router';
+
+const FP = 'c'.repeat(64);
+const summary = (extra: Record<string, unknown> = {}) => ({
+  fingerprint: FP,
+  expected: true,
+  state: 'current',
+  channel: 'organization',
+  label: 'Build box',
+  owners: 1,
+  runners: 1,
+  platform: 'darwin',
+  reporter: 'organization',
+  observed_at: '2026-12-16T23:50:00Z',
+  received_at: '2026-12-16T23:50:00Z',
+  completeness: 'complete',
+  complete_at: '2026-12-16T23:50:00Z',
+  first_report_at: '2026-12-16T08:00:00Z',
+  first_reporter: 'organization',
+  discovered: 0,
+  governed: 1,
+  settings: 'current',
+  receipt_source: 'runner',
+  extensions: { total: 3, needs_decision: 1, not_allowed: 0, changed: 0 },
+  runtime: null,
+  load_evidence: 'unavailable',
+  next_action: null,
+  window_start: '2026-12-10T00:00:00Z',
+  window_end: '2026-12-17T00:00:00Z',
+  policy_revision: 7,
+  roster_unavailable: false,
+  ...extra,
+});
+const evidence = (extra: Record<string, unknown> = {}) => ({
+  fingerprint: FP,
+  label: 'Build box',
+  platform: 'darwin',
+  revision: 7,
+  status: 'unverified',
+  receipt_source: 'manual',
+  reported_at: '2026-12-16T23:00:00Z',
+  expected: 'e'.repeat(64),
+  received: 'e'.repeat(64),
+  observed_at: '2026-12-16T23:50:00Z',
+  received_at: '2026-12-16T23:50:00Z',
+  completeness: 'complete',
+  complete_at: '2026-12-16T23:50:00Z',
+  gaps: [],
+  assignments: [],
+  recipients: [],
+  mismatches: [],
+  history: [
+    {
+      source: 'Administrator',
+      platform: 'darwin',
+      state: 'delivered',
+      current_report: true,
+      received_at: '2026-12-16T23:00:00Z',
+      matches: true,
+    },
+    {
+      source: 'Runner',
+      platform: 'darwin',
+      state: 'delivered',
+      current_report: false,
+      received_at: '2026-12-16T22:00:00Z',
+      matches: false,
+    },
+  ],
+  token: 'f'.repeat(64),
+  runtime: null,
+  ...extra,
+});
+
+const DEVICE = {
+  fingerprint: FP,
+  name: 'build-box',
+  name_source: 'label',
+  label: 'Build box',
+  hostname: 'build-box',
+  os: 'darwin',
+  os_version: '15.1',
+  os_user: null,
+  hardware_model: null,
+  serial_number: null,
+  cli_version: '0.16.0',
+  reported_at: '2026-12-16T23:50:00Z',
+  people: [{ id: 'user-1', name: 'Jane Doe', email: null }],
+  agents: [
+    {
+      agent_kind: 'claude_code',
+      version: '2.1.3',
+      onboarded: true,
+      enrolled: [{ id: 'agent-1', name: 'Support agent', role: null }],
+    },
+    { agent_kind: 'codex', version: null, onboarded: false },
+  ],
+  extension_count: 3,
+  first_seen_at: null,
+  last_seen_at: null,
+  runner_ids: [],
+};
+
+function deps(over: Partial<DeviceDetailDeps> = {}): DeviceDetailDeps {
+  return {
+    device: async () => DEVICE as never,
+    extensions: async () =>
+      ({ items: [], next_cursor: null, completeness: 'complete' }) as never,
+    access: async () => ({ view: true, manage: true }),
+    fleet: async () => ({ view: true }),
+    deleteDevice: sinon.stub().resolves(),
+    setLabel: sinon.stub().resolves({ ...DEVICE, label: 'Renamed' }),
+    ...over,
+  };
+}
+
+describe('Device page (new console)', () => {
+  let session: ConsoleSession, api: MockApi | undefined, original: string;
+  beforeEach(() => {
+    signInForTest();
+    original = location.href;
+    history.replaceState(null, '', '/console/devices/' + FP);
+    setNewConsoleForTest(true);
+    session = {
+      enabled: true,
+      permissions: [
+        'view_agents',
+        'manage_agents',
+        'view_users',
+        'view_device_fleet',
+      ],
+      cache: new ConsoleReadCache({
+        person: 'self',
+        effectivePerson: 'self',
+        account: 'account',
+        scope: 'account',
+        accessRevision: '1',
+      }),
+    };
+    setConsoleSession(session);
+  });
+  afterEach(() => {
+    api?.restore();
+    api = undefined;
+    session.cache.dispose();
+    setConsoleSession(null);
+    resetConsolePreferencesForTest();
+    history.replaceState(null, '', original);
+    sinon.restore();
+  });
+
+  function serve(
+    s: { status?: number; body?: unknown } = {},
+    e: Record<string, unknown> = {}
+  ): void {
+    api = mockApi({
+      routes: [
+        {
+          path: `/api/v1/agents/discovery-devices/${FP}/summary`,
+          status: s.status,
+          body: s.body ?? summary(),
+        },
+        {
+          path: `/api/v1/agents/discovery-devices/${FP}/evidence`,
+          body: evidence(e),
+        },
+      ],
+    });
+  }
+
+  async function mount(
+    search = '',
+    d = deps()
+  ): Promise<{ host: ComplianceDeviceView; page: () => ShadowRoot }> {
+    const host = await fixture<ComplianceDeviceView>(
+      html`<compliance-device-view
+        .deps=${d}
+        .location=${{ params: { fingerprint: FP }, search }}
+      ></compliance-device-view>`
+    );
+    const page = () =>
+      host.shadowRoot!.querySelector<DevicePage>('device-page')!.shadowRoot!;
+    await waitUntil(() => host.shadowRoot?.querySelector('device-page'));
+    await waitUntil(() => page().querySelector('h1'));
+    return { host, page };
+  }
+  const text = (root: ShadowRoot): string =>
+    (root.textContent ?? '').replace(/\s+/g, ' ');
+
+  it('heads the page with linked facts, one primary and the tabs in order', async () => {
+    serve();
+    const { page } = await mount();
+    await waitUntil(() => text(page()).includes('Jane Doe'));
+    const root = page();
+    expect(root.querySelector('h1')!.textContent).to.contain('Build box');
+    const facts = text(root.querySelector('[data-testid=device-facts]')!);
+    expect(facts).to.contain('Claude organization');
+    expect(facts).to.contain('macOS');
+    expect(facts).to.contain('1 agent');
+    expect(facts).to.contain('3 extensions');
+    expect(facts).to.contain('Discovery rule');
+    expect(
+      root.querySelectorAll('header sl-button[variant=primary]')
+    ).to.have.length(1);
+    expect(
+      [...root.querySelectorAll('nav.tabs a')].map((a) => a.textContent!.trim())
+    ).to.deep.equal(['Agents', 'Extensions', 'Evidence']);
+    expect(text(root)).to.contain('Governed agents');
+    expect(text(root)).to.contain('Open agent');
+    expect(text(root)).to.contain('Discovered agents');
+    expect(text(root)).to.contain('Review type');
+    // The masked fingerprint never shows in full.
+    expect(text(root)).not.to.contain(FP);
+  });
+
+  it('reads the tab from the router location in both directions on the same device', async () => {
+    serve();
+    const { host, page } = await mount('?tab=evidence');
+    await waitUntil(() => page().querySelector('device-evidence'));
+    // The window still shows the previous address when the router calls in.
+    history.replaceState(null, '', '/console/devices/' + FP + '?tab=evidence');
+    host.onBeforeEnter({ params: { fingerprint: FP }, search: '' });
+    await waitUntil(() => !page().querySelector('device-evidence'));
+    expect(
+      page().querySelector('nav.tabs a[aria-current=page]')!.textContent
+    ).to.contain('Agents');
+    history.replaceState(null, '', '/console/devices/' + FP);
+    host.onBeforeEnter({
+      params: { fingerprint: FP },
+      search: '?tab=evidence',
+    });
+    await waitUntil(() => page().querySelector('device-evidence'));
+    expect(
+      page().querySelector('nav.tabs a[aria-current=page]')!.textContent
+    ).to.contain('Evidence');
+  });
+
+  it('separates manual and device receipts, the later result and unavailable load evidence', async () => {
+    serve();
+    const { page } = await mount('?tab=evidence');
+    const ev = () => page().querySelector('device-evidence')!.shadowRoot!;
+    await waitUntil(() => page().querySelector('device-evidence'));
+    await waitUntil(() => ev().textContent?.includes('Managed settings'));
+    const t = text(ev());
+    expect(t).to.contain(
+      'An administrator reported these settings. The device has not confirmed them.'
+    );
+    expect(t).to.contain(
+      'Reported manually by an administrator, not device proof'
+    );
+    expect(t).to.contain('Reported by the device');
+    expect(t).to.contain('Later runtime check');
+    expect(t).to.contain('Cannot tell yet');
+    expect(t).to.contain('Authenticated load evidence unavailable');
+    // Embedded: the page keeps the only heading and the only primary.
+    expect(ev().querySelector('h1')).to.equal(null);
+    expect(receiptSourceLabel('runner')).to.equal('Reported by the device');
+    expect(receiptSourceLabel(null)).to.equal('No settings receipt');
+  });
+
+  it('opens Evidence from Check evidence', async () => {
+    serve();
+    const go = sinon.stub(Router, 'go');
+    const { page } = await mount();
+    page()
+      .querySelector<HTMLElement>('header sl-button[variant=primary]')!
+      .click();
+    expect(go.calledWith('/console/devices/' + FP + '?tab=evidence')).to.equal(
+      true
+    );
+  });
+
+  it('renames at once and rolls back with a reason on failure', async () => {
+    serve();
+    const setLabel = sinon.stub().rejects(new Error('nope'));
+    const { page } = await mount('', deps({ setLabel }));
+    await waitUntil(() => text(page()).includes('Jane Doe'));
+    const more = page().querySelector<HTMLButtonElement>(
+      'details.more .menu button'
+    )!;
+    expect(more.textContent).to.contain('Rename device');
+    more.click();
+    await waitUntil(() => page().querySelector('form input'));
+    const input = page().querySelector<HTMLInputElement>('form input')!;
+    input.value = 'bad/name';
+    input.dispatchEvent(new Event('input'));
+    page().querySelector('form')!.dispatchEvent(new Event('submit'));
+    await waitUntil(() => text(page()).includes('without slashes'));
+    expect(setLabel.called).to.equal(false);
+    input.value = 'Renamed';
+    input.dispatchEvent(new Event('input'));
+    page().querySelector('form')!.dispatchEvent(new Event('submit'));
+    await waitUntil(() => setLabel.called);
+    await waitUntil(() => !text(page()).includes('Saving'));
+    expect(page().querySelector('h1')!.textContent).to.contain('Build box');
+  });
+
+  it('keeps destructive report removal last and separately confirmed', async () => {
+    serve();
+    const { page } = await mount();
+    await waitUntil(() => page().querySelector('details.more .destructive'));
+    const items = [...page().querySelectorAll('details.more .menu > *')];
+    expect(items.at(-1)!.textContent).to.contain('Delete reports');
+  });
+
+  it('shows the partial scan beside the last complete report', async () => {
+    serve({
+      body: summary({ state: 'partial', completeness: 'partial' }),
+    });
+    const { page } = await mount();
+    await waitUntil(() => text(page()).includes('partial'));
+    expect(text(page())).to.contain('cannot prove removal');
+  });
+
+  it('refuses a denied reader and says who can help', async () => {
+    serve({ status: 403, body: { detail: 'no' } });
+    const { page } = await mount();
+    await waitUntil(() => text(page()).includes('cannot check evidence'));
+    expect(text(page())).to.contain('An account admin can review your access');
+  });
+
+  it('keeps the classic page with the switch off', async () => {
+    resetConsolePreferencesForTest();
+    setNewConsoleForTest(false);
+    serve();
+    const host = await fixture<ComplianceDeviceView>(
+      html`<compliance-device-view
+        .deps=${deps()}
+        .location=${{ params: { fingerprint: FP }, search: '' }}
+      ></compliance-device-view>`
+    );
+    await waitUntil(() =>
+      host.shadowRoot?.querySelector('[data-testid="device-facts"]')
+    );
+    expect(host.shadowRoot!.querySelector('device-page')).to.equal(null);
+  });
+});

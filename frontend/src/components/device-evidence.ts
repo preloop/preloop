@@ -42,6 +42,19 @@ interface Proof {
     matches: boolean;
   }[];
   token: string;
+  /** Who reported the current settings: the device's runner or an administrator. */
+  receipt_source?: 'runner' | 'manual' | null;
+  verified?: boolean;
+  inventory_state?: string;
+  runtime?: null;
+}
+/** Receipt origin words. Only the device's own runner report is device proof. */
+export function receiptSourceLabel(source?: string | null): string {
+  return source === 'runner' || source === 'Runner'
+    ? 'Reported by the device'
+    : source === 'manual' || source === 'Administrator'
+      ? 'Reported manually by an administrator, not device proof'
+      : 'No settings receipt';
 }
 const reasons: Record<string, string> = {
   failed: 'Check the failed write and unlock the managed settings destination.',
@@ -61,6 +74,8 @@ const states: Record<string, string> = {
 @customElement('device-evidence')
 export class DeviceEvidence extends DiscoveryRead<Proof> {
   @property() fingerprint = '';
+  /** Inside the device page, which owns the header, tabs and primary action. */
+  @property({ type: Boolean }) embedded = false;
   protected permission = 'view_agents';
   protected resource = 'device.evidence';
   protected get path(): string {
@@ -90,6 +105,10 @@ export class DeviceEvidence extends DiscoveryRead<Proof> {
       this.reset();
       this.error = 'Evidence changed. Check the repair again.';
     }
+  }
+  /** Read the evidence again; the device page's Check evidence calls this. */
+  async check(): Promise<void> {
+    await this.refresh();
   }
   private async refresh(): Promise<void> {
     this.verifying = true;
@@ -231,6 +250,10 @@ export class DeviceEvidence extends DiscoveryRead<Proof> {
     const p = this.data;
     const root = '/console/devices/' + encodeURIComponent(this.fingerprint);
     if (this.denied) return this.feedback();
+    if (this.embedded)
+      return html`<section class="page" aria-label="Evidence">
+        ${this.feedback(4)} ${p ? this.sections(p) : nothing}
+      </section>`;
     return html`<main class="page">
       <header>
         <div>
@@ -264,121 +287,122 @@ export class DeviceEvidence extends DiscoveryRead<Proof> {
           >Evidence</a
         >
       </nav>
-      ${this.feedback(4)}
-      ${
-        p
-          ? html`<section class="surface">
-                <h2>Evidence on this device</h2>
-                <div class="line">
-                  <div>
-                    Managed settings ·
-                    ${p.platform === 'darwin' ? 'macOS' : p.platform || 'Platform unknown'}
-                    · Revision ${p.revision}
-                    <small
-                      >${
-                        p.expected
-                          ? html`<details>
-                              <summary>
-                                Expected platform hash ·
-                                ${p.expected.slice(0, 12)}…
-                              </summary>
-                              <code>${p.expected}</code>
-                            </details>`
-                          : 'No current platform settings confirmed'
-                      }</small
-                    >
-                  </div>
-                  <sl-badge pill variant="neutral">Account</sl-badge>
-                </div>
-                <div class="line">
-                  <div>
-                    ${p.status === 'failed' ? 'The device could not write the settings.' : p.status === 'current' ? 'The reported write matches the current settings.' : 'Check the settings receipt.'}
-                    <small
-                      >${p.reported_at ? when(p.reported_at) : 'No settings receipt'}
-                      ${
-                        p.received
-                          ? html`<details>
-                              <summary>
-                                Reported hash · ${p.received.slice(0, 12)}…
-                              </summary>
-                              <code>${p.received}</code>
-                            </details>`
-                          : ''
-                      }</small
-                    >
-                  </div>
-                  ${
-                    p.status === 'current'
-                      ? html`<sl-badge pill variant="success"
-                          >Applied</sl-badge
-                        >`
-                      : p.status === 'failed'
-                        ? html`<sl-badge pill variant="warning"
-                            >Write failed</sl-badge
-                          >`
-                        : html`<sl-badge pill variant="neutral"
-                            >${states[p.status]}</sl-badge
-                          >`
-                  }
-                </div>
-                ${
-                  p.history?.length
-                    ? html`<details>
-                        <summary>Recent settings receipts</summary>
-                        ${p.history.map(
-                          (e) =>
-                            html`<div class="line">
-                              <div>
-                                ${e.source} · ${e.platform} ·
-                                ${e.state === 'not_delivered' ? 'Write failed' : e.state === 'removed' ? 'Removed' : e.matches ? 'Matching hash' : 'Different hash'}
-                                <small
-                                  >${e.observed_at ? 'Observed ' + when(e.observed_at) : 'Observation time unavailable'}
-                                  · Received ${when(e.received_at)}</small
-                                >
-                              </div>
-                              ${e.current_report ? 'Latest' : 'Earlier'}
-                            </div>`
-                        )}
-                      </details>`
-                    : nothing
-                }
-                <div class="line">
-                  <div>
-                    Inventory report
-                    <small
-                      >${p.observed_at ? html`Observed ${when(p.observed_at)} · Received ${when(p.received_at)}` : 'No inventory observation'}</small
-                    >
-                    ${p.completeness !== 'complete' ? html`<small>Last complete report · ${when(p.complete_at)}. A partial scan cannot prove removal.</small>` : nothing}
-                  </div>
-                  <sl-badge pill variant="neutral"
-                    >${p.completeness || 'No report'}</sl-badge
-                  >
-                </div>
-                <div class="line">
-                  <div>
-                    Later runtime check<small
-                      >No matched call for this revision. A settings write
-                      cannot prove that a check ran.</small
-                    >
-                  </div>
-                  <sl-badge pill variant="neutral">Cannot tell yet</sl-badge>
-                </div>
-              </section>
+      ${this.feedback(4)} ${p ? this.sections(p) : nothing}
+    </main>`;
+  }
+  private sections(p: Proof): unknown {
+    return html`<section class="surface">
+        <h2>Evidence on this device</h2>
+        <div class="line">
+          <div>
+            Managed settings ·
+            ${p.platform === 'darwin' ? 'macOS' : p.platform || 'Platform unknown'}
+            · Revision ${p.revision}
+            <small
+              >${
+                p.expected
+                  ? html`<details>
+                      <summary>
+                        Expected platform hash · ${p.expected.slice(0, 12)}…
+                      </summary>
+                      <code>${p.expected}</code>
+                    </details>`
+                  : 'No current platform settings confirmed'
+              }</small
+            >
+          </div>
+          <sl-badge pill variant="neutral">Account</sl-badge>
+        </div>
+        <div class="line">
+          <div>
+            ${p.status === 'failed' ? 'The device could not write the settings.' : p.status === 'current' ? 'The reported write matches the current settings.' : p.receipt_source === 'manual' ? 'An administrator reported these settings. The device has not confirmed them.' : 'Check the settings receipt.'}
+            <small
+              >${p.reported_at ? html`${when(p.reported_at)} · ${receiptSourceLabel(p.receipt_source)}` : 'No settings receipt'}
               ${
-                p.gaps.length || p.assignments.length
-                  ? html`<section class="surface">
-                      <h2>Follow-up</h2>
-                      ${[...new Set([...p.gaps, ...p.assignments.map((a) => a.reason)])].map((reason) => this.gap(reason, p))}
-                    </section>`
-                  : nothing
-              }
-              <a
-                @pointerdown=${pressConsoleLink}
-                href="/console/inbox?kind=discoveries"
-                >Open Inbox</a
-              >`
+                p.received
+                  ? html`<details>
+                      <summary>
+                        Reported hash · ${p.received.slice(0, 12)}…
+                      </summary>
+                      <code>${p.received}</code>
+                    </details>`
+                  : ''
+              }</small
+            >
+          </div>
+          ${
+            p.status === 'current'
+              ? html`<sl-badge pill variant="success">Applied</sl-badge>`
+              : p.status === 'failed'
+                ? html`<sl-badge pill variant="warning">Write failed</sl-badge>`
+                : html`<sl-badge pill variant="neutral"
+                    >${states[p.status]}</sl-badge
+                  >`
+          }
+        </div>
+        ${
+          p.history?.length
+            ? html`<details>
+                <summary>Recent settings receipts</summary>
+                ${p.history.map(
+                  (e) =>
+                    html`<div class="line">
+                      <div>
+                        ${receiptSourceLabel(e.source)} · ${e.platform} ·
+                        ${e.state === 'not_delivered' ? 'Write failed' : e.state === 'removed' ? 'Removed' : e.matches ? 'Matching hash' : 'Different hash'}
+                        <small
+                          >${e.observed_at ? 'Observed ' + when(e.observed_at) : 'Observation time unavailable'}
+                          · Received ${when(e.received_at)}</small
+                        >
+                      </div>
+                      ${e.current_report ? 'Latest' : 'Earlier'}
+                    </div>`
+                )}
+              </details>`
+            : nothing
+        }
+        <div class="line">
+          <div>
+            Inventory report
+            <small
+              >${p.observed_at ? html`Observed ${when(p.observed_at)} · Received ${when(p.received_at)}` : 'No inventory observation'}</small
+            >
+            ${p.completeness !== 'complete' ? html`<small>Last complete report · ${when(p.complete_at)}. A partial scan cannot prove removal.</small>` : nothing}
+          </div>
+          <sl-badge pill variant="neutral"
+            >${p.completeness || 'No report'}</sl-badge
+          >
+        </div>
+        <div class="line">
+          <div>
+            Later runtime check<small
+              >No matched call for this revision. A settings write cannot prove
+              that a check ran.</small
+            >
+          </div>
+          <sl-badge pill variant="neutral">Cannot tell yet</sl-badge>
+        </div>
+        <div class="line">
+          <div>
+            Load evidence<small
+              >Authenticated load evidence unavailable. Seat telemetry and
+              settings fetches do not show that an agent loaded an
+              extension.</small
+            >
+          </div>
+          <sl-badge pill variant="neutral">Unavailable</sl-badge>
+        </div>
+      </section>
+      ${
+        p.gaps.length || p.assignments.length
+          ? html`<section class="surface">
+              <h2>Follow-up</h2>
+              ${[...new Set([...p.gaps, ...p.assignments.map((a) => a.reason)])].map((reason) => this.gap(reason, p))}
+            </section>`
           : nothing
       }
-    </main>`;
+      <a @pointerdown=${pressConsoleLink} href="/console/inbox?kind=discoveries"
+        >Open Inbox</a
+      >`;
   }
 }
