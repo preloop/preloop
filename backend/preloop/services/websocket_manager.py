@@ -702,10 +702,10 @@ class WebSocketManager:
             try:
                 data = json.loads(message)
             except ValueError:
-                pass
-            else:
-                await self.broadcast_json(data, account_id=account_id)
+                # A truncated frame may still contain private identifiers.
                 return
+            await self.broadcast_json(data, account_id=account_id)
+            return
 
         sent_count = 0
         for connection_id, connection in list(self.active_connections.items()):
