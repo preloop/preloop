@@ -3,6 +3,7 @@ import {
   expect,
   test,
   type Browser,
+  type BrowserContext,
   type CDPSession,
   type Page,
   type Response,
@@ -23,6 +24,12 @@ import {
   type Tick,
 } from '../src/console-timing';
 
+import {
+  checkLogin,
+  exceptionIssues,
+  navigationLogin,
+  pacedLogin,
+} from './console-timing-login';
 import {
   auditReads,
   ListVisit,
@@ -304,7 +311,23 @@ const journeys = (frame: Frame): Journey[] => {
   ];
 };
 
-async function signIn(browser: Browser, username: string, frame: Frame) {
+type SessionState = Awaited<ReturnType<BrowserContext['storageState']>>;
+
+function signIn(
+  browser: Browser,
+  username: string,
+  frame: Frame
+): Promise<SessionState> {
+  return pacedLogin(test.info().project.outputDir, () =>
+    prepareSession(browser, username, frame)
+  );
+}
+
+async function prepareSession(
+  browser: Browser,
+  username: string,
+  frame: Frame
+): Promise<SessionState> {
   const context = await browser.newContext({ baseURL });
   try {
     await localOnly(context);
@@ -312,8 +335,7 @@ async function signIn(browser: Browser, username: string, frame: Frame) {
       maxRedirects: 0,
       data: { username, password: 'synthetic-console-scale-password' },
     });
-    if (!response.ok())
-      throw Error('Seeded login failed: ' + response.status());
+    checkLogin(response);
     const auth = await response.json();
     const page = await context.newPage();
     await page.addInitScript((pair) => {
@@ -1662,8 +1684,9 @@ for (const frame of ['old', 'new'] as const)
       // again for every route. Report all failures after the last group.
       const failures: string[] = [];
       const match = new RegExp(process.env.CONSOLE_GROUP ?? '.');
-      let state: Awaited<ReturnType<typeof signIn>> | undefined;
-      let signedIn = 0;
+      const session = navigationLogin(() =>
+        signIn(browser, 'northwind-scale', frame)
+      );
       const inventory: GroupSummary[] = [];
       const modes = ['cold', 'pointer', 'focus'] as const;
       const plannedGroups =
@@ -1700,10 +1723,7 @@ for (const frame of ['old', 'new'] as const)
                 traces.push(ticks);
                 let stage = 'sign-in';
                 try {
-                  if (!state || Date.now() - signedIn > 10 * 60_000) {
-                    state = await signIn(browser, 'northwind-scale', frame);
-                    signedIn = Date.now();
-                  }
+                  const state = await session();
                   stage = 'context';
                   const context = await browser.newContext({
                     baseURL,
@@ -1731,10 +1751,10 @@ for (const frame of ['old', 'new'] as const)
                   } finally {
                     await context.close();
                   }
-                } catch {
+                } catch (error) {
                   // Error messages, call logs and page URLs may contain private data.
                   const prior = attempts[i];
-                  const issues = [stage + ' exception'];
+                  const issues = exceptionIssues(stage, error);
                   if (prior.status === 'measured')
                     attempts[i] = {
                       status: 'exception',
