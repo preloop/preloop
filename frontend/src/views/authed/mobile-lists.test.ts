@@ -68,7 +68,8 @@ describe('Mobile tools and execution lists', () => {
     sinon.stub(window, 'fetch').callsFake(async (input) => {
       const url = new URL(String(input), window.location.origin);
       let body: unknown = [];
-      if (url.pathname.endsWith('/auth/users/me')) body = profile;
+      if (url.pathname.endsWith('/auth/users/me'))
+        body = { id: 'member', account_id: 'a', permissions: null };
       if (url.pathname.endsWith('/tools/summary')) body = tools;
       if (url.pathname.endsWith('/tool-sets/mine')) body = access;
       if (url.pathname.endsWith('/features')) body = { features: {} };
