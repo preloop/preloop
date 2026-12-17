@@ -296,7 +296,11 @@ export function readSessionTurns(
 }
 
 const saved = '/runtime-sessions/search/saved';
-const viewPath = (id: string): string => saved + '/' + encodeURIComponent(id);
+// This reader handles both ranked offset results and cursor-based views.
+const savedPath = (suffix = ''): string =>
+  saved + suffix + '?max_filters_version=2';
+const viewPath = (id: string, suffix = ''): string =>
+  savedPath('/' + encodeURIComponent(id) + suffix);
 
 export const sessionViews = {
   members(offset: number, signal: AbortSignal): Promise<SessionViewMembers> {
@@ -307,7 +311,7 @@ export const sessionViews = {
     memberId: string,
     signal: AbortSignal
   ): Promise<SessionViewPreview> {
-    return request(saved + '/preview', signal, 'POST', {
+    return request(savedPath('/preview'), signal, 'POST', {
       ...proposal,
       member_id: memberId,
     });
@@ -316,13 +320,13 @@ export const sessionViews = {
     offset = 0,
     signal?: AbortSignal
   ): Promise<{ items: SavedSessionView[]; total: number }> {
-    return request(saved + '?limit=50&offset=' + offset, signal);
+    return request(savedPath() + '&limit=50&offset=' + offset, signal);
   },
   get(id: string, signal?: AbortSignal): Promise<SavedSessionView> {
     return request(viewPath(id), signal);
   },
   create(view: SessionViewDefinition): Promise<SavedSessionView> {
-    return request(saved, undefined, 'POST', {
+    return request(savedPath(), undefined, 'POST', {
       visibility: 'private',
       ...view,
     });
@@ -345,7 +349,7 @@ export const sessionViews = {
     saved_search: SavedSessionView;
     search: SessionPage | SessionSearchResponse;
   }> {
-    return request(viewPath(id) + '/run', signal, 'POST', {
+    return request(viewPath(id, '/run'), signal, 'POST', {
       cursor,
       ...(offset ? { offset } : {}),
       limit: 50,

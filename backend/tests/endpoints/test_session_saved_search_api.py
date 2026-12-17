@@ -35,6 +35,7 @@ from preloop.schemas.session_saved_search import FILTER_UNRESOLVED_FLOW
 from preloop.schemas.session_search import DEGRADED_SEMANTIC_NOT_ENABLED
 
 SAVED_URL = "/api/v1/runtime-sessions/search/saved"
+VIEW_PARAMS = {"max_filters_version": "2"}
 BASE_AT = datetime(2026, 9, 1, 9, 0, tzinfo=timezone.utc)
 
 
