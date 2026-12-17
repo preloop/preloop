@@ -604,6 +604,95 @@ describe('add-agent', () => {
     ).to.equal(true);
   });
 
+  describe('Test a call in the review', () => {
+    const CALL = {
+      tool_id: `${OTHER}/update_ticket`,
+      arguments: { ticket: 'T-1' },
+      schema_revision: 'schema-1',
+    };
+    type Tester = HTMLElement & {
+      testDraft: (
+        call: typeof CALL,
+        signal: AbortSignal
+      ) => Promise<{ preview: { outcome: string }; before?: string | null }>;
+    };
+
+    it('predicts one custom call without creating or running anything', async () => {
+      handlers['POST /api/v1/account/agents/with-access/preview'] = (call) =>
+        json(
+          call.body?.call
+            ? review({
+                samples: [
+                  ...(review().samples as Json[]),
+                  {
+                    tool_id: CALL.tool_id,
+                    reason: 'custom',
+                    before: preview('blocked'),
+                    preview: preview('approval_required'),
+                  },
+                ],
+              })
+            : review()
+        );
+      const el = await mount();
+      await toReview(el);
+      const tester = $(
+        el,
+        'effective-access-preview[data-custom-call]'
+      ) as Tester;
+      expect(tester, 'Test a call is offered').to.exist;
+      const row = await tester.testDraft(CALL, new AbortController().signal);
+      expect(row.preview.outcome).to.equal('approval_required');
+      expect(row.before).to.equal(undefined);
+      const previews = sent('POST', '/with-access/preview');
+      const last = previews[previews.length - 1].body!;
+      expect(last.call).to.deep.equal(CALL);
+      expect(last).not.to.have.property('services');
+      expect(last).not.to.have.property('revision');
+      expect(sent('POST', '/with-access').length).to.equal(previews.length);
+      expect(primary(el).disabled).to.equal(false);
+    });
+
+    it('reviews again when the selection went stale', async () => {
+      let stale = false;
+      handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+        json(stale ? review({ revision: 'f'.repeat(64) }) : review());
+      const el = await mount();
+      await toReview(el);
+      const tester = $(
+        el,
+        'effective-access-preview[data-custom-call]'
+      ) as Tester;
+      stale = true;
+      let failed = false;
+      await tester
+        .testDraft(CALL, new AbortController().signal)
+        .catch(() => (failed = true));
+      expect(failed, 'a stale prediction is never shown').to.equal(true);
+      await waitUntil(
+        () =>
+          sent('POST', '/with-access/preview').length === 3 &&
+          !(el as unknown as { reviewing: boolean }).reviewing,
+        'review read again'
+      );
+    });
+
+    it('passes a refusal on so the block says the person cannot test', async () => {
+      const el = await mount();
+      await toReview(el);
+      handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+        json({ detail: 'no' }, 403);
+      const tester = $(
+        el,
+        'effective-access-preview[data-custom-call]'
+      ) as Tester;
+      const error = await tester
+        .testDraft(CALL, new AbortController().signal)
+        .catch((e: unknown) => e as { status?: number });
+      expect((error as { status?: number }).status).to.equal(403);
+    });
+  });
+
   it('maps comparisons onto the shared block without inventing reviewers', () => {
     const samples = reviewSamples(review() as never, selectableTools(TOOLS));
     expect(samples.map((s) => [s.tool_name, s.preview.outcome])).to.deep.equal([

@@ -747,6 +747,220 @@ describe('AgentDetailView in the new console', () => {
       await waitUntil(() => patches.length === 1, 'saved');
       expect(patches[0]).to.deep.equal({ owner_user_id: 'user-2' });
     });
+    it('keeps the dialog and reviews again when the save is stale', async () => {
+      const el = await openOwner(() =>
+        respond({ agent_id: 'agent-1', owner_user_id: 'user-1', revision: REV })
+      );
+      let stale = true;
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const method = (init?.method || 'GET').toUpperCase();
+          if (url.endsWith('/agents/agent-1') && method === 'PATCH') {
+            patches.push(JSON.parse(String(init!.body)));
+            if (stale) {
+              stale = false;
+              return respond({ detail: 'Access changed.' }, 409);
+            }
+            return respond(world.agent);
+          }
+          if (url.endsWith('/agents/agent-1/access') && method === 'GET')
+            return respond({
+              agent_id: 'agent-1',
+              owner_user_id: 'user-1',
+              revision: REV,
+            });
+          if (url.endsWith('/agents/agent-1/access/preview')) {
+            previews.push(JSON.parse(String(init!.body)));
+            return respond({
+              agent_id: 'agent-1',
+              owner_user_id: 'user-2',
+              revision: NEXT,
+              samples: [],
+            });
+          }
+          return route(input, init);
+        }
+      );
+      ($(el, '[data-owner-confirm]') as HTMLElement).click();
+      await waitUntil(
+        () => $(el, '[data-owner-save-error]'),
+        'conflict explained'
+      );
+      expect($(el, '[data-owner-save-error]')!.textContent).to.contain(
+        'Access changed since you reviewed it.'
+      );
+      expect($(el, '[data-agent-error]')).to.equal(null);
+      expect(
+        (el as unknown as { changeOwnerDialogOpen: boolean })
+          .changeOwnerDialogOpen
+      ).to.equal(true);
+      expect(previews.length).to.be.greaterThan(1);
+      await waitUntil(
+        () => !$(el, '[data-owner-confirm]')!.hasAttribute('disabled'),
+        'confirm ready'
+      );
+      ($(el, '[data-owner-confirm]') as HTMLElement).click();
+      await waitUntil(() => patches.length === 2, 'saved again');
+      expect(patches[1]).to.deep.equal({
+        owner_user_id: 'user-2',
+        access_revision: NEXT,
+      });
+    });
+  });
+
+  describe('changing who may start a session', () => {
+    const REV = 'd'.repeat(64);
+    const respond = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    let patches: Record<string, unknown>[];
+    let reads: number;
+
+    async function openRules(
+      access: () => Response,
+      patch: () => Response = () => respond(world.agent)
+    ): Promise<AgentDetailView> {
+      patches = [];
+      reads = 0;
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const method = (init?.method || 'GET').toUpperCase();
+          if (url.endsWith('/agents/agent-1/access') && method === 'GET') {
+            reads++;
+            return access();
+          }
+          if (url.endsWith('/agents/agent-1') && method === 'PATCH') {
+            patches.push(JSON.parse(String(init!.body)));
+            return patch();
+          }
+          return route(input, init);
+        }
+      );
+      const el = await mount('?tab=rules');
+      (el as unknown as { currentUserId: string }).currentUserId = 'user-1';
+      await waitUntil(
+        () =>
+          $(
+            el,
+            '[data-testid="session-consent"] owner-consent-control'
+          )?.shadowRoot?.querySelector('sl-select'),
+        'editable consent'
+      );
+      return el;
+    }
+
+    function choose(el: AgentDetailView, value: string): void {
+      $(
+        el,
+        '[data-testid="session-consent"] owner-consent-control'
+      )!.dispatchEvent(
+        new CustomEvent('consent-change', {
+          detail: { value },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+
+    const saved = () =>
+      respond({ agent_id: 'agent-1', owner_user_id: 'user-1', revision: REV });
+
+    it('waits for Save and sends the reviewed revision', async () => {
+      const el = await openRules(saved);
+      choose(el, 'never');
+      await waitUntil(
+        () =>
+          $(el, '[data-consent-save]') &&
+          !$(el, '[data-consent-save]')!.hasAttribute('disabled'),
+        'review ready'
+      );
+      expect(patches).to.have.length(0);
+      expect($(el, '[data-consent-review]')!.textContent).to.match(
+        /Saved .+ · Proposed /
+      );
+      ($(el, '[data-consent-save]') as HTMLElement).click();
+      await waitUntil(() => patches.length === 1, 'saved');
+      expect(patches[0]).to.deep.equal({
+        others_may_start_sessions: 'never',
+        access_revision: REV,
+      });
+    });
+
+    it('discards the edit on Cancel without a write', async () => {
+      const el = await openRules(saved);
+      choose(el, 'never');
+      await waitUntil(() => $(el, '[data-consent-cancel]'), 'review');
+      ($(el, '[data-consent-cancel]') as HTMLElement).click();
+      await el.updateComplete;
+      expect($(el, '[data-consent-review]')).to.equal(null);
+      const control = $(
+        el,
+        '[data-testid="session-consent"] owner-consent-control'
+      ) as HTMLElement & { value: string };
+      expect(control.value).to.equal(
+        (world.agent.others_may_start_sessions as string) ?? 'ask_me'
+      );
+      expect(patches).to.have.length(0);
+    });
+
+    it('reads the revision again after a conflict and keeps the edit', async () => {
+      let conflict = true;
+      const el = await openRules(saved, () => {
+        if (conflict) {
+          conflict = false;
+          return respond({ detail: 'Access changed.' }, 409);
+        }
+        return respond(world.agent);
+      });
+      choose(el, 'never');
+      await waitUntil(
+        () =>
+          $(el, '[data-consent-save]') &&
+          !$(el, '[data-consent-save]')!.hasAttribute('disabled'),
+        'review ready'
+      );
+      ($(el, '[data-consent-save]') as HTMLElement).click();
+      await waitUntil(
+        () =>
+          $(el, '[data-consent-review] [role="alert"]')?.textContent?.includes(
+            'Access changed since you reviewed it.'
+          ),
+        'conflict explained'
+      );
+      expect(reads).to.equal(2);
+      expect($(el, '[data-agent-error]')).to.equal(null);
+      await waitUntil(
+        () => !$(el, '[data-consent-save]')!.hasAttribute('disabled'),
+        'save ready'
+      );
+      ($(el, '[data-consent-save]') as HTMLElement).click();
+      await waitUntil(() => patches.length === 2, 'saved');
+      expect(patches[1]).to.deep.equal({
+        others_may_start_sessions: 'never',
+        access_revision: REV,
+      });
+    });
+
+    it('saves as before when the revision cannot be read', async () => {
+      const el = await openRules(() => respond({ detail: 'no' }, 403));
+      choose(el, 'never');
+      await waitUntil(
+        () =>
+          $(el, '[data-consent-save]') &&
+          !$(el, '[data-consent-save]')!.hasAttribute('disabled'),
+        'review ready'
+      );
+      expect($(el, '[data-consent-review]')!.textContent).to.contain(
+        'Cannot tell yet'
+      );
+      ($(el, '[data-consent-save]') as HTMLElement).click();
+      await waitUntil(() => patches.length === 1, 'saved');
+      expect(patches[0]).to.deep.equal({ others_may_start_sessions: 'never' });
+    });
   });
 
   it('keeps Cursor guidance in Rules and More', async () => {

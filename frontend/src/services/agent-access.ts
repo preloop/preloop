@@ -145,14 +145,29 @@ async function send<T>(
   );
 }
 
-/** Review a draft. Writes nothing and accepts no credentials. */
+/** One schema-checked call to predict, never to run. */
+export interface AgentDraftCall {
+  tool_id: string;
+  arguments: Record<string, unknown>;
+  schema_revision: string;
+}
+
+/**
+ * Review a draft. Writes nothing and accepts no credentials. With `call`,
+ * the reply also predicts that one call (reason `custom`); nothing runs.
+ */
 export function previewAgentAccess(
   selection: AgentAccessSelection,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  call?: AgentDraftCall
 ): Promise<AgentAccessReview> {
   return send(
     '/preview',
-    { method: 'POST', body: JSON.stringify(selection), signal },
+    {
+      method: 'POST',
+      body: JSON.stringify(call ? { ...selection, call } : selection),
+      signal,
+    },
     false
   );
 }
@@ -285,11 +300,46 @@ export function selectableTools(rows: InventoryTool[]): SelectableTool[] {
   );
 }
 
+/** A key of this agent. Metadata only: no secret, hash or prefix. */
+export interface AgentKeyBinding {
+  credential_id: string;
+  api_key_id: string;
+  name: string;
+  /** Null for a key that no tool set limits. */
+  tool_set_id: string | null;
+  expires_at: string | null;
+  can_call: boolean;
+}
+
+/** A direct or inherited ceiling on this agent. */
+export interface AgentSetBinding {
+  source: string;
+  label: string;
+  tool_set_id: string;
+  name: string;
+  inherited: boolean;
+}
+
 /** The agent's saved access: only what a comparison needs here. */
 export interface AgentSavedAccess {
   agent_id: string;
   owner_user_id: string | null;
   revision: string;
+  credentials?: AgentKeyBinding[];
+  assignments?: AgentSetBinding[];
+}
+
+/**
+ * What to compare with the saved access. Use an issued key
+ * (`credential_id`) or a hypothetical key bound to a tool set
+ * (`key_tool_set_id`), never both.
+ */
+export interface AgentAccessOverlay {
+  owner_user_id?: string;
+  credential_id?: string;
+  key_tool_set_id?: string;
+  tool_ids?: string[];
+  call?: AgentDraftCall;
 }
 
 /** Saved access plus the outcomes of each compared call. */
@@ -324,6 +374,20 @@ export function readSavedAgentAccess(
   });
 }
 
+/** Compare saved access with an owner, key or call overlay. Writes nothing. */
+export function previewSavedAgent(
+  agentId: string,
+  revision: string,
+  overlay: AgentAccessOverlay,
+  signal?: AbortSignal
+): Promise<AgentProjectedAccess> {
+  return agentRequest(`/${encodeURIComponent(agentId)}/access/preview`, {
+    method: 'POST',
+    body: JSON.stringify({ revision, ...overlay }),
+    signal,
+  });
+}
+
 /** Compare saved access with a proposed owner. Writes nothing. */
 export function previewAgentOwner(
   agentId: string,
@@ -331,9 +395,10 @@ export function previewAgentOwner(
   ownerUserId: string,
   signal?: AbortSignal
 ): Promise<AgentProjectedAccess> {
-  return agentRequest(`/${encodeURIComponent(agentId)}/access/preview`, {
-    method: 'POST',
-    body: JSON.stringify({ revision, owner_user_id: ownerUserId }),
-    signal,
-  });
+  return previewSavedAgent(
+    agentId,
+    revision,
+    { owner_user_id: ownerUserId },
+    signal
+  );
 }
