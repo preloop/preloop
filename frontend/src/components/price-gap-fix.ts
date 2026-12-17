@@ -50,8 +50,8 @@ export type PriceGapAnswer = PriceGap | null | 'no_access' | 'unknown';
  */
 function inboxItemHref(id: string): string {
   const params = new URLSearchParams();
-  // The Inbox search holds 200 characters; a longer id is linked by item only.
-  if (id.length <= 200) params.set('q', id);
+  // An exact price id is a valid search at any alias length the server keeps.
+  params.set('q', id);
   params.set('item', id);
   return consoleHref('/console/inbox?' + params.toString());
 }

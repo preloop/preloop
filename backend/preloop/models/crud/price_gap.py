@@ -58,9 +58,9 @@ GAP_LIMIT = 500
 #: Bound on aliases one targeted read may name.
 ALIAS_LIMIT = 50
 
-#: Bound on one person's dismissals considered for their own list, newest
-#: first. Far above what a person dismisses by hand; it keeps the read finite.
-DISMISSAL_SCAN_LIMIT = 2000
+#: One person's dismissals read per step of their own list. Every dismissal
+#: is considered; the step only bounds the memory and the size of each read.
+DISMISSAL_CHUNK = 500
 
 #: Decides, for one viewer, whether a model record may be named or edited.
 Reader = Callable[[models.AIModel], bool]
@@ -366,6 +366,7 @@ def diagnosed_gaps(
     readable: Reader = _nothing,
     editable: Reader = _nothing,
     aliases: Sequence[str] | None = None,
+    limit: int = GAP_LIMIT,
 ) -> list[PriceGap]:
     """Read and diagnose every gap of an account for one viewer.
 
@@ -376,6 +377,7 @@ def diagnosed_gaps(
         readable: Whether the viewer may see a model record.
         editable: Whether the viewer may edit a model record's price.
         aliases: Only these exact aliases (see :func:`read_gaps`).
+        limit: Aliases read; one above a bound tells the caller it was hit.
 
     Returns:
         Diagnosed gaps, most unpriced requests first.
@@ -383,7 +385,9 @@ def diagnosed_gaps(
     return diagnose(
         db,
         account_id=account_id,
-        gaps=read_gaps(db, account_id=account_id, end=end, aliases=aliases),
+        gaps=read_gaps(
+            db, account_id=account_id, end=end, aliases=aliases, limit=limit
+        ),
         readable=readable,
         editable=editable,
     )
@@ -518,9 +522,13 @@ def dismissed_page(
 
     Read from the person's own dismissals, not from the account's top gaps,
     so a dismissed alias ranked beyond :data:`GAP_LIMIT` is still listed and
-    can be restored. One grouped read covers every dismissed alias; nothing
-    is read per row. A dismissal whose gap changed, grew or closed is not
+    can be restored. A dismissal whose gap changed, grew or closed is not
     listed: the gap already shows again, or there is nothing to show.
+
+    Every dismissal is considered, however many there are: they are walked
+    in chunks of :data:`DISMISSAL_CHUNK` by keyset, newest dismissal first,
+    with one grouped read per chunk and nothing read per row. Only the
+    requested page is kept, so memory stays bounded and the total is exact.
 
     Args:
         db: Database session.
@@ -528,33 +536,64 @@ def dismissed_page(
         user_id: The person.
         readable: Whether the person may see a model record.
         editable: Whether the person may edit a model record's price.
-        offset: Rows skipped, newest unpriced request first.
+        offset: Rows skipped, most recently dismissed first.
         limit: Rows returned; zero returns only the total.
 
     Returns:
         The page and the total number of hidden gaps.
     """
     row = models.PriceGapDismissal
-    stored = (
-        db.query(row)
-        .filter(row.account_id == account_id, row.user_id == user_id)
-        .order_by(row.updated_at.desc(), row.item_id.asc())
-        .limit(DISMISSAL_SCAN_LIMIT)
-        .all()
-    )
-    mine = {d.item_id: d for d in stored if d.item_id.startswith("price:")}
-    names = [item_id[len("price:") :] for item_id in mine]
-    gaps: list[PriceGap] = []
-    for start in range(0, len(names), GAP_LIMIT):
-        gaps.extend(
-            read_gaps(
-                db, account_id=account_id, aliases=names[start : start + GAP_LIMIT]
-            )
+    page: list[PriceGap] = []
+    total = 0
+    after: tuple[datetime, str] | None = None
+    while True:
+        query = db.query(row).filter(
+            row.account_id == account_id,
+            row.user_id == user_id,
+            row.item_id.startswith("price:", autoescape=True),
         )
-    diagnose(db, account_id=account_id, gaps=gaps, readable=readable, editable=editable)
-    hidden = [gap for gap in gaps if is_dismissed(gap, mine.get(gap.item_id))]
-    hidden.sort(key=lambda gap: (-gap.last_at.timestamp(), gap.alias))
-    return hidden[offset : offset + limit], len(hidden)
+        if after is not None:
+            moment, item_id = after
+            query = query.filter(
+                (row.updated_at < moment)
+                | ((row.updated_at == moment) & (row.item_id > item_id))
+            )
+        chunk = (
+            query.order_by(row.updated_at.desc(), row.item_id.asc())
+            .limit(DISMISSAL_CHUNK)
+            .all()
+        )
+        if not chunk:
+            break
+        after = (chunk[-1].updated_at, chunk[-1].item_id)
+        mine = {d.item_id: d for d in chunk}
+        gaps = read_gaps(
+            db,
+            account_id=account_id,
+            aliases=[item_id[len("price:") :] for item_id in mine],
+        )
+        hidden = {
+            gap.item_id: gap
+            for gap in diagnose(
+                db,
+                account_id=account_id,
+                gaps=gaps,
+                readable=readable,
+                editable=editable,
+            )
+            if is_dismissed(gap, mine.get(gap.item_id))
+        }
+        # Keep the dismissal order, which the keyset walk already follows.
+        for dismissal in chunk:
+            gap = hidden.get(dismissal.item_id)
+            if gap is None:
+                continue
+            if offset <= total < offset + limit:
+                page.append(gap)
+            total += 1
+        if len(chunk) < DISMISSAL_CHUNK:
+            break
+    return page, total
 
 
 def dismiss(
@@ -652,7 +691,7 @@ def restore(
 __all__ = [
     "ALIAS_LIMIT",
     "CAUSES",
-    "DISMISSAL_SCAN_LIMIT",
+    "DISMISSAL_CHUNK",
     "GAP_LIMIT",
     "MAX_REPRICE_DAYS",
     "OVERRIDE_CAUSES",
