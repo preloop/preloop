@@ -73,7 +73,7 @@ ROUTES = [
         "GET",
         "/api/v1/approval-requests/00000000-0000-0000-0000-000000000001/original-args",
         "decide_approvals",
-        "crud_approval_request.get",
+        "crud_approval_request.get_visible",
         None,
     ),
     RouteCase(
