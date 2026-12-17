@@ -973,3 +973,41 @@ def test_restricted_delete_preserves_rules(people: People, db_session: Session) 
         member_scope.ensure_rules_preserved(db_session, people.dev, server_id=server.id)
     assert exc.value.status_code == 409
     member_scope.ensure_rules_preserved(db_session, people.admin, server_id=server.id)
+
+
+def test_onboarding_rollback_preserves_agent_rules(
+    client: TestClient, people: People, as_user: Any
+) -> None:
+    """A rollback cannot remove an agent's rules using a caller-supplied flag."""
+    from preloop.models import schemas
+    from preloop.models.crud import crud_tool_access_rule, crud_tool_configuration
+
+    agent = people.agent(people.dev, "New agent")
+    config = crud_tool_configuration.create(
+        people.db,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=str(agent.account_id),
+            tool_name="Bash",
+            tool_source="agent",
+            managed_agent_id=str(agent.id),
+        ),
+    )
+    crud_tool_access_rule.create(
+        people.db,
+        obj_in={
+            "account_id": agent.account_id,
+            "tool_configuration_id": config.id,
+            "action": "deny",
+            "condition_expression": "true",
+            "priority": 0,
+        },
+    )
+    as_user(people.dev)
+    result = client.post(
+        f"{API}/agents/{agent.id}/onboarding-rollback",
+        json={"created_resources": {"agent_created": True}},
+    )
+    assert result.status_code == 409, result.text
+    assert crud_tool_configuration.has_dependent_rules(
+        people.db, account_id=agent.account_id, agent_id=agent.id
+    )

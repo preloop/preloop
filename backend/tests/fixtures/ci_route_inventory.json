@@ -661,6 +661,7 @@
   "POST /api/v1/policies/generate": "deny",
   "POST /api/v1/policies/generate-from-audit": "deny",
   "POST /api/v1/policies/model-io-rules": "deny",
+  "POST /api/v1/policies/proposals": "deny",
   "POST /api/v1/policies/proposals/{pid}/apply": "deny",
   "POST /api/v1/policies/proposals/{pid}/decline": "deny",
   "POST /api/v1/policies/sensitive-data/apply-to-stored": "deny",
