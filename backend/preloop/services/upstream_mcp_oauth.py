@@ -90,6 +90,12 @@ async def resolve_addresses(host: str, port: int) -> list[str]:
     return list(dict.fromkeys(str(entry[4][0]) for entry in entries))
 
 
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """Compare HTTP origins after normalizing host case and default ports."""
+    parsed = httpx.URL(url)
+    return parsed.scheme, parsed.host, parsed.port
+
+
 class OAuthHTTP:
     """Bounded, DNS-pinned HTTP with no ambient credentials or proxy settings."""
 
@@ -262,9 +268,9 @@ class OAuthHTTP:
                     raise OAuthError("OAuth metadata redirect loop or limit exceeded.")
                 try:
                     target = urljoin(url, location)
-                    if urlsplit(target)[:2] != urlsplit(url)[:2]:
+                    if _origin(target) != _origin(url):
                         return response
-                except ValueError:
+                except (ValueError, httpx.InvalidURL):
                     raise OAuthError("Invalid OAuth metadata redirect.") from None
                 seen.add(url)
                 url = target
@@ -452,19 +458,20 @@ def _matches_resource(endpoint: str, metadata_url: str, advertised: str) -> bool
     prefix = "/.well-known/oauth-protected-resource"
     if (
         location[:2] != server[:2]
-        or location.query
+        or (location.query and location.query != server.query)
         or location.fragment
         or not location.path.startswith(prefix)
     ):
         return False
     path = location.path[len(prefix) :]
     origin = f"{location.scheme}://{location.netloc}"
-    if not path:
+    query = "?" + location.query if location.query else ""
+    if path in {"", "/"}:
         # HTTP sends "/" for either spelling of an origin.
-        return advertised in {origin, origin + "/"}
+        return advertised in {origin + query, origin + "/" + query}
     return (
         path.startswith("/")
-        and advertised == origin + path
+        and advertised == origin + path + query
         and (server.path == path or server.path.startswith(path + "/"))
     )
 

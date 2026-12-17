@@ -1307,3 +1307,59 @@ async def test_slash_retry_without_challenge_keeps_original_transport(
         "/.well-known/oauth-protected-resource/mcp",
     ]
     assert len(requests) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/"])
+async def test_same_origin_redirect_to_slash_root_metadata(
+    provider: tuple[OAuthHTTP, dict, list], suffix: str
+) -> None:
+    """Host case and the default HTTPS port do not change the redirect origin."""
+    http, routes, requests = provider
+    target = "https://RESOURCE.example.com:443/.well-known/oauth-protected-resource/"
+    routes[METADATA] = (302, {}, {"location": target})
+    routes[ROOT_METADATA + "/"] = (
+        200,
+        {"resource": ORIGIN + suffix, "authorization_servers": [ISSUER]},
+        {},
+    )
+    result = await discover(RESOURCE, {}, http)
+    assert result["resource"] == ORIGIN + suffix
+    assert requests[2].url.path == "/.well-known/oauth-protected-resource/"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metadata_query", "audience_query", "valid"),
+    [
+        ("?split=true", "?split=true", True),
+        ("", "?split=true", False),
+        ("?split=true", "", False),
+        ("?split=false", "?split=false", False),
+    ],
+)
+async def test_challenged_resource_query_binding(
+    provider: tuple[OAuthHTTP, dict, list],
+    metadata_query: str,
+    audience_query: str,
+    valid: bool,
+) -> None:
+    """A query audience requires the same query at both discovery URLs."""
+    http, routes, _ = provider
+    endpoint = RESOURCE + "?split=true"
+    location = METADATA + metadata_query
+    routes[endpoint] = (
+        401,
+        {},
+        {"www-authenticate": f'Bearer resource_metadata="{location}"'},
+    )
+    routes[location] = (
+        200,
+        {"resource": RESOURCE + audience_query, "authorization_servers": [ISSUER]},
+        {},
+    )
+    if valid:
+        assert (await discover(endpoint, {}, http))["resource"] == endpoint
+    else:
+        with pytest.raises(OAuthError, match="does not match"):
+            await discover(endpoint, {}, http)

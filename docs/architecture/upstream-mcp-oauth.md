@@ -28,8 +28,11 @@ location, then the origin location. The advertised resource must correspond to
 the final metadata URL and cover the MCP endpoint on the same origin at a
 complete path boundary. For example, root metadata can identify
 `https://api.example.com` for the transport `https://api.example.com/mcp`.
-An empty path and `/` are equivalent at the origin. Both authorization and token
-requests use the advertised spelling. MCP calls keep the transport path and query.
+An empty path and `/` are equivalent at the origin. Accepting a parent resource
+from a challenge is a compatibility exception to the exact request URL match
+in RFC 9728 section 3.3. A resource with a query requires the same query on
+both the transport and metadata URLs. Both authorization and token requests
+use the advertised spelling. MCP calls keep the transport path and query.
 
 Preloop resolves the selected `authorization_servers` issuer through RFC 8414
 or OIDC metadata, whose issuer must match exactly. Several advertised issuers
