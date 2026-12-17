@@ -63,6 +63,25 @@ function ruleState(t: BuiltinTool): string {
   return n === 0 ? 'No rule' : n === 1 ? '1 rule' : n + ' rules';
 }
 
+const SORT_KEYS = ['name', 'state', 'rules'] as const;
+type SortKey = (typeof SORT_KEYS)[number];
+
+/**
+ * Reads a sort token such as `rules` or `-rules`. Only the listed keys are
+ * honoured; anything else, prefixed or not, sorts by name ascending.
+ */
+export function sortOf(token: string): { key: SortKey; desc: boolean } {
+  const desc = token.startsWith('-');
+  const name = desc ? token.slice(1) : token;
+  const key = SORT_KEYS.find((k) => k === name);
+  return key ? { key, desc } : { key: 'name', desc: false };
+}
+
+const sortToken = (token: string): string => {
+  const { key, desc } = sortOf(token);
+  return (desc ? '-' : '') + key;
+};
+
 /** Built-in Preloop tools: a short fixed catalogue, filtered in place. */
 @customElement('builtin-tools')
 export class BuiltinTools extends LitElement {
@@ -163,22 +182,15 @@ export class BuiltinTools extends LitElement {
                   : true
           ))
     );
-    // Only the listed sort names are honoured; anything else sorts by name.
-    const sort = f.sort;
-    const by = (t: BuiltinTool): string | number => {
-      switch (sort) {
-        case 'state':
-          return state_(t);
-        case 'rules':
-          return ruleCount(t);
-        default:
-          return t.name;
-      }
-    };
+    const { key, desc } = sortOf(f.sort);
+    const by = (t: BuiltinTool): string | number =>
+      key === 'state' ? state_(t) : key === 'rules' ? ruleCount(t) : t.name;
+    const dir = desc ? -1 : 1;
+    // Ties stay in name order whichever way the column is sorted.
     return rows.sort((a, b) => {
       const x = by(a);
       const y = by(b);
-      return x < y ? -1 : x > y ? 1 : a.name.localeCompare(b.name);
+      return x < y ? -dir : x > y ? dir : a.name.localeCompare(b.name);
     });
   }
 
@@ -371,7 +383,7 @@ export class BuiltinTools extends LitElement {
             : html`<console-windowed-list
                 label="Preloop tools"
                 .loading=${!this.tools}
-                .sort=${f.sort}
+                .sort=${sortToken(f.sort)}
                 .columns=${builtinColumns}
                 .rows=${rows}
                 .count=${this.tools ? { matched: rows.length, total } : undefined}
