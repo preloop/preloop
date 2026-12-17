@@ -224,13 +224,14 @@ def test_windows(
     page = client.get(PROGRESS).json()
     assert {row["state"] for row in page["items"]} == {"partial", "stale", "unverified"}
     detail = client.get(ROOT + "/discovery-devices/" + fp + "/summary").json()
-    assert detail["first_report_at"] == complete.received_at.isoformat()
+    # The JSON writes UTC as Z; compare the instant, not the spelling.
+    assert datetime.fromisoformat(detail["first_report_at"]) == complete.received_at
     assert detail["first_reporter"] == "member"
     later = client.get(
         PROGRESS, params={"since": datetime.now(UTC).isoformat(), "fingerprint": fp}
     ).json()
     assert later["items"][0]["first_report_at"] is None
-    assert detail["complete_at"] == complete.ended_at.isoformat()
+    assert datetime.fromisoformat(detail["complete_at"]) == complete.ended_at
     assert detail["fleet_key"] is None
     assert (
         client.get(ROOT + "/discovery-devices/" + "e" * 64 + "/summary").status_code

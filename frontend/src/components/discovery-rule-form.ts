@@ -431,9 +431,11 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
                   <div>
                     ${refuse ? 'A current Claude Code check refuses named third-party skills, commands, subagents or MCP servers in the selected scope while waiting.' : 'Existing runtime checks and device settings stay in place.'}
                     <small
-                      >${p.machines} reporting machines · ${p.waiting} existing
-                      reviews in scope · ${p.backlog} other undecided
-                      items</small
+                      >${p.machines} reporting
+                      machine${p.machines === 1 ? '' : 's'} · ${p.waiting}
+                      existing review${p.waiting === 1 ? '' : 's'} in scope ·
+                      ${p.backlog} other undecided
+                      item${p.backlog === 1 ? '' : 's'}</small
                     >
                   </div>
                   <sl-badge pill variant="neutral"

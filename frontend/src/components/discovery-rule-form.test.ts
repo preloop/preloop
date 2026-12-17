@@ -200,6 +200,54 @@ describe('Discovery rules and follow-up', () => {
       await waitUntil(() => text().includes('known definition'));
       expect(text()).to.include(line);
     });
+  for (const [machines, waiting, backlog, line] of [
+    [
+      0,
+      0,
+      0,
+      '0 reporting machines · 0 existing reviews in scope · 0 other undecided items',
+    ],
+    [
+      1,
+      1,
+      1,
+      '1 reporting machine · 1 existing review in scope · 1 other undecided item',
+    ],
+    [
+      1,
+      3,
+      2,
+      '1 reporting machine · 3 existing reviews in scope · 2 other undecided items',
+    ],
+    [
+      5,
+      1,
+      4,
+      '5 reporting machines · 1 existing review in scope · 4 other undecided items',
+    ],
+    [
+      2,
+      6,
+      1,
+      '2 reporting machines · 6 existing reviews in scope · 1 other undecided item',
+    ],
+  ] as const)
+    it(`counts ${machines} machines, ${waiting} reviews and ${backlog} items independently`, async () => {
+      api = mockApi({
+        routes: [
+          { path, body: initial },
+          {
+            path: path + '/preview',
+            method: 'POST',
+            body: { ...impact, machines, waiting, backlog },
+          },
+        ],
+      });
+      const root = await form();
+      const text = () => (root.textContent ?? '').replace(/\s+/g, ' ');
+      await waitUntil(() => text().includes('reporting machine'));
+      expect(text()).to.include(line);
+    });
   it('clears a warm result and the draft on membership loss', async () => {
     api = mockApi({
       routes: [

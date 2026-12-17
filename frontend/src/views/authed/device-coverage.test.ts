@@ -711,6 +711,61 @@ describe('Devices coverage (new console)', () => {
     }
   });
 
+  it('keeps Ask owners open when an older close is queued on the same dialog', async () => {
+    api = mockApi({
+      routes: [
+        {
+          path: progress,
+          body: (call: RecordedCall) =>
+            new URLSearchParams(call.search).get('count') === 'true'
+              ? COUNTS
+              : {
+                  items: [
+                    row(4, {
+                      state: 'missing',
+                      settings: 'missing',
+                      governed: 0,
+                    }),
+                  ],
+                  next_cursor: null,
+                },
+        },
+        ...routes(),
+        {
+          path: /\/evidence$/,
+          body: (call: RecordedCall) => ({
+            fingerprint: call.path.split('/')[5],
+            gaps: ['missing'],
+            token: 'b'.repeat(64),
+            recipients: [{ id: 'owner-1', name: 'Jane Doe', role: 'Owner' }],
+            assignments: [],
+          }),
+        },
+      ],
+    });
+    const root = await mount();
+    const el = root.host as unknown as {
+      openAsk(): Promise<void>;
+      closeAsk(): void;
+      firstPage: Promise<void>;
+    };
+    await el.firstPage;
+    await el.openAsk();
+    const dialog = root.querySelector('dialog')!;
+    expect(dialog.open).to.equal(true);
+    // Close and reopen before Lit renders: the same dialog element stays,
+    // its close listener is rebound, and the close event fires afterwards.
+    el.closeAsk();
+    const reopened = el.openAsk();
+    await (root.host as DeviceCoverage).updateComplete;
+    expect(root.querySelector('dialog')).to.equal(dialog);
+    await new Promise((r) => setTimeout(r, 20));
+    await reopened;
+    await (root.host as DeviceCoverage).updateComplete;
+    expect(root.querySelector('dialog')?.open).to.equal(true);
+    expect(root.querySelector('dialog')!.textContent).to.contain('Jane Doe');
+  });
+
   it('keeps both old links on the same components', () => {
     const devices = CONSOLE_ROUTE_ALIASES.find((a) => a.path === 'devices')!;
     const device = CONSOLE_ROUTE_ALIASES.find(
