@@ -25,6 +25,7 @@ from preloop.models.db.session import (
 )
 from preloop.services.db_executor import detach_user, run_db_async
 from preloop.services.execution_event_cost import (
+    EventAccess,
     ExecutionRecipient,
     cost_event_scope,
     without_execution_cost,
@@ -467,13 +468,14 @@ async def flow_execution_websocket(
                             "flow_id"
                         ) not in (None, snapshot["flow_id"]):
                             return
-                        valid, run_id = await cost_event_scope(
-                            data, str(flow_account_id)
-                        )
-                        if not valid or run_id != str(execution_id):
+                        scope = await cost_event_scope(data, str(flow_account_id))
+                        if scope is None or scope.execution_id != str(execution_id):
                             return
-                        if not await recipient.can_view_cost(run_id):
+                        access = await recipient.event_access(scope)
+                        if access is EventAccess.MASKED:
                             data = public
+                        elif access is not EventAccess.FULL:
+                            return
                     if stopped or (
                         revocation_id is not None
                         and revocation_id not in manager.revocable_connections
