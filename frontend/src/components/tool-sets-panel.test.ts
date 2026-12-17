@@ -10,6 +10,52 @@ describe('Tool set membership', () => {
     sinon.restore();
     localStorage.removeItem('accessToken');
   });
+  it('copies discovery URLs for saved sets without modifying the draft', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const fetch = sinon.stub(window, 'fetch').callsFake(async () =>
+      Response.json(
+        ['support', 'reports'].map((slug) => ({
+          id: slug,
+          name: slug,
+          slug,
+          enabled: true,
+          members: [],
+        }))
+      )
+    );
+    const el = await fixture<ToolSetsPanel>(
+      html`<tool-sets-panel></tool-sets-panel>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('option[value="reports"]'));
+    const select = root.querySelector<HTMLSelectElement>(
+      'select[aria-label="Tool set"]'
+    )!;
+    for (const slug of ['support', 'reports']) {
+      select.value = slug;
+      select.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+      const toggle = root.querySelector<HTMLInputElement>('sl-switch')!;
+      expect(toggle).to.exist;
+      expect(toggle.checked).to.equal(false);
+      const copy = root.querySelector<HTMLInputElement>('sl-copy-button')!;
+      const url = location.origin + '/mcp/v1/sets/' + slug;
+      expect(copy.value).to.equal(url);
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+      expect(copy.value).to.equal(url + '/discovery');
+      expect(
+        root.querySelector<HTMLButtonElement>('sl-button[type=submit]')!
+          .disabled
+      ).to.be.true;
+    }
+    const requests = fetch
+      .getCalls()
+      .filter((c) => String(c.args[0]).endsWith('/tool-sets'));
+    expect(requests.map((c) => c.args[1]?.method)).to.eql(['GET']);
+  });
+
   it('searches and saves the upstream identity of the last of 450 tools', async () => {
     localStorage.setItem('accessToken', 'test');
     let body: Record<string, unknown> | undefined;

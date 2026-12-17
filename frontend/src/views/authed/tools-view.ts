@@ -31,6 +31,7 @@ import {
   updateAccountGovernanceDefaults,
   getAccountAgent,
   getAccountAgents,
+  listConnectedMcpClients,
 } from '../../api';
 import type { AccountGovernanceDefaults, McpDefault } from '../../types';
 import '../../components/mcp-server-form';
@@ -265,7 +266,22 @@ export class ToolsView extends LitElement {
     return hasPermission(this.permissions, permission);
   }
   @state() private currentUser: UserProfile | null = null;
-  @state() private mcpSetupOpen = false;
+  @state() private mcpSetupRequested = false;
+  @state() private mcpSetupComplete = false;
+  @state() private guideExpanded = false;
+
+  private get mcpSetupOpen(): boolean {
+    // A selected service or an OAuth return always resumes its setup step.
+    if (this.mcpSetupServer || !this.mcpSetupComplete)
+      return this.mcpSetupRequested;
+    return (
+      this.guideExpanded &&
+      (this.mcpSetupRequested ||
+        (this.activeTab === 'mcp' &&
+          !new URLSearchParams(location.search).has('connect')))
+    );
+  }
+
   @state() private mcpSetupServer = '';
   @state() private mcpSetupInventoryReady = false;
   @state() private showSetupDialog = false;
@@ -339,6 +355,11 @@ export class ToolsView extends LitElement {
 
       mcp-setup-dialog {
         display: contents;
+      }
+
+      [data-setup-guide] {
+        align-self: flex-start;
+        width: fit-content;
       }
 
       .tab-intro {
@@ -873,7 +894,21 @@ export class ToolsView extends LitElement {
           /* Storage is optional. */
         }
       }
-      if (this.currentUser?.id !== currentUser?.id) this.fullCatalogue = false;
+      if (this.currentUser?.id !== currentUser?.id) {
+        this.fullCatalogue = false;
+        this.mcpSetupComplete = false;
+        this.guideExpanded = false;
+        if (currentUser?.id) {
+          try {
+            this.guideExpanded =
+              localStorage.getItem(
+                `preloop.tools.setupGuide.${currentUser.id}`
+              ) === 'open';
+          } catch {
+            // The toggle still works when local storage is unavailable.
+          }
+        }
+      }
       this.currentUser = currentUser;
       this.memberAccess = access;
       this.toolsContextLoading = false;
@@ -884,6 +919,9 @@ export class ToolsView extends LitElement {
       })) as ToolWithRules[];
       this.mcpSetupInventoryReady = servers !== null;
       if (servers) this.mcpServers = servers;
+      if (currentUser?.id && !currentUser.enroll_only && servers?.length)
+        void this._checkMcpSetup(agents, generation);
+      else this.mcpSetupComplete = false;
       this.approvalPolicies = policies;
       this._openWorkflowDeepLink();
       // AI-assisted rule authoring needs this flag. MCP setup can render
@@ -3303,6 +3341,42 @@ export class ToolsView extends LitElement {
     );
   }
 
+  /** Reuse the agent inventory and only fetch clients if needed. */
+  private async _checkMcpSetup(
+    agents: ReturnType<typeof getAccountAgents>,
+    generation: number
+  ): Promise<void> {
+    const page = await agents.catch(() => null);
+    if (generation !== this.toolsLoadGeneration) return;
+    const connected = page?.items?.some(
+      (agent) =>
+        agent.lifecycle_state === 'active' &&
+        (agent.mcp_proxy_configured ||
+          agent.control_online ||
+          agent.is_active_now)
+    );
+    const complete =
+      connected ||
+      (await listConnectedMcpClients()
+        .then((clients) => clients.length > 0)
+        .catch(() => false));
+    if (generation === this.toolsLoadGeneration)
+      this.mcpSetupComplete = complete;
+  }
+
+  private _rememberGuide(expanded: boolean): void {
+    this.guideExpanded = expanded;
+    if (!this.currentUser?.id) return;
+    try {
+      localStorage.setItem(
+        `preloop.tools.setupGuide.${this.currentUser.id}`,
+        expanded ? 'open' : 'closed'
+      );
+    } catch {
+      // Storage is optional.
+    }
+  }
+
   private _readMcpSetupLocation(restoreCallback = false): void {
     const url = new URL(window.location.href);
     const oauth = new URLSearchParams(url.hash.slice(1));
@@ -3339,15 +3413,16 @@ export class ToolsView extends LitElement {
     }
     if (this.mcpSetupOpen && url.searchParams.get('setup') !== 'mcp')
       this._clearMcpSetupReturn();
-    this.mcpSetupOpen = url.searchParams.get('setup') === 'mcp';
-    this.mcpSetupServer = this.mcpSetupOpen
+    this.mcpSetupRequested = url.searchParams.get('setup') === 'mcp';
+    this.mcpSetupServer = this.mcpSetupRequested
       ? url.searchParams.get('setup_service') || ''
       : '';
   }
 
   private _selectMcpSetupServer(serverId: string): void {
+    this.mcpSetupRequested = true;
     this.mcpSetupServer = serverId;
-    replaceListFilters({ setup_service: serverId || null });
+    replaceListFilters({ setup: 'mcp', setup_service: serverId || null });
   }
 
   private _openMcpServerForm(): void {
@@ -3382,7 +3457,8 @@ export class ToolsView extends LitElement {
 
   private async _openMcpSetup(): Promise<void> {
     if (!this.mcpSetupOpen) this._clearMcpSetupReturn();
-    this.mcpSetupOpen = true;
+    this.mcpSetupRequested = true;
+    this._rememberGuide(true);
     replaceListFilters({ setup: 'mcp' });
     await this.updateComplete;
     const setup = this.renderRoot.querySelector<McpConnectionSetup>(
@@ -3393,18 +3469,33 @@ export class ToolsView extends LitElement {
   }
 
   private async _closeMcpSetup(): Promise<void> {
-    this.mcpSetupOpen = false;
+    this.mcpSetupRequested = false;
+    this._rememberGuide(false);
     this.mcpSetupServer = '';
     if (new URLSearchParams(window.location.search).get('setup') === 'mcp') {
       replaceListFilters({ setup: null, setup_service: null });
     }
     this._clearMcpSetupReturn();
     await this.updateComplete;
-    this.renderRoot.querySelector<HTMLElement>('[data-mcp-setup]')?.focus();
+    (
+      this.renderRoot.querySelector<HTMLElement>('[data-setup-guide]') ??
+      this.renderRoot.querySelector<HTMLElement>('[data-mcp-setup]')
+    )?.focus();
   }
 
   private _renderMcpSetup() {
-    if (!this.mcpSetupOpen || this.detailId) return nothing;
+    if (this.detailId) return nothing;
+    if (!this.mcpSetupOpen) {
+      return this.mcpSetupComplete && this.activeTab === 'mcp'
+        ? html`<sl-button
+            data-setup-guide
+            size="small"
+            variant="text"
+            @click=${this._openMcpSetup}
+            >Setup guide</sl-button
+          >`
+        : nothing;
+    }
     return html`<mcp-connection-setup
       .user=${this.currentUser}
       .assignedSlug=${this.assignments[0]?.slug ?? ''}
