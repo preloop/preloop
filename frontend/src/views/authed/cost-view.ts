@@ -1050,6 +1050,11 @@ export class CostView extends AuthedElement {
       location.hash.startsWith('#panel-')
     ) {
       this.startBreakdowns();
+    } else {
+      // The Spend body reads and reports its own state. Nothing of this
+      // view's is loading until More opens the breakdowns.
+      this.loading = false;
+      this.contextLoading = false;
     }
   }
 

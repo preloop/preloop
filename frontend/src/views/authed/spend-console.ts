@@ -639,6 +639,8 @@ export class SpendConsole extends LitElement {
   @state() private repriceError = '';
   @state() private repriceBusy = false;
   @state() private narrow = false;
+  /** A read answered 401 or 403: the whole page shows one denied state. */
+  @state() private denied = false;
 
   private releaseScope?: () => void;
   private reviewMounted = false;
@@ -732,7 +734,8 @@ export class SpendConsole extends LitElement {
     set: (region: Region<T>) => void,
     previous?: T
   ): void {
-    const signal = this.reads.signal;
+    const reads = this.reads;
+    const signal = reads.signal;
     const cache = currentConsoleSession()?.cache;
     let hit: T | undefined;
     let refresh: Promise<T>;
@@ -754,8 +757,16 @@ export class SpendConsole extends LitElement {
         if (!signal.aborted) set({ status: 'ready', value });
       },
       (error: unknown) => {
-        if (signal.aborted) return;
         const status = error instanceof SpendReadError ? error.status : 0;
+        // A refusal disposes the session cache before it reaches here, and
+        // the disposal aborts these reads. Keep the denial unless a newer
+        // load has replaced them, or the page would wait forever.
+        if ([401, 403].includes(status) && this.reads === reads) {
+          this.reviewOpen = false;
+          this.denied = true;
+          return;
+        }
+        if (signal.aborted) return;
         set({
           status: 'error',
           value: [401, 403].includes(status) ? undefined : shown,
@@ -777,6 +788,7 @@ export class SpendConsole extends LitElement {
   private loadAll(): void {
     this.reads.abort();
     this.reads = new AbortController();
+    this.denied = false;
     this.loadSeries();
     this.loadAttention();
     this.loadGroups();
@@ -1849,6 +1861,11 @@ export class SpendConsole extends LitElement {
   }
 
   render() {
+    if (this.denied)
+      return html`<div class="error" role="alert">
+        <span>An admin can grant the required access.</span>
+        <sl-button size="small" href="/console">Go back</sl-button>
+      </div>`;
     return html`${this.renderStrip()}${this.renderChart()}${this.renderTools()}${this.renderGroups()}${this.reviewMounted ? this.renderReview() : nothing}${this.repriceMounted ? this.renderReprice() : nothing}`;
   }
 }
