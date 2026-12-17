@@ -82,22 +82,30 @@ def _event_links(event: dict) -> visibility.EventLinks:
 
 async def can_share_event(event: dict, account_id: str | None) -> bool:
     """Check one account copy or execution copy before any shared delivery."""
+    return await shareable_event_links(event, account_id) is not None
+
+
+async def shareable_event_links(
+    event: dict, account_id: str | None
+) -> visibility.EventLinks | None:
+    """Return the checked links including references resolved by CRUD, or deny."""
     try:
         if event.get("type") == "agent_log_line" and not all(
             event.get(k) for k in ("account_id", "execution_id", "flow_id")
         ):
-            return False
+            return None
         links = _event_links(event)
         if not links:
-            return True
+            return links
         if not account_id or event.get("account_id", account_id) != account_id:
-            return False
+            return None
         account = UUID(account_id)
-        return await db_executor.run_db_async(
+        allowed = await db_executor.run_db_async(
             lambda db: visibility.can_share(db, account, links)
         )
+        return links if allowed else None
     except (ValueError, TypeError, AttributeError):
-        return False
+        return None
     except Exception as exc:
         logger.warning("Cannot scope realtime event: %s", type(exc).__name__)
-        return False
+        return None
