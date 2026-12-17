@@ -28,7 +28,12 @@ const profile: UserProfile = {
   email: 'member@example.com',
   email_verified: true,
   team_ids: [],
-  permissions: ['view_tools', 'view_mcp_servers', 'manage_account'],
+  permissions: [
+    'view_flows',
+    'view_tools',
+    'view_mcp_servers',
+    'manage_account',
+  ],
 };
 const access: MemberAccess = { can_manage: true, assignments: [] };
 const tools = [true, false].map((enabled) => ({

@@ -9,6 +9,10 @@ from preloop.api.auth.permissions import has_permission
 from preloop.models import models, schemas
 from preloop.models.models.flow_execution import STOP_COVERAGE_KEY
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
+from preloop.services.execution_event_cost import (
+    without_execution_cost,
+    without_result_cost,
+)
 
 
 def can_view_execution_cost(db: Session, user: models.User) -> bool:
@@ -52,10 +56,11 @@ def withhold_execution_cost(
         row.resume_totals = row.resume_totals.model_copy(
             update={"estimated_cost": None}
         )
-    if (
-        not isinstance(row, schemas.FlowExecutionResponse)
-        or not row.trigger_event_details
-    ):
+    if not isinstance(row, schemas.FlowExecutionResponse):
+        return
+    if row.result:
+        row.result = without_result_cost(row.result)
+    if not row.trigger_event_details:
         return
     details = _without_stop_cost(row.trigger_event_details.copy())
     row.trigger_event_details = details
@@ -156,6 +161,8 @@ def _without_charge(value: Any) -> Any:
 def without_event_cost(event: dict[str, Any]) -> dict[str, Any]:
     """Keep the original event sequence and nonmonetary activity."""
     kind = event.get("type")
+    if kind == "status_update":
+        return without_execution_cost(event)
     payload = event.get("payload")
     if not isinstance(payload, dict):
         return event

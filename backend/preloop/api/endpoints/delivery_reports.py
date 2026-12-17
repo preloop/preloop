@@ -31,10 +31,8 @@ from preloop.services.delivery_report_actions import (
     ActionContext,
     ReportActionError,
 )
-from preloop.services.delivery_schedule import ScheduleDraft, permitted, review_schedule
-from preloop.services.flow_pr_binding import normalize_pr_url
-from preloop.services.member_scope import ensure_execution_visible, own_work_user_id
-from preloop.utils.email import email_is_configured
+from preloop.services.execution_event_cost import without_result_cost
+from preloop.services.execution_visibility import can_view_execution_cost
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 router = APIRouter(prefix="/delivery-reports", tags=["Delivery Reports"])
@@ -57,7 +55,7 @@ def list_delivery_reports(
         db, account_id=str(account.id), skip=offset, limit=limit, since=since
     )
     items = [delivery_report_views.report_row(row) for row in rows]
-    if not permitted(db, current_user, "view_cost"):
+    if not can_view_execution_cost(db, current_user):
         for item in items:
             item.cost_usd = None
     return DeliveryReportList(
@@ -431,9 +429,9 @@ def get_delivery_report(
     detail = delivery_report_views.report_detail(
         db, account_id=account.id, execution=execution
     )
-    if not permitted(db, current_user, "view_cost"):
+    if not can_view_execution_cost(db, current_user):
         detail.cost_usd = None
-        detail.report = without_cost(detail.report)
+        detail.report = without_result_cost(detail.report)
     return detail
 
 
