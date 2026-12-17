@@ -689,6 +689,9 @@ export class SessionsCollection extends LitElement {
             if (this.selected?.id === e.detail.id) this.selected = e.detail;
           }}
           @filters-applied=${(e: CustomEvent<SessionViewFilters>) => this.change(e.detail)}
+          @search-settings-changed=${() => {
+            if (this.criteria.query.trim()) this.load();
+          }}
         ></session-views>`
       )}
       ${
