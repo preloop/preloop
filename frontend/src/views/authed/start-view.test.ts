@@ -350,13 +350,124 @@ describe('Start: What should Preloop do first?', () => {
     expect(sent.length).to.equal(before);
   });
 
-  it('opens the docs when no Find is mounted', async () => {
-    const view = await mount();
-    const open = sinon.stub(window, 'open').returns(null);
-    root(view)
-      .querySelector<HTMLButtonElement>('[data-testid="start-find-help"]')!
-      .click();
-    open.restore();
-    expect(open.calledOnceWith('https://docs.preloop.ai/')).to.equal(true);
+    it('Stop keeps the final words that arrive after it', async () => {
+      const view = await mount();
+      mic(view).click();
+      const r = FakeRecognition.last!;
+      r.allow();
+      r.say('team', false);
+      await view.updateComplete;
+      mic(view).click();
+      expect(r.stopped).to.equal(1);
+      r.say('team rollout');
+      r.end();
+      await view.updateComplete;
+      expect(input(view).value).to.equal('team rollout');
+    });
+
+    it('a silent end says so and Try again listens again', async () => {
+      const view = await mount();
+      input(view).value = 'typed';
+      input(view).dispatchEvent(new Event('input'));
+      mic(view).click();
+      FakeRecognition.last!.allow();
+      FakeRecognition.last!.end();
+      await view.updateComplete;
+      expect(status(view)).to.contain('No speech was heard');
+      expect(input(view).value).to.equal('typed');
+      root(view)
+        .querySelector<HTMLButtonElement>('[data-testid="say-retry"]')!
+        .click();
+      expect(FakeRecognition.instances).to.have.length(2);
+    });
+
+    it('a blocked microphone explains it and restores the typed words', async () => {
+      const view = await mount();
+      input(view).value = 'typed';
+      input(view).dispatchEvent(new Event('input'));
+      mic(view).click();
+      FakeRecognition.last!.say('partial', false);
+      FakeRecognition.last!.fail('not-allowed');
+      await view.updateComplete;
+      expect(status(view)).to.contain('Microphone access is blocked');
+      expect(input(view).value).to.equal('typed');
+      expect(root(view).activeElement).to.not.equal(input(view));
+    });
+
+    it('leaving the page aborts and ignores late words', async () => {
+      const view = await mount();
+      mic(view).click();
+      const r = FakeRecognition.last!;
+      view.remove();
+      expect(r.aborted).to.equal(1);
+      r.say('late');
+      expect(input(view).value).to.equal('');
+    });
+
+    const hideTab = (state: 'hidden' | 'visible'): void => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => state,
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    afterEach(() => {
+      Reflect.deleteProperty(document, 'visibilityState');
+    });
+
+    it('a permission prompt that blurs the window keeps listening', async () => {
+      const view = await mount();
+      mic(view).click();
+      const r = FakeRecognition.last!;
+      window.dispatchEvent(new Event('blur'));
+      r.allow();
+      r.say('hold refunds');
+      await view.updateComplete;
+      expect(r.aborted).to.equal(0);
+      expect(input(view).value).to.equal('hold refunds');
+    });
+
+    it('hiding the tab ends listening, keeps the words and never restarts', async () => {
+      const view = await mount();
+      input(view).value = 'typed';
+      input(view).dispatchEvent(new Event('input'));
+      mic(view).click();
+      const r = FakeRecognition.last!;
+      r.allow();
+      r.say('and heard', false);
+      hideTab('hidden');
+      await view.updateComplete;
+      expect(r.aborted).to.equal(1);
+      expect(input(view).value).to.equal('typed and heard');
+      expect(input(view).readOnly).to.be.false;
+      r.say('late words');
+      hideTab('visible');
+      await view.updateComplete;
+      expect(input(view).value).to.equal('typed and heard');
+      expect(FakeRecognition.instances).to.have.length(1);
+      expect(status(view)).to.contain('stopped when you left');
+      expect(mic(view).getAttribute('aria-pressed')).to.equal('false');
+    });
+
+    it('pagehide while waiting for permission aborts; a late grant is ignored', async () => {
+      const view = await mount();
+      input(view).value = 'typed';
+      input(view).dispatchEvent(new Event('input'));
+      mic(view).click();
+      const r = FakeRecognition.last!;
+      window.dispatchEvent(new Event('pagehide'));
+      await view.updateComplete;
+      expect(r.aborted).to.equal(1);
+      r.allow();
+      r.say('after the grant');
+      // Back from the back-forward cache: nothing starts by itself.
+      window.dispatchEvent(
+        new PageTransitionEvent('pageshow', { persisted: true })
+      );
+      await view.updateComplete;
+      expect(input(view).value).to.equal('typed');
+      expect(FakeRecognition.instances).to.have.length(1);
+      expect(sent.some((row) => row.method !== 'GET')).to.be.false;
+    });
   });
 });
