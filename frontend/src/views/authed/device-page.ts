@@ -37,15 +37,36 @@ import {
   type DiscoveryDevice,
 } from '../../discovery-devices-api';
 import type { InstalledExtension } from '../../extension-inventory-api';
-import { osLabel } from '../../device-fleet-api';
+import {
+  fleetFindingTitle,
+  osLabel,
+  type FleetFinding,
+} from '../../device-fleet-api';
+import { findingAgeText } from '../../utils/discovery-freshness';
+import { SectionRefused } from '../../console-read-cache';
 import type { DeviceDetailDeps } from './settings/compliance-device-view';
 import { DEVICE_TABS, type DeviceTab } from './device-routes';
-import { when } from './agent-collection';
+import { optionalSection, when } from './agent-collection';
 
 const TAB_LABEL: Record<DeviceTab, string> = {
   agents: 'Agents',
   extensions: 'Extensions',
   evidence: 'Evidence',
+  findings: 'Findings',
+};
+
+/** Open first, then the most recently opened. */
+const FINDING_ORDER: Record<string, number> = {
+  open: 0,
+  unknown: 1,
+  suppressed: 2,
+  resolved: 3,
+};
+const FINDING_STATE: Record<string, [string, 'warning' | 'neutral']> = {
+  open: ['Open', 'warning'],
+  unknown: ['Cannot tell yet', 'neutral'],
+  suppressed: ['Suppressed', 'neutral'],
+  resolved: ['Resolved', 'neutral'],
 };
 
 const platformLabel = (p?: string | null): string | null =>
@@ -78,7 +99,12 @@ export class DevicePage extends LitElement {
   @state() private labelError = '';
   @state() private pendingLabel?: string | null;
   @state() private busy = false;
+  @state() private findings?: FleetFinding[];
+  @state() private findingsState:
+    'idle' | 'loading' | 'ready' | 'failed' | 'denied' | 'unavailable' = 'idle';
+  @state() private findingsSaved?: number;
   private generation = 0;
+  private findingsGeneration = 0;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -296,12 +322,25 @@ export class DevicePage extends LitElement {
 
   disconnectedCallback(): void {
     this.generation++;
+    this.findingsGeneration++;
     super.disconnectedCallback();
   }
 
   protected updated(changed: Map<string, unknown>): void {
-    if (changed.has('fingerprint') && changed.get('fingerprint') !== undefined)
+    if (
+      changed.has('fingerprint') &&
+      changed.get('fingerprint') !== undefined
+    ) {
+      this.findings = undefined;
+      this.findingsState = 'idle';
       void this.load();
+    }
+    if (
+      (changed.has('tab') || changed.has('fingerprint')) &&
+      this.tab === 'findings' &&
+      this.findingsState === 'idle'
+    )
+      void this.loadFindings();
     if (changed.has('tab') && changed.get('tab') !== undefined) this.focusTab();
     // Tell the frame the title exists so a cold load or Enter on a Devices
     // row can land on it. The frame keeps a control already focused here.
@@ -426,6 +465,138 @@ export class DevicePage extends LitElement {
     } else this.extensions = null;
     if (this.summaryState === 'missing' && this.device)
       this.summaryState = 'ready';
+  }
+
+  /** May this person see fleet findings? Unknown until the reads return. */
+  private get findingsVisible(): boolean {
+    return (
+      this.fleetView ||
+      (this.summary?.open_findings ?? null) !== null ||
+      this.tab === 'findings'
+    );
+  }
+
+  /**
+   * Fleet findings for this machine only, cached then refreshed. A refusal
+   * stays inside this tab instead of ending the page's read scope, and a
+   * reply for an earlier machine or visit is dropped.
+   */
+  async loadFindings(): Promise<void> {
+    const load = this.deps.findings;
+    if (!this.live) return;
+    const generation = ++this.findingsGeneration;
+    const fp = this.fingerprint;
+    if (!load || !this.can('view_device_fleet')) {
+      this.findingsState = load ? 'denied' : 'unavailable';
+      return;
+    }
+    const read = this.session.cache.read(
+      { resource: 'device.findings', filters: { fp } },
+      optionalSection((signal) => load(fp, signal))
+    );
+    if (read.hit) {
+      this.findings = read.hit.value;
+      this.findingsSaved = read.hit.savedAt;
+      this.findingsState = 'ready';
+    } else this.findingsState = 'loading';
+    try {
+      const rows = await read.refresh;
+      if (generation !== this.findingsGeneration || !this.live) return;
+      this.findings = rows;
+      this.findingsSaved = Date.now();
+      this.findingsState = 'ready';
+    } catch (error) {
+      if (generation !== this.findingsGeneration || !this.isConnected) return;
+      if (error instanceof SectionRefused) {
+        this.findings = undefined;
+        this.findingsState = 'denied';
+      } else if (error instanceof DirectoryError && error.status === 404)
+        this.findingsState = 'unavailable';
+      // Keep the last dated answer beside the failure.
+      else this.findingsState = 'failed';
+    }
+  }
+
+  private renderFindings(): unknown {
+    const state = this.findingsState;
+    const rows = [...(this.findings ?? [])].sort(
+      (a, b) =>
+        (FINDING_ORDER[a.state] ?? 9) - (FINDING_ORDER[b.state] ?? 9) ||
+        Date.parse(b.opened_at) - Date.parse(a.opened_at)
+    );
+    const open = rows.filter((row) => row.state === 'open').length;
+    if (state === 'denied')
+      return html`<section class="panel" data-testid="device-findings">
+        <p role="alert">
+          You cannot see fleet findings here. An account admin can review your
+          access.
+        </p>
+      </section>`;
+    if (state === 'unavailable')
+      return html`<section class="panel" data-testid="device-findings">
+        <p role="note">
+          Fleet findings are not available for this machine. They need the
+          device fleet on this server and a fleet record for the machine.
+        </p>
+      </section>`;
+    if ((state === 'loading' || state === 'idle') && !this.findings)
+      return html`<section
+        class="panel skeleton"
+        aria-busy="true"
+        data-testid="device-findings"
+      >
+        ${[1, 2, 3].map(() => html`<sl-skeleton effect="none"></sl-skeleton>`)}
+      </section>`;
+    return html`<section class="panel" data-testid="device-findings">
+      <h2>Findings${this.findings ? ` · ${open} open` : ''}</h2>
+      ${
+        state === 'failed'
+          ? html`<div class="line" role="alert">
+              Could not load
+              findings.${
+                this.findingsSaved
+                  ? ` Showing results saved ${new Date(this.findingsSaved).toLocaleString()}.`
+                  : ''
+              }
+              <sl-button size="small" @click=${() => this.loadFindings()}
+                >Retry</sl-button
+              >
+            </div>`
+          : nothing
+      }
+      ${
+        this.findings && !rows.length
+          ? html`<div class="line">
+              No findings for this machine. A fleet rule opens one when a report
+              needs attention.
+            </div>`
+          : rows.map((row) => {
+              const [label, variant] = FINDING_STATE[row.state] ?? [
+                row.state,
+                'neutral',
+              ];
+              return html`<div class="line" data-finding=${row.id}>
+                <div>
+                  ${fleetFindingTitle(row)}
+                  <small
+                    >${row.state === 'open' ? findingAgeText(row.opened_at) : html`Last checked ${when(row.last_evaluated_at)}`}${row.limitation ? html` · ${row.limitation}` : nothing}</small
+                  >
+                </div>
+                <span
+                  >${
+                    variant === 'warning'
+                      ? html`<sl-badge class="chip" pill variant="warning"
+                          >${label}</sl-badge
+                        >`
+                      : html`<sl-badge class="chip" pill variant="neutral"
+                          >${label}</sl-badge
+                        >`
+                  }</span
+                >
+              </div>`;
+            })
+      }
+    </section>`;
   }
 
   /** Check evidence: open Evidence and read the latest report again. */
@@ -622,7 +793,7 @@ export class DevicePage extends LitElement {
       items.push(
         html`<a
           href=${'/console/devices?classic=1&device=' + encodeURIComponent('fp:' + this.fingerprint)}
-          >Fleet detail and findings</a
+          >Fleet detail</a
         >`
       );
     items.push(
@@ -922,13 +1093,19 @@ export class DevicePage extends LitElement {
           : nothing
       }
       <nav class="tabs" aria-label="Device">
-        ${DEVICE_TABS.map(
+        ${DEVICE_TABS.filter(
+          (tab) => tab !== 'findings' || this.findingsVisible
+        ).map(
           (tab) =>
             html`<a
               href=${tab === 'agents' ? this.root : this.root + '?tab=' + tab}
               aria-current=${this.tab === tab ? 'page' : 'false'}
               @click=${(e: MouseEvent) => this.tabClick(e, tab)}
-              >${TAB_LABEL[tab]}</a
+              >${TAB_LABEL[tab]}${
+                tab === 'findings' && this.summary?.open_findings
+                  ? ` · ${this.summary.open_findings}`
+                  : ''
+              }</a
             >`
         )}
       </nav>
@@ -946,7 +1123,9 @@ export class DevicePage extends LitElement {
               ></device-evidence>`
             : this.tab === 'extensions'
               ? this.renderExtensions()
-              : this.renderAgents(s)
+              : this.tab === 'findings'
+                ? this.renderFindings()
+                : this.renderAgents(s)
       }`;
   }
 }

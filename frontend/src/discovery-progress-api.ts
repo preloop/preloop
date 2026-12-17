@@ -34,6 +34,11 @@ export type SettingsState =
 export type Channel =
   'organization' | 'mdm' | 'managed_settings' | 'cli' | 'unknown';
 
+/** Runner presence on a machine; `never` means no runner the caller can see. */
+export type RunnerState =
+  'online' | 'busy' | 'idle' | 'asleep' | 'offline' | 'never';
+export type RunnerFilter = RunnerState | 'with_offline';
+
 export interface ExtensionCounts {
   total: number;
   needs_decision: number;
@@ -75,6 +80,11 @@ export interface ProgressRow {
   load_evidence: 'unavailable';
   next_action: 'managed_settings' | null;
   fleet_key: string | null;
+  /** Null when the caller cannot see runners: unknown, not "no runner". */
+  runner_state?: RunnerState | null;
+  runner_offline?: boolean | null;
+  /** Null when fleet findings are not visible to the caller. */
+  open_findings?: number | null;
 }
 
 export interface ProgressCounts {
@@ -100,6 +110,11 @@ export interface ProgressCounts {
   window_end: string;
   revision: number;
   roster_unavailable: boolean;
+  /** Machines per runner presence; null when runners are not visible. */
+  runner_states?: Partial<Record<RunnerFilter, number>> | null;
+  /** Machines with an open finding; null when findings are not visible. */
+  open_findings?: number | null;
+  open_finding_total?: number | null;
 }
 
 export interface DeviceSummary extends ProgressRow {
@@ -117,6 +132,8 @@ export interface ProgressQuery {
   settings: '' | SettingsState;
   channel: '' | Channel;
   governance: '' | 'governed' | 'discovered' | 'unassigned';
+  runner: '' | RunnerFilter;
+  findings: '' | 'open';
   sort: string;
   /** A fixed ISO start so cursors stay valid while the person pages. */
   since: string;
@@ -129,6 +146,8 @@ export const EMPTY_QUERY: ProgressQuery = {
   settings: '',
   channel: '',
   governance: '',
+  runner: '',
+  findings: '',
   sort: 'device',
   since: '',
 };
@@ -225,6 +244,17 @@ export const SETTINGS_LABEL: Record<SettingsState, string> = {
   missing: 'No settings receipt',
   stale: 'Older settings',
   unverified: 'Settings unverified',
+};
+
+/** Filter words; the same states the classic device list offered. */
+export const RUNNER_LABEL: Record<RunnerFilter, string> = {
+  online: 'Runner online',
+  busy: 'Runner busy',
+  idle: 'Runner idle',
+  asleep: 'Runner asleep',
+  offline: 'Runner offline',
+  never: 'No runner',
+  with_offline: 'With an offline runner',
 };
 
 export const ROSTER_SOURCE_LABEL: Record<string, string> = {

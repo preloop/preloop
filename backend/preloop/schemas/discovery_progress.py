@@ -43,6 +43,13 @@ class ProgressQuery(BaseModel):
         "",
     ] = ""
     governance: Literal["governed", "discovered", "unassigned", ""] = ""
+    #: Runner presence on the machine from runners the caller may view.
+    #: ``with_offline`` keeps any machine with an asleep or offline runner.
+    runner: Literal[
+        "online", "busy", "idle", "asleep", "offline", "never", "with_offline", ""
+    ] = ""
+    #: Machines with at least one open fleet finding.
+    findings: Literal["open", ""] = ""
     query: str = Field(default="", max_length=128)
     sort: str = Field(
         default="device", pattern=r"^-?(device|label|report|state|channel)$"
