@@ -256,7 +256,19 @@ catalogue, an open dialog or form page is never replaced, and the draft is
 handed over once, in the same session scope. Navigation adds a history entry,
 so Back returns. Opening writes nothing; the form's own Save, Send or Enable
 and every approval gate stay as they were. Other Add forms, model and server
-drafts, and suggestions from the reply itself are not supported.
+drafts, and suggestions from the reply itself are not supported. Set up
+review is offered for the imperative ("Set up code review for example-org/web
+on every update") and for the plain question ("How do I set up code
+review?"); any extra word, role, URL or path makes the request unsupported.
+
+An Ask from Find or Start starts a new conversation. Unsent words already in
+the field are set aside in memory, newest first, with the conversation they
+belong to (at most five; at the limit a new Ask is refused with a notice
+instead of replacing anything). Put them back restores the words and their
+conversation and sets the current words aside, so it can be undone; Discard
+drops one set on request. Asks made before the panel mounts wait in a small
+queue, so Asks in the same tick all arrive. Nothing is stored or sent, and a
+change of account or person clears the list.
 
 ### Console surfaces (`src/styles/console-surfaces.css`, `console-styles.css`)
 
