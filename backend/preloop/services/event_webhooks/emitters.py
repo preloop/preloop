@@ -13,6 +13,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
+from sqlalchemy.exc import SQLAlchemyError
+
+from preloop.models.crud.realtime_visibility import routing_savepoint
 from preloop.services.event_webhooks import outbox
 from preloop.services.event_webhooks.events import (
     EVENT_AGENT_DISCOVERED,
@@ -29,6 +32,7 @@ from preloop.services.event_webhooks.events import (
     EVENT_POLICY_DENIED,
     EVENT_SESSION_ENDED,
 )
+from preloop.services.realtime_visibility import ordinary_session_end
 
 logger = logging.getLogger(__name__)
 
@@ -304,11 +308,20 @@ def emit_session_ended(db: Any, session: Any, *, reason: str) -> None:
     session_id = getattr(session, "id", None)
     if session_id is None:
         return
+    data = session_ended_data(session, reason=reason)
+    try:
+        # A failed routing lookup must not roll back session retirement.
+        with routing_savepoint(db):
+            if not ordinary_session_end(db, session.account_id, session_id, data):
+                return
+    except SQLAlchemyError:
+        logger.warning("Session event scope unavailable")
+        return
     outbox.enqueue_event(
         db,
         account_id=getattr(session, "account_id", None),
         event_type=EVENT_SESSION_ENDED,
-        data=session_ended_data(session, reason=reason),
+        data=data,
         occurred_at=getattr(session, "ended_at", None),
         natural_key=f"{EVENT_SESSION_ENDED}:{session_id}",
         subject_id=session_id,
@@ -500,7 +513,14 @@ def emit_flow_execution_finished(
 ) -> outbox.EnqueueResult | None:
     """Enqueue ``flow.execution.finished`` in the caller's transaction."""
     execution_id = getattr(execution, "id", None)
-    if execution_id is None:
+    # Both the orchestrator and the stop writer supply the persisted pair.
+    if (
+        execution_id is None
+        or getattr(flow, "builtin_agent", None) is not False
+        or not getattr(flow, "account_id", None)
+        or not getattr(flow, "id", None)
+        or getattr(execution, "flow_id", None) != flow.id
+    ):
         return
     data = flow_execution_finished_data(
         execution, flow, status=status, failure_category=failure_category, db=db

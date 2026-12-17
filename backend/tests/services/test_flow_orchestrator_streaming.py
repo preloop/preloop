@@ -40,10 +40,18 @@ def orchestrator(mock_db, mock_nats_client):
     # Mock execution log
     orch.execution_log = MagicMock()
     orch.execution_log.id = "test-execution-id"
+    orch.execution_log.flow_id = flow_id
+    orch.flow = MagicMock(id=flow_id, builtin_agent=False, account_id="account-1")
 
-    with patch(
-        "preloop.services.flow_orchestrator.crud_flow_execution.get_stop_request",
-        return_value=None,
+    with (
+        patch(
+            "preloop.services.flow_orchestrator.crud_flow_execution.get_stop_request",
+            return_value=None,
+        ),
+        patch(
+            "preloop.services.execution_realtime.stamp_execution_event_async",
+            side_effect=lambda event, **kwargs: event,
+        ),
     ):
         yield orch
 
