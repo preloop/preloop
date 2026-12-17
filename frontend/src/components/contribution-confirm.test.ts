@@ -48,6 +48,8 @@ function response(data: unknown, status = 200): Response {
 }
 const find = <T extends HTMLElement>(el: Element, selector: string): T =>
   el.shadowRoot!.querySelector<T>(selector)!;
+const creditBox = (el: Element): HTMLInputElement =>
+  find<HTMLInputElement>(el, 'input[type=checkbox]');
 function action(el: Element, label: string): HTMLElement | undefined {
   return Array.from(
     el.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')
@@ -155,6 +157,14 @@ describe('Private contribution review and verified receipts', () => {
     );
     return dialog;
   }
+  async function review(
+    el: ContributionConfirm,
+    label = 'Review public text'
+  ): Promise<void> {
+    action(el, label)!.click();
+    await el.updateComplete;
+    await waitUntil(() => !!action(el, 'Confirm public text'));
+  }
   async function result(): Promise<ContributionResult> {
     const el = await fixture<ContributionResult>(
       html`<contribution-result
@@ -181,9 +191,7 @@ describe('Private contribution review and verified receipts', () => {
         const el = await open();
         expect(calls.length).to.equal(1);
         expect(JSON.stringify(calls)).not.to.contain('canary');
-        expect(
-          find<HTMLInputElement>(el, 'input[type=checkbox]').checked
-        ).to.equal(false);
+        expect(creditBox(el).checked).to.be.false;
         expect(el.shadowRoot!.textContent).to.contain(
           'No account data is attached.'
         );
@@ -271,27 +279,124 @@ describe('Private contribution review and verified receipts', () => {
     expect(calls.length).to.equal(1);
     area.value = body + '!';
     area.dispatchEvent(new Event('input'));
-    find<HTMLInputElement>(el, 'input[type=checkbox]').click();
+    creditBox(el).click();
     await el.updateComplete;
-    action(el, 'Review public text')!.click();
-    await waitUntil(() => !!action(el, 'Confirm public text'));
+    await review(el);
     expect(calls[1].method).to.equal('PUT');
     expect(row.body).to.equal(body + '!\n\nCredit to Contributor');
     action(el, 'Confirm public text')!.click();
     await waitUntil(() => calls.length === 3);
     expect(calls[2].data).to.deep.equal({ revision: '2'.repeat(64) });
   });
-  it('offers an issue only after a separate review at the cap', async () => {
+  it('clears selected credit in both directions when switching at the cap', async () => {
     row.funding.blocked = 'cap';
     row.funding.remaining = 0;
     const el = await open();
     expect(action(el, 'Confirm public text')).not.to.exist;
+    const credit = creditBox(el);
+    credit.click();
+    await el.updateComplete;
+    expect(credit.checked).to.be.true;
     delete row.funding.blocked;
-    action(el, 'Review a public issue instead')!.click();
-    await waitUntil(() => !!action(el, 'Confirm public text'));
-    expect(calls[1].data?.kind).to.equal('issue');
-    expect(row.credit).to.equal(null);
+    await review(el, 'Review a public issue instead');
+    expect(calls[1].data).to.include({ kind: 'issue', credit: false });
+    const words = row.title + '\n' + row.description;
+    expect(find(el, '.preview').textContent).to.equal(words);
+    expect(credit.checked).to.be.false;
+
+    credit.click();
+    await el.updateComplete;
+    expect(find(el, '.preview')).not.to.exist;
+    await review(el);
+    expect(calls[2].data).to.include({ kind: 'issue', credit: true });
+    expect(find(el, '.preview').textContent).to.equal(
+      words + '\n\n' + row.credit_line
+    );
+    await review(el, 'Review a pull request');
+    expect(calls[3].data).to.include({ kind: 'pull', credit: false });
+    expect(credit.checked).to.be.false;
+    expect(find(el, '.preview').textContent).to.equal(words);
     expect(calls.some((c) => c.path.endsWith('/confirm'))).to.be.false;
+  });
+  it('requires fresh credit after editing the reviewed words or losing the revision', async () => {
+    const el = await open();
+    const credit = creditBox(el);
+    credit.click();
+    await el.updateComplete;
+    await review(el);
+    const title = find<HTMLInputElement>(el, 'input');
+    title.value += '!';
+    title.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    expect(credit.checked).to.be.false;
+    expect(find(el, '.preview')).not.to.exist;
+    expect(action(el, 'Confirm public text')).not.to.exist;
+
+    credit.click();
+    await el.updateComplete;
+    await review(el);
+    error = 409;
+    action(el, 'Confirm public text')!.click();
+    await waitUntil(() => !!action(el, 'Retry'));
+    expect(credit.checked).to.be.false;
+    expect(find(el, '.preview')).not.to.exist;
+    error = 0;
+    await review(el, 'Retry');
+    expect(calls.at(-1)?.data).to.include({
+      title: title.value,
+      credit: false,
+    });
+    expect(find(el, '.preview').textContent).to.equal(
+      title.value + '\n' + row.description
+    );
+  });
+  for (const drift of [
+    'reused revision',
+    'changed credit line',
+    'refused edit',
+  ]) {
+    it('does not offer confirmation after a ' + drift, async () => {
+      const el = await open();
+      const credit = creditBox(el);
+      const line =
+        drift === 'changed credit line'
+          ? 'Credit to Reviewer'
+          : row.credit_line!;
+      const preview = {
+        ...row,
+        revision: drift === 'reused revision' ? row.revision : 'b'.repeat(64),
+        credit: line,
+        credit_line: line,
+        body: row.description + '\n\n' + line,
+      };
+      (window.fetch as sinon.SinonStub)
+        .onCall(1)
+        .resolves(
+          drift === 'refused edit' ? response({}, 422) : response(preview)
+        );
+      credit.click();
+      await el.updateComplete;
+      action(el, 'Review public text')!.click();
+      await waitUntil(
+        () => !!action(el, 'Retry') || !!action(el, 'Confirm public text')
+      );
+      expect(action(el, 'Confirm public text')).not.to.exist;
+      expect(find(el, '.preview')).not.to.exist;
+      expect(credit.checked).to.be.false;
+    });
+  }
+  it('checks the existing submission if receipt credit disagrees with the review', async () => {
+    const el = await open();
+    (window.fetch as sinon.SinonStub)
+      .onCall(1)
+      .resolves(
+        response({ ...row, status: 'opened', credit: row.credit_line })
+      );
+    action(el, 'Confirm public text')!.click();
+    await waitUntil(() => !!action(el, 'Check submission'));
+    expect(creditBox(el).checked).to.be.false;
+    expect(creditBox(el).disabled).to.be.true;
+    expect(action(el, 'Confirm public text')).not.to.exist;
   });
   it('recovers a lost confirmation by reading the same operation', async () => {
     lost = true;
@@ -494,9 +599,16 @@ describe('Private contribution review and verified receipts', () => {
     await waitUntil(() => !!action(resumed, 'Keep draft'));
     expect(calls.map((c) => c.method)).to.deep.equal(['POST', 'GET', 'PUT']);
     expect(calls[2].data?.credit).to.be.false;
+    expect(creditBox(resumed).checked).to.be.false;
   });
   it('opens a new issue preview from private-code results without sending', async () => {
-    row = { ...row, status: 'private_code', started: true };
+    row = {
+      ...row,
+      status: 'private_code',
+      started: true,
+      credit: row.credit_line!,
+      body: row.description + '\n\n' + row.credit_line,
+    };
     const host = await mount({
       ...thread,
       contribution: { id: proposal, revision: 'one', status: 'private_code' },
@@ -511,6 +623,10 @@ describe('Private contribution review and verified receipts', () => {
     expect(calls[1].data?.private_run).to.equal(proposal);
     expect(calls[1].data?.kind).to.equal('issue');
     expect(calls[1].data?.credit).to.be.false;
+    expect(creditBox(dialog).checked).to.be.false;
+    expect(find(dialog, '.preview').textContent).to.equal(
+      row.title + '\n' + row.description
+    );
     expect(calls.some((c) => c.path.endsWith('/confirm'))).to.be.false;
   });
   it('shows all approved text and refreshes the scoped cache without a spinner', async () => {

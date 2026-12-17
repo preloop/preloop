@@ -1,6 +1,7 @@
 /** A private review. Neither a transcript nor a model supplies public words. */
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
+import { live } from 'lit/directives/live.js';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { currentConsoleSession } from '../console-session';
@@ -47,7 +48,7 @@ export class ContributionConfirm extends LitElement {
   @state() private privateRun?: string;
   @state() private heading = '';
   @state() private description = '';
-  @state() private credit = false;
+  @state() private credit: string | null = null;
   @state() private kind: Proposal['kind'] = 'pull';
   @state() private busy = '';
   @state() private error = '';
@@ -244,12 +245,11 @@ export class ContributionConfirm extends LitElement {
         .then(() => this.close())
         .catch((error: unknown) => {
           if (this.controller.signal.aborted) return;
-          this.failed(error);
           // A different tab may already have confirmed this revision. Do
           // not retry a stale cancellation or claim a publication outcome.
           this.review = undefined;
-          this.credit = false;
-          this.dirty = true;
+          this.edit();
+          this.failed(error);
           if (!this.denied) {
             this.error =
               'Could not verify cancellation. Close and check the conversation.';
@@ -261,7 +261,9 @@ export class ContributionConfirm extends LitElement {
     this.close();
   }
 
-  private edit(): void {
+  // Only an explicit check selects the displayed line for these public words.
+  private edit(credit: string | null = null): void {
+    this.credit = credit;
     this.error = '';
     this.dirty = true;
   }
@@ -271,11 +273,11 @@ export class ContributionConfirm extends LitElement {
     if ([401, 403, 404].includes(status ?? 0)) {
       this.denied = true;
       this.review = undefined;
+      this.credit = null;
       this.heading = this.description = '';
       this.error =
         'This draft belongs to another person or an account you left.';
     } else if (status === 409) {
-      this.edit();
       this.error = 'Review the change again.';
     } else if (status === 422) {
       this.error =
@@ -303,7 +305,7 @@ export class ContributionConfirm extends LitElement {
       this.heading = row.title;
       this.privateRun = row.private_run;
       this.description = row.description;
-      this.credit = false;
+      this.credit = null;
       this.kind = row.kind;
       this.busy = '';
       await this.preview();
@@ -329,7 +331,7 @@ export class ContributionConfirm extends LitElement {
       title: this.heading,
       description: this.description,
       kind: this.kind,
-      credit: this.credit,
+      credit: !!this.credit,
     };
     const signal = this.controller.signal;
     try {
@@ -361,11 +363,12 @@ export class ContributionConfirm extends LitElement {
         !row.revision ||
         !row.funding ||
         (this.review && this.review.id !== row.id) ||
+        row.revision === this.review?.revision ||
+        row.credit !== this.credit ||
         (this.credit && row.credit !== row.credit_line) ||
         row.conversation_id !== this.conversation ||
         row.title !== this.heading ||
         row.description !== this.description ||
-        !!row.credit !== this.credit ||
         row.kind !== this.kind ||
         row.body !==
           this.description + (row.credit ? '\n\n' + row.credit : '') ||
@@ -378,10 +381,8 @@ export class ContributionConfirm extends LitElement {
       this.dirty = false;
     } catch (error) {
       if (!signal.aborted) {
-        if (readStatus(error) === 409) {
-          this.review = undefined;
-          this.credit = false;
-        }
+        if (readStatus(error) === 409) this.review = undefined;
+        this.edit();
         this.failed(error);
       }
     } finally {
@@ -423,6 +424,7 @@ export class ContributionConfirm extends LitElement {
         !row.status ||
         row.kind !== review.kind ||
         row.title !== review.title ||
+        row.credit !== review.credit ||
         row.body !== review.body
       )
         throw Error();
@@ -433,8 +435,9 @@ export class ContributionConfirm extends LitElement {
       } else this.close(row);
     } catch (error) {
       if (this.controller.signal.aborted) return;
+      const status = readStatus(error);
+      if (status === 409 || status === 422) this.edit();
       this.failed(error);
-      if (readStatus(error) === 422) this.dirty = true;
       this.uncertain = !this.denied && !this.dirty;
     } finally {
       this.busy = '';
@@ -539,11 +542,14 @@ export class ContributionConfirm extends LitElement {
                   ? html`<label class="row check"
                       ><input
                         type="checkbox"
-                        ?checked=${this.credit}
+                        .checked=${live(!!this.credit)}
                         ?disabled=${locked}
                         @change=${(e: Event) => {
-                          this.credit = (e.target as HTMLInputElement).checked;
-                          this.edit();
+                          this.edit(
+                            (e.target as HTMLInputElement).checked
+                              ? row.credit_line
+                              : null
+                          );
                         }}
                       />Add the public line “${row.credit_line}”</label
                     >`
@@ -572,7 +578,6 @@ export class ContributionConfirm extends LitElement {
                         ?disabled=${locked || !valid}
                         @click=${() => {
                           this.kind = this.kind === 'pull' ? 'issue' : 'pull';
-                          this.credit = false;
                           this.edit();
                           void this.preview();
                         }}
