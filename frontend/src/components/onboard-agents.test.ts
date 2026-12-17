@@ -889,6 +889,124 @@ describe('Onboard agents (new console)', () => {
     expect(text(root)).to.contain('Waiting for its receipt');
   });
 
+  it('rail: Back from a refused decision to the confirmed one drops the refusal', async () => {
+    const KEY2 = '00000000-0000-4000-8000-000000000007';
+    api = mockApi({ routes: routes() });
+    api.stub
+      .withArgs(
+        sinon.match((u: unknown) => String(u).includes('installation_id'))
+      )
+      .callsFake(async (input: RequestInfo | URL) => {
+        const q = new URL(String(input), location.origin).searchParams;
+        if (q.get('decision_key') === KEY2)
+          return Response.json({ detail: 'Synthetic.' }, { status: 404 });
+        return Response.json({
+          ...COUNTS,
+          decision_receipt: {
+            id: 'evt-kept',
+            agent_kind: 'claude_code',
+            extension_kind: 'skill',
+            extension_id: 'kept-skill',
+            revision: 1,
+            decision: 'approved',
+            at: '2026-12-16T11:00:00Z',
+            version: '1.0.0',
+            content_scope: 'exact',
+            content_hash: null,
+            href: '/console/agents/extensions/claude_code/skill/kept-skill',
+          },
+        });
+      });
+    const base = `/console/agents?dialog=onboard&source=cli&step=4&since=2026-12-16T10:00:00Z&installation=${INSTALLATION}`;
+    const el = await fixture<OnboardAgents>(
+      html`<onboard-agents
+        .session=${session}
+        .address=${`${base}&decision=${KEY}`}
+      ></onboard-agents>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => text(root).includes('kept-skill'));
+    // Only the decision changes, by address, to one outside the scope.
+    el.address = `${base}&decision=${KEY2}`;
+    await waitUntil(() => text(root).includes('outside the current scope'));
+    expect(text(root)).not.to.contain('kept-skill');
+    // Back: the confirmed receipt returns and the refusal does not linger.
+    el.address = `${base}&decision=${KEY}`;
+    await waitUntil(() => text(root).includes('kept-skill'));
+    expect(text(root)).not.to.contain('outside the current scope');
+    expect(root.querySelectorAll('.rail li.done')).to.have.length(3);
+  });
+
+  it('rail: Check again after a failed read binds to the address and keeps sign-out handling', async () => {
+    const KEY2 = '00000000-0000-4000-8000-000000000007';
+    let status = 500;
+    let release: (() => void) | undefined;
+    let hold = false;
+    api = mockApi({ routes: routes() });
+    api.stub
+      .withArgs(
+        sinon.match((u: unknown) => String(u).includes('installation_id'))
+      )
+      .callsFake(async (input: RequestInfo | URL) => {
+        const q = new URL(String(input), location.origin).searchParams;
+        const late = hold && q.get('decision_key') === KEY;
+        if (late) await new Promise<void>((r) => (release = r));
+        if (late || q.get('decision_key') === KEY2)
+          return Response.json({ ...COUNTS, decision_receipt: null });
+        return Response.json({ detail: 'Synthetic.' }, { status });
+      });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: PromiseRejectionEvent) => {
+      unhandled.push(e.reason);
+      e.preventDefault();
+    };
+    window.addEventListener('unhandledrejection', onUnhandled);
+    try {
+      const base = `/console/agents?dialog=onboard&source=cli&step=4&since=2026-12-16T10:00:00Z&installation=${INSTALLATION}`;
+      const el = await fixture<OnboardAgents>(
+        html`<onboard-agents
+          .session=${session}
+          .address=${`${base}&decision=${KEY}`}
+        ></onboard-agents>`
+      );
+      const root = el.shadowRoot!;
+      const checkAgain = () =>
+        [...root.querySelectorAll('sl-button')]
+          .find((b) => b.textContent?.includes('Check again'))!
+          .click();
+      await waitUntil(() => text(root).includes('Decision not confirmed'));
+      // A held Check again whose decision then changes by direct address:
+      // the late reply for the old decision never marks the new one.
+      hold = true;
+      checkAgain();
+      await waitUntil(() => !!release, 'held');
+      el.address = `${base}&decision=${KEY2}`;
+      await waitUntil(() => text(root).includes('Waiting for its receipt'));
+      release!();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(text(root)).to.contain('Waiting for its receipt');
+      // Back to the failed decision; Check again is now signed out while the
+      // token refresh fails transiently, so the 401 reaches this view.
+      api.stub
+        .withArgs(sinon.match((u: unknown) => String(u).includes('/refresh')))
+        .callsFake(async () => Response.json({}, { status: 503 }));
+      hold = false;
+      el.address = `${base}&decision=${KEY}`;
+      await waitUntil(() => text(root).includes('Decision not confirmed'));
+      status = 401;
+      checkAgain();
+      await waitUntil(
+        () => text(root).includes('You cannot start discovery'),
+        'denial'
+      );
+      await new Promise((r) => setTimeout(r, 30));
+      expect(unhandled).to.deep.equal([]);
+      expect(text(root)).not.to.contain('Decision saved');
+    } finally {
+      window.removeEventListener('unhandledrejection', onUnhandled);
+    }
+  });
+
   // Only the managed-distribution read is refused; the CLI stays allowed.
   function memberApi(delay?: Promise<void>): MockApi {
     const m = mockApi({ routes: routes() });

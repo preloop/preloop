@@ -501,6 +501,23 @@ export class OnboardAgents extends LitElement {
     this.waiting = page.items;
     await this.readReceipt(signal);
   }
+  /**
+   * Read the bound receipt again on request. Refusals and failures land in
+   * the rail through readReceipt; a signed-out reply closes the dialog the
+   * same way a refused load does, and only while the binding is unchanged.
+   */
+  private checkAgain(): void {
+    const binding = receiptBinding(this.params);
+    this.readReceipt().catch((e) => {
+      if (binding !== receiptBinding(this.params)) return;
+      if (e instanceof DirectoryError && e.status === 401) {
+        this.denied =
+          'You cannot start discovery here. An account admin can review your access.';
+        return;
+      }
+      this.error = 'Could not read the receipt.';
+    });
+  }
   private async readReceipt(signal?: AbortSignal): Promise<void> {
     // One read at a time: a newer read, Check again or address change
     // supersedes an older one, and only a reply for this address lands.
@@ -1057,9 +1074,7 @@ export class OnboardAgents extends LitElement {
             ? this.line(
                 'Decision not confirmed',
                 'Its state could not be read. Nothing is marked done.',
-                html`<sl-button
-                  size="small"
-                  @click=${() => void this.readReceipt()}
+                html`<sl-button size="small" @click=${() => this.checkAgain()}
                   >Check again</sl-button
                 >`
               )
@@ -1071,13 +1086,7 @@ export class OnboardAgents extends LitElement {
                     'Waiting for its receipt.',
                     html`<sl-button
                       size="small"
-                      @click=${() => {
-                        const binding = receiptBinding(this.params);
-                        this.readReceipt().catch(() => {
-                          if (binding === receiptBinding(this.params))
-                            this.error = 'Could not read the receipt.';
-                        });
-                      }}
+                      @click=${() => this.checkAgain()}
                       >Check again</sl-button
                     >`
                   )
