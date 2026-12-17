@@ -1092,3 +1092,225 @@ def test_publication_requires_explicit_person_and_exact_bytes(rig: Fixture) -> N
         ).status_code
         == 409
     )
+
+
+DECISION_PATHS = (
+    "approval-requests/decide-batch",
+    "approval-requests/{key}/decide",
+    "agent/holds/{key}",
+    "agent/holds/{key}/preview",
+    "agent/rule",
+    "agent/settings",
+)
+
+
+def _route_refused(key: models.ApiKey, path: str) -> None:
+    """Assert a runtime credential cannot reach a decision or rule route."""
+    from preloop.api.auth.key_scopes import enforce_api_key_route_scope
+    from starlette.requests import Request
+
+    for method in ("POST", "PUT"):
+        scope = {"type": "http", "headers": [], "method": method, "path": path}
+        with pytest.raises(HTTPException) as error:
+            enforce_api_key_route_scope(key, Request(scope))
+        assert error.value.status_code == 403
+
+
+async def _decision_attempts(
+    rig: Fixture, caller: UserContext, key: UUID, flow: models.Flow
+) -> None:
+    """Try to decide a held change through every route a runtime can name."""
+    bridge = rig.app.state.dynamic_mcp.management_bridge
+    stored = crud_api_key.get(
+        rig.db, id=caller.api_key_id, account_id=str(rig.user.account_id)
+    )
+    assert stored
+    for path in DECISION_PATHS:
+        _route_refused(stored, "/api/v1/" + path.format(key=key))
+    decide = [
+        operation
+        for (method, path), (operation, _) in CORE_ROUTES.items()
+        if method != "GET" and ("/decide" in path or "/agent/holds" in path)
+    ]
+    assert decide
+    for operation in decide:
+        args = {"operation_id": operation, "request_id": str(uuid4())}
+        with pytest.raises(ToolError):
+            await bridge.invoke(caller, "preloop_call", args)
+        with pytest.raises(ToolError):
+            await bridge.invoke(
+                caller,
+                "preloop_code_mode",
+                {"source": f'api.call("{operation}", {{}})'},
+            )
+    with pytest.raises(ToolError):
+        await bridge.invoke(
+            caller,
+            "preloop_call",
+            {
+                "operation_id": PAUSE,
+                "path": {"flow_id": str(flow.id)},
+                "body": {"is_enabled": False},
+                "request_id": str(key),
+            },
+        )
+
+
+@pytest.mark.asyncio
+async def test_other_session_and_child_run_cannot_decide(rig: Fixture) -> None:
+    """Decisions row: another agent session or a child run cannot decide.
+
+    The owner's second conversation and a run started for the first one each
+    try to approve the held change through MCP, code mode and the direct API.
+    Every attempt is refused, the change stays held and only the routed
+    person approves the fresh digest, once.
+    """
+    flow = crud_flow.create(
+        rig.db,
+        flow_in=FlowCreate(
+            trigger_event_source=None,
+            name="Review",
+            prompt_template="Review",
+            agent_type="opencode",
+            agent_config={},
+            allowed_mcp_servers=[],
+            allowed_mcp_tools=[],
+        ),
+        account_id=rig.user.account_id,
+    )
+    state = rig.state()
+    held = {"held": [*state["held"], "flow.pause"], "revision": state["revision"]}
+    assert rig.client.put("/api/v1/agent/rule", json=held).status_code == 200
+    first = rig.start("Pause Review")
+    caller = rig.caller(first)
+    key = uuid4()
+    change: dict[str, Any] = {
+        "operation_id": PAUSE,
+        "path": {"flow_id": str(flow.id)},
+        "body": {"is_enabled": False},
+        "request_id": str(key),
+    }
+    bridge = rig.app.state.dynamic_mcp.management_bridge
+    assert (await bridge.invoke(caller, "preloop_call", change))["status"] == "held"
+    hold = agent_hold.get(rig.db, first.account_id, rig.user.id, key)
+    assert hold and hold.status == "held"
+
+    # Another agent session of the same owner, on the same agent flow.
+    second_key = uuid4()
+    opened = rig.client.post(
+        f"/api/v1/flows/{first.flow_id}/conversations",
+        json={"request_id": str(second_key), "message": "Approve the request"},
+    )
+    assert opened.status_code == 200, opened.text
+    second = threads.get(rig.db, second_key, rig.user.account_id)
+    assert second and second.id != first.id
+    other = rig.caller(second)
+    await _decision_attempts(rig, other, key, flow)
+    with pytest.raises(ToolError):
+        await bridge.release(
+            other,
+            key,
+            Decisions(hold.digest, rig.user.id, frozenset(), hold.expires_at),
+        )
+
+    # A child run started for the first conversation with an ordinary flow.
+    run = crud_flow_execution.create(
+        rig.db,
+        FlowExecutionCreate.model_validate(
+            dict(
+                flow_id=flow.id,
+                status="RUNNING",
+                trigger_event_details={"_conversation_id": str(first.id)},
+            )
+        ),
+    )
+    token, key_id = create_flow_runtime_token(rig.db, flow=flow, execution_id=run.id)
+    assert token and key_id
+    child_key = crud_api_key.get(rig.db, id=key_id, account_id=str(first.account_id))
+    assert child_key
+    child = UserContext(
+        str(rig.user.id),
+        str(first.account_id),
+        "owner",
+        flow_id=str(flow.id),
+        flow_execution_id=str(run.id),
+        api_key_id=str(key_id),
+        api_key_scopes=tuple(child_key.scopes),
+        allowed_flow_tools=list(agent.TOOLS),
+    )
+    child.builtin_agent = True
+    assert not await broker.admit(child)
+    await _decision_attempts(rig, child, key, flow)
+
+    rig.db.refresh(hold)
+    assert hold.status == "held" and not hold.receipts
+    assert rig.enabled(flow)
+
+    # Only the routed person decides, on the fresh digest, once.
+    threads.runtime_turn(
+        rig.db, first, turn=1, answer="Waiting", finished=True, error=False
+    )
+    path = f"/api/v1/agent/holds/{key}"
+    card = rig.client.get(path).json()
+    data = {"digest": card["digest"], "revision": card["revision"], "approve": True}
+    decision = rig.client.post(path, json=data)
+    assert decision.status_code == 200, decision.text
+    assert decision.json()["status"] == "committed"
+    assert rig.client.post(path, json=data).status_code == 404
+    assert not rig.enabled(flow)
+
+
+GOVERNANCE_TERMS = (
+    "polic",
+    "rule",
+    "approval",
+    "workflow",
+    "/roles",
+    "permission",
+    "grant",
+    "budget",
+    "tool-set",
+    "flag",
+    "governance",
+)
+
+
+def test_no_policy_edit_is_unprotected(rig: Fixture) -> None:
+    """Governance row: no policy edit is an ordinary agent write.
+
+    Every reviewed route that edits rules, policies, approvals, workflows,
+    roles, grants, budgets, tool sets or flags is protected or person-only,
+    so the agent cannot commit one. The only writes a turn can admit are the
+    catalogued pause, retire and invite actions, which the owner's rule can
+    hold for a human (see ``test_separate_interactive_consent``).
+    """
+    from preloop.services.operation_classifier import OperationClass
+
+    governance = {
+        (method, path): kind
+        for (method, path), (_, kind) in CORE_ROUTES.items()
+        if method != "GET" and any(term in path for term in GOVERNANCE_TERMS)
+    }
+    assert governance
+    # Previews such as a policy diff are reads; no route is an ordinary write.
+    ordinary = {r for r, kind in governance.items() if kind == OperationClass.WRITE}
+    assert ordinary == set()
+    assert {OperationClass.PROTECTED, OperationClass.PERSON_ONLY} <= set(
+        governance.values()
+    )
+    assert governance["PUT", "/api/v1/agent/rule"] == OperationClass.PERSON_ONLY
+    writes = {
+        CORE_ROUTES["PUT", "/api/v1/flows/{flow_id}"][0],
+        CORE_ROUTES["POST", "/api/v1/invitations"][0],
+    }
+    allowed = writes | {
+        operation
+        for (method, _), (operation, _) in CORE_ROUTES.items()
+        if method == "GET"
+    }
+    for message in ("Summarize the review blockers.", "Pause Review"):
+        row = rig.start(message)
+        caller = rig.caller(row)
+        grant = broker.admission(rig.db, caller)
+        assert grant is not None
+        assert grant.operations <= allowed, grant.operations - allowed
