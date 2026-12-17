@@ -733,6 +733,19 @@ class CRUDFlow(CRUDBase[models.Flow]):
             query = query.filter(cast(self.model.account_id, String) == account_id_str)
         return query.first()
 
+    def existing_global_preset_names(
+        self, db: Session, *, names: list[str]
+    ) -> set[str]:
+        """Return the requested global preset names without loading flow bodies."""
+        if not names:
+            return set()
+        query = select(self.model.name).where(
+            self.model.is_preset,
+            self.model.account_id.is_(None),
+            self.model.name.in_(names),
+        )
+        return set(db.scalars(query))
+
     def get_global_preset_by_name(
         self,
         db: Session,
