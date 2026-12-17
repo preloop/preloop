@@ -62,6 +62,24 @@ export const priceLabels: Record<string, string> = {
 
 export const modelsPath = REST_API_PREFIX + '/ai-models';
 
+/** Only the UUID spellings accepted by the model endpoints have a common key. */
+function modelUuid(id: string): string | null {
+  if (/^[0-9a-f]{32}$/i.test(id)) return id.toLowerCase();
+  if (id.startsWith('urn:uuid:')) id = id.slice(9);
+  else if (id.startsWith('{') && id.endsWith('}')) id = id.slice(1, -1);
+  return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)
+    ? id.replace(/-/g, '').toLowerCase()
+    : null;
+}
+
+/** Match API model IDs to route values. Opaque IDs remain case-sensitive. */
+export function sameModelId(left: unknown, right: unknown): boolean {
+  if (typeof left !== 'string' || typeof right !== 'string') return false;
+  if (left === right) return left.trim().length > 0;
+  const uuid = modelUuid(left);
+  return uuid !== null && uuid === modelUuid(right);
+}
+
 export function invalidateModels(cache: ConsoleReadCache): void {
   cache.invalidate(
     'models',
@@ -118,7 +136,7 @@ export async function readPrice(
   );
   // A warm read and a detail read can share a cache entry. Validate before
   // either one can save a price under the wrong model.
-  if (price.ai_model_id !== id)
+  if (!sameModelId(price?.ai_model_id, id))
     throw new SectionRefused('Unexpected model price.');
   return price;
 }
