@@ -1,8 +1,15 @@
-import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import {
+  html,
+  fixture,
+  fixtureCleanup,
+  expect,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon from 'sinon';
 import { router, Router, LOCATION_CHANGED } from '../router';
 import { CapabilityRouteGate } from '../lazy-routes';
 import { invalidateApiCaches } from '../api';
+import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
 import { resetConsolePreferencesForTest } from '../utils/console-preferences';
 import type { ForgotPasswordView } from '../views/public/forgot-password-view';
 
@@ -16,8 +23,29 @@ import './lit-app';
 const definedElements = (tags: string[]): string[] =>
   tags.filter((tag) => customElements.get(tag) !== undefined);
 
+// These cases test the frame decision. Make both real elements available
+// before mounting so an unfinished import cannot stand in for the gate.
+async function prepareConsoleRoute(
+  tag: keyof typeof consoleRouteLoaders
+): Promise<void> {
+  await Promise.all([
+    consoleRouteLoaders['console-shell'](),
+    consoleRouteLoaders[tag](),
+  ]);
+  expect(definedElements(['console-shell', tag])).to.eql([
+    'console-shell',
+    tag,
+  ]);
+}
+
 describe('LitApp routing', () => {
   let fetchStub: sinon.SinonStub;
+
+  before(() => {
+    sinon.stub(unifiedWebSocketManager, 'connect').resolves();
+    // Keep late reads from disconnected fixtures off the test server.
+    fetchStub = sinon.stub(window, 'fetch');
+  });
 
   beforeEach(() => {
     (window as any).BRAND_CONFIG = {
@@ -36,13 +64,8 @@ describe('LitApp routing', () => {
     };
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
+    localStorage.setItem('preloop:disableTelemetry', 'true');
 
-    // One stub for the whole file (see after()): several tests mount the
-    // console shell, whose requests can still be in flight when a test
-    // ends. Restoring the real fetch between tests let those late requests
-    // reach the test server and its auth handling, which made the file
-    // hang under CI load.
-    if (!fetchStub) fetchStub = sinon.stub(window, 'fetch');
     fetchStub.resetHistory();
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -80,18 +103,20 @@ describe('LitApp routing', () => {
     });
   });
 
-  afterEach(async () => {
-    // Leave the console before clearing credentials, so a mounted shell
-    // unmounts while its requests still resolve against the stub.
-    Router.go('/');
-    await new Promise((resolve) => setTimeout(resolve, 0));
+  afterEach(() => {
+    // Disconnect while the fixture's credentials and stubs are still live.
+    // Navigating to / here starts another landing page in the outgoing app.
+    fixtureCleanup();
+    router.setOutlet(null);
+    router.unsubscribe();
+    resetConsolePreferencesForTest();
     localStorage.clear();
     delete (window as any).BRAND_CONFIG;
     window.history.replaceState({}, '', '/');
   });
 
   after(() => {
-    fetchStub.restore();
+    sinon.restore();
   });
 
   it('routes a failed SSO fragment to a generic sign-in error without accepting token fragments', async () => {
@@ -163,11 +188,13 @@ describe('LitApp routing', () => {
 
   it('redirects a disabled /register before fetching its chunk', async () => {
     invalidateApiCaches();
-    fetchStub.callsFake(async () =>
-      Response.json({
-        features: { registration: false },
-        permissions: [],
-      })
+    fetchStub.callsFake(async (url: string) =>
+      url.endsWith('/features')
+        ? Response.json({
+            features: { registration: false },
+            permissions: [],
+          })
+        : Response.json({})
     );
     const el = await fixture<HTMLElement>(html`<lit-app></lit-app>`);
     Router.go('/register');
@@ -344,6 +371,7 @@ describe('LitApp routing', () => {
         () => install.callCount === 1,
         'Route initialization was lost on reconnect'
       );
+      await install.firstCall.returnValue;
     } finally {
       sync.restore();
       install.restore();
@@ -367,9 +395,9 @@ describe('LitApp routing', () => {
       await pending;
       await Promise.resolve();
       expect(install.callCount).to.equal(1);
-      expect(router.getOutlet()).to.equal(
-        current.shadowRoot!.querySelector('main')
-      );
+      expect(router.getOutlet() === current.shadowRoot!.querySelector('main'))
+        .to.be.true;
+      await install.firstCall.returnValue;
     } finally {
       sync.restore();
       install.restore();
@@ -585,6 +613,7 @@ describe('LitApp routing', () => {
   });
 
   it('keeps the previous Sessions default and respects explicit runtime links', async () => {
+    await prepareConsoleRoute('agent-sessions-view');
     invalidateApiCaches();
     window.history.replaceState({}, '', '/console/sessions');
     const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
@@ -602,6 +631,7 @@ describe('LitApp routing', () => {
   });
 
   it('resolves new-only addresses once to a permitted classic host with the whole suffix', async () => {
+    await prepareConsoleRoute('dashboard-view');
     invalidateApiCaches();
     window.history.replaceState({}, '', '/console/start?via=setup#step');
     const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
@@ -630,6 +660,10 @@ describe('LitApp routing', () => {
     it(
       'checks directory access before handing Roles to ' + target,
       async () => {
+        const host = permissions.length
+          ? 'user-management-view'
+          : 'dashboard-view';
+        await prepareConsoleRoute(host);
         resetConsolePreferencesForTest();
         invalidateApiCaches();
         fetchStub.callsFake(async (url: string) => {
@@ -653,9 +687,6 @@ describe('LitApp routing', () => {
           '/console/people/roles?sort=name#group'
         );
         const app = await fixture<LitApp>(html`<lit-app></lit-app>`);
-        const host = permissions.length
-          ? 'user-management-view'
-          : 'dashboard-view';
         await waitUntil(() =>
           app.shadowRoot!.querySelector('console-shell > ' + host)
         );
@@ -690,6 +721,7 @@ describe('LitApp routing', () => {
     it(
       'opens a Decided bookmark on the permitted classic host ' + leaf,
       async () => {
+        await prepareConsoleRoute(leaf);
         resetConsolePreferencesForTest();
         invalidateApiCaches();
         fetchStub.callsFake(async (url: string) => {
@@ -741,6 +773,27 @@ describe('LitApp routing', () => {
           url.includes('/runtime-sessions')
         )
           return Response.json({ items: [], total: 0 });
+        if (url.includes('/sessions/resolve'))
+          return new Response(null, { status: 404 });
+        if (url.endsWith('/console/outcomes'))
+          return Response.json({
+            revision: '1',
+            choices: [],
+            can_edit: true,
+            landing: 'briefing',
+            welcome_dismissed: false,
+            legacy_intent: null,
+            plan: false,
+          });
+        if (url.endsWith('/console/plan'))
+          return Response.json({
+            kind: 'none',
+            outcomes: [],
+            can_edit: true,
+            rails: [],
+            team: null,
+            personal: null,
+          });
         if (url.includes('/console/inbox/count'))
           return Response.json({ waiting: 0, decided: 0 });
         if (url.includes('/console/inbox'))
@@ -783,20 +836,27 @@ describe('LitApp routing', () => {
     ['/start', 'start-view'],
     ['/plan', 'rollout-plan'],
     ['/inbox', 'inbox-view'],
-  ]) {
+  ] as const) {
     it('resolves the frame before mounting ' + leaf, async () => {
+      await prepareConsoleRoute(leaf);
       const { calls, release } = holdChoice();
       const target = '/console' + path + '?range=30d#selected';
       history.replaceState({}, '', target);
       const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
       const main = el.shadowRoot!.querySelector('main')!;
-      await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
       try {
-        expect(main.querySelector('console-shell')).not.to.exist;
+        await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
+        expect(!!main.querySelector('console-shell')).to.be.false;
       } finally {
         release();
       }
-      await waitUntil(() => main.querySelector('console-shell > ' + leaf));
+      await waitUntil(
+        () =>
+          main
+            .querySelector('console-shell > ' + leaf)
+            ?.shadowRoot?.querySelector('h1'),
+        `${leaf} rendered its heading after the frame choice`
+      );
       if (!path) {
         await waitUntil(() =>
           main
@@ -815,15 +875,16 @@ describe('LitApp routing', () => {
   }
 
   it('resolves a cold Sessions link once, after the frame and identity', async () => {
+    await prepareConsoleRoute('runtime-sessions-view');
     const { calls, release } = holdChoice();
     const target = '/console/sessions?range=week#selected';
     window.history.replaceState({}, '', target);
     const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
     const main = el.shadowRoot!.querySelector('main')!;
-    await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
     try {
-      expect(main.querySelector('agent-sessions-view,runtime-sessions-view')).to
-        .be.null;
+      await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
+      expect(!!main.querySelector('agent-sessions-view,runtime-sessions-view'))
+        .to.be.false;
       expect(
         main
           .querySelector('console-shell')
@@ -868,19 +929,16 @@ describe('LitApp routing', () => {
     it(
       'does not open a remembered ' + tab + ' tab on a cold Tools link',
       async () => {
-        // Register the real chunks first. Otherwise the gate check below can
-        // pass only because the import is still in flight, and the later
-        // wait measures a cold module fetch instead of the frame decision.
-        await consoleRouteLoaders['console-shell']();
-        await consoleRouteLoaders['tools-view']();
-        expect(customElements.get('tools-view')).to.exist;
+        await prepareConsoleRoute('tools-view');
         const { calls, release } = holdChoice();
         localStorage.setItem('preloop.tools.tab', tab);
         window.history.replaceState({}, '', '/console/tools');
         const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
         const main = el.shadowRoot!.querySelector('main')!;
-        await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
         try {
+          await waitUntil(() =>
+            calls.some((url) => url.endsWith('/console/me'))
+          );
           expect(main.querySelector('tools-view') !== null).to.be.false;
           expect(calls.some((url) => url.endsWith('/console/navigation'))).to.be
             .true;
