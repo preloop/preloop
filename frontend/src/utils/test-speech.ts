@@ -96,21 +96,38 @@ export function removeRecognition(): () => void {
 /** An inert track and stream: no audio device is opened. */
 export class FakeTrack extends EventTarget {
   stopped = false;
+  stops = 0;
   stop(): void {
     this.stopped = true;
+    this.stops++;
   }
 }
 
 export class FakeMediaRecorder {
   static last: FakeMediaRecorder | undefined;
+  /** Synthetic setup faults, reset by installFakeRecorder. */
+  static failConstruct = false;
+  static failStart = false;
+  starts = 0;
   state: 'inactive' | 'recording' = 'inactive';
   ondataavailable: ((event: { data: Blob }) => void) | null = null;
   onstop: ((event: Event) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
   constructor(readonly stream: unknown) {
+    if (FakeMediaRecorder.failConstruct)
+      throw new DOMException('synthetic', 'NotSupportedError');
     FakeMediaRecorder.last = this;
   }
   start(): void {
+    this.starts++;
+    if (FakeMediaRecorder.failStart)
+      throw new DOMException('synthetic', 'InvalidStateError');
     this.state = 'recording';
+  }
+  /** A late or failing event from the recorder, as a browser may fire. */
+  fail(): void {
+    this.state = 'inactive';
+    this.onerror?.(new Event('error'));
   }
   stop(): void {
     if (this.state === 'inactive') return;
@@ -133,6 +150,9 @@ export function installFakeRecorder(deny?: string): {
 } {
   const tracks: FakeTrack[] = [];
   let requests = 0;
+  FakeMediaRecorder.failConstruct = false;
+  FakeMediaRecorder.failStart = false;
+  FakeMediaRecorder.last = undefined;
   const media = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
   const recorder = Object.getOwnPropertyDescriptor(window, 'MediaRecorder');
   Object.defineProperty(navigator, 'mediaDevices', {
@@ -156,6 +176,8 @@ export function installFakeRecorder(deny?: string): {
     tracks,
     requests: () => requests,
     restore: () => {
+      FakeMediaRecorder.failConstruct = false;
+      FakeMediaRecorder.failStart = false;
       if (media) Object.defineProperty(navigator, 'mediaDevices', media);
       else Reflect.deleteProperty(navigator, 'mediaDevices');
       if (recorder) Object.defineProperty(window, 'MediaRecorder', recorder);
