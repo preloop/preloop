@@ -2,7 +2,8 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { sendKeys } from '@web/test-runner-commands';
 import type { InboxRow } from '../console-inbox-item';
-import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
+import { INBOX_CHANGED_EVENT, inboxWaiting } from '../console-inbox-item';
+import { ConsoleReadCache } from '../console-read-cache';
 import './inbox-notice';
 import type { InboxNotice } from './inbox-notice';
 import type { PriceGapRepair } from './price-gap-repair';
@@ -93,6 +94,7 @@ describe('inbox-notice: unpriced models', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
     fetchStub.restore();
     localStorage.removeItem('accessToken');
   });
@@ -273,6 +275,98 @@ describe('inbox-notice: unpriced models', () => {
     expect((fetchStub.firstCall.args[1] as RequestInit).method).to.equal(
       'DELETE'
     );
+  });
+
+  function startSession(): void {
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_cost'],
+      cache: new ConsoleReadCache({
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        scope: 'one',
+        accessRevision: '1',
+      }),
+    });
+  }
+
+  for (const compact of [true, false]) {
+    it(`keeps Undo and its count on ${compact ? 'Home' : 'Inbox'} until the dismissal handler answers`, async () => {
+      startSession();
+      let restored = false;
+      const writes: string[] = [];
+      const counts: number[] = [];
+      const row = gapRow();
+      fetchStub.callsFake(async (url, init) => {
+        if (String(url).endsWith('/inbox/count')) {
+          const waiting = restored ? 3 : 2;
+          counts.push(waiting);
+          return json({ scope: 'one', waiting });
+        }
+        writes.push(init.method);
+        if (init.method === 'PUT') return json({ id: row.id });
+        return json(
+          { detail: restored ? 'Dismissal not found' : 'Not Found' },
+          404
+        );
+      });
+      const element = await mount(row, ['view_cost'], compact);
+      const root = element.shadowRoot!;
+      root.querySelector<HTMLElement>('[data-dismiss-price]')!.click();
+      await waitUntil(() => inboxWaiting() === 2);
+      const undo = root.querySelector<HTMLElement>(
+        compact ? 'button.link' : 'sl-button'
+      )!;
+      undo.focus();
+      await sendKeys({ press: 'Enter' });
+      await waitUntil(
+        () =>
+          root.querySelector('[role="alert"]') ||
+          !root.querySelector('.dismissed')
+      );
+      expect(
+        root.querySelector('[role="alert"]')?.textContent ?? ''
+      ).to.contain('Could not restore');
+      expect(text(element)).to.contain('Dismissed for you');
+      expect(root.activeElement).to.equal(undo);
+      expect(inboxWaiting()).to.equal(2);
+      expect(counts).to.deep.equal([2]);
+      expect(writes).to.deep.equal(['PUT', 'DELETE']);
+
+      // Another tab already restored it before the person tried Undo again.
+      restored = true;
+      await sendKeys({ press: 'Enter' });
+      await waitUntil(() => inboxWaiting() === 3);
+      expect(root.querySelector('[role="alert"]')).not.to.exist;
+      expect(root.activeElement).to.equal(
+        root.querySelector('[data-dismiss-price]')
+      );
+      expect(counts).to.deep.equal([2, 3]);
+      expect(writes).to.deep.equal(['PUT', 'DELETE', 'DELETE']);
+    });
+  }
+
+  it('ignores a late Undo after the account changes', async () => {
+    startSession();
+    fetchStub.onFirstCall().resolves(json({ id: gapRow().id }));
+    fetchStub.onSecondCall().resolves(json({ waiting: 2 }));
+    const element = await mount(gapRow());
+    button(element, 'Dismiss for me')!.click();
+    await waitUntil(() => inboxWaiting() === 2);
+    let finish!: (response: Response) => void;
+    fetchStub
+      .onThirdCall()
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const undo = button(element, 'Undo')!;
+    undo.click();
+    await waitUntil(() => undo.hasAttribute('loading'));
+    setConsoleSession(null);
+    finish(json({ detail: 'Dismissal not found' }, 404));
+    await waitUntil(() => !undo.hasAttribute('loading') || !undo.isConnected);
+    expect(fetchStub.callCount).to.equal(3);
+    expect(inboxWaiting()).to.equal(undefined);
+    expect(button(element, 'Dismiss for me')).not.to.exist;
   });
 
   it('rolls the notice back when the dismissal fails', async () => {
