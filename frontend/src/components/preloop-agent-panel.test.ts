@@ -8,7 +8,7 @@ import {
   resetConsolePreferencesForTest,
 } from '../utils/console-preferences';
 import { ConsoleReadCache } from '../console-read-cache';
-import { setConsoleSession } from '../console-session';
+import { currentConsoleSession, setConsoleSession } from '../console-session';
 import { resetConfirmDialogForTests } from './confirm-dialog';
 import {
   type AgentEvents,
@@ -1034,14 +1034,30 @@ describe('Preloop agent panel', () => {
     }
   });
 
-  it('hides the microphone when the browser cannot recognize speech', async () => {
+  it('hides the microphone when neither browser nor server can transcribe', async () => {
+    const scope = window as unknown as Record<string, unknown>;
+    const saved = [scope.SpeechRecognition, scope.webkitSpeechRecognition];
+    delete scope.SpeechRecognition;
+    delete scope.webkitSpeechRecognition;
+    // Access control on, without view_ai_models: no server path either.
+    setConsoleSession({ ...currentConsoleSession()!, permissions: [] });
+    try {
+      const el = await opened();
+      // Compare a boolean, not the live element, so a mismatch reports.
+      expect(q(el, '[data-testid="agent-mic"]') === null).to.equal(true);
+    } finally {
+      [scope.SpeechRecognition, scope.webkitSpeechRecognition] = saved;
+    }
+  });
+
+  it('offers the server path when access control is off', async () => {
     const scope = window as unknown as Record<string, unknown>;
     const saved = [scope.SpeechRecognition, scope.webkitSpeechRecognition];
     delete scope.SpeechRecognition;
     delete scope.webkitSpeechRecognition;
     try {
       const el = await opened();
-      expect(q(el, '[data-testid="agent-mic"]')).to.equal(null);
+      expect(q(el, '[data-testid="agent-mic"]') !== null).to.equal(true);
     } finally {
       [scope.SpeechRecognition, scope.webkitSpeechRecognition] = saved;
     }
