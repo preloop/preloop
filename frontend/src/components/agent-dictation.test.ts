@@ -305,6 +305,62 @@ describe('agent-dictation server transcription', () => {
     restoreRecognition();
   });
 
+  it('keeps a prompt open on focus and never offers recording on denial', async () => {
+    const [el, result] = await opened(true);
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    try {
+      click(el, 'dictation-start');
+      await el.updateComplete;
+      window.dispatchEvent(new Event('focus'));
+      clock.tick(60_000);
+      expect(text(el)).to.contain('Waiting for dictation');
+      expect(q(el, '[data-testid="dictation-stop"]')).to.exist;
+      FakeRecognition.permission.change('denied');
+      await el.updateComplete;
+      expect(text(el)).to.contain('Microphone access is blocked');
+      expect(q(el, '[data-testid="dictation-server"]')).to.be.null;
+      click(el, 'dictation-type');
+      expect(await result).to.be.null;
+      expect(recorder.requests()).to.equal(0);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('recovers a granted but silent start without recording or empty review', async () => {
+    const [el, result] = await opened(true);
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    try {
+      click(el, 'dictation-start');
+      await el.updateComplete;
+      FakeRecognition.permission.change('granted');
+      window.dispatchEvent(new Event('focus'));
+      await el.updateComplete;
+      const waiting = text(el);
+      clock.tick(22_300);
+      await el.updateComplete;
+      expect(text(el)).to.contain('Dictation didn’t start');
+      expect(waiting).to.contain('Microphone allowed');
+      expect(waiting).not.to.contain('Listening');
+      expect(q(el, 'textarea')).to.be.null;
+      expect(q(el, '[data-testid="dictation-server"]')).to.exist;
+      expect(recorder.requests()).to.equal(0);
+      expect(fetches).to.be.empty;
+      click(el, 'dictation-retry');
+      FakeRecognition.last!.say('retry');
+      FakeRecognition.last!.end();
+      await el.updateComplete;
+      click(el, 'dictation-use');
+      expect(await result).to.equal('retry');
+    } finally {
+      clock.restore();
+    }
+  });
+
   it('checks access again after Stop before uploading the recording', async () => {
     const [el] = await opened(true);
     click(el, 'dictation-start');
