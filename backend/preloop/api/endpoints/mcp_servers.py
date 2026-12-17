@@ -512,6 +512,7 @@ def apply_mcp_server_starter_rules(
     # Sync route: FastAPI runs it in a worker thread, so the blocking
     # session never sits on the event loop.
     ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+    ensure_permission_in_oss(db, current_user, "manage_policies")
     account_id = str(current_user.account_id)
     server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
     if not server:
@@ -720,6 +721,7 @@ def save_mcp_server_suggested_rules(
             something the server does not have or does not type-check.
     """
     ensure_permission_in_oss(db, current_user, "manage_tools")
+    ensure_permission_in_oss(db, current_user, "manage_policies")
     account_id = str(current_user.account_id)
     server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
     if not server:
@@ -966,7 +968,9 @@ async def update_mcp_server(
         HTTPException: If server not found or update fails
     """
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
+        lambda: ensure_permission_in_oss(
+            db, current_user, "edit_mcp_servers", server_id=server_id
+        )
     )
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id), for_update=True
@@ -1075,7 +1079,9 @@ async def delete_mcp_server(
         HTTPException: If server not found or deletion fails
     """
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "delete_mcp_servers")
+        lambda: ensure_permission_in_oss(
+            db, current_user, "delete_mcp_servers", server_id=server_id
+        )
     )
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
@@ -1165,7 +1171,9 @@ async def scan_mcp_server(
         HTTPException: If server not found or scan fails
     """
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_mcp_servers")
+        lambda: ensure_permission_in_oss(
+            db, current_user, "manage_mcp_servers", server_id=server_id
+        )
     )
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
@@ -1313,7 +1321,9 @@ async def create_mcp_oauth_authorize_token(
     from preloop.api.loop_safety import run_db_off_loop
 
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
+        lambda: ensure_permission_in_oss(
+            db, current_user, "edit_mcp_servers", server_id=server_id
+        )
     )
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
@@ -1728,7 +1738,7 @@ def disconnect_mcp_oauth(
 ) -> MCPServerResponse:
     """Remove local grants and pending transactions. No upstream revocation."""
     # A sync handler, so the session is only used on the worker thread.
-    ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
+    ensure_permission_in_oss(db, current_user, "edit_mcp_servers", server_id=server_id)
     existing = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
     )

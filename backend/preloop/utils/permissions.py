@@ -18,6 +18,7 @@ import os
 import threading
 from contextvars import ContextVar, copy_context
 from typing import TYPE_CHECKING, Any, Callable
+from uuid import UUID
 
 from fastapi import HTTPException, status
 
@@ -415,7 +416,13 @@ def user_permission_names(db: Session, current_user: User) -> list[str]:
     return permission_names(db, current_user, unrestricted=members_have_full_access())
 
 
-def ensure_permission_in_oss(db, current_user, permission_name: str) -> None:
+def ensure_permission_in_oss(
+    db: Session,
+    current_user: User,
+    permission_name: str,
+    *,
+    server_id: UUID | None = None,
+) -> None:
     """Check ``permission_name`` on paths the decorator does not cover.
 
     EE returns immediately because the decorator already enforced the
@@ -426,7 +433,7 @@ def ensure_permission_in_oss(db, current_user, permission_name: str) -> None:
     Raises:
         HTTPException: 403 when the user does not hold the permission.
     """
-    from preloop.models.crud import crud_account
+    from preloop.models.crud import crud_account, crud_mcp_server
 
     if _plugin_require_permission is not None and _rbac_checks_enabled():
         return
@@ -439,6 +446,17 @@ def ensure_permission_in_oss(db, current_user, permission_name: str) -> None:
         return
     if user_holds_permission(db, current_user, permission_name):
         return
+    if (
+        server_id is not None
+        and permission_name
+        in {"edit_mcp_servers", "delete_mcp_servers", "manage_mcp_servers"}
+        and user_holds_permission(db, current_user, "manage_own_mcp_servers")
+    ):
+        server = crud_mcp_server.get(
+            db, id=server_id, account_id=str(current_user.account_id)
+        )
+        if server and server.owner_user_id == current_user.id:
+            return
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail=f"Insufficient permissions. Required: {permission_name}",

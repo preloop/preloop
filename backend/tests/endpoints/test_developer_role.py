@@ -1011,3 +1011,79 @@ def test_onboarding_rollback_preserves_agent_rules(
     assert crud_tool_configuration.has_dependent_rules(
         people.db, account_id=agent.account_id, agent_id=agent.id
     )
+
+
+def _grant_custom(people: People, *grants: str) -> None:
+    """Give both developers the same additional account role."""
+    from preloop.models.crud import crud_permission
+
+    role = crud_role.create(
+        people.db, obj_in={"account_id": people.dev.account_id, "name": "Custom"}
+    )
+    for name in grants:
+        permission = crud_permission.get_by_name(people.db, name=name)
+        assert permission is not None
+        crud_role.assign_permission(
+            people.db, role_id=role.id, permission_id=permission.id
+        )
+    for user in (people.dev, people.other_dev):
+        crud_user_role.assign_role(people.db, user_id=user.id, role_id=role.id)
+
+
+def test_fallback_server_actions(
+    client: TestClient, people: People, as_user: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scoped grants allow editing, scanning and connecting only the creator's server."""
+    from unittest.mock import AsyncMock
+
+    from preloop.api.endpoints import mcp_servers
+    from preloop.models.crud import crud_mcp_server
+
+    _grant_custom(people, "manage_own_mcp_servers", "create_mcp_servers")
+    monkeypatch.setattr(
+        mcp_servers, "scan_mcp_server_tools", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(mcp_servers, "mint_authorize_token", lambda *_: {})
+    server = crud_mcp_server.create(
+        people.db,
+        obj_in={
+            "account_id": people.dev.account_id,
+            "owner_user_id": people.dev.id,
+            "name": "Test",
+            "url": "https://example.com/mcp",
+            "auth_type": "none",
+        },
+    )
+    path = f"{API}/mcp-servers/{server.id}"
+    as_user(people.other_dev)
+    assert client.put(path, json={"name": "Changed"}).status_code == 403
+    for action in ("scan", "oauth/authorize-token", "oauth/disconnect"):
+        assert client.post(f"{path}/{action}").status_code == 403
+    assert client.delete(path).status_code == 403
+    as_user(people.dev)
+    assert client.put(path, json={"name": "Changed"}).is_success
+    assert client.post(f"{path}/scan").is_success
+    assert client.post(f"{path}/oauth/authorize-token").is_success
+    assert client.delete(path).is_success
+
+
+def test_fallback_tool_manager_requires_policy_access(
+    client: TestClient, people: People, as_user: Any
+) -> None:
+    """Tool management alone must never authorize a direct rule change."""
+    from preloop.models import schemas
+    from preloop.models.crud import crud_tool_configuration
+
+    _grant_custom(people, "manage_tools")
+    as_user(people.dev)
+    config = crud_tool_configuration.create(
+        people.db,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=str(people.dev.account_id),
+            tool_name="search_audit_log",
+        ),
+    )
+    path = f"{API}/tool-configurations/{config.id}/access-rules"
+    result = client.post(path, json={"action": "deny", "condition_expression": "true"})
+    assert result.status_code == 403, result.text
+    assert "manage_policies" in result.json()["detail"]
