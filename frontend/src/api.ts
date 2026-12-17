@@ -551,8 +551,8 @@ export async function fetchWithTimeout(
  */
 export interface AuthFetchOptions extends RequestInit {
   passive?: boolean;
-  /** A superseded operation must not be replayed after authentication. */
-  isCurrent?: () => boolean;
+  /** A reviewed write must not be replayed under a refreshed session. */
+  retryAuth?: boolean;
 }
 
 /**
@@ -784,8 +784,9 @@ async function performFetchWithAuth(
   url: string,
   requested: AuthFetchOptions = {}
 ): Promise<Response> {
-  // Keep the console's effect and lifetime guards out of the fetch options.
-  const { passive: isPassive, isCurrent, ...options } = requested;
+  // `passive` is a rule about this console, not about the request: strip it
+  // here so nothing downstream can mistake it for a fetch option.
+  const { passive: isPassive, retryAuth = true, ...options } = requested;
   const passive = isPassive === true;
   let accessToken = localStorage.getItem('accessToken');
 
@@ -822,8 +823,7 @@ async function performFetchWithAuth(
   const overviewResponse = overviewRead ? await overviewRead : null;
   let response = overviewResponse ?? (await fetch(url, options));
 
-  if (isCurrent && !isCurrent()) return response;
-  if (response.status === 401) {
+  if (response.status === 401 && retryAuth) {
     // Check if the 401 is actually a gateway upstream error (e.g., invalid Anthropic or OpenAI API key).
     // Gateway errors return a JSON envelope with an 'error' object rather than FastAPI's 'detail'.
     let isUpstreamGatewayError = false;
@@ -11857,6 +11857,7 @@ export async function saveSuggestedRules(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
     {
       method: 'POST',
+      retryAuth: !readOnlyPreset,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         rules,

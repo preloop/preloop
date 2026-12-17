@@ -705,6 +705,55 @@ def suggest_mcp_server_rules(
     return result
 
 
+def _check_read_preset(
+    db: Session, server: MCPServer, expected: dict[str, ExpectedRule | None]
+) -> None:
+    """Verify the reviewed inventory before the batch checks individual rules.
+
+    Args:
+        db: Session holding the server lock shared with discovery.
+        server: Account-owned discovery server.
+        expected: Every enabled tool and the blanket rule reviewed for it.
+
+    Raises:
+        ValueError: Discovery, enablement or a protected rule prevents Apply.
+    """
+    from preloop.models.crud import crud_mcp_tool, crud_tool_configuration
+
+    if server.status != "active" or (
+        server.auth_type == "oauth"
+        and crud_upstream_mcp_oauth.state(db, server) != "connected"
+    ):
+        raise ValueError("Check the server connection before applying the preset.")
+
+    configs = crud_tool_configuration.lock_server_rule_configs(
+        db, account_id=server.account_id, server_id=server.id
+    )
+    disabled = {row.tool_name for row in configs if not row.is_enabled}
+    discovered = {
+        exposed_tool_name(server.tool_prefix, tool.name): tool
+        for tool in crud_mcp_tool.get_by_server(db, server.id)
+        if not tool.shadowed
+    }
+    if discovered.keys() - disabled != expected.keys():
+        raise ValueError("The enabled tools changed. Review the preset again.")
+    if not any(
+        isinstance(discovered[name].annotations, dict)
+        and isinstance(discovered[name].annotations.get("readOnlyHint"), bool)
+        for name in expected
+    ):
+        raise ValueError(
+            "The server's read-only hints changed. Review the preset again."
+        )
+    if any(rule and rule.action == "deny" for rule in expected.values()) or any(
+        row.tool_name in expected
+        and expected[row.tool_name] is None
+        and row.approval_workflow_id
+        for row in configs
+    ):
+        raise ValueError("Review conflicting rules before applying this preset.")
+
+
 @router.post(
     "/mcp-servers/{server_id}/rule-suggestions/save",
     response_model=SaveSuggestedRulesResponse,
@@ -735,10 +784,15 @@ def save_mcp_server_suggested_rules(
     ensure_permission_in_oss(db, current_user, "manage_tools")
     ensure_permission_in_oss(db, current_user, "manage_policies")
     account_id = str(current_user.account_id)
-    server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
+    reviewed = request.expected_rules if request.read_only_preset else None
+    server = crud_mcp_server.get(
+        db, id=server_id, account_id=account_id, for_update=reviewed is not None
+    )
     if not server:
         raise HTTPException(status_code=404, detail="MCP server not found")
     try:
+        if reviewed is not None:
+            _check_read_preset(db, server, reviewed)
         results = save_rules(
             db,
             account_id=account_id,
