@@ -14,6 +14,7 @@ import { type ConsoleRow } from '../../components/console-windowed-list';
 import '../../components/console-windowed-list';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/invite-person';
+import '../../components/invite-several';
 import '../../components/member-create-dialog';
 import '../../components/role-assign-dialog';
 import type { RoleSubject } from '../../components/role-assign-dialog';
@@ -265,6 +266,8 @@ export class MembersView extends LitElement {
   @state() private session: ConsoleSession | null = null;
   @state() private query: PeopleQuery = { q: '', state: '' };
   @state() private inviting = false;
+  /** Invite several people: drafts live only inside that dialog. */
+  @state() private invitingSeveral = false;
   @state() private artifactGuide = false;
   @state() private creating = false;
   @state() private roleFor: RoleSubject | null = null;
@@ -333,6 +336,7 @@ export class MembersView extends LitElement {
     };
     const invite = params.get('dialog') === 'invite';
     const create = params.get('dialog') === 'create';
+    const several = params.get('dialog') === 'invite-several';
     void consoleSessionReady().then((session) => {
       if (!this.isConnected) return;
       this.session = session;
@@ -341,6 +345,7 @@ export class MembersView extends LitElement {
           this.pending ? 'Pending invitations' : 'People'
         );
       this.inviting = invite && this.canInvite;
+      this.invitingSeveral = several && this.allowed && this.canInvite;
       if (this.allowed && hasPermission(session?.permissions, 'manage_users')) {
         void getFeatures()
           .then(({ features }) => {
@@ -361,6 +366,10 @@ export class MembersView extends LitElement {
             this.filtersOpen = false;
             this.artifactGuide = false;
             this.clearInvite();
+            this.invitingSeveral = false;
+            this.roleFor = null;
+            this.creating = false;
+            this.returnFocus = undefined;
             this.requestUpdate();
           })
         );
@@ -477,8 +486,10 @@ export class MembersView extends LitElement {
       ?.focus();
   }
 
-  private setDialog(name: 'create' | null): void {
+  private setDialog(name: 'create' | 'invite-several' | null): void {
     this.creating = name === 'create';
+    this.invitingSeveral =
+      name === 'invite-several' && this.allowed && this.canInvite;
     const url = new URL(location.href);
     if (name) url.searchParams.set('dialog', name);
     else url.searchParams.delete('dialog');
@@ -821,6 +832,17 @@ export class MembersView extends LitElement {
             e.preventDefault();
             target.closest('details')?.removeAttribute('open');
             this.setDialog('create');
+            return;
+          }
+          if (
+            target instanceof HTMLAnchorElement &&
+            new URL(target.href).searchParams.get('dialog') ===
+              'invite-several' &&
+            this.canInvite
+          ) {
+            e.preventDefault();
+            target.closest('details')?.removeAttribute('open');
+            this.setDialog('invite-several');
           }
         }}
       >
@@ -886,6 +908,11 @@ export class MembersView extends LitElement {
         @invite-person-sent=${() => this.invalidate()}
         @invite-person-closed=${this.closeInvite}
       ></invite-person>
+      <invite-several
+        ?open=${this.invitingSeveral && this.allowed && this.canInvite}
+        @invite-person-sent=${() => this.invalidate()}
+        @invite-several-closed=${() => this.setDialog(null)}
+      ></invite-several>
       ${
         this.roleFor
           ? html`<role-assign-dialog
