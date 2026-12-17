@@ -1146,9 +1146,14 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         last_activity_at: Optional[datetime] = None,
         ended_at: Optional[datetime] = None,
         reopen_if_ended: bool = False,
+        for_execution: bool = False,
+        execution_flow_id: uuid.UUID | str | None = None,
         parent_session_id: Optional[Any] = None,
     ) -> RuntimeSession:
         """Create or update a runtime session keyed by source identity.
+
+        Workers set ``for_execution`` and supply the selected ``execution_flow_id``
+        for the canonical execution source. Other callers use ordinary visibility.
 
         ``parent_session_id`` is write-once: it is stored when the row is
         created, and on an existing row only fills a NULL. A harness reports
@@ -1156,8 +1161,35 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         different parent for the same conversation is either a race or a lie,
         and either way the first answer is the one that was observed.
         """
-        # Distinguish a missing key from an unsupported existing binding.
-        # A filtered match must never fall through to INSERT.
+        if for_execution:
+            from preloop.models.crud import crud_flow_execution
+
+            try:
+                execution_id = uuid.UUID(session_source_id)
+            except ValueError as exc:
+                raise ValueError("Runtime source unavailable") from exc
+            if (
+                execution_flow_id is None
+                or session_source_type != "flow_execution"
+                or session_source_id != str(execution_id)
+                or (runtime_principal_type, runtime_principal_id)
+                not in {(None, None), ("flow_execution", session_source_id)}
+                or not crud_flow_execution.lock_runtime_source(
+                    db,
+                    account_id=account_id,
+                    flow_id=execution_flow_id,
+                    execution_id=execution_id,
+                )
+            ):
+                raise ValueError("Runtime source unavailable")
+        elif not all(
+            self.ordinary_source(db, account_id, kind, identity)
+            for kind, identity in {
+                (session_source_type, session_source_id),
+                (runtime_principal_type, runtime_principal_id),
+            }
+        ):
+            raise ValueError("Runtime source unavailable")
         if (
             parent_session_id is not None
             and self.get_account_session(

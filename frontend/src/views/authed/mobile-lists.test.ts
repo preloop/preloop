@@ -28,12 +28,7 @@ const profile: UserProfile = {
   email: 'member@example.com',
   email_verified: true,
   team_ids: [],
-  permissions: [
-    'view_flows',
-    'view_tools',
-    'view_mcp_servers',
-    'manage_account',
-  ],
+  permissions: ['view_tools', 'view_mcp_servers', 'manage_account'],
 };
 const access: MemberAccess = { can_manage: true, assignments: [] };
 const tools = [true, false].map((enabled) => ({
@@ -68,8 +63,7 @@ describe('Mobile tools and execution lists', () => {
     sinon.stub(window, 'fetch').callsFake(async (input) => {
       const url = new URL(String(input), window.location.origin);
       let body: unknown = [];
-      if (url.pathname.endsWith('/auth/users/me'))
-        body = { id: 'member', account_id: 'a', permissions: null };
+      if (url.pathname.endsWith('/auth/users/me')) body = profile;
       if (url.pathname.endsWith('/tools/summary')) body = tools;
       if (url.pathname.endsWith('/tool-sets/mine')) body = access;
       if (url.pathname.endsWith('/features')) body = { features: {} };

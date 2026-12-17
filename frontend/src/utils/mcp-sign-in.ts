@@ -123,7 +123,7 @@ export function memberConnection(
     };
   }
   return {
-    label: knownState(state) ? labels[state] : 'Unavailable',
+    label: state == null ? 'Unavailable' : labels[state],
     connected: state === 'connected',
     action: !knownState(state)
       ? ''

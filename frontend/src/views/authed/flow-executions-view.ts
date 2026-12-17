@@ -17,12 +17,17 @@ import { html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { router } from '../../router';
 import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
+import { subscribeConsolePreferences } from '../../utils/console-preferences';
+import {
   ApiError,
+  AuthedElement,
   getAccountOrganization,
   getFlowExecutionsPage,
   getAllFlowSummaries,
-  getUserProfile,
-  hasConsoleIdentity,
+  onApiCachesInvalidated,
   retryFlowExecution,
   sendCommandToExecution,
 } from '../../api';
@@ -651,76 +656,24 @@ export class FlowExecutionsView extends AuthedElement {
   private liveRefreshTimer?: number;
   private liveRefreshQueued = false;
 
-  /** Set before connection by the frame; the new console mounts grouped Runs. */
-  consoleSession?: FlowListSession;
-  @state() private grouped?: FlowListSession;
-  @state() private classicPermissions?: string[] | null;
-  private accessGeneration = 0;
-  private unbindAccess?: () => void;
-
-  private get canViewFlows(): boolean {
-    return (
-      this.classicPermissions !== undefined &&
-      !this.consoleSession?.cache.disposed &&
-      hasPermission(this.classicPermissions, 'view_flows')
-    );
-  }
-
-  private get canViewCost(): boolean {
-    return (
-      this.canViewFlows && hasPermission(this.classicPermissions, 'view_cost')
-    );
-  }
-
-  protected willUpdate(): void {
-    // The shell replaces the cache whenever access changes. Recreate the
-    // grouped page so no visited rows or sort state cross that boundary.
-    if (!this.consoleSession?.cache.disposed) return;
-    const session = currentConsoleSession();
-    if (session?.enabled && this.grouped) {
-      this.consoleSession = this.grouped = session;
-    } else if (!this.grouped && session && !session.enabled) {
-      this.startClassic(session);
-    }
-  }
+  /** Shared by the catalogue, pool and prompts across ordinary page reads. */
+  private access = new AbortController();
+  private unbindScope?: () => void;
+  private unbindApi?: () => void;
+  private unbindPreferences?: () => void;
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
-    const generation = ++this.accessGeneration;
-    // Wait for the frame's choice on a cold load, as the Flows list does.
-    const session = this.consoleSession ?? (await resolvedFlowListSession());
-    if (!this.isConnected || generation !== this.accessGeneration) return;
-    if (session?.enabled) {
-      this.consoleSession = this.grouped = session;
-      return;
-    }
-    if (session) {
-      this.startClassic(session);
-      return;
-    }
-
-    // Classic can have a verified membership without a preference scope.
-    // Never turn a missing profile into the explicit null used by OSS.
-    this.unbindAccess = subscribeConsolePreferences((change) => {
-      if (change === 'reset') this.clearClassic();
+    this.unbindApi = onApiCachesInvalidated((reason) => {
+      // Renewal can happen inside the page request that is about to resume.
+      if (reason !== 'refresh') this.scopeChanged();
     });
-    const frame = preparedConsoleFrame();
-    const user = frame
-      ? frame.profile
-      : await getUserProfile().catch(() => null);
-    if (!this.isConnected || generation !== this.accessGeneration) return;
-    this.classicPermissions =
-      hasConsoleIdentity(user) && !user.enroll_only ? user.permissions : [];
-    this.startClassic();
-  }
-
-  private startClassic(session?: FlowListSession): void {
-    if (session) {
-      this.consoleSession = session;
-      this.classicPermissions = session.permissions;
-      this.unbindAccess = session.cache.onDispose(() => this.clearClassic());
-    }
-    if (!this.canViewFlows) return;
+    this.unbindPreferences = subscribeConsolePreferences((reason) => {
+      if (reason === 'revoked') this.scopeChanged();
+    });
+    const generation = this.requestGeneration;
+    await consoleSessionReady();
+    if (!this.isConnected || generation !== this.requestGeneration) return;
     this.applyQueryParams();
     if (this.access.signal.aborted) this.access = new AbortController();
     this.connectWebSocket();
@@ -915,11 +868,10 @@ export class FlowExecutionsView extends AuthedElement {
    * account default pool the runner chip is measured against. Neither is
    * worth failing the page over, so both fall back to "not known".
    */
-  private async loadFilterSources(): Promise<void> {
-    const generation = this.accessGeneration;
+  private async loadFilterSources(signal: AbortSignal): Promise<void> {
     try {
-      const { flows } = await getAllFlowSummaries();
-      if (generation !== this.accessGeneration) return;
+      const { flows } = await getAllFlowSummaries({ signal });
+      if (signal.aborted) return;
       const loaded = (Array.isArray(flows) ? flows : []).filter(
         (flow) => flow && flow.id
       );
@@ -947,16 +899,16 @@ export class FlowExecutionsView extends AuthedElement {
             ?.name || this.flowNameFilter;
       }
     } catch {
-      if (generation !== this.accessGeneration) return;
+      if (signal.aborted) return;
       this.flowOptions = [];
       this.flowMap = new Map();
     }
     try {
-      const account = await getAccountOrganization();
-      if (generation !== this.accessGeneration) return;
+      const account = await getAccountOrganization(signal);
+      if (signal.aborted) return;
       this.accountDefaultPool = account?.default_runner_pool ?? null;
     } catch {
-      if (generation !== this.accessGeneration) return;
+      if (signal.aborted) return;
       this.accountDefaultPool = null;
     }
   }
@@ -977,7 +929,10 @@ export class FlowExecutionsView extends AuthedElement {
    * The error is caught, shown, and retryable instead.
    */
   async loadExecutions(): Promise<void> {
-    if (!this.isConnected || !this.canViewFlows) return;
+    if (!this.isConnected) return;
+    this.unbindScope ??= currentConsoleSession()?.cache.onDispose(
+      this.scopeChanged
+    );
     const generation = ++this.requestGeneration;
     this.executionsAbort?.abort();
     const controller = new AbortController();
@@ -1004,15 +959,6 @@ export class FlowExecutionsView extends AuthedElement {
       });
       const resolved = await permissions;
       if (generation !== this.requestGeneration) return;
-      if (
-        session?.cache !== currentConsoleSession()?.cache ||
-        !hasPermission(resolved, 'view_flows')
-      ) {
-        this.scopeChanged();
-        return;
-      }
-      const allowed = canReadCost(resolved);
-      this.retryAllowed = bindRetryAccess(resolved);
       if (this.access.signal.aborted) {
         this.access = new AbortController();
         this.connectWebSocket();
@@ -1048,8 +994,18 @@ export class FlowExecutionsView extends AuthedElement {
       this.syncDurationTicker();
     } catch (error) {
       if (generation !== this.requestGeneration) return;
+      // The client redirects before returning an HTTP response if signed out.
+      if (!localStorage.getItem('accessToken')) {
+        this.scopeChanged();
+        return;
+      }
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
-        this.clearClassic();
+        this.clearList();
+        this.writeFiltersToUrl();
+        this.loadError =
+          error.status === 401
+            ? 'Sign in again to view executions.'
+            : 'You do not have access to these executions.';
         return;
       }
       console.error('Failed to load flow executions:', error);
@@ -1431,23 +1387,31 @@ export class FlowExecutionsView extends AuthedElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.clearClassic();
-    this.consoleSession = this.grouped = undefined;
+    this.unbindApi?.();
+    this.unbindPreferences?.();
+    this.unbindScope?.();
+    this.unbindScope = undefined;
+    this.clearList();
+    this.loadError = null;
   }
 
-  private clearClassic(): void {
-    this.unbindAccess?.();
-    this.unbindAccess = undefined;
-    this.accessGeneration++;
-    this.classicPermissions = [];
+  /** Retire the page, its metadata and any work still tied to those rows. */
+  private clearList(): void {
+    this.access.abort();
     this.executions = [];
     this.table.data = [];
     this.table.setSorting([]);
+    this.mobileTableExpanded = false;
+    this.flowNameFilter = null;
+    this.accountDefaultPool = null;
     this.flowOptions = [];
     this.flowMap.clear();
-    this.flowNameFilter = this.accountDefaultPool = this.loadError = null;
     this.totalCount = null;
+    this.currentPage = 1;
     this.hasNextPage = false;
+    this.restoredRow = false;
+    this.wsConnected = false;
+    this.wsWasConnected = false;
     this.requestGeneration += 1;
     this.executionsAbort?.abort();
     this.executionsAbort = undefined;
@@ -1598,13 +1562,24 @@ export class FlowExecutionsView extends AuthedElement {
   }
 
   private async retryExecution(execution: FlowExecution): Promise<void> {
-    if (this.retryPending) return;
+    if (!this.executions.includes(execution)) return;
     const { signal } = this.access;
     const flow = this.flowMap.get(execution.flow_id);
-    const allowed = this.retryAllowed;
-    this.retryPending = true;
+    const confirmed = await confirmRetryExecution(
+      {
+        status: execution.status,
+        flow_name: flow?.name || execution.flow_name,
+        agent_type: flow?.agent_type,
+        model_name: flow?.ai_model_name,
+        failure_category: execution.failure_category,
+      },
+      signal
+    );
+    if (!confirmed || signal.aborted) return;
+
     try {
       const result = await retryFlowExecution(execution.id);
+      if (signal.aborted) return;
       if (result?.id) {
         window.location.href = router.urlForPath(
           consoleHref(`/console/flows/executions/${result.id}`)
@@ -1618,6 +1593,7 @@ export class FlowExecutionsView extends AuthedElement {
       );
       await this.loadExecutions();
     } catch (error) {
+      if (signal.aborted) return;
       this.showToast(
         error instanceof Error ? error.message : 'Could not retry the run'
       );

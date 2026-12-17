@@ -915,13 +915,7 @@ export class MCPServerForm extends LitElement {
   protected saveReviewed?: (payload: Record<string, unknown>) => Promise<void>;
 
   async handleSave(connect = false) {
-    if (
-      this.isLoading ||
-      this.oauthConnecting ||
-      this.probing ||
-      this.reviewBlocked
-    )
-      return;
+    if (this.isLoading || this.oauthConnecting || this.probing) return;
     if (
       !this.canManageConnections &&
       (this.connectionMode === 'per_member' ||
@@ -931,33 +925,6 @@ export class MCPServerForm extends LitElement {
         'An account administrator must configure individual sign-in.';
       return;
     }
-    if (!this.active()) {
-      this.errorMessage = 'Connection settings changed. Reopen this form.';
-      return;
-    }
-    const generation = this.generation;
-    const target = this.server;
-    const draft = () =>
-      JSON.stringify([
-        this.connectionMode,
-        this.authType,
-        this.serverName,
-        this.serverUrl,
-        this.transport,
-        this.agentKeyHeader,
-        this.toolPrefix,
-        this.bearerToken,
-        this.oauthClientId,
-        this.oauthClientSecret,
-        this.oauthIssuer,
-        this.oauthScope,
-      ]);
-    const original = draft();
-    const current = () =>
-      this.active() &&
-      this.generation === generation &&
-      this.server === target &&
-      original === draft();
     const connectRequested = connect === true;
     this.isLoading = true;
     this.errorMessage = '';

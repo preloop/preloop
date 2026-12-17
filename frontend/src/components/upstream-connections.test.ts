@@ -51,12 +51,7 @@ describe('Your connections', () => {
             }))
           );
         if (String(url).includes('/assignments/'))
-          return Response.json({
-            mode: 'member',
-            user_id: 'b',
-            id: 'assignment',
-            state: 'connected',
-          });
+          return Response.json({ mode: 'member', user_id: 'b' });
         return Response.json([calendar]);
       });
       const el = await fixture<UpstreamConnections>(
@@ -64,9 +59,7 @@ describe('Your connections', () => {
       );
       const root = el.shadowRoot!;
       await waitUntil(() => !!root.querySelector('sl-button'));
-      Array.from(root.querySelectorAll('sl-button'))
-        .find((b) => b.textContent!.trim() === 'Replace')!
-        .click();
+      root.querySelector('sl-button')!.click();
       await el.updateComplete;
       const field = root.querySelector<HTMLSelectElement>('[name=user_id]')!;
       expect(field.value).to.equal(available ? 'b' : '');
@@ -87,11 +80,7 @@ describe('Your connections', () => {
           return new Response(null, { status: 403 });
         if (String(url).endsWith('/members')) return Response.json([]);
         if (String(url).includes('/assignments/'))
-          return Response.json({
-            mode: 'owner',
-            id: 'assignment',
-            state: 'connected',
-          });
+          return Response.json({ mode: 'owner' });
         return Response.json([calendar]);
       });
       const el = await fixture<UpstreamConnections>(

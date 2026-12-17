@@ -1012,8 +1012,9 @@ export class ToolSetsPanel extends LitElement {
                 ${selected.enabled ? 'Enabled' : 'Disabled'}
               </p>
               ${
-                url
-                  ? html`<div class="endpoint">
+                !selected.enabled || this.setupBlocked
+                  ? nothing
+                  : html`<div class="endpoint">
                       <strong>MCP URL</strong>
                       <code>${url}</code>
                       <sl-copy-button
@@ -1022,7 +1023,6 @@ export class ToolSetsPanel extends LitElement {
                       ></sl-copy-button>
                       ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
                     </div>`
-                  : html`<p>${selectedSetBlocker(selected)}</p>`
               }`
           : nothing
       }

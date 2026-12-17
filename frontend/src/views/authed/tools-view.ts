@@ -23,29 +23,19 @@ import {
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
 import {
-  assignmentBlocker,
   toolSetRequest,
   type MemberAccess,
   type ToolSet,
 } from '../../services/tool-sets';
-import { request } from '../../components/tool-directory';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { replaceListFilters } from '../../utils/list-filter-url';
-import {
-  LitElement,
-  html,
-  css,
-  unsafeCSS,
-  nothing,
-  type TemplateResult,
-} from 'lit';
+import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import {
   ApiError,
-  tokenSubject,
   getTools,
   getToolsSummary,
   getMCPServers,
@@ -102,7 +92,8 @@ import { hasPermission } from '../../permissions';
 import { pageTitle } from '../../utils/page-title';
 import '../../components/tools-page-header';
 import '../../components/connected-mcp-clients';
-import { selectedSetBlocker } from '../../components/tool-sets-panel';
+import '../../components/tool-sets-panel';
+import type { ToolSetsPanel } from '../../components/tool-sets-panel';
 import '../../components/approval-workflow-dialog';
 import '../../components/list-toolbar';
 import type { Tool, ApprovalWorkflow } from '../../components/tool-card';
@@ -538,6 +529,32 @@ export class ToolsView extends LitElement {
   @state() private showSetupDialog = false;
   @state() private features: { [key: string]: boolean | string[] } = {};
   @state() private selectedToolSet: ToolSet | null = null;
+  @state() private lostToolSet = false;
+  @state() private toolsDenied = false;
+  @state() private setupError = '';
+
+  private get setupBlocked(): boolean {
+    return (
+      this.toolsContextLoading ||
+      this.refreshing ||
+      this.toolsDenied ||
+      !!this.setupError ||
+      this.lostToolSet ||
+      this.selectedToolSet?.enabled === false
+    );
+  }
+
+  private openSetupDialog(): void {
+    if (!this.setupBlocked) this.showSetupDialog = true;
+  }
+
+  private async reviewToolSet(): Promise<void> {
+    if (!this.memberAccess) return this.loadData();
+    this.lostToolSet = false;
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>('[data-connect-agent]')?.focus();
+  }
+
   @state() private activeTab: ToolsTab = 'mcp';
   @state() private viewMode: ListViewMode = loadViewMode(VIEW_MODE_KEY);
   @state() private filters: ToolsFilters = { ...EMPTY_FILTERS };
@@ -1286,19 +1303,58 @@ export class ToolsView extends LitElement {
     return request;
   }
 
-  private async loadData() {
-    if (this.directorySession) {
-      this.renderRoot
-        .querySelector<ConnectionsView>('connections-view')
-        ?.refresh();
-      this.renderRoot
-        .querySelector<ServerInventory>('server-inventory')
-        ?.refresh();
-      return;
+  /** Older inventories omit member state. An explicit null stays unavailable. */
+  private async loadLegacyMemberStates(servers: MCPServer[]): Promise<void> {
+    try {
+      const response = await fetchWithAuth(
+        REST_API_PREFIX + '/upstream-connections',
+        { cache: 'no-store' }
+      );
+      if (!response.ok) return;
+      const rows: { server_id: string; state: ConnectionState }[] =
+        await response.json();
+      const states = new Map(rows.map((row) => [row.server_id, row.state]));
+      for (const server of servers)
+        server.member_connection_state = states.get(server.id);
+    } catch {
+      // Discovery alone cannot confirm a personal connection.
     }
+  }
+
+  private clearTools(): void {
+    this.lostToolSet ||= !!this.selectedToolSet || !!this.assignments.length;
+    this.selectedToolSet = null;
+    this.showSetupDialog = false;
+    this.currentUser = null;
+    this.memberAccess = null;
+    this.fullCatalogue = false;
+    this.hasLoadedTools = false;
+    this.tools = [];
+    this.mcpServers = [];
+    this.mcpSetupInventoryReady = false;
+    this.mcpSetupComplete = false;
+    this.mcpSetupServer = '';
+    this.importAgents = [];
+    this.toolUsageStats = [];
+    this.approvalPolicies = [];
+    this.isAddingMCPServer = false;
+    this.editingMCPServer = null;
+    this.editingWithKey = false;
+    this.accessServer = null;
+    this.bulkServer = null;
+    this.suggestRulesFor = null;
+    this.starterNotice = null;
+    this.shellPreset = null;
+    this.oauthRecovery = null;
+    this.oauthAlert = null;
+    this.showPolicyDialog = false;
+    this.editingPolicy = null;
+  }
+
+  private async loadData(setRead?: Promise<ToolSet[]>): Promise<void> {
     const generation = ++this.toolsLoadGeneration;
     // A refresh must not join reads started before this one.
-    const cache = forPreset || generation > 1 ? 'no-store' : undefined;
+    const cache = generation > 1 ? 'no-store' : undefined;
     const choices = (
       setRead ??
       (this.selectedToolSet
@@ -1385,7 +1441,9 @@ export class ToolsView extends LitElement {
       const member = !!currentUser?.id && !currentUser.enroll_only;
       const legacy = servers?.filter(
         (server: MCPServer) =>
-          personalServer(server) && server.member_connection_state === undefined
+          server.connection_mode === 'per_member' &&
+          !server.is_shared &&
+          server.member_connection_state === undefined
       );
       if (member && legacy?.length) {
         await this.loadLegacyMemberStates(legacy);
@@ -1432,14 +1490,6 @@ export class ToolsView extends LitElement {
         }
       }
       const previousSlug = this.assignments[0]?.slug;
-      if (
-        this.currentUser &&
-        (!sameMember(this.currentUser, currentUser) ||
-          currentUser?.enroll_only ||
-          !canWriteToolRules(currentUser?.permissions))
-      ) {
-        this._clearPreset();
-      }
       this.currentUser = currentUser;
       this.memberAccess = member ? access : null;
       if (
@@ -1487,43 +1537,11 @@ export class ToolsView extends LitElement {
         ...tool,
         schema: {},
       })) as ToolWithRules[];
-      this.mcpSetupInventoryReady = Array.isArray(servers);
-      this.mcpServers = (Array.isArray(servers) ? servers : []).filter(
+      this.mcpSetupInventoryReady = servers !== null;
+      this.mcpServers = (servers ?? []).filter(
         (server: MCPServer) => member || server.connection_mode !== 'per_member'
       );
-      for (const server of this.mcpServers) {
-        if (
-          !personalServer(server) ||
-          !knownState(server.member_connection_state)
-        )
-          server.member_connection_state = null;
-        server.member_sign_in_error = signInError(
-          server.member_connection_state,
-          server.member_sign_in_error
-        );
-      }
-      if (!servers || !member || membershipChanged)
-        this.editingMCPServer = null;
-      if (this.editingMCPServer && personalServer(this.editingMCPServer)) {
-        const fresh = this.mcpServers.find(
-          (server) => server.id === this.editingMCPServer?.id
-        );
-        if (
-          !fresh ||
-          !personalServer(fresh) ||
-          !this.canConfigure(fresh) ||
-          fresh.auth_type !== this.editingMCPServer.auth_type
-        )
-          this.editingMCPServer = null;
-        else
-          this._updateMemberConnections([
-            {
-              server_id: fresh.id,
-              state: fresh.member_connection_state ?? null,
-              sign_in_error: fresh.member_sign_in_error,
-            },
-          ]);
-      }
+      if (!servers || !member) this.editingMCPServer = null;
       if (member && servers?.length)
         void this._checkMcpSetup(agents, generation);
       else this.mcpSetupComplete = false;
@@ -2395,14 +2413,7 @@ export class ToolsView extends LitElement {
       ${this._renderReadPreset(server, needsChoice)}
       <div class="access-actions" ?inert=${this.checkingPreset}>
         ${
-          failed &&
-          this.canConfigure(server) &&
-          canManageServer(
-            this.permissions,
-            this.currentUser?.id,
-            server,
-            'edit_mcp_servers'
-          )
+          failed && this.canConfigure(server) && this.can('edit_mcp_servers')
             ? html`<sl-button
                 variant="primary"
                 @click=${() => {
@@ -2417,13 +2428,7 @@ export class ToolsView extends LitElement {
         }
         ${
           failed || !enabled.length
-            ? !this.canConfigure(server) ||
-              !canManageServer(
-                this.permissions,
-                this.currentUser?.id,
-                server,
-                'manage_mcp_servers'
-              )
+            ? !this.canConfigure(server) || !this.can('manage_mcp_servers')
               ? nothing
               : html`<sl-button
                   ?loading=${this.accessSaving}
@@ -2796,12 +2801,7 @@ export class ToolsView extends LitElement {
       reconnecting &&
       saved.status !== 'disabled' &&
       this.canConfigure(saved) &&
-      canManageServer(
-        this.permissions,
-        this.currentUser?.id,
-        saved,
-        'manage_mcp_servers'
-      )
+      this.can('manage_mcp_servers')
     ) {
       this.oauthAlert = null;
       this.oauthRecovery = null;
@@ -2881,19 +2881,8 @@ export class ToolsView extends LitElement {
     try {
       // Lists contain public OAuth config only. Fetch redacted credential
       // markers on demand so an edit preserves stored write-only secrets.
-      const detail = await getMCPServer(id, current);
-      if (!current()) return;
-      if (
-        detail.id?.toLowerCase() !== id.toLowerCase() ||
-        !canManageServer(
-          this.permissions,
-          this.currentUser?.id,
-          detail,
-          'edit_mcp_servers'
-        ) ||
-        !this.canConfigure(detail)
-      )
-        return;
+      const detail = await getMCPServer(id);
+      if (!this.can('edit_mcp_servers') || !this.canConfigure(detail)) return;
       this._rememberMcpSetupReturn('discovery', detail.id);
       this.editingWithKey = useApiKey;
       this.editingMCPServer = detail;
@@ -4058,7 +4047,6 @@ export class ToolsView extends LitElement {
     return html`
       <tools-editor-component
         .canManageConnections=${this.canManageConnections}
-        .memberId=${this.currentUser?.id}
         .permissions=${this.permissions}
         .matchServerNames=${
           !detail &&
@@ -4126,29 +4114,17 @@ export class ToolsView extends LitElement {
     `;
   }
 
-  private _updateMemberConnections(
-    rows: Array<{
-      server_id: string;
-      state: ConnectionState | null;
-      sign_in_error?: string | null;
-    }>
+  private _memberConnectionsChanged(
+    event: CustomEvent<
+      Array<{ server_id: string; state: ConnectionState | null }>
+    >
   ): void {
     const states = new Map(rows.map((row) => [row.server_id, row]));
     const update = (server: MCPServer): MCPServer => {
-      const row = states.get(server.id);
-      if (!row || !personalServer(server)) return server;
-      const state = knownState(row.state) ? row.state : null;
-      const error = signInError(state, row.sign_in_error);
-      if (
-        state === server.member_connection_state &&
-        error === server.member_sign_in_error
-      )
-        return server;
-      return {
-        ...server,
-        member_connection_state: state,
-        member_sign_in_error: error,
-      };
+      const state = states.get(server.id);
+      return state !== undefined && server.connection_mode === 'per_member'
+        ? { ...server, member_connection_state: state }
+        : server;
     };
     this.mcpServers = this.mcpServers.map(update);
     if (this.editingMCPServer)
@@ -4860,7 +4836,9 @@ export class ToolsView extends LitElement {
       <sl-button
         size="small"
         variant="primary"
-        @click=${() => (this.showSetupDialog = true)}
+        data-connect-agent
+        ?disabled=${this.setupBlocked}
+        @click=${this.openSetupDialog}
         >Connect an agent</sl-button
       >
       <sl-dropdown hoist placement="bottom-end">
@@ -4965,137 +4943,32 @@ export class ToolsView extends LitElement {
   }
 
   render() {
-    const url = new URL(
-      this.directorySession ? this.directoryAddress : location.href
-    );
-    const panel = consolePanel(url.pathname, url.searchParams);
-    const sets = panel === 'tool-sets';
-    if (this.resolving) return html`<sl-skeleton effect="none"></sl-skeleton>`;
-    if (this.disposed)
-      return html`<p role="alert">
-        Access changed. Return to <a href="/console">Home</a> to refresh your
-        access.
-      </p>`;
-    if (this.directorySession && panel === 'clients') {
-      const session = this.directorySession;
-      const can = (permission: string): boolean =>
-        this.policyScopeCurrent(session) &&
-        hasPermission(session.permissions, permission);
-      return html`<connections-view
-          .session=${this.directorySession}
-          .address=${this.directoryAddress}
-        >
-          <sl-dropdown slot="more" placement="bottom-end" hoist>
-            <sl-button slot="trigger" size="small" caret>More</sl-button>
-            <sl-menu
-              @sl-select=${(event: CustomEvent) => {
-                const action = event.detail.item.value;
-                if (action === 'setup') Router.go('/console/tools?setup=mcp');
-                if (action === 'connect')
-                  Router.go('/console/tools?dialog=connect');
-                if (action === 'import' && can('manage_policies'))
-                  this._triggerImport();
-                if (action === 'export' && can('view_policies'))
-                  void this._exportPolicies();
-              }}
-            >
-              <sl-menu-item value="setup">Connection setup</sl-menu-item>
-              ${hasPermission(this.directorySession.permissions, 'create_mcp_servers') ? html`<sl-menu-item value="connect">Connect a server</sl-menu-item>` : nothing}
-              ${can('manage_policies') ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
-              ${can('view_policies') ? html`<sl-menu-item value="export" ?disabled=${this.isExporting}>Export</sl-menu-item>` : nothing}
-            </sl-menu>
-          </sl-dropdown>
-        </connections-view>
-        ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
-    }
-    if (this.directorySession) {
-      if (toolsSetup(url.searchParams, url.pathname) === 'mcp')
-        return html`<connection-setup-page
-            .session=${this.directorySession}
-            .address=${this.directoryAddress}
-          ></connection-setup-page>
-          ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
-      if ((!panel || panel === 'mcp') && builtinTools(url.searchParams))
-        return html`<builtin-tools
-            .session=${this.directorySession}
-            .address=${this.directoryAddress}
-          ></builtin-tools>
-          ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
-      if (panel === 'native' || panel === 'workflows')
-        return html`<rule-directory
-            .session=${this.directorySession}
-            .address=${this.directoryAddress}
-            .kind=${panel}
-            .exporting=${this.isExporting}
-            @tools-action=${(event: CustomEvent<string>) => {
-              if (event.detail === 'import') this._triggerImport();
-              if (event.detail === 'export') void this._exportPolicies();
-            }}
-          ></rule-directory>
-          ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
-    }
-    if (this.directorySession)
-      return html` ${
-        sets
-          ? html`<tool-sets-panel
-              .session=${this.directorySession}
-              .address=${this.directoryAddress}
-            ></tool-sets-panel>`
-          : html`<server-inventory
-              .address=${this.directoryAddress}
-              .session=${this.directorySession}
-              @tools-action=${(e: CustomEvent<string>) => {
-                if (e.detail === 'agent') void this.connectAgent();
-                else if (e.detail === 'import') this._triggerImport();
-                else void this._exportPolicies();
-              }}
-              @toggle-enabled=${async (e: CustomEvent) => {
-                const verb = e.detail.isEnabled ? 'Enable' : 'Disable';
-                if (
-                  (await confirmDialog({
-                    title: verb + ' ' + e.detail.tool.name + '?',
-                    message: e.detail.isEnabled
-                      ? 'Calls can resume subject to existing rules.'
-                      : 'Calls to this tool will stop.',
-                    confirmLabel: verb,
-                    variant: e.detail.isEnabled ? 'primary' : 'danger',
-                  })) &&
-                  this.directorySession?.enabled
-                )
-                  await this._handleToggleEnabled(e);
-                await this.loadData();
-              }}
-              @delete-rule=${this._handleDeleteRule}
-              @reorder-rules=${async (e: CustomEvent) => {
-                await this._handleReorderRules(e);
-                await this.loadData();
-              }}
-              @tool-updated=${() => this.loadData()}
-            >
-              ${this.connectionRead ? html`<p slot="connection-status" role="status">Checking your tool sets…</p>` : nothing}
-              ${
-                this.connectionError
-                  ? html`<p slot="connection-status" role="alert">
-                      ${this.connectionError}
-                      <sl-button size="small" @click=${this.connectAgent}
-                        >Retry</sl-button
-                      >
-                    </p>`
-                  : nothing
-              }
-            </server-inventory>`
-      }
-      ${
-        this.connectionAccess
-          ? html`<mcp-setup-dialog
-              open
-              .inheritedSlug=${this.connectionAccess.assignments[0]?.slug ?? ''}
-              .assignedSets=${this.connectionAccess.assignments.map((set) => set.name)}
-              @close=${this.resetConnection}
-            ></mcp-setup-dialog>`
-          : nothing
-      }
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+    const retry = this.setupError
+      ? html`<p role="alert">
+          ${this.setupError}
+          <sl-button
+            size="small"
+            ?loading=${this.loading || this.refreshing}
+            @click=${() => this.loadData()}
+            >Refresh tools</sl-button
+          >
+        </p>`
+      : nothing;
+    if (this.toolsDenied || (this.setupError && !this.hasLoadedTools))
+      return html`<view-header
+          headerText="Tools"
+          width="extra-wide"
+        ></view-header>
+        <div class="column-layout extra-wide">
+          <div class="main-column">${retry}</div>
+        </div>`;
+    const selected =
+      this.selectedToolSet?.enabled && !this.setupError
+        ? this.selectedToolSet
+        : null;
+    const sets =
+      consolePanel(location.pathname, new URLSearchParams(location.search)) ===
+      'tool-sets';
     const detail = this.detailId
       ? this.visibleServers.find((s) => s.id === this.detailId)
       : undefined;
@@ -5212,7 +5085,7 @@ export class ToolsView extends LitElement {
           ${
             this.isAddingMCPServer && this._canCreateMcpServer()
               ? html`<mcp-server-form
-                  .focusTitle=${this.launchingServer}
+                  .canManageConnections=${this.canManageConnections}
                   .existingServers=${this.mcpServers.map((server) => ({
                     ...server,
                     tool_count: this._getServerTools(server.id).length,
@@ -5226,12 +5099,7 @@ export class ToolsView extends LitElement {
           ${
             this.editingMCPServer &&
             this.canConfigure(this.editingMCPServer) &&
-            canManageServer(
-              this.permissions,
-              this.currentUser?.id,
-              this.editingMCPServer,
-              'edit_mcp_servers'
-            )
+            this.can('edit_mcp_servers')
               ? html`<mcp-server-form
                   .canManageConnections=${this.canManageConnections}
                   .server=${this.editingMCPServer}
@@ -5299,20 +5167,10 @@ export class ToolsView extends LitElement {
                   <strong>Sign-in failed.</strong> ${this.oauthFailure}
                   ${
                     this.oauthRecovery &&
-                    canManageServer(
-                      this.permissions,
-                      this.currentUser?.id,
-                      this.mcpServers.find(
-                        (server) =>
-                          server.id.toLowerCase() ===
-                          this.oauthRecovery?.id.toLowerCase()
-                      ),
-                      'edit_mcp_servers'
-                    ) &&
+                    this.can('edit_mcp_servers') &&
                     !this.mcpServers.some(
                       (server) =>
-                        server.id.toLowerCase() ===
-                          this.oauthRecovery?.id.toLowerCase() &&
+                        server.id === this.oauthRecovery?.id &&
                         !this.canConfigure(server)
                     )
                       ? html`
@@ -5354,6 +5212,28 @@ export class ToolsView extends LitElement {
           }
           ${retry}
           ${
+            this.selectedToolSet?.enabled === false
+              ? html`<p role="status">
+                  This tool set is disabled. Choose an enabled set or All tools
+                  to connect an agent.
+                </p>`
+              : nothing
+          }
+          ${
+            this.lostToolSet && !this.setupError
+              ? html`<p role="alert">
+                  The selected tool set is no longer available for setup.
+                  <sl-button
+                    size="small"
+                    ?loading=${this.refreshing}
+                    @click=${this.reviewToolSet}
+                    >${this.memberAccess ? 'Continue without a direct tool set' : 'Refresh tool set access'}</sl-button
+                  >
+                </p>`
+              : nothing
+          }
+          ${this._renderMcpSetup()}
+          ${
             !this.detailId && this.assignments.length
               ? html` <section aria-label="Your tool sets">
                   <strong>Your tool sets</strong>
@@ -5388,13 +5268,28 @@ export class ToolsView extends LitElement {
                   tabindex="-1"
                   aria-label="Tool sets"
                 >
-                  <tool-sets-panel
-                    .tools=${this.tools}
-                    .servers=${this.mcpServers}
-                    @tool-set-changed=${(e: CustomEvent<ToolSet | null>) => {
-                      this.selectedToolSet = e.detail;
-                    }}
-                  ></tool-sets-panel>
+                  ${keyed(
+                    JSON.stringify([
+                      this.currentUser?.account_id,
+                      this.currentUser?.id,
+                    ]),
+                    html`<tool-sets-panel
+                      .tools=${this.tools}
+                      .servers=${this.mcpServers}
+                      .setupBlocked=${this.setupBlocked}
+                      @tool-set-unavailable=${(event: Event) => {
+                        if ((event.currentTarget as HTMLElement).isConnected)
+                          this.lostToolSet = true;
+                      }}
+                      @tool-set-changed=${(e: CustomEvent<ToolSet | null>) => {
+                        if (!(e.currentTarget as HTMLElement).isConnected)
+                          return;
+                        this.showSetupDialog = false;
+                        this.selectedToolSet = e.detail;
+                        this.lostToolSet = false;
+                      }}
+                    ></tool-sets-panel>`
+                  )}
                 </div>`
               : nothing
           }
@@ -5423,26 +5318,15 @@ export class ToolsView extends LitElement {
                       This server is unavailable. Return to All tools to see the
                       servers you can access.
                     </p>`
-                : native
-                  ? this.loading
-                    ? html`<div
-                        class="tools-placeholder"
-                        role="status"
-                        aria-label="Loading tools"
-                      >
-                        ${Array.from({ length: 8 }, () => html`<sl-skeleton></sl-skeleton>`)}
-                      </div>`
-                    : this._renderNativeTab()
-                  : (sets && isNewConsole()) ||
-                      (this.selectedToolSet && this.activeTab !== 'clients')
-                    ? nothing
-                    : this._renderTabs()
+                : (sets && isNewConsole()) ||
+                    (this.selectedToolSet && this.activeTab !== 'clients')
+                  ? nothing
+                  : this._renderTabs()
           }
           <mcp-setup-dialog
-            .setupBlocker=${this.toolsContextLoading ? 'Checking tool set access…' : selectedSetBlocker(this.selectedToolSet) || assignmentBlocker(this.memberAccess)}
-            .setSlug=${this.selectedToolSet?.slug ?? ''}
-            .setId=${this.selectedToolSet?.id ?? ''}
-            .inheritedSlug=${this.assignments[0]?.slug ?? ''}
+            .servers=${this.visibleServers}
+            .selectedSet=${selected}
+            .setSlug=${selected?.slug || this.assignments[0]?.slug || ''}
             .assignedSets=${this.assignments.map((a) => a.name)}
             ?open=${this.showSetupDialog}
             @close=${() => (this.showSetupDialog = false)}

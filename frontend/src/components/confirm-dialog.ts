@@ -129,9 +129,9 @@ export class ConfirmDialog extends LitElement {
     // A second ask while one is pending cancels the first rather than
     // stranding its caller in a promise that never settles.
     this.settle(false);
-    const { returnFocusOnCancel, signal, ...question } = options;
-    this.returnFocusOnCancel = returnFocusOnCancel;
-    this.options = question;
+    this.options?.signal?.removeEventListener('abort', this.dismiss);
+    this.options = options;
+    options.signal?.addEventListener('abort', this.dismiss, { once: true });
     this.settled = false;
     const promise = new Promise<boolean>((resolve) => {
       this.resolver = resolve;

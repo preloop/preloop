@@ -157,17 +157,24 @@ export class McpConnectionSetup extends LitElement {
   `;
 
   protected willUpdate(changed: PropertyValues<this>): void {
-    if (changed.has('serverId')) {
-      this.slug = '';
+    if (!this.personalServerId) return;
+    const previous = changed.get('user');
+    const target = this.servers.find((server) => server.id === this.serverId);
+    if (
+      !this.inventoryReady ||
+      !this.user?.id ||
+      this.user.enroll_only ||
+      (changed.has('user') &&
+        (previous?.id !== this.user.id ||
+          previous?.account_id !== this.user.account_id)) ||
+      this.serverId !== this.personalServerId ||
+      target?.connection_mode !== 'per_member' ||
+      target.status === 'disabled' ||
+      target.member_connection_state == null
+    ) {
       this.personalServerId = '';
-      this.clients = null;
-      this.clientError = false;
+      this.send('setup-personal-finished');
     }
-  }
-
-  disconnectedCallback(): void {
-    this.discovery = this.managed = false;
-    super.disconnectedCallback();
   }
 
   protected updated(changed: PropertyValues<this>): void {
@@ -423,9 +430,8 @@ export class McpConnectionSetup extends LitElement {
           ${
             this.inventoryReady &&
             member &&
-            server &&
-            personalServer(server) &&
-            knownState(server.member_connection_state)
+            server?.member_connection_state != null &&
+            server.status !== 'disabled'
               ? html`<sl-button
                   size="small"
                   @click=${() => {
@@ -582,15 +588,14 @@ export class McpConnectionSetup extends LitElement {
     }
     if (
       server.connection_mode === 'per_member' &&
-      (!personalServer(server) || !knownState(server.member_connection_state))
+      server.member_connection_state == null
     )
       return 'Your connection status is unavailable. Refresh setup status.';
     if (server.connection_mode === 'per_member' && !member?.connected)
       return 'Authorize your own provider sign-in first.';
     if (!discovered)
       return 'Enable or discover at least one tool for this service.';
-    if (!eligible)
-      return 'No tools from this service are confirmed in all your assigned sets. Check What you can call or ask an account admin.';
+    if (this.setupBlocked) return 'Check tool set access before connecting.';
     if (this.setStatus === 'loading') return 'Checking tool set access…';
     if (this.setStatus === 'error')
       return 'Refresh setup status to check tool set access again.';

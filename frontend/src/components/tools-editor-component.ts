@@ -132,7 +132,6 @@ const GROUP_TOOL_LIMIT = 25;
 @customElement('tools-editor-component')
 export class ToolsEditorComponent extends LitElement {
   @property({ attribute: false }) canManageConnections = false;
-  @property({ attribute: false }) memberId?: string;
   @property({ attribute: false }) permissions: UserPermissions;
   private can(permission: string): boolean {
     return hasPermission(this.permissions, permission);
@@ -1231,12 +1230,7 @@ export class ToolsEditorComponent extends LitElement {
       ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${server.last_error || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
       ${
         readOnly ||
-        !canManageServer(
-          this.permissions,
-          this.memberId,
-          server,
-          'edit_mcp_servers'
-        ) ||
+        !this.can('edit_mcp_servers') ||
         (server.connection_mode === 'per_member' && !this.canManageConnections)
           ? nothing
           : html`
@@ -1265,21 +1259,10 @@ export class ToolsEditorComponent extends LitElement {
     const server = group.server;
     const discovery = server?.connection_mode === 'per_member';
     const canEdit =
-      (!discovery || this.canManageConnections) &&
-      canManageServer(
-        this.permissions,
-        this.memberId,
-        server,
-        'edit_mcp_servers'
-      );
+      (!discovery || this.canManageConnections) && this.can('edit_mcp_servers');
     const canScan =
       (!discovery || this.canManageConnections) &&
-      canManageServer(
-        this.permissions,
-        this.memberId,
-        server,
-        'manage_mcp_servers'
-      );
+      this.can('manage_mcp_servers');
     return html` ${
       group.type === 'imported' &&
       this.mode === 'global' &&
@@ -1307,13 +1290,8 @@ export class ToolsEditorComponent extends LitElement {
       !readOnly &&
       (canEdit ||
         canScan ||
-        canManageServer(
-          this.permissions,
-          this.memberId,
-          server,
-          'delete_mcp_servers'
-        ) ||
-        canWriteToolRules(this.permissions))
+        this.can('delete_mcp_servers') ||
+        this.can('manage_tools'))
         ? html`
             <div
               class="section-actions"
@@ -1542,12 +1520,7 @@ export class ToolsEditorComponent extends LitElement {
                     !readOnly &&
                     (server?.connection_mode !== 'per_member' ||
                       this.canManageConnections) &&
-                    canManageServer(
-                      this.permissions,
-                      this.memberId,
-                      server,
-                      'manage_mcp_servers'
-                    )
+                    this.can('manage_mcp_servers')
                       ? html`<sl-button
                           size="small"
                           variant="text"

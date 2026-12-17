@@ -2869,19 +2869,25 @@ class FlowExecutionOrchestrator:
         """Create or update the shared runtime session for this flow execution."""
         if not self.flow or not self.execution_log or not self.flow.account_id:
             return None
+        if self._event_flow() is None:
+            raise ValueError("Runtime source unavailable")
 
         now = datetime.now(timezone.utc)
         execution_started_at = getattr(self.execution_log, "start_time", None) or now
-        previous_runtime_session = crud_runtime_session.get_by_source(
-            self.db,
-            account_id=self.flow.account_id,
-            session_source_type="flow_execution",
-            session_source_id=str(self.execution_log.id),
-        )
+        with self.db.no_autoflush:
+            previous_runtime_session = crud_runtime_session.get_by_source(
+                self.db,
+                account_id=self.flow.account_id,
+                session_source_type="flow_execution",
+                for_execution=True,
+                session_source_id=str(self.execution_log.id),
+            )
         self.runtime_session = crud_runtime_session.upsert_by_source(
             self.db,
             account_id=self.flow.account_id,
             session_source_type="flow_execution",
+            for_execution=True,
+            execution_flow_id=self.flow_id,
             session_source_id=str(self.execution_log.id),
             session_reference=session_reference,
             runtime_principal_type="flow_execution",
@@ -2986,6 +2992,20 @@ class FlowExecutionOrchestrator:
             )
         return self.runtime_session
 
+    def _record_runtime_attempt(self, *, launch_name: str | None = None) -> None:
+        """Record the same launch scope at preparation and container start."""
+        flow = self._event_flow()
+        if flow is None or not self.execution_log or self._runtime_attempt_id is None:
+            raise ValueError("Runtime source unavailable")
+        crud_flow_execution.record_runtime_attempt(
+            self.db,
+            account_id=str(flow.account_id),
+            flow_id=self.flow_id,
+            execution_id=self.execution_log.id,
+            attempt_id=self._runtime_attempt_id,
+            launch_name=launch_name,
+        )
+
     def _create_temporary_api_token(self) -> tuple[Optional[str], Optional[uuid.UUID]]:
         """
         Create a temporary API token for this flow execution.
@@ -2995,20 +3015,15 @@ class FlowExecutionOrchestrator:
         """
         try:
             runtime_session = self._sync_runtime_session()
-            if self.execution_log and self._runtime_attempt_id:
-                crud_flow_execution.record_runtime_attempt(
-                    self.db,
-                    execution_id=self.execution_log.id,
-                    attempt_id=self._runtime_attempt_id,
-                )
+            if runtime_session is None or not self.execution_log:
+                return None, None
+            self._record_runtime_attempt()
             return create_flow_runtime_token(
                 self.db,
                 flow=self.flow,
                 attempt_id=self._runtime_attempt_id,
-                execution_id=self.execution_log.id if self.execution_log else None,
-                runtime_session_id=(
-                    runtime_session.id if runtime_session is not None else None
-                ),
+                execution_id=self.execution_log.id,
+                runtime_session_id=runtime_session.id,
                 # The model this execution actually runs, after overrides,
                 # routing and the unavailable-routing fallback.
                 ai_model_id=getattr(getattr(self, "ai_model", None), "id", None),
@@ -5798,12 +5813,7 @@ class FlowExecutionOrchestrator:
                         flow_id=str(self.flow_id),
                         require_finished=True,
                     )
-                crud_flow_execution.record_runtime_attempt(
-                    self.db,
-                    execution_id=self.execution_log.id,
-                    attempt_id=self._runtime_attempt_id,
-                    launch_name=launch,
-                )
+                self._record_runtime_attempt(launch_name=launch)
                 agent_executor.pull_progress = self._record_pull_progress
                 agent_executor.check_launch_claim = self._check_launch_claim
 

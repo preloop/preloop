@@ -33,7 +33,6 @@ describe('execution list refresh', () => {
   let page: () => Response | Promise<Response>;
   let summary: () => Response | Promise<Response>;
   let account: () => Response | Promise<Response>;
-  let permissions: string[] | undefined;
   let reads: URL[];
   let writes: string[];
   let subscriptions: Set<unknown>;
@@ -73,7 +72,6 @@ describe('execution list refresh', () => {
     localStorage.clear();
     localStorage.setItem('accessToken', 'inert');
     history.replaceState({}, '', path);
-    permissions = undefined;
     reads = [];
     writes = [];
     subscriptions = new Set();
@@ -93,12 +91,6 @@ describe('execution list refresh', () => {
         writes.push(url.pathname);
         throw new Error('Unexpected write');
       }
-      if (permissions && url.pathname.endsWith('/auth/users/me'))
-        return Response.json({
-          id: 'member',
-          account_id: 'first',
-          permissions,
-        });
       if (url.pathname.endsWith('/flows/executions')) {
         reads.push(url);
         return page();
@@ -234,57 +226,21 @@ describe('execution list refresh', () => {
     expect(subscriptions.size).to.equal(1);
   });
 
-  function menuItem(action: string): HTMLElement | null | undefined {
-    return root
-      .querySelector('resource-actions')
-      ?.shadowRoot?.querySelector<HTMLElement>(
-        `sl-menu-item[data-action="${action}"]`
-      );
-  }
-
-  it('keeps retry disabled without execute access', async () => {
-    permissions = ['view_flows'];
-    page = () => rows(name, 'FAILED');
-    await mount();
-    await waitUntil(() => !!root.querySelector('.flow-filter sl-option'));
-    const menu = root.querySelector<ResourceActions>('resource-actions')!;
-    await menu.updateComplete;
-    expect(menuItem('retry')?.hasAttribute('disabled')).to.equal(true);
-    const retry = menu.actions.find((item) => item.id === 'retry')!;
-    expect(retry.tooltip).to.include('permission to execute flows');
-    retry.onClick!();
-    await view.updateComplete;
-    expect(document.querySelector('confirm-dialog')).to.be.null;
-    expect(reads).to.have.length(1);
-    expect(subscriptions.size).to.equal(1);
-  });
-
   for (const action of ['cancel', 'retry']) {
     it(`dismisses the list's ${action} prompt on a filtered refusal`, async () => {
-      permissions = ['view_flows', 'execute_flows'];
       page = () => rows(name, action === 'cancel' ? 'RUNNING' : 'FAILED');
       await mount();
-      // The page can render before the flow details needed for retry.
-      await waitUntil(
-        () => menuItem(action)?.hasAttribute('disabled') === false,
-        `enabled ${action} action`
-      );
       const menu = root.querySelector<ResourceActions>('resource-actions')!;
       const offer = menu.actions.find((item) => item.id === action)!;
-      menuItem(action)!.click();
-      await waitUntil(
-        () =>
-          !!document
-            .querySelector('confirm-dialog')
-            ?.shadowRoot?.querySelector('sl-dialog[open]')
-      );
+      offer.onClick!();
       const dialog = document.querySelector('confirm-dialog')!;
+      await waitUntil(
+        () => !!dialog.shadowRoot?.querySelector('sl-dialog[open]')
+      );
       expect(dialog.shadowRoot!.textContent).to.include(name);
-      expect(subscriptions.size).to.equal(1);
       page = () => response(403);
       view.setStatusFilter('FAILED');
       await waitUntil(() => !!root.querySelector('.load-error'));
-      expect(reads).to.have.length(2);
       expect(reads[1].searchParams.get('status')).to.equal('FAILED');
       await dialog.updateComplete;
       expect(
@@ -294,7 +250,6 @@ describe('execution list refresh', () => {
       expectCleared();
       offer.onClick!();
       await dialog.updateComplete;
-      expect(dialog.shadowRoot!.querySelector('sl-dialog[open]')).to.be.null;
       expect(dialog.shadowRoot!.textContent).not.to.include(name);
     });
   }

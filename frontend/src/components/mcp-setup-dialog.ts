@@ -118,8 +118,7 @@ export class MCPSetupDialog extends LitElement {
   /** The New tool set row can already have an explicit URL choice. */
   @property({ attribute: false }) initialDiscovery = false;
   @property({ attribute: false }) assignedSets: string[] = [];
-  /** The personal endpoint can inherit a set without directly assigning it. */
-  @property() inheritedSlug = '';
+  @property({ attribute: false }) selectedSet: ToolSet | null = null;
   @property() setSlug = '';
   @property() setId = '';
   @property() setupBlocker = '';
@@ -138,6 +137,11 @@ export class MCPSetupDialog extends LitElement {
     return this.scopeChanged
       ? 'Tool set access changed. Reopen setup to review the endpoint.'
       : this.setupBlocker;
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.open = false;
   }
 
   disconnectedCallback(): void {
@@ -218,19 +222,17 @@ export class MCPSetupDialog extends LitElement {
       }}
     >
       ${
-        this.blocker
-          ? html`<p role="alert">${this.blocker}</p>`
-          : this.custom && this.open
-            ? html`<preloop-deploy-wizard
-                initial-path="custom"
-                initial-usage="mcp"
-                .discovery=${this.discovery && (!!this.setSlug || !this.inheritedSlug)}
-                .initialSetSlug=${this.setSlug}
-                .initialSetId=${this.setId}
-                @deploy-cancel=${() => (this.custom = false)}
-                @deploy-wizard-done=${() => this.dispatchEvent(new CustomEvent('close'))}
-              ></preloop-deploy-wizard>`
-            : this.renderClientSetup()
+        this.custom && this.open
+          ? html`<preloop-deploy-wizard
+              initial-path="custom"
+              initial-usage="mcp"
+              .discovery=${this.discovery}
+              .initialSet=${this.selectedSet}
+              .initialSetSlug=${this.selectedSet?.slug ?? (this.assignedSets.length ? '' : this.setSlug)}
+              @deploy-cancel=${() => (this.custom = false)}
+              @deploy-wizard-done=${() => this.dispatchEvent(new CustomEvent('close'))}
+            ></preloop-deploy-wizard>`
+          : this.renderClientSetup()
       }
     </sl-dialog>`;
   }
