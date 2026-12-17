@@ -320,6 +320,7 @@ describe('Inbox, the routed queue', () => {
               price_gap: true,
               model: 'example',
               ai_model_id: 'model-1',
+              can_edit_model: true,
               requests: 4,
             },
           }),

@@ -25464,6 +25464,139 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/console/price-gaps:
+    get:
+      tags:
+      - Console
+      summary: List Price Gaps
+      description: "Diagnosed unpriced models, without the ones this person dismissed.\n\
+        \nArgs:\n    include_dismissed: Also return this person's dismissed gaps,\
+        \ marked.\n    user: The signed-in caller.\n    db: Database session.\n\n\
+        Returns:\n    ``items`` and ``total``; each item names its cause, its dates,\
+        \ the\n    editor it can open and whether its past period can be priced."
+      operationId: list_price_gaps_api_v1_console_price_gaps_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: include_dismissed
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Dismissed
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Price Gaps Api V1 Console Price Gaps Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/price-gaps/dismissals/{item_id}:
+    put:
+      tags:
+      - Console
+      summary: Dismiss Price Gap
+      description: "Stop showing one gap to the caller until it changes or grows.\n\
+        \nThe server reads the gap again: if its cause changed or a newer unpriced\n\
+        request arrived since the person looked, the dismissal is refused with\n409\
+        \ so they review what is new instead of hiding it unseen.\n\nArgs:\n    payload:\
+        \ The fingerprint and latest request the person saw.\n    item_id: The gap's\
+        \ Inbox item id, ``price:<alias>``.\n    user: The signed-in caller.\n   \
+        \ db: Database session.\n\nReturns:\n    The stored dismissal."
+      operationId: dismiss_price_gap_api_v1_console_price_gaps_dismissals__item_id__put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 7
+          maxLength: 255
+          pattern: '^price:'
+          title: Item Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PriceGapDismissRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Dismiss Price Gap Api V1 Console Price Gaps Dismissals  Item
+                  Id  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    delete:
+      tags:
+      - Console
+      summary: Restore Price Gap
+      description: "Show a gap the caller dismissed again.\n\nArgs:\n    item_id:\
+        \ The gap's Inbox item id.\n    user: The signed-in caller.\n    db: Database\
+        \ session.\n\nReturns:\n    204 when restored."
+      operationId: restore_price_gap_api_v1_console_price_gaps_dismissals__item_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 7
+          maxLength: 255
+          pattern: '^price:'
+          title: Item Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/guide/me:
     get:
       tags:
@@ -94098,6 +94231,24 @@ components:
       type: object
       title: PriceCatalogInfo
       description: Provenance of the vendored model-price catalog.
+    PriceGapDismissRequest:
+      properties:
+        fingerprint:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Fingerprint
+        last_at:
+          type: string
+          format: date-time
+          title: Last At
+          description: Latest unpriced request shown to the person (UTC).
+      type: object
+      required:
+      - fingerprint
+      - last_at
+      title: PriceGapDismissRequest
+      description: What the person looked at when they dismissed the gap.
     PrincipalBinding:
       properties:
         tool_set_id:

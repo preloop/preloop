@@ -1,0 +1,512 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import type { InboxRow } from '../console-inbox-item';
+import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
+import './inbox-notice';
+import type { InboxNotice } from './inbox-notice';
+import type { PriceGapRepair } from './price-gap-repair';
+
+const ALIAS = 'example/legacy-model';
+const FIRST = '2026-11-02T09:30:00+00:00';
+const LAST = '2026-11-05T09:30:00+00:00';
+
+function gapRow(evidence: Record<string, unknown> = {}): InboxRow {
+  return {
+    id: `price:${ALIAS}`,
+    kind: 'limits',
+    priority: 5,
+    deadline: null,
+    requested_at: FIRST,
+    decided_at: null,
+    revision: '3',
+    eligible: true,
+    title: `${ALIAS} needs a price`,
+    detail: 'Review unpriced requests',
+    evidence: {
+      price_gap: true,
+      model: ALIAS,
+      requests: 3,
+      ai_model_id: null,
+      first_at: FIRST,
+      last_at: LAST,
+      can_edit: true,
+      cause: 'id_absent',
+      providers: ['example-provider'],
+      model_name: null,
+      current_alias: null,
+      gap_fingerprint: 'a'.repeat(64),
+      ...evidence,
+    },
+    case_id: null,
+    fingerprint: null,
+    state: 'waiting',
+  };
+}
+
+async function mount(
+  row: InboxRow,
+  permissions: string[] | null = null,
+  compact = false
+): Promise<InboxNotice> {
+  const element = await fixture<InboxNotice>(
+    html`<inbox-notice
+      ?compact=${compact}
+      .row=${row}
+      .permissions=${permissions}
+    ></inbox-notice>`
+  );
+  await element.updateComplete;
+  return element;
+}
+
+const text = (element: InboxNotice) =>
+  element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+
+const buttons = (element: InboxNotice) =>
+  Array.from(element.shadowRoot!.querySelectorAll('sl-button'));
+
+const button = (element: InboxNotice, label: string) =>
+  buttons(element).find((b) => b.textContent!.trim() === label) as
+    HTMLElement | undefined;
+
+const hrefs = (element: InboxNotice) =>
+  Array.from(element.shadowRoot!.querySelectorAll('a'), (a) => ({
+    text: a.textContent!.trim(),
+    href: a.getAttribute('href'),
+  }));
+
+function json(body: unknown, status = 200): Response {
+  return new Response(status === 204 ? null : JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('inbox-notice: unpriced models', () => {
+  let fetchStub: sinon.SinonStub;
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-token');
+    fetchStub = sinon.stub(window, 'fetch');
+  });
+
+  afterEach(() => {
+    fetchStub.restore();
+    localStorage.removeItem('accessToken');
+  });
+
+  it('explains a missing model record instead of landing on an empty search', async () => {
+    const element = await mount(gapRow());
+    expect(text(element)).to.contain(
+      `no model you can open answers to ${ALIAS}`
+    );
+    expect(text(element)).to.contain('cannot be re-estimated');
+    expect(hrefs(element).map((a) => a.text)).not.to.include('Set price');
+    expect(
+      hrefs(element).some((a) => (a.href ?? '').includes('/console/models?q='))
+    ).to.equal(false);
+    // Dates and context.
+    expect(text(element)).to.contain('example-provider');
+    expect(element.shadowRoot!.querySelector(`time[datetime="${FIRST}"]`)).to
+      .exist;
+    expect(element.shadowRoot!.querySelector(`time[datetime="${LAST}"]`)).to
+      .exist;
+    expect(button(element, 'Dismiss for me')).to.exist;
+  });
+
+  it('opens the authorized price editor in one step with the Spend return', async () => {
+    const element = await mount(
+      gapRow({
+        cause: 'unknown_price',
+        ai_model_id: 'model-1',
+        can_edit_model: true,
+        model_name: 'Example',
+      }),
+      ['view_cost', 'edit_ai_models']
+    );
+    const set = hrefs(element).find((a) => a.text === 'Set price')!;
+    expect(set.href).to.equal(
+      '/console/models/model-1?pricing=edit&back=' +
+        encodeURIComponent('/console/spend?group=model')
+    );
+  });
+
+  it('withholds the editor without model access and says who can act', async () => {
+    const element = await mount(
+      gapRow({ cause: 'unknown_price', ai_model_id: 'model-1' }),
+      ['view_cost']
+    );
+    expect(hrefs(element).map((a) => a.text)).not.to.include('Set price');
+    expect(text(element)).to.contain('An admin with model and budget access');
+    expect(button(element, 'Dismiss for me')).to.exist;
+  });
+
+  it('opens no editor the server did not grant, whatever the role', async () => {
+    const element = await mount(
+      gapRow({
+        cause: 'disabled',
+        ai_model_id: 'model-1',
+        model_name: 'Example',
+        can_edit_model: false,
+      }),
+      ['view_cost', 'edit_ai_models', 'manage_budgets']
+    );
+    expect(
+      hrefs(element).some((a) => (a.href ?? '').includes('/console/models/'))
+    ).to.equal(false);
+  });
+
+  it('names each traced cause', async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ cause: 'unavailable' }, 'not available to you'],
+      [{ cause: 'ambiguous' }, 'More than one provider or model answers'],
+      [{ cause: 'retired', model_name: 'Example' }, 'Example is retired'],
+      [{ cause: 'disabled', model_name: 'Example' }, 'gateway turned off'],
+      [
+        {
+          cause: 'renamed',
+          model_name: 'Example',
+          current_alias: 'example/new',
+        },
+        'Example now answers to example/new',
+      ],
+      [
+        { cause: 'built_in', model_name: 'Example' },
+        'built-in model, so its own price is not edited here',
+      ],
+      [{ cause: 'priced_since', model_name: 'Example' }, 'has a price now'],
+    ];
+    for (const [evidence, sentence] of cases) {
+      const element = await mount(gapRow(evidence));
+      expect(text(element), String(evidence.cause)).to.contain(sentence);
+    }
+  });
+
+  it('offers pricing the exact past period only where it is safe', async () => {
+    const admin = ['view_cost', 'edit_ai_models', 'manage_budgets'];
+    const builtIn = {
+      cause: 'built_in',
+      ai_model_id: 'model-1',
+      can_edit_model: false,
+    };
+    expect(button(await mount(gapRow(builtIn), admin), 'Price past requests'))
+      .to.exist;
+    for (const evidence of [
+      { cause: 'id_absent' },
+      { cause: 'unavailable' },
+      { cause: 'ambiguous' },
+      { ...builtIn, providers: ['a', 'b'] },
+      { ...builtIn, last_at: '2027-03-01T00:00:00+00:00' },
+    ])
+      expect(
+        button(await mount(gapRow(evidence), admin), 'Price past requests'),
+        JSON.stringify(evidence)
+      ).not.to.exist;
+    expect(
+      button(
+        await mount(gapRow(builtIn), ['view_cost', 'edit_ai_models']),
+        'Price past requests'
+      )
+    ).not.to.exist;
+  });
+
+  it('dismisses for this person only and keeps a receipt with Undo', async () => {
+    fetchStub.resolves(json({ id: `price:${ALIAS}` }));
+    const element = await mount(gapRow());
+    button(element, 'Dismiss for me')!.click();
+    await waitUntil(() => text(element).includes('Dismissed for you'));
+    const [url, init] = fetchStub.firstCall.args as [string, RequestInit];
+    expect(url).to.contain(
+      '/api/v1/console/price-gaps/dismissals/' +
+        encodeURIComponent(`price:${ALIAS}`)
+    );
+    expect(init.method).to.equal('PUT');
+    expect(JSON.parse(String(init.body))).to.deep.equal({
+      fingerprint: 'a'.repeat(64),
+      last_at: LAST,
+    });
+    expect(text(element)).to.contain('Others still see it');
+    await waitUntil(
+      () =>
+        element.shadowRoot!.activeElement ===
+        element.shadowRoot!.querySelector('.dismissed')
+    );
+    fetchStub.resetHistory();
+    fetchStub.resolves(json(null, 204));
+    button(element, 'Undo')!.click();
+    await waitUntil(() => text(element).includes('Dismiss for me'));
+    expect((fetchStub.firstCall.args[1] as RequestInit).method).to.equal(
+      'DELETE'
+    );
+  });
+
+  it('rolls the notice back when the dismissal fails', async () => {
+    fetchStub.resolves(json({ detail: 'boom' }, 500));
+    const element = await mount(gapRow());
+    button(element, 'Dismiss for me')!.click();
+    await waitUntil(() => text(element).includes('Could not dismiss'));
+    expect(text(element)).not.to.contain('Dismissed for you');
+    expect(button(element, 'Dismiss for me')).to.exist;
+  });
+
+  it('asks for a new look when the gap changed since it was shown', async () => {
+    fetchStub.resolves(
+      json({ detail: 'This price gap changed. Review it again.' }, 409)
+    );
+    const changed = sinon.spy();
+    window.addEventListener(INBOX_CHANGED_EVENT, changed);
+    try {
+      const element = await mount(gapRow());
+      button(element, 'Dismiss for me')!.click();
+      await waitUntil(() => text(element).includes('Review it again'));
+      expect(changed.calledOnce).to.equal(true);
+      expect(text(element)).not.to.contain('Dismissed for you');
+    } finally {
+      window.removeEventListener(INBOX_CHANGED_EVENT, changed);
+    }
+  });
+
+  it('keeps fix and dismiss in the compact notification', async () => {
+    const element = await mount(
+      gapRow({
+        cause: 'unknown_price',
+        ai_model_id: 'model-1',
+        can_edit_model: true,
+      }),
+      ['view_cost', 'edit_ai_models'],
+      true
+    );
+    expect(hrefs(element).map((a) => a.text)).to.include('Set price');
+    expect(element.shadowRoot!.querySelector('sl-button')).not.to.exist;
+    fetchStub.resolves(json({ id: `price:${ALIAS}` }));
+    const dismiss =
+      element.shadowRoot!.querySelector<HTMLButtonElement>('button.link')!;
+    expect(dismiss.textContent!.trim()).to.equal('Dismiss for me');
+    dismiss.click();
+    await waitUntil(() => text(element).includes('Dismissed for you'));
+    expect(text(element)).to.contain('Undo');
+    const missing = await mount(gapRow(), null, true);
+    expect(hrefs(missing).map((a) => a.href)).to.include(
+      '/console/inbox?item=' + encodeURIComponent(`price:${ALIAS}`)
+    );
+  });
+});
+
+describe('price-gap-repair', () => {
+  let fetchStub: sinon.SinonStub;
+  const offer = {
+    id: `price:${ALIAS}`,
+    model_alias: ALIAS,
+    requests: 3,
+    first_at: FIRST,
+    last_at: LAST,
+    providers: ['example-provider'],
+    cause: 'built_in',
+    ai_model_id: 'model-1',
+    model_name: 'Example',
+    current_alias: ALIAS,
+    fingerprint: 'a'.repeat(64),
+    editor: { available: false, ai_model_id: 'model-1' },
+    dismissed: false,
+    historical: {
+      available: true,
+      reason: null,
+      provider: 'example-provider',
+      model_alias: ALIAS,
+      ai_model_id: 'model-1',
+      start: FIRST,
+      end: '2026-11-05T09:30:01+00:00',
+    },
+  };
+  const preview = {
+    rows_examined: 3,
+    rows_updated: 0,
+    rows_skipped: 0,
+    cost_before: 0,
+    cost_after: 0.42,
+    dry_run: true,
+    preview_token: 'token-1',
+    source_changes: { 'unpriced → override': 3 },
+  };
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-token');
+    fetchStub = sinon.stub(window, 'fetch');
+  });
+
+  afterEach(() => {
+    fetchStub.restore();
+    localStorage.removeItem('accessToken');
+  });
+
+  async function open(): Promise<PriceGapRepair> {
+    const element = await fixture<PriceGapRepair>(
+      html`<price-gap-repair .gapId=${`price:${ALIAS}`}></price-gap-repair>`
+    );
+    await element.show();
+    await element.updateComplete;
+    return element;
+  }
+
+  const body = (element: PriceGapRepair) =>
+    element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+
+  const footer = (element: PriceGapRepair, label: string) =>
+    Array.from(element.shadowRoot!.querySelectorAll('sl-button')).find(
+      (b) => b.textContent!.trim() === label
+    ) as HTMLElement | undefined;
+
+  function type(element: PriceGapRepair, index: number, value: string): void {
+    const input = element.shadowRoot!.querySelectorAll('sl-input')[
+      index
+    ] as HTMLElement & { value: string };
+    input.value = value;
+    input.dispatchEvent(new Event('sl-input'));
+  }
+
+  function route(handlers: Record<string, (init: RequestInit) => Response>) {
+    fetchStub.callsFake(async (url: string, init: RequestInit = {}) => {
+      const key = `${init.method ?? 'GET'} ${new URL(url, location.href).pathname}`;
+      const handler = handlers[key];
+      if (!handler) throw new Error('unexpected ' + key);
+      return handler(init);
+    });
+  }
+
+  it('shows the exact scope, previews, and applies only on confirmation', async () => {
+    const created: unknown[] = [];
+    const reprices: Record<string, unknown>[] = [];
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
+      'POST /api/v1/billing/cost/pricing-overrides': (init) => {
+        created.push(JSON.parse(String(init.body)));
+        return json({ id: 'override-1' });
+      },
+      'POST /api/v1/cost/reprice': (init) => {
+        const sent = JSON.parse(String(init.body));
+        reprices.push(sent);
+        return json(
+          sent.dry_run
+            ? preview
+            : { ...preview, dry_run: false, rows_updated: 3 }
+        );
+      },
+    });
+    const element = await open();
+    expect(body(element)).to.contain('example-provider');
+    expect(body(element)).to.contain('2026-11-02 09:30:00 UTC');
+    footer(element, 'Review')!.click();
+    await waitUntil(() => body(element).includes('Enter a nonnegative'));
+    type(element, 0, '-1');
+    footer(element, 'Review')!.click();
+    await element.updateComplete;
+    expect(created).to.have.length(0);
+    type(element, 0, '3');
+    type(element, 1, '15');
+    footer(element, 'Review')!.click();
+    await waitUntil(() => footer(element, 'Apply to past usage'));
+    expect(created[0]).to.include({
+      model_alias: ALIAS,
+      provider_name: 'example-provider',
+      ai_model_id: 'model-1',
+      input_price_per_1k: 0.003,
+      output_price_per_1k: 0.015,
+      effective_from: FIRST,
+      effective_until: '2026-11-05T09:30:01+00:00',
+    });
+    expect(reprices[0]).to.include({ dry_run: true, only_unpriced: true });
+    expect(body(element)).to.contain('Actual charges and budget counters stay');
+    expect(body(element)).not.to.contain('UTC UTC');
+    footer(element, 'Apply to past usage')!.click();
+    await waitUntil(() => body(element).includes('3 estimates updated'));
+    expect(reprices[1]).to.include({
+      dry_run: false,
+      preview_token: 'token-1',
+    });
+  });
+
+  it('removes the draft price when the review is cancelled', async () => {
+    const deleted: string[] = [];
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
+      'POST /api/v1/billing/cost/pricing-overrides': () =>
+        json({ id: 'override-1' }),
+      'POST /api/v1/cost/reprice': () => json(preview),
+      'DELETE /api/v1/billing/cost/pricing-overrides/override-1': () => {
+        deleted.push('override-1');
+        return json(null, 204);
+      },
+    });
+    const element = await open();
+    type(element, 0, '3');
+    footer(element, 'Review')!.click();
+    await waitUntil(() => footer(element, 'Apply to past usage'));
+    footer(element, 'Cancel')!.click();
+    await waitUntil(() => deleted.length === 1);
+  });
+
+  it('rolls the draft back when the recalculation fails', async () => {
+    const deleted: string[] = [];
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
+      'POST /api/v1/billing/cost/pricing-overrides': () =>
+        json({ id: 'override-1' }),
+      'POST /api/v1/cost/reprice': (init) =>
+        JSON.parse(String(init.body)).dry_run
+          ? json(preview)
+          : json({ detail: 'failed' }, 500),
+      'DELETE /api/v1/billing/cost/pricing-overrides/override-1': () => {
+        deleted.push('override-1');
+        return json(null, 204);
+      },
+    });
+    const element = await open();
+    type(element, 0, '3');
+    footer(element, 'Review')!.click();
+    await waitUntil(() => footer(element, 'Apply to past usage'));
+    footer(element, 'Apply to past usage')!.click();
+    await waitUntil(() => body(element).includes('Nothing changed'));
+    expect(deleted).to.deep.equal(['override-1']);
+  });
+
+  it('asks for a new review when the preview went stale', async () => {
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
+      'POST /api/v1/billing/cost/pricing-overrides': () =>
+        json({ id: 'override-1' }),
+      'POST /api/v1/cost/reprice': (init) =>
+        JSON.parse(String(init.body)).dry_run
+          ? json(preview)
+          : json({ detail: 'Review the change again.' }, 409),
+    });
+    const element = await open();
+    type(element, 0, '3');
+    footer(element, 'Review')!.click();
+    await waitUntil(() => footer(element, 'Apply to past usage'));
+    footer(element, 'Apply to past usage')!.click();
+    await waitUntil(() => body(element).includes('Review the change again.'));
+    expect(footer(element, 'Review')).to.exist;
+  });
+
+  it('explains why a period cannot be priced', async () => {
+    route({
+      'GET /api/v1/console/price-gaps': () =>
+        json({
+          items: [
+            {
+              ...offer,
+              historical: {
+                ...offer.historical,
+                available: false,
+                reason: 'overrides_unavailable',
+              },
+            },
+          ],
+        }),
+    });
+    const element = await open();
+    expect(body(element)).to.contain('Custom model prices are not available');
+    expect(footer(element, 'Review')).not.to.exist;
+    expect(footer(element, 'Close')).to.exist;
+  });
+});

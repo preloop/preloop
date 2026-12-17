@@ -304,6 +304,9 @@ describe('inbox-notice', () => {
         {
           price_gap: true,
           model: 'example',
+          ai_model_id: 'model-1',
+          can_edit_model: true,
+          cause: 'unknown_price',
           requests: 7,
           first_at: null,
           last_at: null,
