@@ -89,6 +89,14 @@ import { stateLabels } from './session-criteria';
 /** Shown under the composer before the first local send and after release. */
 export const TAKEOVER_NOTICE = 'Sending takes control until you release it.';
 export const NO_ACCESS = 'This session is unavailable to you.';
+/**
+ * The shared access request only takes the person's own refused approval
+ * case, so a refused session read cannot open it. Give truthful guidance
+ * that is the same for a hidden and a missing session.
+ */
+const SESSIONS_LINK = { href: '/console/sessions', label: 'Go to Sessions' };
+export const NO_ACCESS_HELP =
+  'To see it, ask an admin of this account for access to sessions.';
 export const UPDATES_STOPPED =
   'Updates stopped. Showing the last received turn.';
 export const EMPTY_SESSION = 'This session has no recorded turns yet.';
@@ -1435,6 +1443,8 @@ export class SessionCaseView extends LitElement {
             : ''
         }
         .noAccess=${this.noAccess ? NO_ACCESS : ''}
+        .noAccessHelp=${NO_ACCESS_HELP}
+        .noAccessLink=${SESSIONS_LINK}
         .retry=${() => this.refresh()}
         @case-tab=${(event: CustomEvent<{ tab: SessionMode }>) =>
           this.selectMode(event.detail.tab)}
