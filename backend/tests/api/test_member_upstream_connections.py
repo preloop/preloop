@@ -27,7 +27,11 @@ from tests.services.test_mcp_outbound_protocol import Peer, install_peer
 def rpc(client: TestClient, path: str, bearer: str, label: str) -> dict[str, Any]:
     """Exercise tool exec or the MCP HTTP/set entry point with the same caller."""
     headers = {"Authorization": "Bearer " + bearer}
-    args = {"region": label}
+    args: dict[str, Any] = {"region": label}
+    name = "echo"
+    if path.endswith("/discovery"):
+        args = {"name": name, "arguments": args}
+        name = "call_tool"
     if path.startswith("/api"):
         response = client.post(path, headers=headers, json=args)
     else:
@@ -38,14 +42,14 @@ def rpc(client: TestClient, path: str, bearer: str, label: str) -> dict[str, Any
                 "Accept": "application/json, text/event-stream",
                 "MCP-Protocol-Version": LATEST_MODERN_VERSION,
                 "Mcp-Method": "tools/call",
-                "Mcp-Name": "echo",
+                "Mcp-Name": name,
             },
             json={
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
                 "params": {
-                    "name": "echo",
+                    "name": name,
                     "arguments": args,
                     "_meta": {
                         "io.modelcontextprotocol/protocolVersion": LATEST_MODERN_VERSION,
@@ -231,6 +235,7 @@ def test_authenticated_routes_never_use_discovery(
             for endpoint, token in [
                 ("/mcp", personal),
                 ("/mcp/v1/sets/example", personal),
+                ("/mcp/v1/sets/example/discovery", personal),
             ]:
                 result = rpc(client, endpoint, token, "missing")
                 assert (
@@ -256,6 +261,7 @@ def test_authenticated_routes_never_use_discovery(
                         ("/mcp/sets/example", personal, "B"),
                         ("/api/v1/tools/echo/exec", browser_b, "B"),
                         ("/mcp/v1", browser_a, "A"),
+                        ("/mcp/v1/sets/example/discovery", personal, "B"),
                     ]
                 ]
                 for future in futures:
@@ -268,6 +274,7 @@ def test_authenticated_routes_never_use_discovery(
             assert sorted(requests) == [
                 ("A", "Bearer A"),
                 ("A", "Bearer A"),
+                ("B", "Bearer B"),
                 ("B", "Bearer B"),
                 ("B", "Bearer B"),
             ]
@@ -289,7 +296,7 @@ def test_authenticated_routes_never_use_discovery(
                     f"/console/settings/api-keys/{key_id}?assign={server_id}"
                 )
                 assert "connect_url" not in details
-            assert len([r for r in peer.calls if r[0] == "tools/call"]) == 4
+            assert len([r for r in peer.calls if r[0] == "tools/call"]) == 5
             assert client.get(path + "/machines", headers=kh).status_code == 403
             for index, (kind, principal_id, credential) in enumerate(machines):
                 route = path + f"/assignments/{kind}/{principal_id}"
@@ -319,7 +326,7 @@ def test_authenticated_routes_never_use_discovery(
             assert {r["principal_id"] for r in roster if r["mode"] == "service"} == {
                 str(i) for _, i, _ in machines
             }
-            assert len([r for r in peer.calls if r[0] == "tools/call"]) == 12
+            assert len([r for r in peer.calls if r[0] == "tools/call"]) == 13
             assert client.get(preview, headers=ah).json()["grants"] == 6
             with Session(db_engine) as db:
                 inventory = crud.crud_managed_agent.list_for_account(
@@ -342,6 +349,7 @@ def test_authenticated_routes_never_use_discovery(
                         db, include_usage=False, **scope
                     )
                     assert lightweight and lightweight["last_request_at"]
+                    assert lightweight["last_request_at"].tzinfo is None
                     aggregate = crud.crud_managed_agent.get_usage_aggregate_for_account(
                         db, **scope
                     )
@@ -391,7 +399,7 @@ def test_authenticated_routes_never_use_discovery(
                 * 2
             )
             assert holds == [workflow_id] * 12
-            assert sum(m == "tools/call" for m, _, _ in peer.calls) == 12
+            assert sum(m == "tools/call" for m, _, _ in peer.calls) == 13
             peer.call_status = 401
             denied = rpc(client, "/mcp", key, "rejected")
             assert denied["structuredContent"]["code"] == "upstream_reconnect_required"
@@ -401,7 +409,7 @@ def test_authenticated_routes_never_use_discovery(
                 rpc(client, "/mcp", key, "expired")["structuredContent"]["code"]
                 == "upstream_reconnect_required"
             )
-            assert sum(m == "tools/call" for m, _, _ in peer.calls) == 13
+            assert sum(m == "tools/call" for m, _, _ in peer.calls) == 14
             # Rotating discovery credentials leaves personal authority intact.
             assert (
                 client.put(

@@ -1421,19 +1421,6 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         elapsed_ms: int | None,
     ) -> None:
         """Record one completed MCP request without retaining arguments or results."""
-        now = _utc_now()
-        if api_key_id:
-            key = models.ApiKey
-            db.query(key).filter(
-                key.id == api_key_id,
-                key.account_id == account_id,
-                or_(
-                    key.last_used_at.is_(None),
-                    key.last_used_at < now.replace(tzinfo=None),
-                ),
-            ).update(
-                {key.last_used_at: now.replace(tzinfo=None)}, synchronize_session=False
-            )
         db.add(
             ApiUsage(
                 account_id=UUID(account_id),
@@ -1445,7 +1432,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 runtime_principal_id=agent_id,
                 status_code=200 if succeeded else 502,
                 duration=(elapsed_ms or 0) / 1000,
-                timestamp=now,
+                timestamp=_utc_now().replace(tzinfo=None),
             )
         )
 
@@ -2726,9 +2713,12 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                     ApiUsage.action_type == "mcp_tool_call",
                 )
             )
-            latest_fields["last_request_at"] = _later(
-                latest_fields.get("last_request_at"), latest_tool
-            )
+            # Both timestamps come from the same UTC column. Preserve the
+            # identity endpoint's existing timestamp representation.
+            if latest_tool is not None and (
+                latest is None or latest_tool > latest.last_request_at
+            ):
+                latest_fields["last_request_at"] = latest_tool
             identity = _PageRow(
                 **{
                     **row._asdict(),
