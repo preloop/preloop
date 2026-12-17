@@ -9,6 +9,14 @@ gateway. Container and runner capture mask the same issued values before deliver
 see [agent isolation](docs/security/agent-isolation.md) for credential visibility
 and lifetime limits.
 
+Custom agent setup checks the issued credential through
+`GET /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use`.
+**Models only** requires a successful model gateway request. **MCP tools only**
+requires a successful tool call, even without a runtime session. **Both** accepts
+either and names the confirmed path. Only completed calls for that key and agent
+since issuance count. Authentication, discovery, pending approval and failed
+calls cannot finish setup. Agent activity totals still include failed calls.
+
 Policy variable references are resolved by the CLI from the operator's local
 environment before upload. API validation, application, and version restore
 preserve submitted values; the shared policy applier does no environment

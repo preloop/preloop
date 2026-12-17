@@ -99,6 +99,7 @@ from preloop.schemas.gateway_usage import (
     GatewayTokenUsage,
     ManagedAgentCredentialCreateRequest,
     ManagedAgentCredentialCreateResponse,
+    ManagedAgentCredentialFirstUse,
     ManagedAgentCredentialSummary,
     ManagedAgentDetailResponse,
     ManagedAgentEnrollmentCancelRequest,
@@ -2739,6 +2740,53 @@ async def list_account_managed_agent_credentials(
             db, account_id=str(account.id), agent_id=agent_id
         )
     ]
+
+
+@router.get(
+    "/agents/{agent_id}/credentials/{credential_id}/first-use",
+    response_model=ManagedAgentCredentialFirstUse,
+    responses={403: {"description": "Credential setup unavailable"}},
+)
+@require_permission("view_agents")
+@require_permission("manage_own_agents")
+def get_managed_agent_credential_first_use(
+    agent_id: UUID,
+    credential_id: UUID,
+    response: Response,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> ManagedAgentCredentialFirstUse:
+    """Check the issuing member's custom setup without returning traffic details."""
+    unavailable = HTTPException(403, "Credential setup unavailable")
+    if (
+        not isinstance(current_user, UserModel)
+        or getattr(current_user, "_auth_api_key", None) is not None
+        or current_user.account_id != account.id
+        or not current_user.is_active
+    ):
+        raise unavailable
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    agent = crud_managed_agent.get_for_account(
+        db, account_id=str(account.id), agent_id=str(agent_id)
+    )
+    if agent is None or not filter_viewable(
+        db, current_user, VISIBLE_MANAGED_AGENT, [agent]
+    ):
+        raise unavailable
+    ensure_can_manage_agent(db, current_user, agent_id)
+    result = crud_managed_agent_credential.first_use(
+        db,
+        account_id=account.id,
+        user_id=current_user.id,
+        agent_id=agent_id,
+        credential_id=credential_id,
+    )
+    if result is None:
+        raise unavailable
+    response.headers["Cache-Control"] = "no-store"
+    return ManagedAgentCredentialFirstUse(**result)
 
 
 @router.post(

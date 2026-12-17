@@ -43,34 +43,46 @@ describe('PreloopDeployWizard custom agent path', () => {
     localStorage.clear();
   });
 
-  // Tracks how many times GET /agents/{id} has been polled, so a stub can
-  // return total_requests=0 for the first N polls then flip to a positive count.
-  let pollCount = 0;
+  const issued = {
+    id: 'cred-1',
+    api_key_id: 'key-1',
+    created_by_user_id: 'member-1',
+    last_issued_at: '2026-01-01T00:00:00',
+    status: 'active',
+  };
+  const pending = {
+    agent_id: 'agent-123',
+    owner_user_id: 'member-1',
+    credential_id: issued.id,
+    api_key_id: issued.api_key_id,
+    last_issued_at: issued.last_issued_at,
+    model_succeeded: false,
+    mcp_succeeded: false,
+  };
 
-  // Configures register (POST /agents), model-bindings (PUT
-  // /agents/{id}/model-bindings), credential mint (POST
-  // /agents/{id}/credentials), and the GET /agents/{id} first-data poll.
   function stubApi(opts?: {
     agentId?: string;
     token?: string;
     failRegister?: boolean;
     failMint?: boolean;
+    legacyMint?: boolean;
     onMint?: () => void;
     failBindings?: boolean;
     failTags?: boolean;
-    // Number of GET /agents/{id} polls that return total_requests=0 before the
-    // agent "connects". Default: never connects (stays at 0).
-    pollsUntilActive?: number;
-    activeRequestCount?: number;
-    usedCredential?: string;
+    check?: () => Promise<Response>;
   }) {
     const agentId = opts?.agentId || 'agent-123';
     const token = opts?.token || 'pl_gw_secret_token_value';
-    pollCount = 0;
+    invalidateUserProfileCache();
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
+
+        if (url.endsWith('/auth/users/me'))
+          return Response.json({ id: 'member-1', account_id: 'account-1' });
+        if (url.endsWith('/credentials/cred-1/first-use'))
+          return opts?.check?.() ?? Response.json(pending);
 
         // Model bindings replace.
         if (
@@ -110,7 +122,7 @@ describe('PreloopDeployWizard custom agent path', () => {
 
         if (url.endsWith('/credentials') && method === 'GET') {
           return Response.json([
-            { id: opts?.usedCredential, last_used_at: '2026-01-01T00:00:00Z' },
+            { ...issued, last_used_at: '2026-01-01T00:00:00Z' },
           ]);
         }
 
@@ -129,7 +141,7 @@ describe('PreloopDeployWizard custom agent path', () => {
           return new Response(
             JSON.stringify({
               credential: {
-                id: 'cred-1',
+                ...(opts?.legacyMint ? { id: issued.id } : issued),
                 name: 'c',
                 scopes: ['mcp:read', 'mcp:write'],
               },
@@ -139,43 +151,13 @@ describe('PreloopDeployWizard custom agent path', () => {
           );
         }
 
-        if (url.includes('/runtime-sessions/s1/interactions')) {
-          return new Response(
-            JSON.stringify({
-              items: [
-                {
-                  api_usage_id: 'call1',
-                  runtime_session_id: 's1',
-                  timestamp: '2026-01-01T00:00:00Z',
-                  outcome: 'success',
-                },
-              ],
-            })
-          );
-        }
-        // First-data poll: GET /agents/{id}.
-        if (/\/api\/v1\/agents\/[^/?]+(\?|$)/.test(url) && method === 'GET') {
-          pollCount += 1;
-          const threshold = opts?.pollsUntilActive ?? Infinity;
-          const active = pollCount >= threshold;
-          const totalRequests = active ? (opts?.activeRequestCount ?? 3) : 0;
-          return new Response(
-            JSON.stringify({
-              agent: {
-                id: agentId,
-                display_name: 'My Agent',
-                total_requests: totalRequests,
-                last_seen_at: '2026-01-01T00:00:00Z',
-              },
-              aggregate: { total_requests: totalRequests },
-              usage_by_model: [],
-              activity_by_server: [],
-              activity_by_tool: [],
-              sessions: active ? [{ id: 's1' }] : [],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
+        // A failed MCP call contributes to total_requests. It cannot
+        // establish first use, even if authentication updated last_used_at.
+        if (/\/api\/v1\/agents\/[^/?]+(\?|$)/.test(url) && method === 'GET')
+          return Response.json({
+            agent: { id: agentId, total_requests: 1 },
+            aggregate: { total_requests: 1, failed_requests: 1 },
+          });
 
         if (/\/api\/v1\/agents$/.test(url) && method === 'POST') {
           if (opts?.failRegister) {
@@ -188,7 +170,8 @@ describe('PreloopDeployWizard custom agent path', () => {
             JSON.stringify({
               id: agentId,
               display_name: 'My Agent',
-              session_source_type: 'managed_agent',
+              session_source_type: 'custom',
+              owner_user_id: 'member-1',
               lifecycle_state: 'active',
             }),
             { status: 201, headers: { 'Content-Type': 'application/json' } }
@@ -522,32 +505,45 @@ describe('PreloopDeployWizard custom agent path', () => {
       el.shadowRoot?.textContent?.includes('Agent registered')
     );
 
-    // Token is rendered in a copy button.
-    const copyButtons = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-copy-button') || []
-    ) as Array<HTMLElement & { value: string }>;
+    const root = el.shadowRoot!;
+    const commands = Array.from(
+      root.querySelectorAll<HTMLInputElement>('sl-copy-button')
+    );
     expect(
-      copyButtons.some(
-        (b) => b.value === window.location.origin + '/mcp/v1/sets/support'
-      )
-    ).to.equal(true);
-    expect(
-      copyButtons.some(
-        (b) => b.value === 'Authorization: Bearer pl_gw_TESTTOKEN'
-      )
-    ).to.equal(true);
-    const tokenButton = copyButtons.find((b) => b.value === 'pl_gw_TESTTOKEN');
-    expect(tokenButton, 'token copy button').to.exist;
-    expect(el.shadowRoot?.textContent).not.to.contain('pl_gw_TESTTOKEN');
-    expect(
-      copyButtons.filter((b) => b.value.includes('pl_gw_TESTTOKEN'))
-    ).to.have.length(2);
-    expect(el.shadowRoot?.textContent).to.contain('PRELOOP_GATEWAY_KEY');
-    el.remove();
-    expect((el as any).customCredentialToken).to.equal(null);
-    expect(
-      copyButtons.every((button) => !button.value.includes('pl_gw_TESTTOKEN'))
-    ).to.equal(true);
+      commands.some((b) => b.value === location.origin + '/mcp/v1/sets/support')
+    ).to.be.true;
+    expect(commands.every((b) => !b.value.includes('pl_gw_TESTTOKEN'))).to.be
+      .true;
+    expect(root.innerHTML).not.to.contain('pl_gw_TESTTOKEN');
+    expect(root.textContent).to.contain('PRELOOP_GATEWAY_KEY');
+    const keys = root.querySelectorAll<HTMLElement>('[data-key]');
+    expect(keys).to.have.length(2);
+    const copyEvent = sinon.spy();
+    el.addEventListener('sl-copy', copyEvent);
+    const write = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    try {
+      write.onFirstCall().rejects();
+      keys[0].click();
+      await waitUntil(() => root.textContent!.includes('Could not copy'));
+      expect((el as any).customCredentialToken).to.be.a('string');
+      keys[0].click();
+      keys[1].click();
+      await waitUntil(() => root.textContent!.includes('Key copied'));
+      expect(write.secondCall.args[0]).to.equal(
+        'Authorization: Bearer pl_gw_TESTTOKEN'
+      );
+      expect(write.thirdCall.args[0]).to.equal('pl_gw_TESTTOKEN');
+      expect(copyEvent.called).to.be.false;
+      expect(
+        JSON.stringify([localStorage, sessionStorage, fetchStub.args])
+      ).not.to.contain('pl_gw_TESTTOKEN');
+      el.remove();
+      expect((el as any).customCredentialToken).to.equal(null);
+      keys[1].click();
+      expect(write.callCount).to.equal(3);
+    } finally {
+      write.restore();
+    }
   });
 
   it('revokes an unpresented key if the wizard closes mid-mint', async () => {
@@ -740,7 +736,9 @@ describe('PreloopDeployWizard custom agent path', () => {
   }
 
   it('skips model bindings even after going back from selected models to MCP only', async () => {
-    stubApi({ usedCredential: 'cred-1' });
+    stubApi({
+      check: async () => Response.json({ ...pending, mcp_succeeded: true }),
+    });
     const el = await goToModelStep([gatewayModel('m1', 'Example')]);
     const root = el.shadowRoot!;
     enter(root, '[name="allowed_models"]', 'm1');
@@ -1175,68 +1173,319 @@ describe('PreloopDeployWizard custom agent path', () => {
     (el as any).cancelFirstDataPolling();
   });
 
-  it('waits for first data, then shows the captured call until dismissed', async () => {
-    stubApi({
-      agentId: 'agent-xyz',
-      pollsUntilActive: 1,
-      activeRequestCount: 2,
-    });
-    const el = await goToModelStep([
-      gatewayModel('m1', 'gpt-4o', 'openai/gpt-4o'),
-    ]);
-    (el as any).customSelectedModelIds = ['m1'];
+  async function registerForCheck(
+    usage: 'models' | 'mcp' | 'both',
+    check: () => Promise<Response>
+  ) {
+    stubApi({ check });
+    const el = await goToModelStep([]);
+    const wizard = el as any;
+    wizard.customUsage = usage;
+    await wizard.handleCustomRegister();
+    await el.updateComplete;
+    expect(wizard.customConnState).to.equal('waiting');
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+    return el;
+  }
 
-    let doneFired = false;
-    el.addEventListener('deploy-wizard-done', () => {
-      doneFired = true;
+  // Start the real polling loop on a controlled clock after mounting Lit.
+  async function checkWithClock(
+    el: PreloopDeployWizard,
+    verify: (clock: sinon.SinonFakeTimers) => Promise<void>
+  ): Promise<void> {
+    const clock = sinon.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout'],
     });
+    try {
+      (el as any).startFirstDataPolling('agent-123');
+      await clock.tickAsync(2500);
+      await new Promise(requestAnimationFrame);
+      await el.updateComplete;
+      await verify(clock);
+    } finally {
+      (el as any).cancelFirstDataPolling();
+      clock.restore();
+    }
+  }
 
+  for (const mode of ['models', 'both', 'mcp'] as const) {
+    it(`keeps the key after failed activity and authentication in ${mode}`, async () => {
+      const el = await registerForCheck(mode, async () =>
+        Response.json(pending)
+      );
+      const wizard = el as any;
+      await checkWithClock(el, async () => {
+        expect(wizard.lastChecked).not.to.equal('');
+        expect(wizard.customConnState).to.equal('waiting');
+        expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+        expect(wizard.customCredentialToken).to.be.a('string');
+        const reads = fetchStub
+          .getCalls()
+          .filter(
+            (c) =>
+              String(c.args[0]).includes('/agents/agent-123') &&
+              (!c.args[1]?.method || c.args[1].method === 'GET')
+          );
+        expect(reads.map((c) => c.args[0])).to.eql([
+          '/api/v1/agents/agent-123/credentials/cred-1/first-use',
+        ]);
+        expect(reads[0].args[1].cache).to.equal('no-store');
+      });
+    });
+  }
+
+  for (const [mode, model, tool, message] of [
+    ['mcp', true, false, ''],
+    ['models', false, true, ''],
+    ['models', true, false, 'Model request succeeded'],
+    ['both', false, true, 'MCP tool call succeeded'],
+    ['both', true, false, 'Model request succeeded'],
+    ['both', true, true, 'Model request and tool call succeeded'],
+  ] as const) {
+    it(`checks ${mode} with model=${model} and tool=${tool}`, async () => {
+      const el = await registerForCheck(mode, async () =>
+        Response.json({
+          ...pending,
+          model_succeeded: model,
+          mcp_succeeded: tool,
+        })
+      );
+      const root = el.shadowRoot!;
+      const done = sinon.spy();
+      el.addEventListener('deploy-wizard-done', done);
+      await checkWithClock(el, async () => {
+        expect(!!root.querySelector('[data-key]')).to.equal(!message);
+        if (!message) {
+          expect(root.querySelector('.conn-waiting sl-spinner')).to.exist;
+          if (mode === 'models')
+            expect(root.textContent).not.to.include('MCP URL');
+          return;
+        }
+        expect(root.querySelector('.conn-connected')?.textContent).to.include(
+          message
+        );
+        expect(root.textContent).to.include('First call seen');
+        expect((el as any).customCredentialToken).to.equal(null);
+        expect(root.querySelector('upstream-connections')).to.have.property(
+          'principalId',
+          'agent-123'
+        );
+        expect(
+          fetchStub
+            .getCalls()
+            .some((c) => /aggregate|runtime-sessions/.test(String(c.args[0])))
+        ).to.be.false;
+        expect(done.called).to.be.false;
+        expect((el as any).customPolling).to.be.false;
+      });
+    });
+  }
+
+  it('offers manual completion when the issued key has no binding metadata', async () => {
+    stubApi({ legacyMint: true });
+    const el = await goToModelStep([]);
     await (el as any).handleCustomRegister();
     await el.updateComplete;
-    expect((el as any).customSubStep).to.equal('result');
-    expect((el as any).customConnState).to.equal('waiting');
+    expect(el.shadowRoot!.textContent).to.include('could not be verified');
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+    expect(el.shadowRoot!.querySelector('[data-retry], .conn-connected')).to.be
+      .null;
+    expect((el as any).customPolling).to.be.false;
+  });
 
-    // Waiting status line renders a spinner.
-    expect(el.shadowRoot?.querySelector('.conn-waiting sl-spinner')).to.exist;
-    expect(
-      el.shadowRoot?.querySelector('upstream-connections')
-    ).to.have.property('principalId', 'agent-xyz');
-
-    // First poll (after the interval) detects total_requests > 0.
-    await waitUntil(
-      () => (el as any).customConnState === 'connected',
-      'agent should connect after first poll',
-      { timeout: 6000 }
+  it('keeps the one-time key for older or incomplete checks and retries without another mint', async () => {
+    const check = sinon.stub();
+    check.onFirstCall().resolves(new Response(null, { status: 404 }));
+    check.onSecondCall().resolves(
+      Response.json({
+        ...issued,
+        last_used_at: '2026-01-02',
+        total_requests: 1,
+      })
     );
+    check
+      .onThirdCall()
+      .resolves(Response.json({ ...pending, model_succeeded: 'false' }));
+    check
+      .onCall(3)
+      .resolves(
+        Response.json({ ...pending, model_succeeded: true }, { status: 202 })
+      );
+    check
+      .onCall(4)
+      .resolves(Response.json({ ...pending, model_succeeded: true }));
+    const el = await registerForCheck('both', check);
+    const root = el.shadowRoot!;
+    await checkWithClock(el, async (clock) => {
+      for (let i = 0; i < 4; i++) {
+        expect(root.querySelector('[data-key]')).to.exist;
+        expect(root.textContent).to.include('could not be verified');
+        root.querySelector<HTMLElement>('[data-retry]')!.click();
+        await clock.tickAsync(2500);
+        await new Promise(requestAnimationFrame);
+      }
+      expect(root.textContent).to.include('Model request succeeded');
+      expect(
+        fetchStub
+          .getCalls()
+          .filter((c) => String(c.args[0]).endsWith('/credentials'))
+      ).to.have.length(1);
+    });
+  });
+
+  for (const field of [
+    'credential_id',
+    'agent_id',
+    'api_key_id',
+    'owner_user_id',
+    'last_issued_at',
+  ]) {
+    it(`withdraws the key on a changed ${field} without accepting a stale success`, async () => {
+      const el = await registerForCheck('both', async () =>
+        Response.json({ ...pending, [field]: 'changed', model_succeeded: true })
+      );
+      await checkWithClock(el, async () => {
+        expect(el.shadowRoot!.textContent).to.include('Setup unavailable');
+        expect((el as any).customCredentialToken).to.be.null;
+        expect(
+          el.shadowRoot!.querySelector(
+            '.conn-connected, [data-key], [data-retry], upstream-connections'
+          )
+        ).to.be.null;
+      });
+    });
+  }
+
+  it('withdraws the receipt on a denied check', async () => {
+    const el = await registerForCheck(
+      'both',
+      async () => new Response(null, { status: 403 })
+    );
+    await checkWithClock(el, async () => {
+      expect((el as any).customCredentialToken).to.be.null;
+      expect(
+        el.shadowRoot!.querySelector(
+          '.conn-connected, [data-key], [data-retry]'
+        )
+      ).to.be.null;
+    });
+  });
+
+  it('bounds a stalled request and ignores its late success after retry', async () => {
+    let release!: (response: Response) => void;
+    const check = sinon.stub().resolves(Response.json(pending));
+    check
+      .onFirstCall()
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    const el = await registerForCheck('both', check);
+    const root = el.shadowRoot!;
+    await checkWithClock(el, async (clock) => {
+      const read = fetchStub
+        .getCalls()
+        .find((c) => String(c.args[0]).endsWith('/first-use'))!;
+      await clock.tickAsync(180000);
+      expect(read.args[1].signal.aborted).to.be.true;
+      expect(root.querySelector('[data-key]')).to.exist;
+      root.querySelector<HTMLElement>('[data-retry]')!.click();
+      release(Response.json({ ...pending, model_succeeded: true }));
+      await clock.tickAsync(2500);
+      await new Promise(requestAnimationFrame);
+      expect(check.callCount).to.equal(2);
+      expect(root.querySelector('.conn-waiting sl-spinner')).to.exist;
+      expect(root.querySelector('[data-key]')).to.exist;
+    });
+  });
+
+  for (const leave of [
+    'sign-out',
+    'detach',
+    'pagehide',
+    'retarget',
+    'Back',
+    'Done',
+  ]) {
+    it(`ignores late verification after ${leave}`, async () => {
+      let release!: (response: Response) => void;
+      const el = await registerForCheck(
+        'both',
+        () => new Promise((resolve) => (release = resolve))
+      );
+      await checkWithClock(el, async (clock) => {
+        confirmStub.returns(true);
+        if (leave === 'sign-out')
+          window.dispatchEvent(new Event('auth-change'));
+        if (leave === 'pagehide') window.dispatchEvent(new Event('pagehide'));
+        if (leave === 'retarget') el.initialSetSlug = 'replacement';
+        if (leave === 'detach') el.remove();
+        if (leave === 'Back') (el as any).handleBack();
+        if (leave === 'Done')
+          el.shadowRoot!.querySelector<HTMLElement>(
+            '.wizard-actions [variant="primary"]'
+          )!.click();
+        await el.updateComplete;
+        release(Response.json({ ...pending, mcp_succeeded: true }));
+        await clock.tickAsync(5000);
+        expect((el as any).customCredentialToken).to.be.null;
+        expect((el as any).customPolling).to.be.false;
+        expect(el.shadowRoot!.querySelector('.conn-connected')).to.be.null;
+        expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'DELETE'))
+          .to.be.false;
+      });
+    });
+  }
+
+  it('keeps the active key through renewal and withdraws it on a membership switch', async () => {
+    const el = await registerForCheck('both', async () =>
+      Response.json(pending)
+    );
+    const notify = (sub: string) => {
+      const claims = (id: string) =>
+        'stub.' + btoa(JSON.stringify({ sub: id })) + '.stub';
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'accessToken',
+          oldValue: claims('member-1'),
+          newValue: claims(sub),
+        })
+      );
+    };
+    notify('member-1');
     await el.updateComplete;
-    expect((el as any).customConnRequestCount).to.equal(2);
-    expect(el.shadowRoot?.textContent).to.contain('First call seen');
-    const reads = fetchStub
-      .getCalls()
-      .map((c) => String(c.args[0]))
-      .filter((url) => url.includes('/agents/agent-xyz?'));
-    expect(
-      new URL(reads[0], window.location.origin).searchParams.get('include')
-    ).to.equal('aggregate');
-    expect(el.shadowRoot?.querySelector('[data-key]')).to.equal(null);
-    expect(
-      el.shadowRoot?.querySelector('upstream-connections')
-    ).to.have.property('principalId', 'agent-xyz');
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+    notify('member-2');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.be.null;
+    expect((el as any).customCredentialToken).to.be.null;
+  });
 
-    await waitUntil(
-      () => !!el.shadowRoot?.querySelector('a[href*="sessionId"]')
+  it('confirms dialog dismissal, then drops the key on hide before unmount', async () => {
+    stubApi();
+    const dialog = await fixture<HTMLElement>(
+      html`<sl-dialog open>
+        <preloop-deploy-wizard initial-path="custom"></preloop-deploy-wizard>
+      </sl-dialog>`
     );
-    const link = el.shadowRoot?.querySelector('a[href*="sessionId"]');
-    expect(link?.getAttribute('href')).to.equal(
-      '/console/runtime-sessions?sessionId=s1&turn=call1'
-    );
-    expect(link?.textContent).to.contain('Succeeded');
-    expect(doneFired).to.equal(false);
-    expect((el as any).customCredentialToken).to.equal(null);
+    const el = dialog.querySelector('preloop-deploy-wizard')!;
+    await el.updateComplete;
+    (el as any).customDisplayName = 'Application';
+    await (el as any).handleCustomRegister();
+    await el.updateComplete;
+    const close = () =>
+      dialog.dispatchEvent(
+        new CustomEvent('sl-request-close', { cancelable: true })
+      );
+    confirmStub.returns(false);
+    expect(close()).to.be.false;
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+    confirmStub.returns(true);
+    expect(close()).to.be.true;
+    dialog.dispatchEvent(new Event('sl-hide'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.be.null;
+    expect((el as any).customCredentialToken).to.be.null;
   });
 
   it('polling cap leaves a manual Done fallback that dispatches done', async () => {
-    // Never connects (pollsUntilActive default Infinity).
     stubApi({ agentId: 'agent-xyz' });
     const el = await goToModelStep([
       gatewayModel('m1', 'gpt-4o', 'openai/gpt-4o'),
@@ -1273,8 +1522,15 @@ describe('PreloopDeployWizard custom agent path', () => {
       el.shadowRoot?.querySelectorAll('sl-button') || []
     ).find((b) => b.textContent?.trim() === 'Done') as HTMLElement | undefined;
     expect(doneButton, 'manual Done button').to.exist;
+    confirmStub.returns(false);
     doneButton!.click();
     await el.updateComplete;
+    expect(doneFired).to.be.false;
+    expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+    confirmStub.returns(true);
+    doneButton!.click();
+    await el.updateComplete;
+    expect((el as any).customCredentialToken).to.be.null;
     expect(doneFired).to.equal(true);
   });
 });

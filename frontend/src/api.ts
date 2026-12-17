@@ -185,9 +185,10 @@ export function invalidateUserProfileCache(): void {
  * Module stores outside this file that hold account data register here, so
  * the sign-out broom reaches them without this file importing each one.
  */
-const apiCacheResetHooks = new Set<() => void>();
+type ApiCacheReset = (reason?: 'refresh') => void;
+const apiCacheResetHooks = new Set<ApiCacheReset>();
 
-export function onApiCachesInvalidated(reset: () => void): () => void {
+export function onApiCachesInvalidated(reset: ApiCacheReset): () => void {
   apiCacheResetHooks.add(reset);
   return () => {
     apiCacheResetHooks.delete(reset);
@@ -266,9 +267,9 @@ export async function cachedCostRead<T>(
   }
 }
 
-export function invalidateApiCaches(): void {
+export function invalidateApiCaches(reason?: 'refresh'): void {
   resetConsoleSnapshotScopes();
-  for (const reset of apiCacheResetHooks) reset();
+  for (const reset of apiCacheResetHooks) reset(reason);
   clearCostReadCache();
   featuresCache = null;
   featuresInflight = null;
@@ -303,17 +304,40 @@ export function invalidateApiCaches(): void {
   }
 }
 
+// A membership hint for keeping a local draft through renewal. The server
+// still checks the signed-in member on every read.
+function tokenSubject(token: string | null): string | null {
+  try {
+    const payload = token?.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const sub = payload && JSON.parse(atob(payload)).sub;
+    return typeof sub === 'string' && sub ? sub : null;
+  } catch {
+    return null;
+  }
+}
+
+function notifyTokenChange(previous: string | null, next: string | null): void {
+  const subject = tokenSubject(previous);
+  const refresh = subject && subject === tokenSubject(next);
+  window.dispatchEvent(
+    new CustomEvent('auth-change', {
+      bubbles: true,
+      composed: true,
+      detail: refresh ? { reason: 'refresh' } : undefined,
+    })
+  );
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
     // Notify the app when the accessToken is changed by another tab
-    if (event.key === 'accessToken') {
-      window.dispatchEvent(
-        new CustomEvent('auth-change', { bubbles: true, composed: true })
-      );
+    if (event.key === 'accessToken' || event.key === null) {
+      notifyTokenChange(event.oldValue, event.newValue);
     }
   });
-  window.addEventListener('auth-change', () => {
-    invalidateApiCaches();
+  window.addEventListener('auth-change', (event) => {
+    const reason = (event as CustomEvent).detail?.reason;
+    invalidateApiCaches(reason === 'refresh' ? 'refresh' : undefined);
   });
   // A plan change moves every limit the nudges measure.
   window.addEventListener('billing-subscription-changed', () => {
@@ -456,14 +480,12 @@ async function refreshToken(): Promise<RefreshResult> {
       }
 
       const data = await response.json();
+      const previous = localStorage.getItem('accessToken');
       localStorage.setItem('accessToken', data.access_token);
       localStorage.setItem('refreshToken', data.refresh_token);
 
       if (typeof window !== 'undefined') {
-        // Dispatch to current window
-        window.dispatchEvent(
-          new CustomEvent('auth-change', { bubbles: true, composed: true })
-        );
+        notifyTokenChange(previous, data.access_token);
       }
 
       return { token: data.access_token, terminal: false };
@@ -3219,6 +3241,7 @@ export interface ManagedAgentCredentialSummary {
   key_prefix?: string | null;
   status: string;
   created_at: string;
+  last_issued_at?: string;
   last_used_at?: string | null;
   expires_at?: string | null;
 }
@@ -3254,6 +3277,42 @@ export async function createManagedAgentCredential(
     );
   }
   return response.json();
+}
+
+interface ManagedAgentCredentialFirstUse {
+  agent_id: string;
+  owner_user_id: string;
+  credential_id: string;
+  api_key_id: string;
+  last_issued_at: string;
+  model_succeeded: boolean;
+  mcp_succeeded: boolean;
+}
+
+/** Older servers have no first-use proof. Distinguish that from lost access. */
+export async function getManagedAgentCredentialFirstUse(
+  agentId: string,
+  credentialId: string,
+  signal: AbortSignal
+): Promise<ManagedAgentCredentialFirstUse | 'denied' | 'unknown'> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/credentials/${encodeURIComponent(credentialId)}/first-use`,
+    { signal, cache: 'no-store', passive: true }
+  );
+  if (response.status === 401 || response.status === 403) return 'denied';
+  if (response.status !== 200) return 'unknown';
+  const data = await response.json().catch(() => null);
+  if (
+    !data?.agent_id ||
+    !data.owner_user_id ||
+    !data.credential_id ||
+    !data.api_key_id ||
+    !data.last_issued_at ||
+    typeof data.model_succeeded !== 'boolean' ||
+    typeof data.mcp_succeeded !== 'boolean'
+  )
+    return 'unknown';
+  return data;
 }
 
 /** List metadata only; the full key is never returned by this endpoint. */
