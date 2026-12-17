@@ -28,6 +28,7 @@ def unpriced(
     provider: str | None = "example-provider",
     ai_model_id: UUID | None = None,
     cost: float | None = None,
+    cost_source: str | None = None,
 ) -> models.ApiUsage:
     """Record one metered gateway request, unpriced unless ``cost`` is set."""
     row = models.ApiUsage(
@@ -45,6 +46,7 @@ def unpriced(
         completion_tokens=20,
         total_tokens=120,
         estimated_cost=cost,
+        cost_source=cost_source,
         timestamp=at.replace(tzinfo=None),
     )
     db.add(row)
@@ -654,6 +656,63 @@ def test_api_refuses_a_dismissal_of_a_gap_that_became_mixed(
     [now] = client.get(URL).json()["items"]
     assert now["unattributed_requests"] == 1
     assert now["historical"]["available"] is False
+
+
+# --- Subscription-covered requests are not unpriced -----------------------
+
+
+def test_subscription_covered_requests_are_not_gaps(
+    client: TestClient, db_session, test_user
+) -> None:
+    """No cost but covered by a subscription: the canonical rule says priced."""
+    unpriced(db_session, test_user, alias="example/covered", cost_source="subscription")
+    assert gaps(db_session, test_user) == []
+    assert inbox_ids(db_session, test_user) == []
+    reply = client.get(URL, params={"alias": "example/covered"}).json()
+    assert reply["items"] == []
+    assert reply["complete"] is True
+
+
+def test_mixed_alias_counts_only_unpriced_requests(
+    client: TestClient, db_session, test_user
+) -> None:
+    """Covered requests on the same alias never add to the gap or its dates."""
+    unpriced(db_session, test_user, at=DAY)
+    unpriced(
+        db_session,
+        test_user,
+        at=DAY + timedelta(hours=5),
+        ai_model_id=None,
+        provider=None,
+        cost_source="subscription",
+    )
+    [gap] = gaps(db_session, test_user)
+    assert gap.requests == 1
+    assert gap.last_at == DAY
+    assert gap.unknown_provider_requests == 0
+    [item] = client.get(URL).json()["items"]
+    assert item["requests"] == 1
+    assert item["last_at"].startswith("2026-11-02T09:30")
+
+
+def test_covered_request_does_not_reopen_a_dismissed_gap(
+    client: TestClient, db_session, test_user
+) -> None:
+    """A later covered request is not a new unpriced request."""
+    unpriced(db_session, test_user)
+    [item] = client.get(URL).json()["items"]
+    path = f"{URL}/dismissals/{item['id']}"
+    body = {"fingerprint": item["fingerprint"], "last_at": item["last_at"]}
+    assert client.put(path, json=body).status_code in (200, 204)
+    unpriced(
+        db_session,
+        test_user,
+        at=DAY + timedelta(hours=2),
+        provider=None,
+        cost_source="subscription",
+    )
+    assert inbox_ids(db_session, test_user) == []
+    assert client.get(URL).json()["items"] == []
 
 
 # --- Per-person dismissal --------------------------------------------------
