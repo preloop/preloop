@@ -988,6 +988,13 @@ def _withhold_restricted_cost(
     for summary in summaries:
         if allowed and (own is None or str(summary.get("owner_user_id")) == str(own)):
             continue
+        if summary.get("is_shared") is True:
+            # Only shared models have a public tariff. Agent projections
+            # forbid even null spend fields. Check the closed shape so a
+            # flag alone cannot exempt an ordinary agent with private usage.
+            summary["price"] = None
+            SharedResourceRead.model_validate(summary)
+            continue
         _mark_cost_withheld(summary)
     return summaries
 
@@ -2052,7 +2059,11 @@ def agent_directory_page(
                 db, account_id=str(account.id), summaries=result["items"]
             ),
         ):
-            selected[str(summary["id"])]["agent"] = ManagedAgentSummary(**summary)
+            selected[str(summary["id"])]["agent"] = (
+                SharedResourceRead(**summary)
+                if summary.get("is_shared") is True
+                else ManagedAgentSummary(**summary)
+            )
     return page
 
 
