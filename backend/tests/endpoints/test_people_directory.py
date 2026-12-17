@@ -489,3 +489,26 @@ def test_people_role_origin_and_filter_use_scoped_ids(
         assert _get(client, **params)["role_origins"] is None
         assert _get(client, role="member")["items"] == []
         assert len(_get(client, role="admin")["items"]) == 5
+
+
+def test_invitation_rows_carry_sent_and_accepted_dates(
+    client: TestClient, test_user: User, db_session: Session
+) -> None:
+    """Sent, Accepted and Expires come from the server, as Classic showed."""
+    accepted = _member(db_session, test_user.account_id, "Jane Doe")
+    done = _invite(db_session, test_user, "jane.doe@example.com")
+    crud_user_invitation.accept(db_session, invitation_id=done.id, user_id=accepted.id)
+    _invite(db_session, test_user, "john.doe@example.com")
+    db_session.commit()
+
+    rows = {
+        i["email"]: i
+        for i in _get(client, state=["history", "pending"])["items"]
+        if i["kind"] == "invitation"
+    }
+
+    assert rows["jane.doe@example.com"]["sent_at"]
+    assert rows["jane.doe@example.com"]["accepted_at"]
+    assert rows["john.doe@example.com"]["sent_at"]
+    assert rows["john.doe@example.com"]["accepted_at"] is None
+    assert rows["john.doe@example.com"]["expires_at"]

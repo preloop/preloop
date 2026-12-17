@@ -6,7 +6,11 @@ import { ConsolePager } from '../console-paging';
 import { enterConsolePage } from '../console-transition';
 import { hasPermission } from '../permissions';
 import { pageTitle } from '../utils/page-title';
-import { formatRelativeTime } from '../utils/date';
+import {
+  formatLocalDateTime,
+  formatRelativeTime,
+  parseUTCDate,
+} from '../utils/date';
 import { roleLabel } from '../utils/role-label';
 import {
   accessChanged,
@@ -34,6 +38,10 @@ interface Person {
   can_view_activity?: boolean;
   active: boolean;
   last_login: string | null;
+  /** Present only for a viewer the server lets read this member. */
+  email?: string | null;
+  username?: string | null;
+  member_since?: string | null;
   roles: string[];
   inherited: string[];
   approver: boolean;
@@ -386,6 +394,27 @@ export class PersonAccess extends LitElement {
       ?.focus();
     this.load();
   }
+  /** Email, @username and Member since, as the classic page showed them. */
+  private identity(person: Person): unknown {
+    const since = person.member_since;
+    const parts = [
+      person.email || null,
+      person.username ? '@' + person.username : null,
+      since
+        ? html`Member since
+            <time datetime=${since} title=${formatLocalDateTime(since)}
+              >${parseUTCDate(since).toLocaleDateString(undefined, {
+                dateStyle: 'medium',
+              })}</time
+            >`
+        : null,
+    ].filter(Boolean);
+    return parts.length
+      ? html`<p class="identity">
+          ${parts.map((part, i) => html`${i ? ' · ' : ''}${part}`)}
+        </p>`
+      : nothing;
+  }
   private details(person: Person): unknown {
     return html`${person.can_manage ? html`<what-this-allows .subject=${{ kind: 'member', id: person.id }} .subjectName=${person.name}></what-this-allows>` : nothing}
       <div class="facts">
@@ -494,6 +523,7 @@ export class PersonAccess extends LitElement {
                   ><a href="/console/agents/connections">Connections</a
                   ><a href="/console/rules">Rules</a>
                 </div>
+                ${this.identity(p)}
                 ${this.tab === 'Access' ? keyed(p, this.details(p)) : html`<slot></slot>`}
                 <h2>Recent cases</h2>
                 ${p.can_view_activity === false ? html`<p>You cannot view this member’s activity.</p>` : nothing}

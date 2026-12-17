@@ -32,6 +32,7 @@ import consoleStyles from '../../styles/console-styles.css?inline';
 import {
   formatRelativeTime,
   formatLocalDateTime,
+  formatRelativeOrFuture,
   parseUTCDate,
 } from '../../utils/date';
 
@@ -49,6 +50,8 @@ export interface PersonRow {
   toolSet: string;
   team: string;
   when?: string;
+  sentAt?: string;
+  acceptedAt?: string;
   signIn?: SignIn;
   acceptedUserId?: string;
 }
@@ -112,6 +115,8 @@ interface ApiPerson {
   last_activity: string | null;
   sign_in?: SignIn | null;
   expires_at: string | null;
+  sent_at?: string | null;
+  accepted_at?: string | null;
   accepted_user_id: string | null;
 }
 
@@ -172,8 +177,33 @@ export function projectPerson(item: ApiPerson): PersonRow {
     when:
       (item.kind === 'member' ? item.last_activity : item.expires_at) ??
       undefined,
+    sentAt: item.sent_at ?? undefined,
+    acceptedAt: item.accepted_at ?? undefined,
     acceptedUserId: item.accepted_user_id ?? undefined,
   };
+}
+
+/** "Sent 3 days ago · Expires in 4 days", or Accepted once joined. */
+function invitationDates(row: PersonRow): unknown {
+  if (row.kind !== 'invitation') return nothing;
+  const at = (label: string, date?: string) =>
+    date && Number.isFinite(parseUTCDate(date).getTime())
+      ? html`${label}
+          <time datetime=${date} title=${formatLocalDateTime(date)}
+            >${formatRelativeOrFuture(date)}</time
+          >`
+      : null;
+  const parts = [
+    at('Sent', row.sentAt),
+    row.acceptedAt
+      ? at('Accepted', row.acceptedAt)
+      : row.state === 'pending' || row.state === 'expired'
+        ? at(row.state === 'expired' ? 'Expired' : 'Expires', row.when)
+        : null,
+  ].filter(Boolean);
+  return parts.length
+    ? parts.map((part, i) => html`${i ? ' · ' : ''}${part}`)
+    : nothing;
 }
 
 export interface PeopleQuery {
@@ -395,6 +425,40 @@ export class MembersView extends LitElement {
     this.start();
   }
 
+  /** invite_users alone may invite; it never lists or reads members. */
+  private get canInvite(): boolean {
+    return Boolean(
+      this.session?.enabled &&
+      !this.session.cache.disposed &&
+      hasPermission(this.session.permissions, 'invite_users')
+    );
+  }
+
+  async openConsoleForm({ id, email, signal }: FormRequest): Promise<void> {
+    const session = await consoleSessionReady();
+    if (
+      signal.aborted ||
+      id !== 'person.invite' ||
+      !this.isConnected ||
+      !this.canInvite ||
+      session !== this.session
+    )
+      return;
+    this.clearInvite();
+    this.launch = signal;
+    signal.addEventListener('abort', this.clearInvite, { once: true });
+    this.initialEmail = email ?? '';
+    this.openInvite();
+    await focusFormTitle(this, signal, 'invite-person');
+  }
+
+  private clearInvite = (): void => {
+    this.launch?.removeEventListener('abort', this.clearInvite);
+    this.launch = undefined;
+    this.initialEmail = undefined;
+    this.inviting = false;
+  };
+
   private openInvite(): void {
     this.inviting = true;
     const url = new URL(location.href);
@@ -601,13 +665,19 @@ export class MembersView extends LitElement {
       warm: this.warm(row),
       compactSummary: row.signIn
         ? html` · ${source} · Last login ${last} ${verification}`
-        : nothing,
+        : row.kind === 'invitation' && (row.sentAt || row.when)
+          ? html` · ${invitationDates(row)}`
+          : nothing,
       facts: [
         html`<sl-badge class="chip" pill variant=${variant}
           >${label}</sl-badge
         >`,
         row.role,
-        row.signIn ? html`${source} ${verification}` : '—',
+        row.signIn
+          ? html`${source} ${verification}`
+          : row.kind === 'invitation'
+            ? invitationDates(row)
+            : '—',
         last ?? '—',
         row.toolSet,
         row.team,
@@ -669,6 +739,41 @@ export class MembersView extends LitElement {
     void this.tick;
     const permissions = this.session?.permissions ?? null;
     const shape = peopleShape(this.session ? permissions : [], this.pending);
+    if (this.session && !this.allowed && this.canInvite)
+      return html`<console-route-skeleton
+          directory
+          .shape=${{
+            ...shape,
+            heading: 'People',
+            state: 'Invite someone to work under the account’s rules.',
+            tabs: undefined,
+            current: undefined,
+            more: undefined,
+            filters: undefined,
+            columns: undefined,
+          }}
+          .busy=${false}
+          @click=${(e: Event) => {
+            const target = e.composedPath()[0] as HTMLElement;
+            if (
+              target.classList?.contains('primary') &&
+              target.closest('header')
+            ) {
+              e.preventDefault();
+              this.openInvite();
+            }
+          }}
+        >
+          <p>
+            You can invite people here. Seeing who is already a member or
+            invited needs permission to view people.
+          </p>
+        </console-route-skeleton>
+        <invite-person
+          .initialEmail=${this.initialEmail}
+          ?open=${this.inviting && this.canInvite}
+          @invite-person-closed=${this.closeInvite}
+        ></invite-person>`;
     if (this.session && !this.allowed)
       return html`<console-route-skeleton
         directory
