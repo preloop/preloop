@@ -973,14 +973,18 @@ export class FlowView extends LitElement {
         flow = await this.readFlow(this.flowId, generation);
       } catch (error) {
         if (generation !== this.flowLoadGeneration) return;
-        // A deleted flow, a stale link, no access or a server error: say so
-        // and offer a way back instead of spinning forever.
-        this.loadError = readableError(error, 'The flow could not be loaded.');
         this.loadProblem = flowLoadProblem(error);
+        const noAccess = this.loadProblem === 'no-access';
+        const fallback = readStatus(error)
+          ? 'The server could not complete the request.'
+          : 'The flow could not be loaded.';
+        this.loadError = noAccess
+          ? 'This flow is outside your access.'
+          : readableError(error, fallback);
         if (this.consolePage) {
           this.casesRead?.abort();
           this.cases = null;
-          if (this.loadProblem === 'no-access') {
+          if (noAccess) {
             currentConsoleSession()?.cache.invalidate(
               'flow',
               'flow-cases',
@@ -990,9 +994,7 @@ export class FlowView extends LitElement {
             this.flow = { name: '', agent_type: 'codex' };
           }
           this.accessibilityStatus.announce(
-            this.loadProblem === 'no-access'
-              ? 'This flow is outside your access.'
-              : 'Could not read the flow.'
+            noAccess ? this.loadError : 'Could not read the flow.'
           );
         }
         this.flowReady = true;
