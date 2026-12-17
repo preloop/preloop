@@ -629,11 +629,12 @@ describe('Agents and connections directories', () => {
             ),
             mode
           ).to.equal(null);
-        // A real zero stays a zero; an unmeasured figure stays unknown.
-        expect(unit(root, 'Zero agent').textContent, mode).to.contain('$0.00');
+        // Without view_cost even a supplied zero is not shown: it is cost.
+        expect(unit(root, 'Zero agent').textContent, mode).not.to.contain('$');
         const unknown = unit(root, 'Unknown agent');
         expect(unknown.textContent, mode).not.to.contain('$');
-        expect(unknown.textContent, mode).to.contain('No spend recorded');
+        if (mode === 'metrics')
+          expect(unknown.textContent, mode).to.contain('Cost not shown to you');
         if (mode === 'cards')
           expect(
             root.querySelector('view-header')!.getAttribute('description')
@@ -656,6 +657,257 @@ describe('Agents and connections directories', () => {
           expect(
             root.querySelector('view-header')!.getAttribute('description')
           ).to.contain('cost');
+      }
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
+  it('gates supplied amounts on view_cost without the server flag', async () => {
+    const base = {
+      agent_kind: 'claude_code',
+      lifecycle_state: 'active',
+      activity_status: 'idle',
+      last_seen_at: '2026-09-06T10:00:00Z',
+      total_requests: 3,
+    };
+    // An older server, a cached page or a late reply: amounts, no flag.
+    const items = [
+      {
+        ...base,
+        id: 'agent-p',
+        display_name: 'Paid agent',
+        estimated_cost: 0.42,
+        subscription_usage_computed: true,
+        subscription_usage: {
+          request_count: 2,
+          prompt_tokens: 10,
+          completion_tokens: 5,
+          total_tokens: 15,
+          covered_requests: 2,
+          coverage: 1,
+          api_equivalent_cost: 0.31,
+        },
+      },
+      { ...base, id: 'agent-z', display_name: 'Zero agent', estimated_cost: 0 },
+    ];
+    const flows = [
+      {
+        id: 'flow-p',
+        name: 'Paid flow',
+        flow_status: 'active',
+        execution_stats: {
+          total_execs: 2,
+          last_seen_at: '2026-09-06T10:00:00Z',
+          estimated_cost: 0.77,
+        },
+      },
+    ];
+    api = mockApi({
+      routes: [
+        page(agents, rows),
+        { path: summary, body: {} },
+        {
+          path: '/api/v1/agents',
+          body: () => ({ items, total: 2, limit: 50, offset: 0 }),
+        },
+        { path: '/api/v1/flows/summary', body: () => flows },
+      ],
+    });
+    localStorage.setItem('preloopAgentKindsHidden', '[]');
+    await import('./agents-view');
+    setNewConsoleForTest(true);
+    const unit = (root: ShadowRoot, name: string): Element =>
+      Array.from(
+        root.querySelectorAll('tbody tr, .agent-card, .agent-node')
+      ).find((el) => el.textContent?.includes(name))!;
+    const open = async (mode: string, sort = '') => {
+      history.replaceState({}, '', `/console/agents?view=${mode}${sort}`);
+      const host = await fixture(html`<agents-view></agents-view>`);
+      const root = host.shadowRoot!;
+      await waitUntil(() => unit(root, 'Zero agent'), mode);
+      await waitUntil(() => unit(root, 'Paid flow'), `${mode} flows`);
+      return { host, root };
+    };
+    const amounts = /0\.42|0\.77|0\.31|0\.73|\$/;
+    // Text, titles and labels: everything a reader or assistive tech gets.
+    const shown = (root: ShadowRoot): string =>
+      [
+        root.textContent,
+        ...Array.from(root.querySelectorAll('*')).flatMap((el) =>
+          Array.from(el.attributes).map((attr) => attr.value)
+        ),
+      ].join(' ');
+    try {
+      setConsoleSession({ ...session, permissions: ['view_agents'] });
+      for (const mode of ['metrics', 'cards', 'canvas']) {
+        const { host, root } = await open(mode);
+        // No amount in text, titles, screen reader text or estimates.
+        expect(shown(root), mode).not.to.match(amounts);
+        expect(
+          root.querySelector(
+            '[data-testid="card-spend"], [data-testid="canvas-spend"]'
+          ),
+          mode
+        ).to.equal(null);
+        if (mode === 'metrics')
+          expect(
+            unit(root, 'Paid agent').querySelector(
+              '[data-testid="spend-absent"]'
+            )!.textContent
+          ).to.contain('Cost not shown to you');
+        // Nothing kept in state either.
+        const held = host as unknown as {
+          agents: { items: Record<string, unknown>[] };
+          flows: Record<string, unknown>[];
+        };
+        expect(JSON.stringify(held.agents.items), mode).not.to.match(amounts);
+        expect(JSON.stringify(held.flows), mode).not.to.match(amounts);
+      }
+      // Sorting by spend cannot reveal the hidden order: ascending would put
+      // the zero first, but hidden figures tie and keep the server's order.
+      const sortedRoot = (await open('metrics', '&table.sort=spend')).root;
+      const order = Array.from(sortedRoot.querySelectorAll('tbody tr')).map(
+        (row) => row.textContent!.replace(/\s+/g, ' ')
+      );
+      const zero = order.findIndex((text) => text.includes('Zero agent'));
+      const paid = order.findIndex((text) => text.includes('Paid agent'));
+      expect(paid).to.be.lessThan(zero);
+      // Saved pages hold no amount for this reader.
+      for (let i = 0; i < localStorage.length; i++)
+        expect(
+          localStorage.getItem(localStorage.key(i)!) ?? '',
+          localStorage.key(i)!
+        ).not.to.match(/0\.42|0\.77|0\.31/);
+
+      // Losing view_cost while a page is open drops shown and held figures.
+      setConsoleSession({
+        ...session,
+        permissions: ['view_agents', 'view_cost'],
+      });
+      const { host, root } = await open('metrics');
+      await waitUntil(
+        () => unit(root, 'Paid agent')?.textContent?.includes('$0.42'),
+        'authorized amount'
+      );
+      expect(unit(root, 'Zero agent').textContent).to.contain('$0.00');
+      setConsoleSession({
+        ...session,
+        permissions: ['view_agents'],
+        cache: new ConsoleReadCache({
+          person: 'self',
+          effectivePerson: 'self',
+          account: 'account',
+          scope: 'account',
+          accessRevision: '2',
+        }),
+      });
+      await waitUntil(
+        () => !amounts.test(shown(root)),
+        'amounts dropped after the permission change'
+      );
+      const held = host as unknown as {
+        agents: { items: Record<string, unknown>[] } | null;
+      };
+      expect(JSON.stringify(held.agents?.items ?? [])).not.to.match(amounts);
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
+  it('tells authorized readers unpriced and partial spend from a real zero', async () => {
+    const base = {
+      agent_kind: 'claude_code',
+      lifecycle_state: 'active',
+      activity_status: 'idle',
+      last_seen_at: '2026-09-06T10:00:00Z',
+    };
+    const items = [
+      {
+        ...base,
+        id: 'agent-n',
+        display_name: 'Unpriced agent',
+        total_requests: 2,
+        estimated_cost: null,
+        cost_unpriced_requests: 2,
+      },
+      {
+        ...base,
+        id: 'agent-m',
+        display_name: 'Mixed agent',
+        total_requests: 2,
+        estimated_cost: 0.12,
+        cost_unpriced_requests: 1,
+      },
+      {
+        ...base,
+        id: 'agent-z',
+        display_name: 'Zero agent',
+        total_requests: 1,
+        estimated_cost: 0,
+        cost_unpriced_requests: 0,
+      },
+      {
+        ...base,
+        id: 'agent-i',
+        display_name: 'Idle agent',
+        total_requests: 0,
+        estimated_cost: 0,
+        cost_unpriced_requests: 0,
+      },
+      {
+        ...base,
+        id: 'agent-c',
+        display_name: 'Unchecked agent',
+        total_requests: 4,
+        estimated_cost: 0.5,
+        cost_unpriced_requests: null,
+      },
+    ];
+    api = mockApi({
+      routes: [
+        page(agents, rows),
+        { path: summary, body: {} },
+        {
+          path: '/api/v1/agents',
+          body: () => ({ items, total: items.length, limit: 50, offset: 0 }),
+        },
+      ],
+    });
+    await import('./agents-view');
+    setNewConsoleForTest(true);
+    const unit = (root: ShadowRoot, name: string): Element =>
+      Array.from(
+        root.querySelectorAll('tbody tr, .agent-card, .agent-node')
+      ).find((el) => el.textContent?.includes(name))!;
+    try {
+      setConsoleSession({
+        ...session,
+        permissions: ['view_agents', 'view_cost'],
+      });
+      for (const mode of ['metrics', 'cards', 'canvas']) {
+        history.replaceState({}, '', `/console/agents?view=${mode}`);
+        const host = await fixture(html`<agents-view></agents-view>`);
+        const root = host.shadowRoot!;
+        await waitUntil(() => unit(root, 'Unchecked agent'), mode);
+        const unpriced = unit(root, 'Unpriced agent');
+        expect(unpriced.textContent, mode).to.contain('Unpriced');
+        expect(unpriced.textContent, mode).not.to.contain('$');
+        expect(unpriced.textContent, mode).to.contain(
+          '2 requests have no price'
+        );
+        const mixed = unit(root, 'Mixed agent');
+        expect(mixed.textContent, mode).to.contain('≥ $0.12');
+        expect(mixed.textContent, mode).to.contain('1 unpriced request');
+        expect(unit(root, 'Zero agent').textContent, mode).to.contain('$0.00');
+        expect(unit(root, 'Idle agent').textContent, mode).to.contain('$0.00');
+        const unchecked = unit(root, 'Unchecked agent').querySelector(
+          '[data-testid="spend-coverage-unknown"]'
+        )!;
+        expect(unchecked.textContent, mode).to.contain('$0.50');
+        expect(unchecked.getAttribute('title'), mode).to.contain(
+          'coverage not checked'
+        );
       }
     } finally {
       setConsoleSession(null);

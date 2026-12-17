@@ -61,6 +61,23 @@ WHERE name='agents' AND (SELECT count(*) FROM applied)>=0
 RETURNING ready
 """
 
+
+def fill_unpriced_counts(db: Session) -> bool:
+    """One batch of the ``agents_unpriced`` fill (revision agent_usage_unpriced).
+
+    Args:
+        db: Database session; the runner commits after each batch.
+
+    Returns:
+        True once every stored agent total has been visited.
+    """
+    from preloop.models.crud.agent_usage_unpriced import (
+        fill_unpriced_counts as fill,
+    )
+
+    return fill(db)
+
+
 #: One batch of a backfill: a SQL statement, or a callable for batches that
 #: need Python (such as encryption). Either advances the registry row's cursor
 #: and returns the new ``ready`` value; the runner commits.
@@ -70,6 +87,7 @@ BackfillStep = Union[str, Callable[[Session], bool]]
 #: steps come from revision ``20261119_credentials_at_rest``.
 BACKFILLS: dict[str, BackfillStep] = {
     "agents": AGENT_USAGE_TOTALS_BATCH,
+    "agents_unpriced": fill_unpriced_counts,
     **REGISTERED_STEPS,
 }
 

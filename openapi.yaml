@@ -88052,8 +88052,17 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
-          description: 'Null when cost_withheld: the reader may not see cost.'
-          default: 0.0
+          description: 'Spend of the priced requests. Null when cost_withheld (the
+            reader may not see cost), when usage was not read, or when every request
+            with tokens is unpriced: unknown, not zero. 0 is a real zero.'
+        cost_unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Cost Unpriced Requests
+          description: 'Requests with tokens and no resolved price. With a non-null
+            estimated_cost above 0 the figure is partial: it leaves these out. Null
+            when coverage was not counted or cost is withheld.'
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -88369,6 +88378,15 @@ components:
           type: number
           title: Estimated Cost
           default: 0.0
+        unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Unpriced Requests
+          description: Requests with tokens and no resolved price, left out of estimated_cost.
+            When every request is unpriced the cost is unknown. Null while stored
+            counters have not checked price coverage yet.
+          default: 0
         latest_model_alias:
           anyOf:
           - type: string

@@ -1,0 +1,187 @@
+/**
+ * What an agent's spend figure means, decided once for every view.
+ *
+ * The server withholds cost from a reader without `view_cost`, but the
+ * console does not rely on that alone: an older server, a cached page, a
+ * reply that arrives after a permission change or an event payload may
+ * still carry a figure. A reader who may not see cost gets no amount, no
+ * order by amount and no subscription estimate, whatever the data holds.
+ *
+ * For a reader who may, a missing price is not a zero: `estimated_cost` is
+ * null when every request is unpriced, and `cost_unpriced_requests` counts
+ * the requests a figure leaves out. A real zero stays `$0.00`.
+ */
+
+/** Keys that carry spend on an agent summary or a flow's run stats. */
+const COST_KEY = /cost|spend|price|pricing|subscription|billing|budget/i;
+
+export type AgentSpend =
+  /** The reader may not see cost (permission, scope or server refusal). */
+  | { kind: 'withheld' }
+  /**
+   * A priced figure. `unpriced` counts requests it leaves out; null when the
+   * server could not check coverage yet, undefined from an older server.
+   */
+  | { kind: 'amount'; value: number; unpriced?: number | null }
+  /** Requests ran but none has a price: unknown, not zero. */
+  | { kind: 'unpriced'; count: number | null }
+  /** No figure and no reason given. */
+  | { kind: 'unknown' };
+
+interface SpendSource {
+  estimated_cost?: unknown;
+  cost_withheld?: boolean;
+  cost_unpriced_requests?: number | null;
+}
+
+/**
+ * Decide what one figure means for this reader.
+ *
+ * @param source The summary or run stats carrying the figure.
+ * @param allowed Whether the reader may see cost here.
+ * @returns The spend to show.
+ */
+export function agentSpendOf(
+  source: SpendSource | null | undefined,
+  allowed: boolean
+): AgentSpend {
+  if (!allowed || source?.cost_withheld === true) return { kind: 'withheld' };
+  const value = source?.estimated_cost;
+  const unpriced = source?.cost_unpriced_requests;
+  if (typeof value === 'number' && Number.isFinite(value))
+    return { kind: 'amount', value, unpriced };
+  if (typeof unpriced === 'number' && unpriced > 0)
+    return { kind: 'unpriced', count: unpriced };
+  if (unpriced === null && source && 'cost_unpriced_requests' in source)
+    return { kind: 'unpriced', count: null };
+  return { kind: 'unknown' };
+}
+
+/**
+ * Sort value of a spend: amounts by value (a partial one by what is priced),
+ * everything else after them and tied, so no hidden figure shapes the order.
+ */
+export function agentSpendSortValue(spend: AgentSpend): number {
+  return spend.kind === 'amount' ? spend.value : Number.MIN_SAFE_INTEGER;
+}
+
+/** Whether a record still holds any spend key with a value. */
+function carriesCost(record: Record<string, unknown>): boolean {
+  return Object.entries(record).some(
+    ([key, value]) =>
+      key !== 'cost_withheld' &&
+      COST_KEY.test(key) &&
+      value !== null &&
+      value !== undefined &&
+      value !== false
+  );
+}
+
+/**
+ * Copy an agent summary without any spend, marked withheld.
+ *
+ * Returns the same object when it carries nothing to remove, so callers can
+ * tell whether state changed.
+ */
+export function withholdAgentCost<T extends object>(agent: T): T {
+  const record = agent as Record<string, unknown>;
+  if (record.cost_withheld === true && !carriesCost(record)) return agent;
+  const copy: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record))
+    if (!COST_KEY.test(key)) copy[key] = value;
+  copy.estimated_cost = null;
+  copy.cost_unpriced_requests = null;
+  copy.subscription_usage = null;
+  copy.subscription_usage_computed = false;
+  copy.cost_withheld = true;
+  return copy as T;
+}
+
+/**
+ * Copy a flow summary without spend in its run stats, marked withheld.
+ *
+ * Returns the same object when there is nothing to remove.
+ */
+export function withholdFlowCost<T extends object>(flow: T): T {
+  const record = flow as Record<string, unknown>;
+  const stats = record.execution_stats as Record<string, unknown> | undefined;
+  const statsCarry = !!stats && carriesCost(stats);
+  if (record.cost_withheld === true && !statsCarry && !carriesCost(record))
+    return flow;
+  const copy: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record))
+    if (!COST_KEY.test(key)) copy[key] = value;
+  if (stats) {
+    const kept: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(stats))
+      if (!COST_KEY.test(key)) kept[key] = value;
+    copy.execution_stats = kept;
+  }
+  copy.cost_withheld = true;
+  return copy as T;
+}
+
+interface AggregateSource {
+  estimated_cost?: number | null;
+  unpriced_requests?: number | null;
+  token_usage?: { total_tokens?: number | null } | null;
+}
+
+/**
+ * The spend of a usage aggregate (agent detail). Its `estimated_cost` sums
+ * priced requests only, so a zero with unpriced requests is unknown, not
+ * free, and a figure with some is a lower bound.
+ */
+export function aggregateSpend(aggregate: AggregateSource): AgentSpend {
+  const cost = Number(aggregate.estimated_cost ?? 0);
+  const unpriced = aggregate.unpriced_requests;
+  if (cost === 0 && typeof unpriced === 'number' && unpriced > 0)
+    return { kind: 'unpriced', count: unpriced };
+  if (
+    cost === 0 &&
+    unpriced === null &&
+    Number(aggregate.token_usage?.total_tokens ?? 0) > 0
+  )
+    return { kind: 'unpriced', count: null };
+  return { kind: 'amount', value: cost, unpriced };
+}
+
+/**
+ * Plain words for a spend: the visible text and a fuller title.
+ *
+ * @param spend The spend to describe.
+ * @param format Formats an amount for display.
+ * @param exact Formats an amount exactly, for the title.
+ */
+export function spendWords(
+  spend: AgentSpend,
+  format: (value: number) => string,
+  exact: (value: number) => string
+): { text: string; title: string } {
+  if (spend.kind === 'amount') {
+    if (typeof spend.unpriced === 'number' && spend.unpriced > 0)
+      return {
+        text: `≥ ${format(spend.value)}`,
+        title: `${exact(spend.value)} priced; leaves out ${spend.unpriced.toLocaleString()} unpriced ${spend.unpriced === 1 ? 'request' : 'requests'}`,
+      };
+    if (spend.unpriced === null)
+      return {
+        text: format(spend.value),
+        title: `${exact(spend.value)}; price coverage not checked yet`,
+      };
+    return { text: format(spend.value), title: exact(spend.value) };
+  }
+  if (spend.kind === 'unpriced')
+    return {
+      text: 'Unpriced',
+      title:
+        spend.count === null
+          ? 'No price recorded yet; coverage not checked'
+          : `${spend.count.toLocaleString()} ${spend.count === 1 ? 'request has' : 'requests have'} no price`,
+    };
+  return {
+    text: '—',
+    title:
+      spend.kind === 'withheld' ? 'Cost not shown to you' : 'No spend recorded',
+  };
+}
