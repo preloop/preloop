@@ -56,10 +56,10 @@ export class InvitationManagementView extends LitElement {
   private readonly editPermissions = new InvitationAccess(
     this,
     'invitations',
-    () => {
+    (keepEditor) => {
       ++this.requestId;
       this.invitations = [];
-      this.isCreateModalOpen = false;
+      if (!keepEditor) this.isCreateModalOpen = false;
       this.isLoading = true;
       this.error = null;
     },
@@ -208,10 +208,14 @@ export class InvitationManagementView extends LitElement {
     }
   }
 
-  private canAct(generation: number): boolean {
+  private canAct(generation: number, invitation: UserInvitation): boolean {
     return (
       this.editPermissions.current(generation) &&
       this.featureEnabled &&
+      this.editPermissions.inAccount(invitation) &&
+      this.invitations.some(
+        (row) => row.id === invitation.id && row.status === 'pending'
+      ) &&
       this.editPermissions.allows('view_users') &&
       this.editPermissions.allows('invite_users')
     );
@@ -257,13 +261,16 @@ export class InvitationManagementView extends LitElement {
 
   async handleResendInvitation(invitation: UserInvitation): Promise<void> {
     const generation = this.editPermissions.generation;
-    if (!this.canAct(generation)) return;
+    const current = (): boolean => this.canAct(generation, invitation);
+    if (!current()) return;
     try {
-      if (!(await this.editPermissions.mayChangeInvitation(generation))) return;
-      const delivery = await resendInvitation(invitation.id, () =>
-        this.canAct(generation)
-      );
-      if (!this.canAct(generation)) return;
+      if (
+        !(await this.editPermissions.mayChangeInvitation(generation)) ||
+        !current()
+      )
+        return;
+      const delivery = await resendInvitation(invitation.id, current);
+      if (!current()) return;
       if (delivery.email_sent) {
         showToast(`Invitation resent to ${invitation.email}.`, 'success');
       } else {
@@ -273,7 +280,7 @@ export class InvitationManagementView extends LitElement {
         );
       }
     } catch (error) {
-      if (!this.canAct(generation)) return;
+      if (!current()) return;
       this.error =
         error instanceof Error ? error.message : 'Failed to resend invitation';
     }
@@ -281,7 +288,8 @@ export class InvitationManagementView extends LitElement {
 
   async handleCancelInvitation(invitation: UserInvitation): Promise<void> {
     const generation = this.editPermissions.generation;
-    if (!this.canAct(generation)) return;
+    const current = (): boolean => this.canAct(generation, invitation);
+    if (!current()) return;
     const action = this.directory ? 'Revoke' : 'Cancel';
     const confirmed = await confirmDialog({
       title: `${action} invitation?`,
@@ -292,17 +300,21 @@ export class InvitationManagementView extends LitElement {
       cancelLabel: 'Keep invitation',
       variant: 'danger',
     });
-    if (!confirmed || !this.canAct(generation)) {
+    if (!confirmed || !current()) {
       return;
     }
 
     try {
-      if (!(await this.editPermissions.mayChangeInvitation(generation))) return;
-      await cancelInvitation(invitation.id, () => this.canAct(generation));
-      if (!this.canAct(generation)) return;
+      if (
+        !(await this.editPermissions.mayChangeInvitation(generation)) ||
+        !current()
+      )
+        return;
+      await cancelInvitation(invitation.id, current);
+      if (!current()) return;
       await this.fetchInvitations();
     } catch (error) {
-      if (!this.canAct(generation)) return;
+      if (!current()) return;
       this.error =
         error instanceof Error ? error.message : 'Failed to cancel invitation';
     }
@@ -369,7 +381,7 @@ export class InvitationManagementView extends LitElement {
       }
       ${this.renderList()}
       ${
-        canInvite
+        canInvite || this.editPermissions.keepEditor
           ? html`<preloop-invite-dialog
               resume="invitations"
               ?open=${this.isCreateModalOpen}

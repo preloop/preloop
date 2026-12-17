@@ -479,16 +479,15 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         session_source_id: str,
         for_upsert: bool = False,
     ) -> Optional[RuntimeSession]:
-        """Look up a runtime session by its source identity."""
-        return (
-            db.query(self.model)
-            .filter(
-                self.model.account_id == account_id,
-                ordinary_session_id(self.model.id, account_id),
-                self.model.session_source_type == session_source_type,
-                self.model.session_source_id == session_source_id,
-            )
-            .first()
+        """Look up an ordinary runtime session by its account and source.
+
+        Raises:
+            ValueError: An upsert targets an existing, unavailable session.
+        """
+        source = (
+            self.model.account_id == account_id,
+            self.model.session_source_type == session_source_type,
+            self.model.session_source_id == session_source_id,
         )
         visible = ordinary_session_id(self.model.id, account_id)
         if not for_upsert:
@@ -510,67 +509,6 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         if session is None:
             raise ValueError("Runtime source unavailable")
         return session
-
-    def carrying_external_id(
-        self, db: Session, *, account_id: Any, external: str
-    ) -> list[RuntimeSession]:
-        """Resolve bare and principal-prefixed harness identifiers."""
-        escaped = external.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return (
-            db.query(RuntimeSession)
-            .filter(
-                RuntimeSession.account_id == account_id,
-                ordinary_session_id(RuntimeSession.id, account_id),
-                or_(
-                    RuntimeSession.session_source_id == external,
-                    RuntimeSession.session_source_id.like(f"%:{escaped}", escape="\\"),
-                ),
-            )
-            .order_by(RuntimeSession.started_at.desc())
-            .limit(5)
-            .all()
-        )
-
-    def list_for_agent(
-        self,
-        db: Session,
-        *,
-        account_id: Any,
-        parent_ids: list[uuid.UUID] | None,
-        session_ids: list[uuid.UUID] | None,
-        active_only: bool | None,
-        since: datetime | None,
-        agent_kind: str | None,
-        cwd: str | None,
-        alias: str | None,
-        limit: int,
-    ) -> tuple[list[RuntimeSession], int]:
-        """Count and page the same visible session set for the agent tool."""
-        query = db.query(RuntimeSession).filter(
-            RuntimeSession.account_id == account_id,
-            ordinary_session_id(RuntimeSession.id, account_id),
-        )
-        if parent_ids is not None:
-            query = query.filter(RuntimeSession.parent_session_id.in_(parent_ids))
-        if active_only is None or active_only:
-            query = query.filter(RuntimeSession.ended_at.is_(None))
-        if since is not None:
-            query = query.filter(RuntimeSession.started_at >= since)
-        if agent_kind:
-            query = query.filter(
-                RuntimeSession.session_source_type == agent_kind.strip()
-            )
-        if cwd:
-            escaped = cwd.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            query = query.filter(RuntimeSession.cwd.like(f"{escaped}%", escape="\\"))
-        if alias:
-            query = query.filter(RuntimeSession.alias == alias)
-        if session_ids is not None:
-            query = query.filter(RuntimeSession.id.in_(session_ids))
-        total = query.count()
-        return query.order_by(RuntimeSession.started_at.desc()).limit(
-            limit
-        ).all(), total
 
     def carrying_external_id(
         self, db: Session, *, account_id: Any, external: str
@@ -1219,17 +1157,6 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             for_upsert=True,
         )
         if db_obj is None:
-            occupied = (
-                select(self.model.id)
-                .where(
-                    self.model.account_id == account_id,
-                    self.model.session_source_type == session_source_type,
-                    self.model.session_source_id == session_source_id,
-                )
-                .exists()
-            )
-            if db.scalar(select(occupied)):
-                raise ValueError("Runtime source unavailable")
             is_account_first_session = (
                 db.query(self.model.id)
                 .filter(self.model.account_id == account_id)
