@@ -1,5 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import './execution-routing-receipt';
 import type { ExecutionRoutingReceipt } from './execution-routing-receipt';
 
@@ -42,6 +44,7 @@ describe('Execution routing receipt', () => {
 
   beforeEach(() => localStorage.setItem('accessToken', 'test-access-token'));
   afterEach(() => {
+    setConsoleSession(null);
     sinon.restore();
     localStorage.clear();
   });
@@ -77,6 +80,62 @@ describe('Execution routing receipt', () => {
     expect(root.textContent)
       .to.include('Not recorded')
       .and.not.include('Example Cloud');
+  });
+
+  it('withdraws an open disclosure on access loss, even with a pending read', async () => {
+    let finish!: (response: Response) => void;
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const el = await fixture<ExecutionRoutingReceipt>(
+      html`<execution-routing-receipt
+        executionId="one"
+      ></execution-routing-receipt>`
+    );
+    el.shadowRoot!.querySelector('summary')!.click();
+    await waitUntil(() => fetch.called);
+    window.dispatchEvent(new Event('auth-change'));
+    finish(page('one'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(el.shadowRoot!.querySelector('details')).to.be.null;
+    expect(el['receipt']).to.be.undefined;
+    expect(fetch.firstCall.args[1]?.signal?.aborted).to.equal(true);
+  });
+
+  it('aborts page two when access to the same execution is lost', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'm',
+      account: 'a',
+      scope: 'account',
+      accessRevision: 'one',
+    });
+    setConsoleSession({ enabled: true, permissions: ['view_flows'], cache });
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(page('one'));
+    let finish!: (response: Response) => void;
+    fetch
+      .onSecondCall()
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const el = await fixture<ExecutionRoutingReceipt>(
+      html`<execution-routing-receipt
+        executionId="one"
+      ></execution-routing-receipt>`
+    );
+    const root = el.shadowRoot!;
+    root.querySelector('summary')!.click();
+    await waitUntil(() => !!root.querySelector('li'));
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    root.querySelector<HTMLButtonElement>('footer button:last-child')!.click();
+    await waitUntil(() => fetch.calledTwice);
+    cache.dispose();
+    finish(page('one', true));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(fetch.secondCall.args[1]?.signal?.aborted).to.equal(true);
+    expect(root.querySelector('details')).to.be.null;
+    expect(el['receipt']).to.be.undefined;
   });
 
   it('discards a late response from a previous execution', async () => {

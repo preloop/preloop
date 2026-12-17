@@ -52860,6 +52860,49 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/invitations/accept/existing:
+    post:
+      tags:
+      - Invitations
+      summary: Join With Existing Account
+      description: "Join as the signed-in person without creating another login.\n\
+        \nArgs:\n    invitation: Token received by the invited address.\n    current_user:\
+        \ Authenticated membership in the original workspace.\n    db: Request database\
+        \ session.\n\nReturns:\n    The new membership and the workspace to switch\
+        \ to.\n\nRaises:\n    HTTPException: The invitation is invalid or belongs\
+        \ to another person."
+      operationId: join_with_existing_account_api_v1_invitations_accept_existing_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationJoin'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Join With Existing Account Api V1 Invitations Accept
+                  Existing Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/invitations/public/{token}:
     get:
       tags:
@@ -84928,6 +84971,17 @@ components:
         guidance or a bounded SMTP data rejection with configured SMTP credentials
 
         and sender address redacted.'
+    InvitationJoin:
+      properties:
+        token:
+          type: string
+          title: Token
+      additionalProperties: false
+      type: object
+      required:
+      - token
+      title: InvitationJoin
+      description: Redeem an invitation without supplying new credentials.
     InvitationListResponse:
       properties:
         invitations:
@@ -84986,6 +85040,10 @@ components:
           - type: string
           - type: 'null'
           title: Workflow Name
+        existing_account:
+          type: boolean
+          title: Existing Account
+          default: false
         error_message:
           anyOf:
           - type: string
@@ -85135,7 +85193,7 @@ components:
       required:
       - token
       title: InvitationSsoAccept
-      description: Redeem an invitation without adding a password before SSO sign-in.
+      description: Redeem an invitation before SSO sign-in.
     InviteeInput:
       properties:
         tool_set_id:

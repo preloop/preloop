@@ -13,6 +13,7 @@ import { REST_API_PREFIX } from './api-path';
  * Only gated views import this module, so it ships in their chunks.
  */
 import {
+  type AuthFetchOptions,
   extractErrorMessage,
   fetchWithAuth,
   getUserProfile,
@@ -71,7 +72,7 @@ type NotFoundMeaning = 'capability-off' | 'not-found';
 
 async function request<T>(
   path: string,
-  init: RequestInit & { passive?: boolean } = {},
+  init: AuthFetchOptions = {},
   onNotFound: NotFoundMeaning = 'capability-off',
   fallback = 'Request failed'
 ): Promise<T> {
@@ -269,25 +270,37 @@ export async function switchTarget(pathname: string): Promise<string> {
  */
 export async function switchAccount(
   accountId: string,
-  navigate: (url: string) => void = (url) => window.location.assign(url)
+  navigate: (url: string) => void = (url) => window.location.assign(url),
+  isCurrent?: () => boolean,
+  verifySession?: () => Promise<boolean>
 ): Promise<void> {
+  const current = isCurrent ?? (() => true);
   let pair: TokenPair;
   try {
     pair = await request<TokenPair>(
       REST_API_PREFIX + '/auth/switch-account',
-      { method: 'POST', body: JSON.stringify({ account_id: accountId }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({ account_id: accountId }),
+        isCurrent,
+        verifySession,
+      },
       'capability-off',
       'Could not switch account'
     );
   } catch (error) {
+    if (verifySession && !(await verifySession())) return;
+    if (!current()) return;
     if (!(error instanceof SsoRequiredError)) throw error;
     const { confirmDialog } = await import('./components/confirm-dialog');
     if (
-      await confirmDialog({
+      current() &&
+      (await confirmDialog({
         title: 'Sign in to the selected account',
         message: error.message,
         confirmLabel: 'Sign in again',
-      })
+      })) &&
+      current()
     ) {
       localStorage.setItem('loginRedirect', '/console');
       navigate(`/login?account_id=${encodeURIComponent(accountId)}`);
@@ -295,6 +308,8 @@ export async function switchAccount(
     }
     throw error;
   }
+  if (verifySession && !(await verifySession())) return;
+  if (!current()) return;
   applyTokenPair(pair);
   rememberAccount(accountId);
   const { pathname, search } = window.location;

@@ -134,6 +134,7 @@ export function mayRedirectToStart(
 @customElement('briefing-view')
 export class BriefingView extends LitElement {
   @state() private outcomes?: ConsoleOutcomes;
+  @state() private ownerEmail = '';
   @state() private plan?: ConsolePlan;
   @state() private planFailed = false;
   @state() private planLoading = true;
@@ -430,6 +431,7 @@ export class BriefingView extends LitElement {
           this.setup?.abort();
           this.connecting = false;
           this.scopeLost = true;
+          this.ownerEmail = '';
           this.memberIdentity = null;
           this.plan = undefined;
           this.outcomes = undefined;
@@ -589,12 +591,23 @@ export class BriefingView extends LitElement {
   }
 
   private async readOutcomes(): Promise<void> {
+    const { signal } = this.abort;
+    this.ownerEmail = '';
     try {
-      const outcomes = await fetchOutcomes(this.abort.signal);
-      if (this.abort.signal.aborted) return;
+      const outcomes = await fetchOutcomes(signal);
+      if (signal.aborted) return;
       this.outcomes = outcomes;
       if (mayRedirectToStart(outcomes.landing, window.location))
-        Router.go('/console/start');
+        return void Router.go('/console/start');
+      if (outcomes.landing === 'start' && outcomes.can_edit) {
+        const profile = await getUserProfile().catch(() => null);
+        if (
+          !signal.aborted &&
+          this.outcomes === outcomes &&
+          profile?.is_account_owner
+        )
+          this.ownerEmail = profile.email;
+      }
     } catch {
       // Without the read, Home stays Home: never infer a first run.
     }
@@ -911,6 +924,17 @@ export class BriefingView extends LitElement {
                     : nothing
                 }
               </div>`
+            : nothing
+        }
+        ${
+          !this.member &&
+          this.ownerEmail &&
+          this.outcomes?.landing === 'start' &&
+          this.outcomes.can_edit
+            ? html`<p style="overflow-wrap:anywhere">
+                Waiting for an invitation? Ask your admin to invite
+                <strong>${this.ownerEmail}</strong>
+              </p>`
             : nothing
         }
         <div class="lower ${this.beside ? 'beside' : ''}">

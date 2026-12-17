@@ -19,6 +19,16 @@ import '../../components/console-route-skeleton';
 import { type ConsoleRow } from '../../components/console-windowed-list';
 import '../../components/console-windowed-list';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
+import {
+  InvitationSession,
+  sessionOwner,
+} from '../../controllers/invitation-session';
+import {
+  activeInviteHost,
+  discardInviteDraft,
+  takeInviteDraft,
+  type ReviewedDraft,
+} from '../../components/invitation-checkout';
 import '../../components/invite-person';
 import '../../components/invite-several';
 import '../../components/member-create-dialog';
@@ -58,6 +68,8 @@ export interface PersonRow {
   team: string;
   when?: string;
   sentAt?: string;
+  invitedBy?: string;
+  inviterName?: string;
   acceptedAt?: string;
   signIn?: SignIn;
   acceptedUserId?: string;
@@ -123,6 +135,7 @@ interface ApiPerson {
   sign_in?: SignIn | null;
   expires_at: string | null;
   sent_at?: string | null;
+  invited_by?: string | null;
   accepted_at?: string | null;
   accepted_user_id: string | null;
 }
@@ -185,6 +198,12 @@ export function projectPerson(item: ApiPerson): PersonRow {
       (item.kind === 'member' ? item.last_activity : item.expires_at) ??
       undefined,
     sentAt: item.sent_at ?? undefined,
+    invitedBy:
+      item.kind === 'invitation' &&
+      item.invited_by &&
+      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(item.invited_by)
+        ? item.invited_by
+        : undefined,
     acceptedAt: item.accepted_at ?? undefined,
     acceptedUserId: item.accepted_user_id ?? undefined,
   };
@@ -247,8 +266,17 @@ export function peopleSource(query: PeopleQuery): CursorSource<PersonRow> {
   return {
     async page(cursor, limit, signal) {
       const page = await read(params(cursor, limit) + '&part=page', signal);
+      const items = page.items.map(projectPerson);
+      const names = new Map(
+        items
+          .filter((row) => row.kind === 'member')
+          .map((row) => [row.personId, row.name])
+      );
+      for (const row of items) {
+        if (row.invitedBy) row.inviterName = names.get(row.invitedBy);
+      }
       return {
-        items: page.items.map(projectPerson),
+        items,
         nextCursor: page.next_cursor,
       };
     },
@@ -274,6 +302,19 @@ export class MembersView extends LitElement {
   @state() private inviting = false;
   /** Invite several people: drafts live only inside that dialog. */
   @state() private invitingSeveral = false;
+  @state() private resumed?: ReviewedDraft;
+  private activation = 0;
+  @state() private accessLost = false;
+  private readonly renewal = new InvitationSession(
+    this,
+    () => sessionOwner(this.session),
+    () => {
+      this.clearInvite();
+      this.invitingSeveral = false;
+      this.accessLost = true;
+      this.pager?.disconnect();
+    }
+  );
   @state() private artifactGuide = false;
   @state() private creating = false;
   @state() private roleFor: RoleSubject | null = null;
@@ -331,7 +372,9 @@ export class MembersView extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     const params = new URLSearchParams(location.search);
-    this.pending = location.pathname.endsWith('/people/invitations');
+    this.accessLost = false;
+    const activation = ++this.activation;
+    this.pending = location.pathname.endsWith('/invitations');
     this.query = {
       q: params.get('q') ?? '',
       state: params.get('state') ?? (this.pending ? 'pending' : ''),
@@ -344,7 +387,7 @@ export class MembersView extends LitElement {
     const create = params.get('dialog') === 'create';
     const several = params.get('dialog') === 'invite-several';
     void consoleSessionReady().then((session) => {
-      if (!this.isConnected) return;
+      if (!this.isConnected || activation !== this.activation) return;
       this.session = session;
       if (session?.enabled)
         document.title = pageTitle(
@@ -380,10 +423,14 @@ export class MembersView extends LitElement {
           })
         );
       this.start();
+      if (params.get('invite') === 'resume' && session?.enabled) {
+        void this.resumeInvitation(activation);
+      }
     });
   }
 
   disconnectedCallback(): void {
+    ++this.activation;
     this.clearInvite();
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
@@ -393,6 +440,7 @@ export class MembersView extends LitElement {
 
   private get allowed(): boolean {
     return Boolean(
+      !this.accessLost &&
       this.session?.enabled &&
       !this.session.cache.disposed &&
       hasPermission(this.session.permissions, 'view_users')
@@ -444,6 +492,7 @@ export class MembersView extends LitElement {
   /** invite_users alone may invite; it never lists or reads members. */
   private get canInvite(): boolean {
     return Boolean(
+      !this.accessLost &&
       this.session?.enabled &&
       !this.session.cache.disposed &&
       hasPermission(this.session.permissions, 'invite_users')
@@ -468,7 +517,35 @@ export class MembersView extends LitElement {
     await focusFormTitle(this, signal, 'invite-person');
   }
 
+  private async resumeInvitation(activation: number): Promise<void> {
+    await this.updateComplete;
+    const page = this.pending ? 'invitations' : 'users';
+    const current = (): boolean =>
+      activation === this.activation &&
+      this.renewal.current &&
+      !!this.session &&
+      !this.session.cache.disposed &&
+      activeInviteHost(this) &&
+      !this.inviting &&
+      !this.invitingSeveral &&
+      !this.launch &&
+      !this.creating;
+    if (!current()) return;
+    if (!this.canInvite || (!this.pending && !this.allowed)) {
+      discardInviteDraft(page);
+      return;
+    }
+    const draft = await takeInviteDraft(page, current, true).catch(() => null);
+    if (!current() || !this.canInvite || !draft?.person) return;
+    const several = draft.person.remaining !== undefined;
+    if (several && !this.allowed) return;
+    this.resumed = { ...draft, person: draft.person };
+    this.invitingSeveral = several;
+    this.inviting = !several;
+  }
+
   private clearInvite = (): void => {
+    this.resumed = undefined;
     this.launch?.removeEventListener('abort', this.clearInvite);
     this.launch = undefined;
     this.initialEmail = undefined;
@@ -495,6 +572,7 @@ export class MembersView extends LitElement {
   }
 
   private setDialog(name: 'create' | 'invite-several' | null): void {
+    this.resumed = undefined;
     this.creating = name === 'create';
     this.invitingSeveral =
       name === 'invite-several' && this.allowed && this.canInvite;
@@ -530,7 +608,21 @@ export class MembersView extends LitElement {
     row: PersonRow,
     action: 'resend' | 'cancel'
   ): Promise<void> {
-    if (!this.isConnected || !this.allowed || !this.canInvite) return;
+    const session = this.session;
+    const current = (): boolean =>
+      session === this.session &&
+      this.renewal.current &&
+      activeInviteHost(this) &&
+      this.allowed &&
+      this.canInvite &&
+      !!this.pager?.rows.some(
+        (item) =>
+          item.key === row.key &&
+          item.personId === row.personId &&
+          item.kind === 'invitation' &&
+          item.state === 'pending'
+      );
+    if (!current()) return;
     if (action === 'cancel') {
       const ok = await confirmDialog({
         title: 'Cancel invitation',
@@ -539,15 +631,20 @@ export class MembersView extends LitElement {
         cancelLabel: 'Keep invitation',
         variant: 'danger',
       });
-      if (!ok || !this.isConnected || !this.allowed || !this.canInvite) return;
+      if (!ok || !current()) return;
     }
+    if (!(await this.renewal.verified()) || !current()) return;
     const response = await fetchWithAuth(
       // Opt in to the 409 that names the member an accepted invitation made.
       `${REST_API_PREFIX}/invitations/${row.personId}${action === 'resend' ? '/resend' : ''}?conflict_detail=true`,
-      { method: action === 'resend' ? 'POST' : 'DELETE' }
+      {
+        method: action === 'resend' ? 'POST' : 'DELETE',
+        isCurrent: current,
+        verifySession: this.renewal.verified,
+      }
     ).catch(() => null);
     const body = await response?.json().catch(() => ({}));
-    if (!this.isConnected || !this.allowed) return;
+    if (!(await this.renewal.verified()) || !current()) return;
     const detail = body?.detail;
     const accepted =
       response?.status === 409 && typeof detail === 'object'
@@ -557,7 +654,11 @@ export class MembersView extends LitElement {
       showToast(`${row.email} has already joined.`, 'primary', {
         label: 'Open person',
         onClick: () => {
-          if (this.allowed)
+          if (
+            session === this.session &&
+            activeInviteHost(this) &&
+            this.allowed
+          )
             Router.go(`/console/people/${encodeURIComponent(accepted)}`);
         },
       });
@@ -577,7 +678,9 @@ export class MembersView extends LitElement {
         'warning',
         {
           label: 'Retry',
-          onClick: () => void this.invitationAction(row, action),
+          onClick: () => {
+            if (current()) void this.invitationAction(row, action);
+          },
         }
       );
     } else if (action === 'resend') {
@@ -696,7 +799,7 @@ export class MembersView extends LitElement {
           ? `/console/people/${row.personId}`
           : row.acceptedUserId
             ? `/console/people/${row.acceptedUserId}`
-            : `/console/people/invitations?q=${encodeURIComponent(row.email)}`,
+            : '/console/people/invitations',
       warm: this.warm(row),
       compactSummary: row.signIn
         ? html` · ${source} · Last login ${last} ${verification}`
@@ -717,7 +820,7 @@ export class MembersView extends LitElement {
         row.toolSet,
         row.team,
       ],
-      actions: html`${row.kind === 'member' && row.email ? html`<div>Email · ${row.email}${verified === true ? ' · Verified' : nothing}</div>` : nothing}${this.actions(row)}`,
+      actions: html`${row.invitedBy ? html`<div><a href=${'/console/people/' + row.invitedBy}>${row.inviterName ? 'Invited by ' + row.inviterName : 'View inviter'}</a></div>` : nothing}${row.kind === 'member' && row.email ? html`<div>Email · ${row.email}${verified === true ? ' · Verified' : nothing}</div>` : nothing}${this.actions(row)}`,
     };
   }
 
@@ -794,11 +897,12 @@ export class MembersView extends LitElement {
           </p>
         </console-route-skeleton>
         <invite-person
+          .resumed=${this.resumed}
           .initialEmail=${this.initialEmail}
           ?open=${this.inviting && this.canInvite}
           @invite-person-closed=${this.closeInvite}
         ></invite-person>`;
-    if (this.session && !this.allowed)
+    if (this.accessLost || (this.session && !this.allowed))
       return html`<console-route-skeleton
         directory
         .shape=${{ ...shape, action: undefined, more: undefined, filters: undefined, columns: undefined }}
@@ -917,12 +1021,14 @@ export class MembersView extends LitElement {
         }
       </console-route-skeleton>
       <invite-person
+        .resumed=${this.inviting ? this.resumed : undefined}
         .initialEmail=${this.initialEmail}
         ?open=${this.inviting && this.canInvite}
         @invite-person-sent=${() => this.invalidate()}
         @invite-person-closed=${this.closeInvite}
       ></invite-person>
       <invite-several
+        .resumed=${this.invitingSeveral ? this.resumed : undefined}
         ?open=${this.invitingSeveral && this.allowed && this.canInvite}
         @invite-person-sent=${() => this.invalidate()}
         @invite-several-closed=${() => this.setDialog(null)}

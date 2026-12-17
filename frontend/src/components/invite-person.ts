@@ -6,16 +6,28 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
-  fetchWithAuth,
+  ApiError,
+  createInvitation,
+  resendInvitation,
   getApprovalWorkflows,
   getFeatures,
   getTeams,
 } from '../api';
-import { REST_API_PREFIX } from '../api-path';
+import {
+  InvitationSession,
+  sessionOwner,
+} from '../controllers/invitation-session';
+import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
+import {
+  activeInviteHost,
+  startTeamTrial,
+  type ReviewedDraft,
+} from './invitation-checkout';
 import { toolSetRequest, type ToolSet } from '../services/tool-sets';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
-import type { Role, Team } from '../types';
+import type { Role, Team, InvitationCreate } from '../types';
 import { readPreviewChoices } from './effective-access-preview';
 import {
   dependsOnSignIn,
@@ -88,8 +100,8 @@ export function invitationBody(input: {
   toolSet: string;
   workflowId: string;
   teamIds: string[];
-}): Record<string, unknown> {
-  const body: Record<string, unknown> = {
+}): InvitationCreate {
+  const body: InvitationCreate = {
     email: input.email.trim(),
     team_ids: input.teamIds,
   };
@@ -125,6 +137,19 @@ export class InvitePerson extends LitElement {
    * stops here (`invite-person-uncertain`) and is never retried.
    */
   @property({ type: Boolean }) queued = false;
+  @property({ attribute: false }) resumed?: ReviewedDraft;
+  @property({ attribute: false }) remaining?: string[];
+  @state() private teamRequired = false;
+  private generation = 0;
+  private reader = new AbortController();
+  private readonly renewal = new InvitationSession(
+    this,
+    () => (this.open ? sessionOwner(this.session) : undefined),
+    () => {
+      if (this.open) this.close();
+    }
+  );
+  private session = currentConsoleSession();
   @state() private uncertain = false;
   @state() private roleChosen = false;
   @state() private step = 0;
@@ -156,7 +181,6 @@ export class InvitePerson extends LitElement {
    */
   @state() private delegated = false;
   @query('sl-dialog') private dialog?: SlDialog;
-  private loaded = false;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -223,6 +247,16 @@ export class InvitePerson extends LitElement {
         color: var(--sl-color-danger-600);
         font-size: var(--console-text-meta);
       }
+      .error[tabindex] {
+        margin: var(--sl-spacing-2x-small);
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        padding: var(--sl-spacing-x-small);
+        color: var(--sl-color-danger-700);
+        overflow-wrap: anywhere;
+      }
       .set-tools {
         margin: 0 0 0 1.75rem;
         padding: 0;
@@ -259,27 +293,40 @@ export class InvitePerson extends LitElement {
     `,
   ];
 
-  protected willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('open') || changed.has('initialEmail')) {
-      this.reset();
-      if (this.open) this.email = this.initialEmail ?? '';
-    }
-    // Plain mode reflects one refused read. Re-check on each open and on
-    // a handoff, so a role change or an exact handoff never inherits it.
-    if (
-      this.delegated &&
-      ((changed.has('open') && this.open) || changed.has('handoffStep'))
-    ) {
-      this.delegated = false;
-      this.loaded = false;
-      this.sets = null;
-    }
-    if (
-      (changed.has('open') || changed.has('handoffStep')) &&
+  disconnectedCallback(): void {
+    this.reset();
+    super.disconnectedCallback();
+  }
+
+  private current(generation: number): boolean {
+    return (
       this.open &&
-      !this.loaded
-    )
+      this.renewal.current &&
+      generation === this.generation &&
+      this.session?.cache === currentConsoleSession()?.cache &&
+      hasPermission(this.session?.permissions, 'invite_users') &&
+      activeInviteHost(this)
+    );
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (
+      changed.has('open') ||
+      changed.has('initialEmail') ||
+      changed.has('resumed')
+    ) {
+      this.reset();
+      if (this.open) {
+        this.session = currentConsoleSession();
+        this.email = this.resumed?.emails ?? this.initialEmail ?? '';
+        if (this.resumed) this.roleChosen = false;
+        void this.load();
+      }
+    } else if (changed.has('handoffStep') && this.open && this.delegated) {
+      this.delegated = false;
+      this.sets = null;
       void this.load();
+    }
   }
 
   /** A plain invitation: delegated, and never for a handoff. */
@@ -289,34 +336,45 @@ export class InvitePerson extends LitElement {
 
   /** Read roles, teams, sets and workflows. Permitted choices only. */
   async load(): Promise<void> {
-    this.loaded = true;
+    const generation = ++this.generation;
+    this.reader.abort();
+    this.reader = new AbortController();
+    const current = (): boolean => this.current(generation);
     this.loadError = '';
     try {
       const features = this.handoffStep
         ? await getFeatures()
         : await getFeatures().catch(() => null);
+      if (!current()) return;
+      if (!features && this.resumed) throw new Error('Access unavailable');
       this.rolesEnforced = features?.features?.rbac === true;
       const planned = toolSetRequest<ToolSet[]>().catch(
         (error: { status?: number }) => {
           // A handoff needs an exact scope; only a plain invite may skip it.
-          if (error?.status !== 403 || this.handoffStep) throw error;
+          if (!current() || error?.status !== 403 || this.handoffStep)
+            throw error;
           this.delegated = true;
           return [] as ToolSet[];
         }
       );
       const [roles, teams, sets, workflows, choices] = await Promise.all([
-        this.rolesEnforced ? directoryRoles() : Promise.resolve({ roles: [] }),
-        getTeams(0, 100).catch(() => ({ teams: [] })),
+        this.rolesEnforced
+          ? directoryRoles(this.reader.signal)
+          : Promise.resolve({ roles: [] }),
+        hasPermission(this.session?.permissions, 'view_teams')
+          ? getTeams(0, 100, current).catch(() => ({ teams: [] }))
+          : { teams: [] },
         planned,
         getApprovalWorkflows().catch(() => []),
         // Same admin gate as sets. A refused cached read would end the
         // console session, so a delegated inviter never asks for it.
         planned.then(() =>
-          this.delegated
+          !current() || this.delegated
             ? { tools: [] }
             : readPreviewChoices().refresh.catch(() => ({ tools: [] }))
         ),
       ]);
+      if (!current()) return;
       this.roles = roles.roles ?? [];
       this.teams = teams.teams ?? [];
       this.sets = sets;
@@ -324,6 +382,7 @@ export class InvitePerson extends LitElement {
         id: w.id,
         name: w.name,
       }));
+      if (this.resumed) this.restoreChoices(this.resumed, sets);
       this.toolNames = new Map(
         (choices.tools ?? []).map((t) => [
           t.id,
@@ -331,11 +390,42 @@ export class InvitePerson extends LitElement {
         ])
       );
     } catch (error) {
-      this.loaded = false;
+      if (!current()) return;
       const status = (error as { status?: number }).status;
       if (status === 403) this.denied = true;
       else this.loadError = 'Could not load available roles and tool sets.';
     }
+  }
+
+  /** Return to Person. The previews and confirmation must be made again. */
+  private restoreChoices(draft: ReviewedDraft, sets: ToolSet[]): void {
+    const { role, workflowId, toolSet } = draft.person;
+    const validRole = this.rolesEnforced
+      ? draft.roleIds.length === 1 &&
+        inviteRole(this.roles, role)?.id === draft.roleIds[0]
+      : !draft.roleIds.length && role === 'member';
+    const validSet = this.plain
+      ? !toolSet
+      : toolSet === NO_TOOLS || sets.some((s) => s.id === toolSet);
+    const validWorkflow =
+      role === 'approver'
+        ? !this.plain && this.workflows.some((w) => w.id === workflowId)
+        : !workflowId;
+    if (
+      !validRole ||
+      !validSet ||
+      !validWorkflow ||
+      !draft.teamIds.every((id) => this.teams.some((team) => team.id === id))
+    ) {
+      this.fieldError =
+        'Access choices changed. Review the role, teams and tools again.';
+      return;
+    }
+    this.roleChoice = role;
+    this.roleChosen = true;
+    this.workflowId = workflowId;
+    this.teamIds = draft.teamIds;
+    this.toolSet = toolSet;
   }
 
   show(): void {
@@ -343,6 +433,14 @@ export class InvitePerson extends LitElement {
   }
 
   private reset(): void {
+    ++this.generation;
+    this.reader.abort();
+    this.sets = null;
+    this.roles = [];
+    this.teams = [];
+    this.workflows = [];
+    this.denied = this.delegated = this.teamRequired = this.sending = false;
+    this.inspect = this.loadError = '';
     this.step = 0;
     this.uncertain = false;
     this.email = '';
@@ -383,13 +481,13 @@ export class InvitePerson extends LitElement {
       return false;
     }
     if (
-      this.initialEmail !== undefined &&
+      (this.initialEmail !== undefined || this.resumed) &&
       (this.sets === null || (this.rolesEnforced && !this.roleChosen))
     ) {
       this.fieldError =
-        this.sets === null
-          ? 'Wait for access choices to load.'
-          : 'Choose a role.';
+        this.rolesEnforced && !this.roleChosen
+          ? 'Choose a role.'
+          : 'Wait for access choices to load.';
       return false;
     }
     if (this.roleChoice === 'approver' && this.delegated) {
@@ -427,6 +525,8 @@ export class InvitePerson extends LitElement {
     }
     this.fieldError = '';
     this.preview = null;
+    this.teamRequired = false;
+    this.sendError = '';
     this.step += 1;
   }
 
@@ -448,8 +548,55 @@ export class InvitePerson extends LitElement {
     return this.sets?.find((s) => s.id === this.toolSet)?.name ?? '';
   }
 
+  private get body(): InvitationCreate {
+    return invitationBody({
+      email: this.email,
+      role: this.roleChoice,
+      roles: this.roles,
+      rolesEnforced: this.rolesEnforced,
+      toolSet: this.toolSet,
+      workflowId: this.workflowId,
+      teamIds: this.teamIds,
+    });
+  }
+
+  private async checkout(): Promise<void> {
+    const generation = this.generation;
+    const current = (): boolean => this.current(generation);
+    if (!current() || !this.teamRequired || this.sending || this.step !== 2)
+      return;
+    this.sending = true;
+    try {
+      const body = this.body;
+      const message = await startTeamTrial(
+        {
+          emails: body.email,
+          roleIds: body.role_ids ?? [],
+          teamIds: this.teamIds,
+          person: {
+            role: this.roleChoice,
+            toolSet: this.toolSet,
+            workflowId: body.workflow_id ?? '',
+            remaining: this.remaining,
+          },
+        },
+        undefined,
+        current,
+        this.renewal.verified
+      );
+      if (current() && message) this.sendError = message;
+    } catch {
+      if (current()) this.sendError = 'Could not open checkout. Try again.';
+    } finally {
+      if (generation === this.generation) this.sending = false;
+    }
+  }
+
   async send(): Promise<void> {
+    const generation = this.generation;
+    const current = (): boolean => this.current(generation);
     if (
+      !current() ||
       this.step !== 2 ||
       this.sending ||
       this.sent ||
@@ -459,55 +606,54 @@ export class InvitePerson extends LitElement {
       return;
     this.sending = true;
     this.sendError = '';
+    this.teamRequired = false;
     try {
-      const response = await fetchWithAuth(REST_API_PREFIX + '/invitations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          invitationBody({
-            email: this.email,
-            role: this.roleChoice,
-            roles: this.roles,
-            rolesEnforced: this.rolesEnforced,
-            toolSet: this.toolSet,
-            workflowId: this.workflowId,
-            teamIds: this.teamIds,
-          })
-        ),
-      });
-      const body = await response.json().catch(() => ({}));
       if (
-        (this.handoffStep || this.queued) &&
-        (response.status >= 500 ||
-          (response.ok &&
-            (!body.id || !body.email || body.status !== 'pending')))
+        this.renewal.checking &&
+        (!(await this.renewal.verified()) || !current())
+      )
+        return;
+      const body = await createInvitation(this.body, {
+        passive: true,
+        isCurrent: current,
+        verifySession: this.renewal.verified,
+      });
+      if (!(await this.renewal.verified()) || !current()) return;
+      if (
+        !body?.id ||
+        typeof body.email !== 'string' ||
+        body.email.toLowerCase() !== this.email.trim().toLowerCase() ||
+        body.status !== 'pending'
       ) {
         this.markUncertain();
         return;
       }
-      if (!response.ok) {
-        this.sendError =
-          typeof body.detail === 'string'
-            ? body.detail
-            : 'Could not send the invitation. Nothing was saved.';
-        return;
-      }
-      this.sent = body as Sent;
+      this.sent = body;
       this.step = 3;
       this.dispatchEvent(
         new CustomEvent('invite-person-sent', {
-          detail: body,
+          detail: {
+            id: body.id,
+            email: body.email,
+            email_sent: body.email_sent,
+          },
           bubbles: true,
           composed: true,
         })
       );
-    } catch {
-      if (this.handoffStep || this.queued) this.markUncertain();
-      else
-        this.sendError =
-          'Could not confirm the invitation. Check People before sending another.';
+    } catch (error) {
+      if (!(await this.renewal.verified()) || !current()) return;
+      if (error instanceof ApiError && error.status < 500) {
+        this.teamRequired = error.detail?.required_plan === 'team';
+        this.sendError = error.message;
+        await this.updateComplete;
+        if (current())
+          this.renderRoot
+            .querySelector<HTMLElement>('.error[role=alert]')
+            ?.focus();
+      } else this.markUncertain();
     } finally {
-      this.sending = false;
+      if (this.generation === generation) this.sending = false;
     }
   }
 
@@ -525,23 +671,37 @@ export class InvitePerson extends LitElement {
   }
 
   private async resend(): Promise<void> {
-    if (!this.sent) return;
+    const generation = this.generation;
+    const current = (): boolean => this.current(generation);
+    const sent = this.sent;
+    if (!current() || !sent || this.sending || sent.email_sent !== false)
+      return;
     this.sending = true;
     try {
-      const response = await fetchWithAuth(
-        `${REST_API_PREFIX}/invitations/${this.sent.id}/resend`,
-        { method: 'POST' }
+      if (
+        this.renewal.checking &&
+        (!(await this.renewal.verified()) || !current())
+      )
+        return;
+      const delivery = await resendInvitation(
+        sent.id,
+        () => !this.renewal.checking && current()
       );
-      const body = await response.json().catch(() => ({}));
-      this.sent = response.ok
-        ? { ...this.sent, ...body }
-        : {
-            ...this.sent,
-            email_sent: false,
-            email_error: body.detail ?? 'Delivery failed.',
-          };
+      if (!(await this.renewal.verified())) return;
+      if (current()) {
+        this.sent = {
+          ...sent,
+          email_sent: delivery.email_sent === true,
+          email_error: delivery.email_error,
+        };
+        if (this.queued && delivery.email_sent === true)
+          this.dispatchEvent(new CustomEvent('invite-email-sent'));
+      }
+    } catch {
+      if (current())
+        this.sent = { ...sent, email_error: 'Could not confirm delivery.' };
     } finally {
-      this.sending = false;
+      if (generation === this.generation) this.sending = false;
     }
   }
 
@@ -763,7 +923,14 @@ export class InvitePerson extends LitElement {
               @what-this-allows-state=${(e: CustomEvent<AllowsState>) => (this.preview = e.detail)}
             ></what-this-allows>`
       }
-      ${this.sendError ? html`<span class="error" role="alert">${this.sendError}</span>` : nothing}
+      ${
+        this.sendError
+          ? html`<div class="error" role="alert" tabindex="-1">
+              ${this.sendError}
+              ${this.teamRequired ? html`<sl-button ?loading=${this.sending} @click=${this.checkout}>Start Team trial</sl-button>` : nothing}
+            </div>`
+          : nothing
+      }
     </div>`;
   }
 
@@ -851,7 +1018,8 @@ export class InvitePerson extends LitElement {
         if (this.sending) e.preventDefault();
       }}
       @sl-after-hide=${(e: Event) => {
-        if (e.target === this.dialog) this.close();
+        if (e.target === this.dialog && !this.dialog?.open && this.open)
+          this.close();
       }}
     >
       <span slot="label"

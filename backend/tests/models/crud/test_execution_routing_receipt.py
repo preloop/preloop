@@ -85,6 +85,8 @@ def test_routing_receipt(
             "error_detail": "hidden",
             "upstream_retries": 2,
             "gateway_attempt": 3,
+            "gateway_request_id": "b" * 32,
+            "transport_attempts": 3,
         },
         direct=run.id,
         retry=True,
@@ -110,6 +112,8 @@ def test_routing_receipt(
     assert result["client_retries"] == 1 and result["upstream_retries"] == 2
     (request,) = result["requests"]
     assert request["credential_reference"] == "cred-" + "a" * 20
+    assert request["gateway_request_id"] == "b" * 32
+    assert request["transport_attempts"] == 3
     assert request["endpoint_host"] == "openrouter.ai"
     assert request["strict"] is True and request["managed"] is False
     assert (
@@ -154,9 +158,29 @@ def test_legacy_or_untrusted_metadata_is_not_routing_evidence() -> None:
         "preferences": {"only": ["private"]},
     }
     legacy = public_request(row)
+    assert legacy["transport_attempts"] is None and legacy["gateway_request_id"] is None
     assert legacy["strict"] is None and legacy["managed"] is None
     assert legacy["gateway_attempt"] is None and legacy["preferences"] is None
     assert "private" not in str(legacy)
+    strict = {**row, "snapshot": {"strict": True}}
+    assert public_request(strict)["transport_attempts"] is None
+    assert (
+        public_request({**strict, "transport_attempts": 0})["transport_attempts"] == 0
+    )
+    for invalid in (False, True, -1, "0", 1.0, 10**9):
+        assert (
+            public_request({**strict, "transport_attempts": invalid})[
+                "transport_attempts"
+            ]
+            is None
+        )
+    assert (
+        public_request({**row, "transport_attempts": 1})["transport_attempts"] is None
+    )
+    assert (
+        public_request({**row, "gateway_request_id": "invalid"})["gateway_request_id"]
+        is None
+    )
     account = public_request(
         {
             **row,
@@ -170,3 +194,55 @@ def test_legacy_or_untrusted_metadata_is_not_routing_evidence() -> None:
     )
     assert account["strict"] is None and account["preferences"] is None
     assert "private" not in str(account)
+
+
+def test_strict_dispatches_reach_receipt(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Exercise the gateway usage writer through to the public receipt."""
+    from preloop.models.crud import crud_ai_model, crud_api_key
+    from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+    from preloop.services.openai_gateway import OpenAIGatewayService
+    from preloop.services.review_privacy import StrictDispatches
+
+    run = _create_execution(db_session, _create_flow(db_session, test_user))
+    model = crud_ai_model.create_with_account(
+        db=db_session,
+        obj_in={
+            "name": "Dispatch test",
+            "provider_name": "openrouter",
+            "model_identifier": "example/model",
+            "api_key": "synthetic",
+        },
+        account_id=test_user.account_id,
+    )
+    key, _ = crud_api_key.create_runtime_key(
+        db_session,
+        name="Dispatch test",
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        context_data={"flow_execution_id": str(run.id), "zdr_route": "synthetic"},
+    )
+    service = OpenAIGatewayService(
+        db_session, ModelGatewayAuthContext(token="test", user=test_user, api_key=key)
+    )
+    service._begin_request_accounting()
+    service._strict_dispatches = StrictDispatches(run.id, service._gateway_request_id)
+    service._strict_dispatches.record()
+    service._strict_dispatches.record()
+    service._record_gateway_request_inner(
+        endpoint="/openai/v1/responses",
+        method="POST",
+        status_code=502,
+        duration=0.5,
+        ai_model=model,
+        requested_model="example/model",
+        response_payload=None,
+        upstream_response=None,
+        endpoint_kind="responses",
+    )
+    response = client.get(f"/api/v1/flows/executions/{run.id}/routing-receipt")
+    assert response.status_code == 200
+    (request,) = response.json()["requests"]
+    assert request["gateway_request_id"] == service._gateway_request_id
+    assert request["transport_attempts"] == 2

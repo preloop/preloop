@@ -1,7 +1,8 @@
 import { currentConsoleSession } from '../console-session';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { fetchWithAuth } from '../api';
+import { hasPermission } from '../permissions';
+import { fetchWithAuth, isTokenRefresh } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { formatLocalDateTime } from '../utils/date';
 
@@ -114,20 +115,25 @@ export class ExecutionRoutingReceipt extends LitElement {
   `;
 
   private unbindScope?: () => void;
-  private expired = false;
+  @state() private expired = false;
+  private expire = (event?: Event): void => {
+    if (event && isTokenRefresh(event)) return;
+    this.expired = true;
+    this.reset();
+  };
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.expired = false;
-    this.unbindScope = currentConsoleSession()?.cache.onDispose(() => {
-      this.expired = true;
-      this.reset();
-    });
+    const session = currentConsoleSession();
+    this.expired = !hasPermission(session?.permissions, 'view_flows');
+    this.unbindScope = session?.cache.onDispose(this.expire);
+    window.addEventListener('auth-change', this.expire);
     if (this.hasUpdated && this.renderRoot.querySelector('details')?.open)
       void this.load(0);
   }
 
   disconnectedCallback(): void {
+    window.removeEventListener('auth-change', this.expire);
     this.unbindScope?.();
     this.reset();
     super.disconnectedCallback();
@@ -249,6 +255,7 @@ export class ExecutionRoutingReceipt extends LitElement {
   }
 
   protected render() {
+    if (this.expired) return nothing;
     const page = this.receipt;
     return html`<details
       @toggle=${(event: Event) => {

@@ -54,6 +54,7 @@ function stubApi(
   options: {
     rbac?: boolean;
     sendStatus?: number;
+    delayed?: Promise<Response>;
     emailSent?: boolean;
     setsStatus?: number;
   } = {}
@@ -63,6 +64,12 @@ function stubApi(
     const url = String(input);
     if (init?.method === 'POST' && url.endsWith('/invitations')) {
       writes.push({ url, body: JSON.parse(init.body as string) });
+      if (options.delayed) return options.delayed;
+      if (options.sendStatus === 402)
+        return json(
+          { detail: { code: 'seat_limit_reached', plan_id: 'free' } },
+          402
+        );
       return options.sendStatus && options.sendStatus >= 400
         ? json(
             { detail: 'A pending invitation already exists for this email' },
@@ -81,7 +88,7 @@ function stubApi(
     }
     if (url.includes('/resend')) {
       writes.push({ url, body: null });
-      return json({ email_sent: true });
+      return options.delayed ?? json({ email_sent: true });
     }
     if (url.includes('/effective-access/samples')) return json({ samples: [] });
     if (url.includes('/effective-access/choices'))
@@ -293,6 +300,73 @@ describe('invite-person', () => {
       resetConsolePreferencesForTest();
     }
   });
+
+  async function review(): Promise<InvitePerson> {
+    localStorage.setItem('accessToken', 'local');
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    root(el).querySelector<HTMLInputElement>('input[name="set"]')!.click();
+    primary(el).click();
+    await el.updateComplete;
+    await waitUntil(() => !primary(el).hasAttribute('disabled'));
+    return el;
+  }
+
+  for (const status of [402, 503]) {
+    it(`requires explicit retry after refusal and stops on uncertainty (${status})`, async () => {
+      const writes = stubApi({ sendStatus: status });
+      const el = await review();
+      await el.send();
+      await el.updateComplete;
+      expect(root(el).textContent).to.include('Step 3 of 4');
+      expect(writes.length).to.equal(1);
+      if (status === 402) {
+        expect(root(el).textContent)
+          .to.include('Start Team trial')
+          .and.include('Inviting teammates needs the Team plan');
+        expect(root(el).activeElement?.getAttribute('role')).to.equal('alert');
+      } else expect(root(el).textContent).to.include('Check People');
+      await el.send();
+      expect(writes.length).to.equal(status === 402 ? 2 : 1);
+      if (status === 402) expect(writes[1]).to.deep.equal(writes[0]);
+    });
+  }
+
+  for (const action of ['send', 'resend'] as const) {
+    it(`blocks hidden ${action} and ignores the last opening's reply`, async () => {
+      let finish!: (response: Response) => void;
+      const writes = stubApi({
+        delayed: new Promise<Response>((resolve) => (finish = resolve)),
+      });
+      const el = await review();
+      if (action === 'resend')
+        el['sent'] = {
+          id: 'existing',
+          email: 'member@example.com',
+          status: 'pending',
+          email_sent: false,
+        };
+      el.hidden = true;
+      await el[action]();
+      expect(writes.length).to.equal(0);
+      el.hidden = false;
+      const pending = el[action]();
+      await waitUntil(() => writes.length === 1);
+      el.open = false;
+      await el.updateComplete;
+      el.open = true;
+      await el.updateComplete;
+      finish(json({ detail: 'Previous refusal' }, 400));
+      await pending;
+      expect(el['sending']).to.equal(false);
+      expect(el['sent']).to.equal(null);
+      expect(el['email']).to.equal('');
+      expect(el['sendError']).to.equal('');
+      expect(writes.length).to.equal(1);
+    });
+  }
 
   it('walks Person, Tools, Review and Verify with one primary each', async () => {
     localStorage.setItem('accessToken', 'test');
