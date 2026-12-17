@@ -122,11 +122,35 @@ function prepare(pages: readonly DocsPage[]): Prepared[] {
 /** Load the local index once. Never touches the network beyond the chunk. */
 export function loadDocsIndex(): Promise<Prepared[]> {
   if (prepared) return Promise.resolve(prepared);
-  loading ??= import('./generated/docs-index').then(({ DOCS_PAGES }) => {
-    prepared = prepare(DOCS_PAGES);
-    return prepared;
-  });
+  loading ??= docsImport().then(
+    ({ DOCS_PAGES }) => {
+      prepared = prepare(DOCS_PAGES);
+      return prepared;
+    },
+    (error: unknown) => {
+      // Forget a failed import so Retry really loads the chunk again.
+      loading = null;
+      throw error;
+    }
+  );
   return loading;
+}
+
+type DocsModule = { DOCS_PAGES: readonly DocsPage[] };
+let docsImport = (): Promise<DocsModule> => import('./generated/docs-index');
+
+/** For tests: replace how the index chunk is imported (null restores it). */
+export function setDocsImportForTest(
+  load: (() => Promise<DocsModule>) | null
+): void {
+  docsImport = load ?? (() => import('./generated/docs-index'));
+  prepared = null;
+  loading = null;
+}
+
+/** Whether the local index has loaded, so "no docs match" can be said. */
+export function docsIndexLoaded(): boolean {
+  return prepared !== null;
 }
 
 /** For tests: replace the index with synthetic pages. */

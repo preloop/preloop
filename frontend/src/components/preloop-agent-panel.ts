@@ -891,6 +891,7 @@ export class PreloopAgentPanel extends LitElement {
     const earlier = this.draft.trim();
     if (earlier && earlier !== text.trim())
       this.earlierDraft = { text: this.draft, source: this.source };
+    this.dictation?.cancel();
     this.generation++;
     this.sending = false;
     this.revising = '';
@@ -1209,7 +1210,11 @@ export class PreloopAgentPanel extends LitElement {
   }
 
   private async dictate(): Promise<void> {
+    const generation = this.generation;
     const words = await this.dictation?.open();
+    // A new conversation from Find or Start began meanwhile: late words
+    // belong to the earlier draft, never to the new one.
+    if (generation !== this.generation) return;
     if (words) {
       const draft = this.draft.trim();
       this.setDraft(draft ? `${draft} ${words}` : words, 'voice');

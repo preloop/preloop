@@ -1,9 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { pageUrl, readNav, readPage, renderIndex } from './build-docs-index.mjs';
 
-test('the committed docs index matches the published docs', async () => {
+// Frontend-only checkouts and build contexts carry no docs sources; the
+// freshness check runs wherever the docs and mkdocs.yml are present.
+const docsSources = existsSync(new URL('../../mkdocs.yml', import.meta.url));
+
+test('the committed docs index matches the published docs', { skip: !docsSources && 'docs sources absent' }, async () => {
   const committed = readFileSync(
     new URL('../src/generated/docs-index.ts', import.meta.url),
     'utf8'
