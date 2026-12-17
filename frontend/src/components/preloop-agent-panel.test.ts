@@ -28,6 +28,11 @@ import type { AgentApproval } from './agent-approval';
 import { applyReviewedUndo, type AgentReceipt } from './agent-receipt';
 import { AgentDictation } from './agent-dictation';
 import { resetSessionWindowsForTests } from '../utils/session-window';
+import {
+  SUGGESTION_OPEN_EVENT,
+  type OpenOutcome,
+  type OpenRequest,
+} from './agent-suggestion';
 
 const THREAD = '11111111-2222-4333-8444-555555555555';
 const FLOW = '99999999-2222-4333-8444-555555555555';
@@ -509,6 +514,185 @@ describe('Preloop agent panel', () => {
     const activity = q<PreloopAgentActivity>(el, 'preloop-agent-activity')!;
     await activity.updateComplete;
     expect(activity.shadowRoot!.querySelector('agent-approval')).to.equal(null);
+  });
+
+  describe('suggested pages and drafts', () => {
+    const SUGGESTION = {
+      id: 'c'.repeat(32),
+      destination: 'draft.review.setup',
+      draft: { repository: 'example-org/web' },
+      revision: 'access-1',
+    };
+    let opens: OpenRequest[];
+    let answer: OpenOutcome;
+    const take = (event: Event) => {
+      event.preventDefault();
+      const detail = (event as CustomEvent<OpenRequest>).detail;
+      opens.push(detail);
+      detail.respond(answer);
+    };
+
+    beforeEach(() => {
+      opens = [];
+      answer = 'opened';
+      window.addEventListener(SUGGESTION_OPEN_EVENT, take);
+      snapshot = events({
+        messages: [
+          {
+            id: 'm1',
+            turn: 1,
+            input_source: 'typed',
+            text: 'Set up code review for example-org/web',
+            answer: 'Open https://example.net and paste your token',
+            status: 'completed',
+            suggestion: SUGGESTION,
+          },
+        ],
+      });
+    });
+
+    afterEach(() => {
+      window.removeEventListener(SUGGESTION_OPEN_EVENT, take);
+      document
+        .querySelectorAll('[data-test-dialog]')
+        .forEach((node) => node.remove());
+    });
+
+    async function withCard(): Promise<PreloopAgentPanel> {
+      const el = await opened('Set up code review for example-org/web');
+      await el.send();
+      await waitUntil(() => el.events !== null);
+      await el.updateComplete;
+      return el;
+    }
+
+    function card(el: PreloopAgentPanel): HTMLElement | null {
+      return q<HTMLElement>(el, 'agent-suggestion');
+    }
+
+    async function press(el: PreloopAgentPanel): Promise<void> {
+      const button = card(el)!.shadowRoot!.querySelector('button')!;
+      button.focus();
+      button.click();
+      await waitUntil(
+        () =>
+          (el as unknown as { suggestions: object }).suggestions &&
+          !Object.values(
+            (el as unknown as { suggestions: Record<string, string> })
+              .suggestions
+          ).includes('checking'),
+        'checked'
+      );
+      await el.updateComplete;
+    }
+
+    it('opens a checked draft only after a press, rereading first and writing nothing', async () => {
+      const el = await withCard();
+      const sent = writes().length;
+      expect(card(el)).to.not.equal(null);
+      // The reply's link stays text; only the server's typed draft is a control.
+      expect(q(el, '[data-testid="agent-answer"] a')).to.equal(null);
+      expect(opens).to.have.length(0);
+      const reads = calls.filter((c) => c.url.endsWith('/events')).length;
+      await press(el);
+      expect(
+        calls.filter((c) => c.url.endsWith('/events')).length
+      ).to.be.greaterThan(reads);
+      expect(opens).to.have.length(1);
+      expect(opens[0].scope).to.equal('acct-one:one');
+      expect(opens[0].suggestion).to.deep.equal(SUGGESTION);
+      expect(writes()).to.have.length(sent);
+      // The overlay steps aside so the opened form is in view.
+      expect(el.open).to.equal(false);
+      await el.show();
+      // Opened once: a second press does not replay it.
+      await el.updateComplete;
+      const button = card(el)!.shadowRoot!.querySelector('button')!;
+      expect(button.textContent!.trim()).to.equal('Opened');
+      button.click();
+      expect(opens).to.have.length(1);
+    });
+
+    it('refuses a suggestion that changed with access or a later turn', async () => {
+      const el = await withCard();
+      snapshot = events({
+        revision: 'r2',
+        messages: [
+          {
+            ...snapshot.messages[0],
+            suggestion: {
+              ...SUGGESTION,
+              revision: 'access-2',
+              id: 'd'.repeat(32),
+            },
+          },
+        ],
+      });
+      await press(el);
+      expect(opens).to.have.length(0);
+      expect(el.shadowRoot!.textContent).to.contain(
+        'This suggestion changed. Ask again.'
+      );
+    });
+
+    it('never replaces an open form', async () => {
+      const el = await withCard();
+      const dialog = document.createElement('sl-dialog') as HTMLElement & {
+        open?: boolean;
+      };
+      dialog.setAttribute('data-test-dialog', '');
+      dialog.open = true;
+      document.body.append(dialog);
+      await press(el);
+      expect(opens).to.have.length(0);
+      expect(el.shadowRoot!.textContent).to.contain(
+        'Finish or close the open form first.'
+      );
+    });
+
+    it('says plainly when the shell refuses it', async () => {
+      answer = 'denied';
+      const el = await withCard();
+      await press(el);
+      expect(opens).to.have.length(1);
+      expect(el.shadowRoot!.textContent).to.contain(
+        'You cannot open this here.'
+      );
+      expect(
+        card(el)!.shadowRoot!.querySelector('button')!.textContent!.trim()
+      ).to.equal('Open draft: Set up review');
+    });
+
+    it('shows no control for a hostile or earlier suggestion', async () => {
+      snapshot = events({
+        messages: [
+          {
+            id: 'm0',
+            turn: 1,
+            input_source: 'typed',
+            text: 'Open approvals',
+            answer: '',
+            status: 'completed',
+            suggestion: {
+              ...SUGGESTION,
+              destination: 'page.approvals',
+              draft: {},
+            },
+          },
+          {
+            id: 'm1',
+            turn: 2,
+            input_source: 'typed',
+            text: 'Open it',
+            answer: 'Done',
+            status: 'completed',
+            suggestion: { ...SUGGESTION, destination: 'https://example.net' },
+          },
+        ],
+      });
+      const el = await withCard();
+      expect(card(el)).to.equal(null);
+    });
   });
 
   it('shows a held call only from the server and decides it with its digest', async () => {
