@@ -60,10 +60,10 @@ export class JoinInvitationView extends LitElement {
         );
       }
       const user = localStorage.getItem('accessToken')
-        ? await getUserProfile()
+        ? await getUserProfile().catch(() => null)
         : null;
       this.emailMatches =
-        !!user && user.email.toLowerCase() === info.email.toLowerCase();
+        !!user?.email && user.email.toLowerCase() === info.email.toLowerCase();
       this.workspace = info.organization_name || 'the workspace';
       this.email = info.email;
     } catch (error) {

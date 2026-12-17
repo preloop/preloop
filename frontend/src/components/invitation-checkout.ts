@@ -29,22 +29,27 @@ export async function startTeamTrial(draft: Draft): Promise<string | null> {
 /** Resume once in the same tab, account and membership. Never send on return. */
 export async function takeInviteDraft(): Promise<Draft | null> {
   if (location.pathname + location.search !== RETURN_TO) return null;
-  history.replaceState(history.state, '', location.pathname);
   const raw = sessionStorage.getItem(STORAGE_KEY);
-  sessionStorage.removeItem(STORAGE_KEY);
   if (!raw) return null;
-  const draft = JSON.parse(raw);
+  // Keep the draft and return URL retryable if the profile is unavailable.
   const { id, account_id } = await getUserProfile();
   if (
     !id ||
     !account_id ||
+    location.pathname + location.search !== RETURN_TO ||
+    sessionStorage.getItem(STORAGE_KEY) !== raw
+  )
+    return null;
+  const draft = JSON.parse(raw);
+  const invalid =
     draft.id !== id ||
     draft.account_id !== account_id ||
     !(Date.now() - draft.created < 60 * 60 * 1000) ||
     typeof draft.emails !== 'string' ||
     !Array.isArray(draft.roleIds) ||
-    !Array.isArray(draft.teamIds)
-  )
-    return null;
-  return draft;
+    !Array.isArray(draft.teamIds);
+  // Discard expired or foreign drafts without ever displaying them.
+  sessionStorage.removeItem(STORAGE_KEY);
+  history.replaceState(history.state, '', location.pathname);
+  return invalid ? null : draft;
 }

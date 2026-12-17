@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from preloop.api.auth.identity import login_membership
 from preloop.api.auth.jwt import get_current_active_user, get_password_hash
 from preloop.schemas.invitation import (
     InvitationAccept,
@@ -675,6 +676,7 @@ def get_invitation_info(
         existing_account=membership_module() is not None
         and any(
             person.email_verified_at is not None
+            and login_membership(db, person) is not None
             for person in crud_person.list_by_email(db, email=invitation.email)
         ),
         sso_available=_sso_available(db, invitation),

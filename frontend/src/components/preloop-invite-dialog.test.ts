@@ -2,6 +2,7 @@ import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import { invalidateApiCaches } from '../api';
+import { takeInviteDraft } from './invitation-checkout';
 import './preloop-invite-dialog';
 import type { PreloopInviteDialog } from './preloop-invite-dialog';
 
@@ -323,6 +324,35 @@ describe('PreloopInviteDialog', () => {
       expect(element['emailsText']).to.equal(email);
     });
   }
+
+  it('retains the checkout draft for a reload after a temporary profile failure', async () => {
+    fetchStub = createFetchStub();
+    fetchStub.onFirstCall().resolves(json({}, 503));
+    const original = location.href;
+    const draft = {
+      id: 'owner',
+      account_id: 'one',
+      created: Date.now(),
+      emails: 'member@example.com',
+      roleIds: [],
+      teamIds: [],
+    };
+    try {
+      history.replaceState(
+        history.state,
+        '',
+        '/console/settings/users?invite=resume'
+      );
+      sessionStorage.setItem('invitationCheckout', JSON.stringify(draft));
+      expect(await takeInviteDraft().catch(() => null)).to.equal(null);
+      expect(location.search).to.equal('?invite=resume');
+      expect(await takeInviteDraft()).to.deep.equal(draft);
+      expect(sessionStorage.getItem('invitationCheckout')).to.equal(null);
+    } finally {
+      history.replaceState(history.state, '', original);
+      sessionStorage.removeItem('invitationCheckout');
+    }
+  });
 
   it('restores a checkout draft only for its owner and never sends it automatically', async () => {
     fetchStub = createFetchStub();

@@ -372,3 +372,35 @@ def test_existing_person_join(
         assert member.hashed_password is None
         assert member.account_id == other.id
         assert client.post(url, json=payload).status_code == 400
+
+
+def test_invited_person_needs_a_login_membership(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Deleting the last membership leaves no way to sign in to accept."""
+    original = crud_account.create(db_session, obj_in={"organization_name": "Example"})
+    member = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": original.id,
+            "username": "former-member",
+            "email": EMAIL,
+            "email_verified": True,
+            "is_active": True,
+            "user_source": "local",
+        },
+    )
+    invitation = crud_user_invitation.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "invited_by": test_user.id,
+            "email": EMAIL,
+        },
+    )
+    url = f"{API}/public/{invitation.token}"
+    with patch("preloop.api.endpoints.invitations.membership_module"):
+        assert client.get(url).json()["existing_account"]
+        crud_user.hard_delete(db_session, user_id=member.id)
+        assert crud_person.list_by_email(db_session, email=EMAIL)[0].email_verified_at
+        assert not client.get(url).json()["existing_account"]

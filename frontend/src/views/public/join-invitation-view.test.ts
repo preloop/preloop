@@ -69,6 +69,41 @@ describe('Joining with an existing account', () => {
     expect(requests.callCount).to.equal(2);
   });
 
+  it('keeps sign-in available if the optional profile request fails', async () => {
+    localStorage.setItem('accessToken', 'current');
+    requests.onSecondCall().resolves(new Response(null, { status: 503 }));
+    const root = await mount();
+    expect(root.textContent).to.contain('Example');
+    expect(root.textContent).to.contain('Sign in to accept');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    expect(navigate.calledWith('/login')).to.equal(true);
+    expect(requests.callCount).to.equal(2);
+  });
+
+  it('retries only the switch once the invitation has been redeemed', async () => {
+    localStorage.setItem('accessToken', 'current');
+    requests
+      .onCall(3)
+      .resolves(Response.json({ detail: 'Try again.' }, { status: 503 }));
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('Open workspace');
+    expect(root.textContent).to.contain('Try again.');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => navigate.calledWith('/console'));
+    expect(
+      requests
+        .getCalls()
+        .slice(2)
+        .map((call) => call.args[0])
+    ).to.deep.equal([
+      '/api/v1/invitations/accept/existing',
+      '/api/v1/auth/switch-account',
+      '/api/v1/auth/switch-account',
+    ]);
+  });
+
   it('waits for Join, redeems only the token and switches workspace', async () => {
     localStorage.setItem('accessToken', 'current');
     const root = await mount();
