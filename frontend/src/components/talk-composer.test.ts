@@ -4,6 +4,12 @@ import sinon from 'sinon';
 import './talk-composer';
 import type { TalkComposer } from './talk-composer';
 import type { ManagedAgentSummary } from '../types';
+import {
+  FakeRecognition,
+  installFakeRecognition,
+  installFakeRecorder,
+  removeRecognition,
+} from '../utils/test-speech';
 
 function agent(overrides: Partial<ManagedAgentSummary> = {}) {
   return {
@@ -2162,5 +2168,144 @@ describe('talk-composer remote control parity', () => {
     ).click();
     await el.updateComplete;
     expect(revoke.calledWith(thumb.src)).to.equal(true);
+  });
+
+  describe('voice', () => {
+    /** On-device recognition, as the composer requires for the browser path. */
+    class LocalRecognition extends FakeRecognition {
+      get processLocally(): boolean {
+        return true;
+      }
+      set processLocally(_on: boolean) {}
+    }
+    let restoreRecognition: () => void;
+    let recorder: ReturnType<typeof installFakeRecorder>;
+    const uploads = (): sinon.SinonSpyCall[] =>
+      fetchStub
+        .getCalls()
+        .filter((call) => String(call.args[0]).includes('/audio/'));
+    const mic = (el: TalkComposer): HTMLElement =>
+      el.shadowRoot!.querySelector('[data-testid="composer-mic"]')!;
+    const byId = (el: TalkComposer, id: string): HTMLElement | null =>
+      el.shadowRoot!.querySelector(`[data-testid="${id}"]`);
+    const shown = (el: TalkComposer): string =>
+      el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    const message = (el: TalkComposer): string =>
+      (el as unknown as { message: string }).message;
+    const type = async (el: TalkComposer, text: string): Promise<void> => {
+      (el as unknown as { setMessage(text: string): void }).setMessage(text);
+      await el.updateComplete;
+    };
+    beforeEach(() => {
+      restoreRecognition = installFakeRecognition();
+      (window as unknown as Record<string, unknown>).SpeechRecognition =
+        LocalRecognition;
+      recorder = installFakeRecorder();
+      fetchStub.callsFake(async (input: RequestInfo | URL) =>
+        String(input).includes('/audio/transcriptions')
+          ? new Response(JSON.stringify({ text: 'from the server' }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          : new Response('{}', { status: 404 })
+      );
+    });
+    afterEach(() => {
+      recorder.restore();
+      restoreRecognition();
+    });
+
+    it('adds spoken words to the typed draft and drains on Stop', async () => {
+      const el = await mount(agent());
+      await type(el, 'Before merging,');
+      mic(el).click();
+      await el.updateComplete;
+      expect(shown(el)).to.contain('Allow the microphone');
+      const r = FakeRecognition.last!;
+      r.allow();
+      r.say('run the', false);
+      await el.updateComplete;
+      expect(message(el)).to.equal('Before merging, run the');
+      mic(el).click();
+      r.say('run the tests');
+      r.end();
+      await el.updateComplete;
+      expect(message(el)).to.equal('Before merging, run the tests');
+      expect(controlCalls(fetchStub)).to.have.length(0);
+    });
+
+    it('a recognition failure explains it and never records by itself', async () => {
+      const el = await mount(agent());
+      await type(el, 'typed');
+      mic(el).click();
+      FakeRecognition.last!.fail('network');
+      await el.updateComplete;
+      expect(shown(el)).to.contain('speech service could not be reached');
+      expect(message(el)).to.equal('typed');
+      expect(recorder.requests()).to.equal(0);
+      expect(uploads()).to.have.length(0);
+      expect(byId(el, 'composer-voice-server')).to.exist;
+    });
+
+    it('without on-device recognition it asks before recording', async () => {
+      restoreRecognition();
+      restoreRecognition = removeRecognition();
+      const el = await mount(agent());
+      mic(el).click();
+      await el.updateComplete;
+      expect(recorder.requests()).to.equal(0);
+      expect(shown(el)).to.contain("account's speech model");
+      byId(el, 'composer-voice-server')!.click();
+      await waitUntil(() => recorder.requests() === 1);
+      await el.updateComplete;
+      expect(shown(el)).to.contain('Recording');
+      expect(uploads()).to.have.length(0);
+    });
+
+    it('Stop sends the chosen recording once and adds the words', async () => {
+      restoreRecognition();
+      restoreRecognition = removeRecognition();
+      const el = await mount(agent());
+      await type(el, 'typed');
+      mic(el).click();
+      await el.updateComplete;
+      byId(el, 'composer-voice-server')!.click();
+      await waitUntil(() => recorder.requests() === 1);
+      await el.updateComplete;
+      mic(el).click();
+      await waitUntil(() => message(el) === 'typed from the server');
+      expect(uploads()).to.have.length(1);
+      expect(recorder.tracks[0]!.stopped).to.be.true;
+      expect(controlCalls(fetchStub)).to.have.length(0);
+    });
+
+    it('another session aborts dictation and ignores late words', async () => {
+      const el = await mount(agent());
+      await type(el, 'typed');
+      mic(el).click();
+      const r = FakeRecognition.last!;
+      r.allow();
+      r.say('meant for the old one', false);
+      el.sessionId = 'sess-2';
+      await el.updateComplete;
+      expect(r.aborted).to.equal(1);
+      expect(message(el)).to.equal('typed');
+      r.say('late');
+      expect(message(el)).to.equal('typed');
+    });
+
+    it('leaving while recording releases the microphone and sends nothing', async () => {
+      restoreRecognition();
+      restoreRecognition = removeRecognition();
+      const el = await mount(agent());
+      mic(el).click();
+      await el.updateComplete;
+      byId(el, 'composer-voice-server')!.click();
+      await waitUntil(() => recorder.requests() === 1);
+      el.remove();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(recorder.tracks[0]!.stopped).to.be.true;
+      expect(uploads()).to.have.length(0);
+    });
   });
 });
