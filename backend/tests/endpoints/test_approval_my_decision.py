@@ -169,6 +169,8 @@ async def test_one_of_two_approvers_declining_records_a_vote(close: bool) -> Non
         status="pending",
         responses=[],
         approval_workflow=workflow,
+        # A bare mock answers every attribute; this request carries no plan.
+        rule_context={},
     )
     db = MagicMock(
         commit=AsyncMock(),

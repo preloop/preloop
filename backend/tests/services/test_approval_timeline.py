@@ -130,6 +130,8 @@ def make_request(status: str = "pending") -> MagicMock:
     request.expires_at = datetime.utcnow() + timedelta(minutes=5)
     request.approval_token = "tok"
     request.responses = []
+    # A spec mock answers every attribute; an ordinary request carries no plan.
+    request.rule_context = {}
     return request
 
 

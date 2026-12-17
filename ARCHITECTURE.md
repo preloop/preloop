@@ -118,18 +118,12 @@ See [security architecture](docs/architecture/security.md) and the
 edition extension.
 
 [Extension discovery](docs/architecture/discovery.md#extension-inventory-and-content)
-groups bounded inventory metadata separately from authenticated load evidence.
-Review records the decision, hashes, pins and replay receipt atomically.
-The console compares authenticated reports with explicit expected device
-fingerprints. Optional fleet data enriches only authorized matches. An exact
-agent release decision changes inventory verdicts independently of runtime
-credentials. Pending setup serializes key replacement with cancellation and
-returns plaintext only on issuance.
-Opt-in rules route discoveries and device follow-up through Inbox. Device
-settings receipts and runtime outcomes are separate. Disabling collection is audited
-and preserves existing retention rules. Reading encrypted, redacted content requires
-`manage_agents` and creates an audit record. See the [content contract](docs/guide/agent-discovery-reporting.md#extension-content)
-and [session identity](docs/architecture/gateway.md#runtime-session-identity) for subagent lineage.
+keeps bounded inventory metadata apart from authenticated load evidence, records
+reviews atomically and routes opt-in follow-up through Inbox. Collection and
+audited content reads are covered there, with
+[expected devices](docs/architecture/discovery.md#expected-device-inventory), the
+[content contract](docs/guide/agent-discovery-reporting.md#extension-content)
+and [session identity](docs/architecture/gateway.md#runtime-session-identity).
 
 Unmatched MCP tool calls read account policy defaults. With approve-once enabled,
 the account-owned `tool_registry_entry` records a decision per proxy server UUID
