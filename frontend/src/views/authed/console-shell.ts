@@ -82,6 +82,7 @@ import { showToast } from '../../components/confirm-dialog';
 import '../../components/plan-choice-screen';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import { LOCATION_CHANGED, Router, router } from '../../router';
+import { inAppDepth } from '../../utils/in-app-history';
 import { planPageUrl, premiumFeatureLabel } from '../../utils/premium-features';
 import {
   navOwner,
@@ -219,6 +220,17 @@ export function isWindowChromeRequested(search: string): boolean {
 const SIDEBAR_WIDTH_PX = 250;
 
 /**
+ * An entry keeps its key across silent filter, tab and dialog replacements.
+ * Older browsers can use the router's depth, which also survives replaceState.
+ */
+function scrollEntryKey(): string {
+  return (
+    window.navigation?.currentEntry?.key ??
+    `${inAppDepth()}:${location.pathname}`
+  );
+}
+
+/**
  * The new frame's in-flow offset, by width: the 232 px sidebar from
  * 1200 px, the 64 px rail from 768 px, nothing on a phone.
  */
@@ -313,11 +325,11 @@ export class ConsoleShell extends LitElement {
   /** The path the content area was last scrolled for (see below). */
   private _scrolledPath = window.location.pathname;
 
-  /** Set by a back/forward popstate until the router announces it. */
-  private _historyTraversal = false;
+  /** The active history entry before the router swaps the child. */
+  private _pendingEntry?: string;
 
   /** The entry the content area currently shows, and each entry's offset. */
-  private _scrollKey = location.pathname + location.search + location.hash;
+  private _scrollKey = scrollEntryKey();
   private _entryOffsets = new Map<string, number>();
   private _stopOffsetRestore?: () => void;
 
@@ -2310,11 +2322,32 @@ export class ConsoleShell extends LitElement {
     this._pendingFocusPath = null;
   }
 
+  /**
+   * The router visits the reused shell before it can replace the child with
+   * a skeleton and clamp the port. Back and Forward have already moved the
+   * history entry here. An ordinary push will move it only at commit.
+   */
+  onBeforeEnter(): void {
+    if (!this.isConnected || !this._newFrame) return;
+    if (!this._pendingEntry) this._rememberEntryOffset();
+    this._pendingEntry = scrollEntryKey();
+    markHistoryTraversal(this._pendingEntry !== this._scrollKey);
+  }
+
   private _handleLocationChanged = (event?: Event) => {
+    const pop = event?.type === 'popstate';
+    const key = scrollEntryKey();
+    // A warm route can commit inside the router's earlier popstate listener.
+    // A cancelled traversal can also return to the still-mounted entry.
+    if (this._newFrame && pop && event.isTrusted && key === this._scrollKey) {
+      this._pendingEntry = undefined;
+      markHistoryTraversal(false);
+      return;
+    }
     this._activityOpen = false;
     this._fullBleed = false;
     // A popstate can still be cancelled. Wait for the router to commit it.
-    if (!this._newFrame || event?.type !== 'popstate') {
+    if (!this._newFrame || !pop) {
       this._currentPath = window.location.pathname;
       this._currentSearch = window.location.search;
     }
@@ -2322,34 +2355,32 @@ export class ConsoleShell extends LitElement {
     this.outletTransitionHook(this._currentPath);
     this._windowMode = isWindowChromeRequested(window.location.search);
     this._publishMainOffset();
-    markHistoryTraversal(event?.type === 'popstate');
-    // Remember where the outgoing entry was before anything moves the port.
-    // A new navigation also ends any restore still pending for the last one.
-    if (!this._historyTraversal) {
-      this._stopOffsetRestore?.();
-      if (this._newFrame) this._rememberEntryOffset();
-    }
-    if (event?.type === 'popstate') {
-      this._historyTraversal = true;
+    markHistoryTraversal(pop);
+    // A popstate can also arrive before the router enters the shell.
+    if (this._newFrame && !this._pendingEntry) this._rememberEntryOffset();
+    if (pop) {
+      this._pendingEntry = key;
       return;
     }
+    const traversing = this._newFrame
+      ? this._pendingEntry === key && key !== this._scrollKey
+      : this._pendingEntry !== undefined;
+    this._pendingEntry = undefined;
     // The shell is reused across child routes and `.main-content` is the
     // scroll port, so the router's window.scrollTo does nothing here: a new
     // page opened at the scroll offset of the last one. Back and forward
     // keep their place, like the router does for the window.
     const path = window.location.pathname;
     if (path !== this._scrolledPath) {
-      if (!this._historyTraversal) {
+      if (!traversing) {
         const main = this.renderRoot?.querySelector('.main-content');
         if (main) main.scrollTop = 0;
       }
       this._scrolledPath = path;
     }
-    const key = path + location.search + location.hash;
-    if (this._newFrame && this._historyTraversal && key !== this._scrollKey)
+    if (this._newFrame && traversing)
       this._restoreEntryOffset(this._entryOffsets.get(key));
     this._scrollKey = key;
-    this._historyTraversal = false;
     // On phones the Find trigger is in the bottom bar. Match the committed
     // target even if the same reader was reused and only sessionId changed.
     const target = this._findTarget;
@@ -2400,10 +2431,12 @@ export class ConsoleShell extends LitElement {
    */
   private _forgetEntryOffsets(): void {
     this._stopOffsetRestore?.();
+    this._pendingEntry = undefined;
     this._entryOffsets.clear();
   }
 
   private _rememberEntryOffset(): void {
+    this._stopOffsetRestore?.();
     const main = this.renderRoot?.querySelector('.main-content');
     if (!main) return;
     this._entryOffsets.delete(this._scrollKey);
@@ -2420,27 +2453,31 @@ export class ConsoleShell extends LitElement {
    * Pages that restore their own anchor (lists) set the same offset later.
    */
   private _restoreEntryOffset(top: number | undefined): void {
-    this._stopOffsetRestore?.();
-    const main = this.renderRoot?.querySelector<HTMLElement>('.main-content');
-    if (!main || top === undefined) return;
-    main.scrollTop = top;
-    if (Math.abs(main.scrollTop - top) <= 1) return;
+    if (top === undefined) return;
+    const root = this.renderRoot;
+    const restore = (): boolean => {
+      const main = root.querySelector('.main-content');
+      if (!main) return false;
+      main.scrollTop = top;
+      return Math.abs(main.scrollTop - top) <= 1;
+    };
+    // A cached view can still shift a nonzero offset during first layout.
+    // Check once after layout even when the initial assignment succeeded.
+    if (restore() && top === 0) return;
     let frame = 0;
     const deadline = performance.now() + 1500;
     const inputs = ['wheel', 'touchstart', 'keydown', 'pointerdown'];
     const stop = (): void => {
       cancelAnimationFrame(frame);
-      for (const type of inputs) main.removeEventListener(type, stop);
+      for (const type of inputs) root.removeEventListener(type, stop, true);
       if (this._stopOffsetRestore === stop) this._stopOffsetRestore = undefined;
     };
     const step = (): void => {
-      main.scrollTop = top;
-      if (Math.abs(main.scrollTop - top) <= 1 || performance.now() > deadline)
-        stop();
+      if (performance.now() > deadline || restore()) stop();
       else frame = requestAnimationFrame(step);
     };
     for (const type of inputs)
-      main.addEventListener(type, stop, { passive: true });
+      root.addEventListener(type, stop, { capture: true, passive: true });
     this._stopOffsetRestore = stop;
     frame = requestAnimationFrame(step);
   }

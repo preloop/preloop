@@ -11,10 +11,13 @@ import { invalidateApiCaches } from '../../api';
 import { PENDING_APPROVALS_EVENT } from '../../components/console-header';
 import { LOCATION_CHANGED, Router } from '../../router';
 import { publishAttentionSummary } from '../../utils/attention-summary';
+import { historyStateForNavigation } from '../../utils/in-app-history';
+import { replaceListFilters } from '../../utils/list-filter-url';
 import './console-shell';
 import type { ConsoleShell } from './console-shell';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 import {
+  prepareConsoleFrame,
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
@@ -2281,12 +2284,21 @@ describe('ConsoleShell', () => {
         await el.updateComplete;
         return { el, main, filler };
       }
-      const go = (path: string, pop: boolean): void => {
-        if (pop) {
-          window.history.replaceState({}, '', path);
-          window.dispatchEvent(new PopStateEvent('popstate'));
-        } else window.history.pushState({}, '', path);
+      const push = (path: string): void => {
+        history.pushState(historyStateForNavigation('push'), '', path);
         window.dispatchEvent(new CustomEvent(LOCATION_CHANGED));
+      };
+      // The browser moves the entry before the router announces its view.
+      const traverse = async (
+        direction: 'back' | 'forward',
+        commit = true
+      ): Promise<void> => {
+        const moved = new Promise<Event>((resolve) =>
+          window.addEventListener('popstate', resolve, { once: true })
+        );
+        history[direction]();
+        await moved;
+        if (commit) window.dispatchEvent(new CustomEvent(LOCATION_CHANGED));
       };
       const frames = (n: number): Promise<void> =>
         new Promise((resolve) => {
@@ -2301,52 +2313,216 @@ describe('ConsoleShell', () => {
       const remembered = (el: ConsoleShell): number =>
         (el as unknown as { _entryOffsets: Map<string, number> })._entryOffsets
           .size;
-      const originalPath = window.location.pathname;
-      afterEach(() => window.history.replaceState({}, '', originalPath));
+      const originalUrl = location.href;
+      const originalState = history.state;
+      afterEach(() => history.replaceState(originalState, '', originalUrl));
 
       it('restores the offset each entry had on Back and Forward', async () => {
         setNewConsoleForTest(true);
         const { main } = await port();
-        go('/console/flows', false);
+        push('/console/flows');
         main.scrollTop = 8247;
         // Open a detail and leave it unscrolled.
-        go('/console/flows/f-1', false);
+        push('/console/flows/f-1');
         expect(main.scrollTop).to.equal(0);
-        go('/console/flows', true);
+        await traverse('back');
         expect(main.scrollTop).to.equal(8247);
-        go('/console/flows/f-1', true);
+        await traverse('forward');
         expect(main.scrollTop).to.equal(0);
         // An actual detail offset survives a second Back and Forward.
         main.scrollTop = 300;
-        go('/console/flows', true);
+        await traverse('back');
         expect(main.scrollTop).to.equal(8247);
-        go('/console/flows/f-1', true);
+        await traverse('forward');
         expect(main.scrollTop).to.equal(300);
+      });
+
+      for (const fallback of [false, true]) {
+        const key = fallback ? 'router depth' : 'browser entry';
+        it(`restores silent filter, tab and dialog changes by ${key}`, async () => {
+          const stub = fallback
+            ? sinon.stub(window, 'navigation').value(undefined)
+            : undefined;
+          setNewConsoleForTest(true);
+          // Subscribe before mounting the shell, as the app does. A warm
+          // render can finish before the shell's own popstate listener.
+          const outlet = await fixture(html`<div></div>`);
+          const router = new Router(outlet);
+          const load = async (): Promise<void> => {};
+          try {
+            await prepareConsoleFrame();
+            await router.setRoutes(
+              [
+                {
+                  path: '/console',
+                  component: 'console-shell',
+                  children: [
+                    { path: 'flows', component: 'section', load },
+                    { path: 'flows/f-1', component: 'article', load },
+                  ],
+                },
+              ],
+              true
+            );
+            // The skeleton can remove the scrolled page before pushState.
+            router.setLoadingRenderer({
+              pending({ parent }) {
+                parent.replaceChildren();
+                return () => {};
+              },
+              failed: () => expect.fail('unexpected load failure'),
+            });
+            await router.render('/console/flows?group=preset#list', {
+              history: 'push',
+            });
+            const shell = outlet.querySelector('console-shell')!;
+            await waitUntil(() =>
+              shell.shadowRoot?.querySelector('.main-content slot')
+            );
+            const main = shell.shadowRoot!.querySelector('.main-content')!;
+            const show = async (tag: string): Promise<void> => {
+              await waitUntil(() => shell.querySelector(tag));
+              shell.querySelector<HTMLElement>(tag)!.style.minHeight =
+                '12000px';
+              await frames(2);
+            };
+            await show('section');
+            replaceListFilters({ range: '7d' });
+            const listState = history.state;
+            main.scrollTop = 8247;
+            await router.render('/console/flows/f-1?source=flows#details', {
+              history: 'push',
+            });
+            await show('article');
+            expect(main.scrollTop).to.equal(0);
+            const detailState = history.state;
+            const url = new URL(location.href);
+            url.searchParams.set('tab', 'access');
+            history.replaceState(history.state, '', url);
+            url.searchParams.set('dialog', 'review');
+            history.replaceState(history.state, '', url);
+            main.scrollTop = 245;
+
+            history.back();
+            await show('section');
+            expect(location.search + location.hash).to.equal(
+              '?group=preset&range=7d#list'
+            );
+            expect(history.state).to.deep.equal(listState);
+            expect(main.scrollTop).to.equal(8247);
+            history.forward();
+            await show('article');
+            expect(location.href).to.equal(url.href);
+            expect(history.state).to.deep.equal(detailState);
+            expect(main.scrollTop).to.equal(245);
+          } finally {
+            router.unsubscribe();
+            stub?.restore();
+          }
+        });
+      }
+
+      it('keeps separate offsets for repeated visits to the same URL', async () => {
+        setNewConsoleForTest(true);
+        const { main } = await port();
+        push('/console/flows?range=7d#list');
+        main.scrollTop = 850;
+        push('/console/flows');
+        replaceListFilters({ range: '7d' });
+        history.replaceState(history.state, '', location.search + '#list');
+        main.scrollTop = 90;
+        await traverse('back');
+        expect(main.scrollTop).to.equal(850);
+        await traverse('forward');
+        expect(main.scrollTop).to.equal(90);
+      });
+
+      it('resets an ordinary route that overtakes an uncommitted Back', async () => {
+        setNewConsoleForTest(true);
+        const { main } = await port();
+        push('/console/flows');
+        replaceListFilters({ range: '7d' });
+        main.scrollTop = 850;
+        push('/console/flows/f-1');
+        main.scrollTop = 215;
+        await traverse('back', false);
+        push('/console/tools');
+        expect(main.scrollTop).to.equal(0);
+      });
+
+      it('restores a late scroll port after a silent change', async () => {
+        setNewConsoleForTest(true);
+        const { main } = await port();
+        push('/console/flows');
+        replaceListFilters({ range: '7d' });
+        main.scrollTop = 8247;
+        push('/console/flows/f-1');
+        main.classList.remove('main-content');
+        await traverse('back');
+        main.classList.add('main-content');
+        await frames(3);
+        expect(main.scrollTop).to.equal(8247);
+      });
+
+      it('waits for content but yields to a keyboard scroll', async () => {
+        setNewConsoleForTest(true);
+        const { main, filler } = await port();
+        push('/console/flows');
+        replaceListFilters({ range: '7d' });
+        main.scrollTop = 8247;
+        push('/console/flows/f-1');
+        filler.style.minHeight = '10px';
+        await traverse('back');
+        filler.style.minHeight = '12000px';
+        await frames(3);
+        expect(main.scrollTop).to.equal(8247);
+        await traverse('forward');
+        filler.style.minHeight = '10px';
+        await traverse('back');
+        main.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }));
+        filler.style.minHeight = '12000px';
+        main.scrollTop = 500;
+        await frames(3);
+        expect(main.scrollTop).to.equal(500);
       });
 
       it('keeps the Classic port where it was on Back', async () => {
         setNewConsoleForTest(false);
         const { main } = await port();
-        go('/console/flows', false);
+        push('/console/flows');
         main.scrollTop = 8247;
-        go('/console/flows/f-1', false);
+        push('/console/flows/f-1');
         main.scrollTop = 120;
-        go('/console/flows', true);
+        await traverse('back');
         expect(main.scrollTop).to.equal(120);
+      });
+
+      it('bounds saved entries and clears them on a frame switch', async () => {
+        setNewConsoleForTest(true);
+        const { el, main } = await port();
+        for (let i = 0; i < 55; i++) {
+          push('/console/flows/f-' + i);
+          main.scrollTop = 245;
+        }
+        expect(remembered(el)).to.equal(50);
+        setNewConsoleForTest(false);
+        expect(remembered(el)).to.equal(0);
+        await traverse('back');
+        expect(remembered(el)).to.equal(0);
       });
 
       it('an ordinary route ends a restore still waiting for content', async () => {
         setNewConsoleForTest(true);
         const { el, main, filler } = await port();
-        go('/console/flows', false);
+        push('/console/flows');
         main.scrollTop = 8247;
-        go('/console/flows/f-1', false);
+        push('/console/flows/f-1');
         // The list has not rendered yet, so the restore keeps retrying.
         filler.style.minHeight = '10px';
-        go('/console/flows', true);
+        await traverse('back');
         expect(main.scrollTop).to.equal(0);
         // A sidebar click opens another page before the list arrives.
-        go('/console/tools', false);
+        push('/console/tools');
         filler.style.minHeight = '12000px';
         await el.updateComplete;
         await frames(4);
@@ -2356,11 +2532,11 @@ describe('ConsoleShell', () => {
       it('forgets every entry on an identity change', async () => {
         setNewConsoleForTest(true);
         const { el, main, filler } = await port();
-        go('/console/flows', false);
+        push('/console/flows');
         main.scrollTop = 8247;
-        go('/console/flows/f-1', false);
+        push('/console/flows/f-1');
         filler.style.minHeight = '10px';
-        go('/console/flows', true);
+        await traverse('back');
         expect(remembered(el)).to.be.greaterThan(0);
         window.dispatchEvent(new Event('auth-change'));
         expect(remembered(el)).to.equal(0);
@@ -2371,20 +2547,20 @@ describe('ConsoleShell', () => {
         // Nothing remembered survives for the next person.
         await waitUntil(() => el.shadowRoot?.querySelector('.main-content'));
         const next = el.shadowRoot!.querySelector('.main-content')!;
-        go('/console/flows/f-1', true);
+        await traverse('forward');
         next.scrollTop = 0;
-        go('/console/flows', true);
+        await traverse('back');
         expect(next.scrollTop).to.equal(0);
       });
 
       it('ends a pending restore and forgets entries on disconnect', async () => {
         setNewConsoleForTest(true);
         const { el, main, filler } = await port();
-        go('/console/flows', false);
+        push('/console/flows');
         main.scrollTop = 8247;
-        go('/console/flows/f-1', false);
+        push('/console/flows/f-1');
         filler.style.minHeight = '10px';
-        go('/console/flows', true);
+        await traverse('back');
         const parent = el.parentElement!;
         expect(remembered(el)).to.be.greaterThan(0);
         el.remove();
@@ -2395,9 +2571,9 @@ describe('ConsoleShell', () => {
         await frames(4);
         expect(main.scrollTop).to.equal(0);
         const next = el.shadowRoot!.querySelector('.main-content')!;
-        go('/console/flows/f-1', true);
+        await traverse('forward');
         next.scrollTop = 0;
-        go('/console/flows', true);
+        await traverse('back');
         expect(next.scrollTop).to.equal(0);
       });
     });
