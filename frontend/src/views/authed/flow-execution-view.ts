@@ -6,7 +6,15 @@ import { pageTitle } from '../../utils/page-title';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/work-case';
 import type { CaseStep, CaseTab, ChipTone } from '../../components/work-case';
-import { invalidateCase, readRunCase, type RunCase } from '../../work-case-api';
+import { formatElapsedCompact } from '../../utils/duration';
+import {
+  CaseReadError,
+  invalidateCase,
+  readRunCase,
+  type CaseLink,
+  type RunApprovalEvidence,
+  type RunCase,
+} from '../../work-case-api';
 import { consoleHref } from '../../console-route-aliases';
 import { ExecutionSequence } from '../../utils/execution-sequence';
 import { repeat } from 'lit/directives/repeat.js';
@@ -509,6 +517,43 @@ const TIMELINE_ROWS_STEP = 100;
  */
 function isModelGatewayCall(event: FlowGatewayEvent): boolean {
   return (event.type || '').includes('model_gateway_call');
+}
+
+type LinkedApproval = RunApprovalEvidence & { link: CaseLink };
+
+function approvalResult(item: RunApprovalEvidence): string {
+  const scope = {
+    once: 'once',
+    session: 'for this session',
+    always: 'for future calls',
+  };
+  const automatic = {
+    ai: 'Approved by AI review',
+    timeout: 'Approved on timeout',
+    unreviewed: 'Approved without review',
+  };
+  const labels = {
+    pending: item.deadline_passed
+      ? 'Deadline passed · Decision unavailable'
+      : 'Requested · Pending decision',
+    approved: item.automatic
+      ? automatic[item.automatic]
+      : item.scope
+        ? `Approved ${scope[item.scope]}`
+        : 'Approved',
+    declined: item.automatic === 'ai' ? 'Declined by AI review' : 'Declined',
+    expired: 'Expired',
+    cancelled: 'Cancelled',
+  };
+  const wait =
+    item.wait_seconds == null
+      ? ''
+      : ' after ' + formatElapsedCompact(item.wait_seconds * 1000);
+  const missingScope =
+    item.status === 'approved' && !item.automatic && !item.scope;
+  return (
+    labels[item.status] + wait + (missingScope ? ' · Scope unavailable' : '')
+  );
 }
 
 function casePrice(cost: NonNullable<RunCase['cost']>): string {
@@ -1763,21 +1808,71 @@ export class FlowExecutionView extends LitElement {
   @state() private canEditTrackers = false;
   @state() private canEditRules = false;
 
-  connectedCallback() {
-    super.connectedCallback();
-    void getUserProfile()
-      .then((profile) => {
-        this.canViewSessions =
-          !!profile &&
-          hasPermission(profile.permissions, 'view_runtime_sessions');
-        this.canEditFlows = hasPermission(profile?.permissions, 'edit_flows');
-        this.canEditRules =
-          !!profile && hasPermission(profile.permissions, 'manage_policies');
+  @state() private canViewCost = false;
+  @state() private canViewApprovals = false;
+  private accessReady?: Promise<void>;
+  private scope = currentConsoleSession()?.cache;
+  private removeScopeListener?: () => void;
+
+  private resolveAccess(): void {
+    const session = currentConsoleSession();
+    const scope = (this.scope = session?.cache);
+    this.removeScopeListener?.();
+    this.removeScopeListener = scope?.onDispose(() => {
+      this.invalidateExecutionRequests();
+      this.runCaseAbort?.abort();
+      this.runCase = null;
+      this.runCaseKey = '';
+      this.runCaseError = false;
+      this.execution = null;
+      this.hostSessions = null;
+      this.gatewayEvents = [];
+      this.transcriptEvents = [];
+      this.tokenUsage = null;
+      this.totalTokens = this.budgetUsed = 0;
+      this.hasPricing = this.canViewCost = this.canViewApprovals = false;
+      this.canViewSessions =
+        this.canEditFlows =
         this.canEditTrackers =
-          !!profile && hasPermission(profile.permissions, 'edit_trackers');
+        this.canEditRules =
+          false;
+      this.unsubscribe?.();
+      this.unsubscribe = undefined;
+      this.unsubscribeState?.();
+      this.unsubscribeState = undefined;
+      this.requestUpdate();
+    });
+    const profile = session ? Promise.resolve(session) : getUserProfile();
+    this.accessReady = profile
+      .then((user) => {
+        if (
+          !this.isConnected ||
+          scope?.disposed ||
+          this.scope !== scope ||
+          !user
+        )
+          return;
+        this.canViewSessions = hasPermission(
+          user.permissions,
+          'view_runtime_sessions'
+        );
+        this.canEditFlows = hasPermission(user.permissions, 'edit_flows');
+        this.canEditRules = hasPermission(user.permissions, 'manage_policies');
+        this.canEditTrackers = hasPermission(user.permissions, 'edit_trackers');
+        this.canViewCost = hasPermission(user.permissions, 'view_cost');
+        this.canViewApprovals = hasPermission(
+          user.permissions,
+          'view_approvals'
+        );
       })
       .catch(() => {
-        this.canEditFlows = this.canViewCost = false;
+        this.canEditFlows =
+          this.canViewCost =
+          this.canViewApprovals =
+          this.canEditRules =
+          this.canEditTrackers =
+          this.canViewSessions =
+            false;
       });
   }
 
@@ -5666,8 +5761,9 @@ ${execution.resolved_input_prompt}</pre>
   /** New console: read the run case beside the run; reuse a cached answer. */
   private loadRunCase(force = false): void {
     const execution = this.execution;
-    if (!isNewConsole() || !execution) return;
-    const key = `${execution.id}:${execution.status}`;
+    if (!isNewConsole() || !execution || execution.id !== this.executionId)
+      return;
+    const key = `${execution.id}:${execution.status}:${execution.tool_calls_count ?? 0}`;
     if (!force && key === this.runCaseKey) return;
     if (this.runCaseKey && key !== this.runCaseKey) invalidateCase('run');
     this.runCaseKey = key;
@@ -5681,10 +5777,23 @@ ${execution.resolved_input_prompt}</pre>
       this.runCaseError = true;
       return;
     }
-    if (read.hit && read.hit.value.id === id) this.runCase = read.hit.value;
+    const matches = (value: RunCase) =>
+      value.id === id && value.flow_id === execution.flow_id;
+    if (read.hit && matches(read.hit.value)) this.runCase = read.hit.value;
     read.refresh.then(
       (value) => {
-        if (controller.signal.aborted || this.execution?.id !== id) return;
+        if (
+          controller.signal.aborted ||
+          this.executionId !== id ||
+          this.execution?.id !== id
+        )
+          return;
+        if (!matches(value)) {
+          this.runCase = null;
+          this.runCaseError = true;
+          invalidateCase('run');
+          return;
+        }
         this.runCase = value;
         this.runCaseError = false;
         const url = new URL(location.href);
@@ -5706,8 +5815,25 @@ ${execution.resolved_input_prompt}</pre>
           history.replaceState(history.state, '', url);
         }
       },
-      () => {
-        if (!controller.signal.aborted) this.runCaseError = true;
+      (error: unknown) => {
+        if (controller.signal.aborted || this.executionId !== id) return;
+        this.runCaseError = true;
+        if (
+          error instanceof CaseReadError &&
+          [401, 403, 404].includes(error.status)
+        ) {
+          this.runCase = null;
+        } else if (this.runCase) {
+          // A failed refresh must not restore an old decision on Retry.
+          this.runCase = {
+            ...this.runCase,
+            evidence: [],
+            links: this.runCase.links.filter(
+              (link) => link.kind !== 'approval'
+            ),
+          };
+        }
+        invalidateCase('run');
       }
     );
   }
@@ -5737,9 +5863,111 @@ ${execution.resolved_input_prompt}</pre>
     return { label: executionStatusLabel(status), tone };
   }
 
+  /** Both the case link and the decision must belong to this read. */
+  private runApprovals(data: RunCase | null): LinkedApproval[] {
+    if (!this.canViewApprovals || this.runCaseError || !data?.evidence)
+      return [];
+    return data.evidence.flatMap((item) => {
+      const link = data.links.find(
+        (candidate) =>
+          candidate.kind === 'approval' &&
+          candidate.id === item.approval_id &&
+          candidate.href ===
+            '/console/approvals/' + encodeURIComponent(item.approval_id)
+      );
+      return link ? [{ ...item, link }] : [];
+    });
+  }
+
+  /** Keep a call's decision, enforcement and actual result independent. */
+  private approvalSteps(items: LinkedApproval[]): CaseStep[] {
+    const rules = {
+      matched: 'Access rule matched. Approval required.',
+      default: 'The default required approval.',
+      hook: 'The permission hook requested approval.',
+      error: 'Rule evaluation failed. Approval requested.',
+      unavailable: 'Rule evidence unavailable.',
+    };
+    const enforcement = {
+      allowed: 'Hook allowed the call',
+      denied: 'Hook denied the call',
+      timed_out: 'Permission check timed out',
+      held: 'Call held for approval',
+    };
+    const outcomes = {
+      succeeded: 'Call succeeded',
+      failed: 'Call failed',
+      refused: 'Call refused',
+      cancelled: 'Call cancelled',
+    };
+    return [
+      {
+        id: 'rules',
+        label: 'Rules evaluated',
+        unavailable: !items.length,
+        body: items.length
+          ? html`${items.map(
+              (item) =>
+                html`<div class="run-check">
+                  <b>${item.tool_name}</b> · ${rules[item.rule]}
+                  <div class="meta">
+                    ${[
+                      formatLocalTime(item.called_at),
+                      item.source === 'decision'
+                        ? 'Decision snapshot'
+                        : item.source === 'request'
+                          ? 'Request snapshot'
+                          : null,
+                      items.length === 1 ? 'Recent linked calls only' : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
+                </div>`
+            )}
+            ${items.length > 1 ? html`<div class="meta">Recent linked calls only</div>` : nothing}`
+          : 'Rule evidence unavailable.',
+      },
+      {
+        id: 'approval',
+        label: 'Approval',
+        unavailable: !items.length,
+        body: items.length
+          ? html`${repeat(
+              items,
+              (item) => item.approval_id,
+              (item) =>
+                html`<div class="run-check">
+                  <a
+                    href=${consoleHref(item.link.href)}
+                    aria-label=${item.link.label + ' · ' + formatLocalTime(item.called_at)}
+                    >${item.tool_name}</a
+                  >
+                  · ${approvalResult(item)}
+                  <div class="meta">
+                    ${[
+                      items.length > 1 ? formatLocalTime(item.called_at) : null,
+                      item.outcome
+                        ? outcomes[item.outcome]
+                        : 'Call outcome unavailable',
+                      item.enforcement
+                        ? enforcement[item.enforcement]
+                        : 'Enforcement unavailable',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
+                </div>`
+            )}`
+          : 'Approval evidence unavailable.',
+      },
+    ];
+  }
+
   private runCaseSteps(
     execution: FlowExecution,
     data: RunCase | null,
+    approvals: LinkedApproval[],
     errorLine: string,
     stopLine: string | null
   ): CaseStep[] {
@@ -5827,12 +6055,7 @@ ${execution.resolved_input_prompt}</pre>
     return [
       { id: 'triggered', label: 'Triggered by', body: triggered },
       { id: 'flow', label: 'Flow', body: flowStep },
-      {
-        id: 'rules',
-        label: 'Rules evaluated',
-        body: 'Cannot tell yet. Rule checks of each call are in the timeline below.',
-        unavailable: true,
-      },
+      ...this.approvalSteps(approvals),
       { id: 'calls', label: 'Calls', body: calls },
       {
         id: 'result',
@@ -5992,7 +6215,11 @@ ${execution.resolved_input_prompt}</pre>
                 : html`<sl-button slot="actions" size="small" @click=${copyLink}
                     >Copy link</sl-button
                   >`;
-    const links = [...(data?.links ?? [])];
+    const approvals = this.runApprovals(data);
+    const links = [
+      ...(data?.links ?? []).filter((link) => link.kind !== 'approval'),
+      ...approvals.map((item) => item.link),
+    ];
     const panel = (() => {
       switch (this.activeTab) {
         case 'output':
@@ -6057,7 +6284,7 @@ ${execution.resolved_input_prompt}</pre>
         chip=${chip.label}
         chipTone=${chip.tone}
         .facts=${facts}
-        .steps=${this.runCaseSteps(execution, data, errorLine, stopLine)}
+        .steps=${this.runCaseSteps(execution, data, approvals, errorLine, stopLine)}
         .links=${links}
         .record=${data?.record}
         .tabs=${tabs}

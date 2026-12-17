@@ -49,6 +49,7 @@ export { CHAIN_LABELS };
 
 const LINK_ICONS: Record<string, string> = {
   agent: 'robot',
+  approval: 'clipboard-check',
   person: 'person',
   tool: 'wrench',
   rule: 'shield',
@@ -301,6 +302,14 @@ export class WorkCase extends LitElement {
         line-height: 1.55;
         overflow-wrap: anywhere;
       }
+      .run-check + .run-check {
+        margin-top: 8px;
+      }
+      .run-check a {
+        display: inline-flex;
+        align-items: center;
+        max-width: 100%;
+      }
       .step.unavailable .body {
         color: var(--console-meta-color);
       }
@@ -428,6 +437,7 @@ export class WorkCase extends LitElement {
       }
       @media (max-width: 767px), (pointer: coarse) {
         .side-obj,
+        .run-check a,
         details.side > summary,
         nav.tabs button,
         .notice button,
