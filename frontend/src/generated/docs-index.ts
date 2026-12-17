@@ -112,6 +112,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Home',
     url: 'https://docs.preloop.ai/guide/getting-started/connect-mcp-client/',
     headings: [
+      'MCP connection setup',
       'Sign in to Preloop',
       'Claude Code',
       'Codex CLI',
@@ -137,7 +138,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Next Steps',
     ],
     excerpt:
-      'Connect your client to the Preloop MCP gateway to apply its tool rules, approvals, and audit trail. You can connect directly with your Preloop account and keep your existing model login.',
+      "Use Connection setup to connect your MCP client to the Preloop gateway. Keep your existing model login and apply Preloop's tool rules, approvals and audit trail.",
   },
   {
     title: 'Testing your workflow',
@@ -985,15 +986,15 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/tools/upstream-connection-modes/',
     headings: ['Agents and API keys'],
     excerpt:
-      'In Tools, add an MCP server or open its Connection → Edit connection form. Shared connection uses one provider credential across the account and is the default for existing servers.',
+      'In the New UI, open Tools → Servers and choose Connect a server or open a server and choose More → Edit server. In Classic, add an MCP server in Tools or open Connection → Edit connection.',
   },
   {
     title: 'Connect your upstream account',
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/tools/member-connections/',
-    headings: ['Why a call was refused'],
+    headings: ['Personal provider sign-in', 'Why a call was refused'],
     excerpt:
-      'Open Tools → Your connections. Choose Connect beside the server you want to use. For provider sign-in, finish authorization in the browser where you started. For API key or bearer authentication, enter your own provider…',
+      'In the New UI, open Agents → Connections → My provider sign-ins. In Classic, open Tools → Your connections.',
   },
   {
     title: 'Tool sets',
@@ -1003,6 +1004,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Choose a tool set',
       'Add rules to a tool set',
       'See your assignments',
+      'What you can call',
       'Give access',
       'Classic UI',
       'Enforce the limit for a caller',
@@ -1012,7 +1014,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Who signs in to an upstream server?',
     ],
     excerpt:
-      'A tool set groups tools from selected servers and can add its own rules. A support tool set can read issues and reply. An investigation tool set can read issues and search other servers while blocking writes. Only an…',
+      'A tool set groups tools from selected servers and can add its own rules. Your assignments limit what you can call through every endpoint. A support set might allow reading issues and posting replies. An investigation…',
   },
   {
     title: 'Manage policy over MCP',
