@@ -150,13 +150,12 @@ def _result_value(value: Any, field: str) -> Any:
 
 
 def _without_report_cost(report: dict[str, Any]) -> None:
-    """Remove only the finalized Delivery Report's structured and rendered spend."""
+    """Remove the Delivery Report's structured and rendered spend."""
     spend = report.get("spend")
-    if not isinstance(spend, dict) or spend.get("source") != "gateway":
-        return
-    report["spend"] = {
-        k: v for k, v in spend.items() if k not in {"cost_usd", "limit_usd"}
-    }
+    if isinstance(spend, dict):
+        report["spend"] = {
+            k: v for k, v in spend.items() if k not in {"cost_usd", "limit_usd"}
+        }
     # The finalizer renders the price and ceiling into this derived copy.
     report.pop("report_markdown", None)
     delta = report.get("delta")
@@ -235,16 +234,31 @@ def _project_fields(
     return public
 
 
-def without_result_cost(result: dict[str, Any]) -> dict[str, Any]:
+def without_result_cost(
+    result: dict[str, Any], *, delivery_report: bool = False
+) -> dict[str, Any]:
     """Project provider metering embedded in an agent's result artifact.
 
     The artifact can have its own text label called cost. Inside a provider
     usage envelope the same key is a charge, even when encoded as a string.
+
+    Args:
+        result: Stored result to project for the reader.
+        delivery_report: The dedicated reader verified the flow's report kind.
+            Ordinary artifacts still require both finalizer markers.
+
+    Returns:
+        A copy without the reader's restricted amounts.
     """
     public: dict[str, Any] = _result_value(result, "")
-    if result.get("schema") == REPORT_SCHEMA:
+    spend = result.get("spend")
+    if delivery_report or (
+        result.get("schema") == REPORT_SCHEMA
+        and isinstance(spend, dict)
+        and spend.get("source") == "gateway"
+    ):
         _without_report_cost(public)
-    elif result.get("schema") == "preloop.review.portfolio/v1":
+    if result.get("schema") == "preloop.review.portfolio/v1":
         _without_portfolio_cost(public)
     return public
 
