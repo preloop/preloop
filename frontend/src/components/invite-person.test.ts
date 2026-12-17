@@ -51,7 +51,12 @@ function json(body: unknown, status = 200): Response {
 
 /** Route the dialog's reads; record writes. */
 function stubApi(
-  options: { rbac?: boolean; sendStatus?: number; emailSent?: boolean } = {}
+  options: {
+    rbac?: boolean;
+    sendStatus?: number;
+    emailSent?: boolean;
+    setsStatus?: number;
+  } = {}
 ) {
   const writes: { url: string; body: unknown }[] = [];
   sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -113,7 +118,10 @@ function stubApi(
     if (url.includes('/roles')) return json({ roles, total: 2 });
     if (url.includes('/teams'))
       return json({ teams: [{ id: 't-1', name: 'Support' }], total: 1 });
-    if (url.includes('/tool-sets')) return json(sets);
+    if (url.includes('/tool-sets'))
+      return options.setsStatus
+        ? json({ detail: 'Forbidden' }, options.setsStatus)
+        : json(sets);
     if (url.includes('/approval-workflows'))
       return json([{ id: 'wf-1', name: 'Support review' }]);
     return json({});
@@ -335,6 +343,89 @@ describe('invite-person', () => {
     expect(root(el).textContent).to.contain('Awaiting acceptance');
     // Delivery is never reported as verified access.
     expect(root(el).textContent).to.contain('Delivery is not access');
+  });
+
+  it('lets a delegated inviter send a plain invitation without planning tools', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const writes = stubApi({ setsStatus: 403 });
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('Step 2 of 4');
+    expect(root(el).textContent).to.contain('No tool set is planned');
+    expect(root(el).querySelector('input[name="set"]')).to.equal(null);
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('Step 3 of 4');
+    // No preview of access the inviter cannot plan.
+    expect(root(el).querySelector('what-this-allows')).to.equal(null);
+    expect(primary(el).hasAttribute('disabled')).to.be.false;
+    primary(el).click();
+    await waitUntil(() => root(el).textContent!.includes('Step 4 of 4'));
+    const reads = (window.fetch as sinon.SinonStub)
+      .getCalls()
+      .map((c) => String(c.args[0]));
+    expect(reads.some((u) => u.includes('/effective-access/'))).to.be.false;
+    // The existing legacy body: no tool set, no explicit empty set.
+    expect(writes).to.have.length(1);
+    expect(writes[0]!.body).to.deep.equal({
+      email: 'jane@example.com',
+      team_ids: [],
+      role_ids: ['r-exec'],
+    });
+  });
+
+  it('re-checks tool-set authority on reopen and never keeps plain mode', async () => {
+    localStorage.setItem('accessToken', 'test');
+    stubApi({ setsStatus: 403 });
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('No tool set is planned');
+    // The role gains tool-set authority while the dialog is closed.
+    el.open = false;
+    await el.updateComplete;
+    (window.fetch as sinon.SinonStub).restore();
+    stubApi();
+    el.open = true;
+    await el.updateComplete;
+    await waitUntil(() => root(el).textContent!.includes('More options'));
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    await waitUntil(() => root(el).querySelector('input[name="set"]'));
+    expect(root(el).textContent).not.to.contain('No tool set is planned');
+    // Without a choice the step still refuses to continue.
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('Choose a tool set or No tools.');
+  });
+
+  it('does not let a later handoff inherit plain mode', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const writes = stubApi({ setsStatus: 403 });
+    const el = await openDialog();
+    el.handoffStep = 'agents';
+    await el.updateComplete;
+    await waitUntil(() =>
+      root(el).textContent!.includes('You cannot send an invitation here')
+    );
+    expect(writes).to.have.length(0);
+  });
+
+  it('asks an admin to invite approvers when tools cannot be planned', async () => {
+    localStorage.setItem('accessToken', 'test');
+    stubApi({ setsStatus: 403 });
+    const el = await openDialog();
+    await fillPerson(el, 'Approver');
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).querySelector('[role="alert"]')!.textContent).to.contain(
+      'An account admin invites approvers.'
+    );
+    expect(root(el).textContent).to.contain('Step 1 of 4');
   });
 
   it('requires a workflow for Approver', async () => {

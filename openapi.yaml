@@ -91090,6 +91090,18 @@ components:
             format: date-time
           - type: 'null'
           title: Expires At
+        sent_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Sent At
+        accepted_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Accepted At
         invited_by:
           anyOf:
           - type: string

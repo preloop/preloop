@@ -491,7 +491,8 @@ export function catalogueActions(
           action.id === 'person.invite'
             ? members
               ? '/console/people?dialog=invite'
-              : '/console/people/invitations?classic=1&dialog=invite'
+              : // invite_users alone opens this address; the page lists no one.
+                '/console/people/invitations?dialog=invite'
             : action.id === 'tracker.connect'
               ? '/console/flows/trackers?dialog=connect'
               : form.href,

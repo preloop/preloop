@@ -92,6 +92,37 @@ describe('person-access role and membership work', () => {
     expect(location.pathname).to.equal('/console/people/m');
   });
 
+  it('names the member by email, username and member since', async () => {
+    stub({
+      ...member(),
+      email: 'jane@example.com',
+      username: 'jane',
+      member_since: '2026-03-01T00:00:00Z',
+    } as never);
+    history.replaceState({}, '', '/console/people/m');
+    const page = await fixture(
+      html`<person-access memberId="m"></person-access>`
+    );
+    await waitUntil(() => page.shadowRoot!.querySelector('.identity'));
+    const line = page.shadowRoot!.querySelector('.identity')!;
+    expect(line.textContent).to.contain('jane@example.com');
+    expect(line.textContent).to.contain('@jane');
+    expect(line.textContent).to.contain('Member since');
+    expect(line.querySelector('time')!.getAttribute('datetime')).to.equal(
+      '2026-03-01T00:00:00Z'
+    );
+  });
+
+  it('omits identity facts the server withholds', async () => {
+    stub();
+    history.replaceState({}, '', '/console/people/m');
+    const page = await fixture(
+      html`<person-access memberId="m"></person-access>`
+    );
+    await waitUntil(() => more(page).length);
+    expect(page.shadowRoot!.querySelector('.identity')).to.equal(null);
+  });
+
   it('opens the role dialog from a link that names the action', async () => {
     stub();
     history.replaceState({}, '', '/console/people/m?action=role');

@@ -1,6 +1,7 @@
 """Access scope, race and rollback regressions on the PostgreSQL fixtures."""
 
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -574,3 +575,30 @@ def test_agent_access_review_cannot_grant_a_role(
     assert result.status_code == 200 and result.json()["state"] == "declined"
     assert result.json()["case_id"] is None and not user.tool_set_id
     assert not client.get("/api/v1/console/inbox?kind=access").json()["items"]
+
+
+def test_person_summary_carries_scoped_identity(
+    client: TestClient, db_session: Session, reviewer: models.User
+) -> None:
+    """A permitted viewer sees email, username and member since, as Classic did."""
+    user = member(db_session, reviewer)
+    db_session.commit()
+    data = client.get(f"/api/v1/person-access/{user.id}").json()
+    assert data["email"] == user.email
+    assert data["username"] == user.username
+    assert data["member_since"]
+
+
+def test_person_summary_withholds_identity_from_unpermitted_viewer(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Without view_users the summary, and so the identity, stays refused."""
+    user = member(db_session, test_user)
+    db_session.commit()
+    with patch(
+        "preloop.api.endpoints.access_requests.user_holds_permission",
+        return_value=False,
+    ):
+        response = client.get(f"/api/v1/person-access/{user.id}")
+    assert response.status_code == 403
+    assert user.email not in response.text
