@@ -280,26 +280,47 @@ describe('delayed Tools and Flow modules', () => {
     stop();
   });
 
+  // Compare tag names, not elements: a failing match on a live skeleton
+  // element never reaches the reporter and the file times out instead.
+  const drawn = (): string | null =>
+    parent.firstElementChild?.localName ?? null;
+
   it('keeps classic, setup, edit and other static routes on their own renderers', () => {
     for (const url of [
-      '/console/tools?setup=mcp',
       '/console/tools?editor=advanced',
-      '/console/tools?mcp_server=a&mcp_server=b',
       '/console/flows/new?setup=reviews',
       '/console/flows/runners',
       '/console/flows/example?edit=true',
     ]) {
       const stop = pending(url);
-      expect(parent.firstElementChild, url).to.equal(null);
+      expect(drawn(), url).to.equal(null);
       stop();
     }
     for (const enabled of [true, false]) {
       setConsoleSession({ enabled, permissions: enabled ? [] : null, cache });
       for (const path of ['/console/tools', '/console/flows/example']) {
         const stop = pending(path);
-        expect(parent.firstElementChild, path).to.equal(null);
+        expect(drawn(), path).to.equal(null);
         stop();
       }
+    }
+  });
+
+  it('reserves Connection setup and multi-value Tools bookmarks in the new directory', async () => {
+    for (const [url, heading] of [
+      ['/console/tools?setup=mcp', 'Connection setup'],
+      ['/console/tools?mcp_server=a&mcp_server=b', 'All tools'],
+    ]) {
+      const stop = pending(url);
+      expect(drawn(), url).to.equal('console-route-skeleton');
+      const el = parent.firstElementChild as ConsoleRouteSkeleton;
+      await el.updateComplete;
+      expect(
+        el.shadowRoot!.querySelector('h1')!.textContent!.trim(),
+        url
+      ).to.equal(heading);
+      stop();
+      expect(drawn(), url).to.equal(null);
     }
   });
 
