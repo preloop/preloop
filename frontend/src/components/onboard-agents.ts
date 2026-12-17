@@ -276,7 +276,13 @@ export class OnboardAgents extends LitElement {
   @state() private pending?: PendingSetup;
   @state() private manual?: AgentManualSetupResponse;
   @state() private waiting?: Waiting[];
+  /**
+   * The bound decision receipt: an object once confirmed, null when the
+   * server confirmed it is still pending, undefined while unknown.
+   */
   @state() private receipt?: DecisionReceipt | null;
+  /** Why the bound receipt could not be confirmed, if it could not. */
+  @state() private receiptProblem: 'scope' | 'denied' | 'failed' | '' = '';
   @state() private reviewing?: Selection;
   @state() private destination: SetupDestination = 'unknown';
   @state() private error = '';
@@ -339,6 +345,7 @@ export class OnboardAgents extends LitElement {
     if (receiptBinding(was) !== receiptBinding(this.params)) {
       this.receiptRead?.abort();
       this.receipt = undefined;
+      this.receiptProblem = '';
     }
     const keys = [
       'source',
@@ -507,8 +514,12 @@ export class OnboardAgents extends LitElement {
     const key = this.params.get('decision');
     if (!installation || !key) {
       this.receipt = undefined;
+      this.receiptProblem = '';
       return;
     }
+    // Unknown until this read answers: never keep an earlier state.
+    this.receipt = undefined;
+    this.receiptProblem = '';
     try {
       const receipt = await readDecisionReceipt(
         installation,
@@ -519,15 +530,20 @@ export class OnboardAgents extends LitElement {
       if (current()) this.receipt = receipt;
     } catch (e) {
       if (!current()) return;
-      // A refused or failed read never leaves an earlier receipt behind.
+      if (e instanceof DOMException && e.name === 'AbortError') return;
+      // A refused or failed read never leaves an earlier receipt behind,
+      // and never reads as a saved decision waiting for its receipt.
       this.receipt = undefined;
-      if (e instanceof DirectoryError && e.status === 404) {
-        this.receipt = null;
-        this.error =
-          'This installation is outside the current scope. Choose another item to review.';
-        return;
-      }
-      throw e;
+      const status = e instanceof DirectoryError ? e.status : 0;
+      if (status === 401) throw e;
+      this.receiptProblem =
+        status === 404 ? 'scope' : status === 403 ? 'denied' : 'failed';
+      this.error = {
+        scope:
+          'This installation is outside the current scope. Choose another item to review.',
+        denied: 'You cannot read this decision. Choose another item to review.',
+        failed: 'The decision could not be confirmed yet. Check again.',
+      }[this.receiptProblem];
     }
   }
 
@@ -973,9 +989,12 @@ export class OnboardAgents extends LitElement {
     const c = this.counts;
     const receipt = this.receipt;
     const reported = !!c?.reporting;
+    // Progress comes from confirmed replies only, never from the address.
+    const decision = !!this.params.get('decision');
+    const problem = decision ? this.receiptProblem : '';
     const done = receipt
       ? 3
-      : this.params.get('decision')
+      : decision && receipt === null
         ? 2
         : reported
           ? 1
@@ -1034,50 +1053,62 @@ export class OnboardAgents extends LitElement {
                 >View receipt</a
               >`
             )
-          : this.params.get('decision')
+          : problem === 'failed'
             ? this.line(
-                'Decision saved',
-                'Waiting for its receipt.',
+                'Decision not confirmed',
+                'Its state could not be read. Nothing is marked done.',
                 html`<sl-button
                   size="small"
-                  @click=${() => {
-                    const binding = receiptBinding(this.params);
-                    this.readReceipt().catch(() => {
-                      if (binding === receiptBinding(this.params))
-                        this.error = 'Could not read the receipt.';
-                    });
-                  }}
+                  @click=${() => void this.readReceipt()}
                   >Check again</sl-button
                 >`
               )
-            : !this.waiting
-              ? this.skeleton(2)
-              : this.waiting.length
-                ? this.waiting.map((w) =>
-                    this.line(
-                      w.name || w.extension_id,
-                      `${w.extension_kind} · ${w.agent_kind}${w.devices ? ' · ' + w.devices + ' machines' : ''}`,
-                      this.can('manage_agents')
-                        ? html`<sl-button
-                            size="small"
-                            @click=${() =>
-                              (this.reviewing = {
-                                agent_kind: w.agent_kind,
-                                extension_kind: w.extension_kind,
-                                extension_id: w.extension_id,
-                              })}
-                            >Review</sl-button
-                          >`
-                        : nothing
-                    )
+            : decision && receipt === undefined && !problem
+              ? this.skeleton(1)
+              : decision && receipt === null
+                ? this.line(
+                    'Decision saved',
+                    'Waiting for its receipt.',
+                    html`<sl-button
+                      size="small"
+                      @click=${() => {
+                        const binding = receiptBinding(this.params);
+                        this.readReceipt().catch(() => {
+                          if (binding === receiptBinding(this.params))
+                            this.error = 'Could not read the receipt.';
+                        });
+                      }}
+                      >Check again</sl-button
+                    >`
                   )
-                : html`<p>
-                    ${
-                      reported
-                        ? 'Nothing waits for a decision yet.'
-                        : 'Loaded items appear after the first report.'
-                    }
-                  </p>`
+                : !this.waiting
+                  ? this.skeleton(2)
+                  : this.waiting.length
+                    ? this.waiting.map((w) =>
+                        this.line(
+                          w.name || w.extension_id,
+                          `${w.extension_kind} · ${w.agent_kind}${w.devices ? ' · ' + w.devices + ' machines' : ''}`,
+                          this.can('manage_agents')
+                            ? html`<sl-button
+                                size="small"
+                                @click=${() =>
+                                  (this.reviewing = {
+                                    agent_kind: w.agent_kind,
+                                    extension_kind: w.extension_kind,
+                                    extension_id: w.extension_id,
+                                  })}
+                                >Review</sl-button
+                              >`
+                            : nothing
+                        )
+                      )
+                    : html`<p>
+                        ${
+                          reported
+                            ? 'Nothing waits for a decision yet.'
+                            : 'Loaded items appear after the first report.'
+                        }
+                      </p>`
       }
       <p>
         <a
