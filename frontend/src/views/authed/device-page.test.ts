@@ -290,6 +290,75 @@ describe('Device page (new console)', () => {
     );
   });
 
+  it('moves keyboard focus into Evidence and back to its trigger across history', async () => {
+    serve();
+    const { host, page } = await mount();
+    // The router writes history, then hands the destination to the view.
+    const visit = (search: string) =>
+      host.onBeforeEnter({ params: { fingerprint: FP }, search });
+    sinon.stub(Router, 'go').callsFake((url: string) => {
+      history.pushState(null, '', url);
+      visit(new URL(url, location.origin).search);
+      return true;
+    });
+    const traverse = async (step: () => void) => {
+      const moved = new Promise((r) =>
+        window.addEventListener('popstate', r, { once: true })
+      );
+      step();
+      await moved;
+      visit(location.search);
+    };
+    const deep = (): Element | null => {
+      let a = document.activeElement;
+      while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+      return a;
+    };
+    const within = (el: Element) => {
+      const a = deep();
+      return !!a && (a === el || el.shadowRoot?.contains(a) === true);
+    };
+    const check = page().querySelector<HTMLElement>(
+      'header sl-button[variant=primary]'
+    )!;
+    check.focus();
+    check.click();
+    await waitUntil(() => page().querySelector('device-evidence'));
+    await waitUntil(() => deep() === page().querySelector('h1'), 'entry');
+    await traverse(() => history.back());
+    await waitUntil(() => !page().querySelector('device-evidence'));
+    await waitUntil(() => within(check), 'Back restores Check evidence');
+    await traverse(() => history.forward());
+    await waitUntil(() => page().querySelector('device-evidence'));
+    await waitUntil(() => deep() === page().querySelector('h1'), 'forward');
+    const agents = page().querySelector<HTMLAnchorElement>(
+      'nav.tabs a:not([aria-current=page])'
+    )!;
+    agents.focus();
+    agents.click();
+    await waitUntil(() => !page().querySelector('device-evidence'));
+    await waitUntil(() => deep() === page().querySelector('h1'), 'Agents');
+    await traverse(() => history.back());
+    await waitUntil(() => page().querySelector('device-evidence'));
+    await waitUntil(() => deep() === agents, 'Back restores the Agents tab');
+  });
+
+  it('keeps focus a person moved outside the page during a tab change', async () => {
+    serve();
+    const { host, page } = await mount();
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    outside.focus();
+    host.onBeforeEnter({
+      params: { fingerprint: FP },
+      search: '?tab=evidence',
+    });
+    await waitUntil(() => page().querySelector('device-evidence'));
+    await host.updateComplete;
+    expect(document.activeElement).to.equal(outside);
+    outside.remove();
+  });
+
   it('renames at once and rolls back with a reason on failure', async () => {
     serve();
     const setLabel = sinon.stub().rejects(new Error('nope'));
