@@ -2902,10 +2902,25 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         end_date: Optional[datetime] = None,
         ownership: Optional[_AgentSessionOwnership] = None,
     ) -> list[dict[str, Any]]:
-        """Return historical model usage grouped across all sessions for one agent."""
+        """Return historical model usage grouped across all sessions for one agent.
+
+        Each row also counts the requests its summed cost leaves out
+        (``unpriced_request_count``: tokens and no price), the ones priced at
+        exactly zero outside a subscription, and the subscription-covered
+        ones, with the same conditions as the account's model rows, so the
+        console never reads a missing price as a free model.
+        """
         agent = self.get_for_account(db, account_id=account_id, agent_id=agent_id)
         if agent is None:
             return []
+        has_tokens = ApiUsage.total_tokens > 0
+        unpriced = and_(ApiUsage.estimated_cost.is_(None), has_tokens)
+        subscription = ApiUsage.cost_source == "subscription"
+        zero_priced = and_(
+            ApiUsage.estimated_cost == 0,
+            has_tokens,
+            ApiUsage.cost_source.is_distinct_from("subscription"),
+        )
 
         q = db.query(
             ApiUsage.ai_model_id,
@@ -2919,6 +2934,15 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
             func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
                 "estimated_cost"
+            ),
+            func.coalesce(func.sum(case((unpriced, 1), else_=0)), 0).label(
+                "unpriced_request_count"
+            ),
+            func.coalesce(func.sum(case((zero_priced, 1), else_=0)), 0).label(
+                "zero_priced_request_count"
+            ),
+            func.coalesce(func.sum(case((subscription, 1), else_=0)), 0).label(
+                "subscription_request_count"
             ),
             func.max(ApiUsage.timestamp).label("last_request_at"),
         ).filter(
@@ -2981,6 +3005,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 "completion_tokens": int(row.completion_tokens or 0),
                 "total_tokens": int(row.total_tokens or 0),
                 "estimated_cost": float(row.estimated_cost or 0.0),
+                "unpriced_request_count": int(row.unpriced_request_count or 0),
+                "zero_priced_request_count": int(row.zero_priced_request_count or 0),
+                "subscription_request_count": int(row.subscription_request_count or 0),
                 "last_request_at": row.last_request_at,
             }
             for row in rows

@@ -46,7 +46,12 @@ import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { parseUTCDate } from '../../utils/date';
 import { formatUsd, formatUsdExact } from '../../utils/money';
-import { aggregateSpend, spendWords } from '../../utils/agent-spend';
+import {
+  aggregateSpend,
+  modelSpendOf,
+  modelSpendWords,
+  spendWords,
+} from '../../utils/agent-spend';
 import { subscriptionEstimate } from '../../utils/subscription-estimate';
 import {
   LitElement,
@@ -1473,6 +1478,13 @@ export class AgentDetailView extends LitElement {
         this.newestSession = null;
         this.headerConnections = this.headerRules = null;
         this.pendingReturnFocus = null;
+        // Per-model spend was read under the old access: drop it and any
+        // reply still in flight, and read it again if allowed.
+        ++this.sectionGeneration;
+        this.usageByModel = [];
+        this.modelCostWithheld = false;
+        this.loadedSections.delete('usage_by_model');
+        this.requestUpdate();
       });
     }
     this.connectRealtime();
@@ -1745,6 +1757,7 @@ export class AgentDetailView extends LitElement {
       }
       this.aggregate = null;
       this.usageByModel = [];
+      this.modelCostWithheld = false;
       this.usageError = null;
       this.activityByServer = [];
       this.activityByTool = [];
@@ -2013,6 +2026,19 @@ export class AgentDetailView extends LitElement {
     }
   }
 
+  /** The server withheld cost from the last per-model read. */
+  @state() private modelCostWithheld = false;
+
+  /**
+   * Whether the Models tab may show spend: the live session's `view_cost` in
+   * the new console, and in both modes no withheld mark from the server.
+   */
+  private modelCostVisible(): boolean {
+    if (this.modelCostWithheld || this.agent?.cost_withheld === true)
+      return false;
+    return !isNewConsole() || this.pagePermission('view_cost');
+  }
+
   /** Per-model usage for the Models & spend tab, in the strip's range. */
   private async loadUsageByModel(refresh = false): Promise<void> {
     const agentId = this.agentId;
@@ -2035,7 +2061,14 @@ export class AgentDetailView extends LitElement {
         range !== this.budgetTimeRange
       )
         return;
-      this.usageByModel = detail.usage_by_model;
+      // A reply for a reader who lost view_cost meanwhile, or one the server
+      // marked withheld, carries no figure the page may show.
+      this.modelCostWithheld = detail.agent?.cost_withheld === true;
+      this.usageByModel =
+        this.modelCostWithheld ||
+        (isNewConsole() && !this.pagePermission('view_cost'))
+          ? []
+          : detail.usage_by_model;
       this.usageError = null;
       this.loadedSections.add('usage_by_model');
     } catch (error) {
@@ -6810,22 +6843,54 @@ export class AgentDetailView extends LitElement {
                       }
                     </div>
                   </div>
+                  ${
+                    this.modelCostVisible()
+                      ? nothing
+                      : html`<p
+                          class="meta-line"
+                          data-testid="model-cost-withheld"
+                        >
+                          Spend per model is not shown to you.
+                        </p>`
+                  }
                   <div class="stack" style="gap: var(--sl-spacing-medium);">
                     ${this.getDisplayedAgentModels().map((model: string) => {
                       const currentBudgets = this.getParsedModelBudgets();
                       const budget = currentBudgets[model] || {};
                       const isConfiguredModel =
                         model === this.agent?.configured_model_alias;
-                      const usage = this.getUsageForDisplayedModel(model);
+                      const costVisible = this.modelCostVisible();
+                      const usage = costVisible
+                        ? this.getUsageForDisplayedModel(model)
+                        : null;
                       const modelId = this.getDisplayedModelId(model);
-                      const showZeroSpend =
-                        isConfiguredModel &&
-                        !usage &&
-                        this.loadedSections.has('usage_by_model');
+                      const loaded = this.loadedSections.has('usage_by_model');
+                      // Spend shows for a model with usage, and as "No use"
+                      // for the configured one once the read came back.
+                      const spend =
+                        costVisible && (usage || (isConfiguredModel && loaded))
+                          ? modelSpendOf(usage, true, loaded)
+                          : null;
+                      const words = spend
+                        ? modelSpendWords(spend, formatUsd, formatUsdExact)
+                        : null;
+                      // A budget is a limit someone set, not usage: shown to
+                      // a reader who may see cost or may manage budgets.
+                      const budgetLimit =
+                        budget.monthly_usd_limit &&
+                        (costVisible ||
+                          (isNewConsole() &&
+                            hasPermission(
+                              currentConsoleSession()?.permissions,
+                              'manage_budgets'
+                            )))
+                          ? budget.monthly_usd_limit
+                          : null;
                       return html`
                         <div
                           class="stat-card"
-                          style="display: flex; gap: var(--sl-spacing-medium); align-items: center; justify-content: space-between;"
+                          data-model-row=${model}
+                          style="display: flex; flex-wrap: wrap; gap: var(--sl-spacing-small) var(--sl-spacing-medium); align-items: center; justify-content: space-between;"
                         >
                           <div class="stat-label">
                             <sl-icon
@@ -6850,8 +6915,11 @@ export class AgentDetailView extends LitElement {
                             }
                           </div>
                           ${
-                            usage || budget.monthly_usd_limit || showZeroSpend
-                              ? html`<div style="font-size: 0.9em;">
+                            usage || words || budgetLimit
+                              ? html`<div
+                                  style="font-size: 0.9em; text-align: right;"
+                                  data-model-spend=${spend?.kind ?? 'budget'}
+                                >
                                   <!-- Tokens lead the cost here too. -->
                                   ${
                                     usage
@@ -6866,26 +6934,35 @@ export class AgentDetailView extends LitElement {
                                       : ''
                                   }
                                   ${
-                                    usage || showZeroSpend
+                                    words
                                       ? html`<span
                                           style="color: var(--sl-color-primary-600); font-weight: 600;"
-                                          >${html`<span title=${formatUsdExact(usage?.estimated_cost ?? 0)}>${formatUsd(usage?.estimated_cost ?? 0)}</span>`}
-                                          spent</span
+                                          title=${words.title}
+                                          >${words.text}${
+                                            spend?.kind === 'amount'
+                                              ? ' spent'
+                                              : ''
+                                          }</span
+                                        >`
+                                      : ''
+                                  }
+                                  ${words && budgetLimit ? ' / ' : ''}
+                                  ${
+                                    budgetLimit
+                                      ? html`<span
+                                          style="color: var(--sl-color-neutral-600);"
+                                          >${html`<span title=${formatUsdExact(budgetLimit)}>${formatUsd(budgetLimit)}</span>`}
+                                          budget</span
                                         >`
                                       : ''
                                   }
                                   ${
-                                    (usage || showZeroSpend) &&
-                                    budget.monthly_usd_limit
-                                      ? ' / '
-                                      : ''
-                                  }
-                                  ${
-                                    budget.monthly_usd_limit
+                                    words?.note
                                       ? html`<span
-                                          style="color: var(--sl-color-neutral-600);"
-                                          >${html`<span title=${formatUsdExact(budget.monthly_usd_limit)}>${formatUsd(budget.monthly_usd_limit)}</span>`}
-                                          budget</span
+                                          class="meta-line"
+                                          data-model-spend-note
+                                          style="display: block;"
+                                          >${words.note}</span
                                         >`
                                       : ''
                                   }

@@ -185,3 +185,136 @@ export function spendWords(
       spend.kind === 'withheld' ? 'Cost not shown to you' : 'No spend recorded',
   };
 }
+
+/** One model's usage row as the agent detail Models tab reads it. */
+interface ModelUsageSource {
+  request_count?: number | null;
+  estimated_cost?: number | null;
+  unpriced_request_count?: number | null;
+  zero_priced_request_count?: number | null;
+  /** Null or absent when the server did not check price coverage. */
+  subscription_request_count?: number | null;
+}
+
+export type ModelSpend =
+  | { kind: 'withheld' }
+  /** Usage was read and this model has none in the range. */
+  | { kind: 'none' }
+  /** A figure. `unpriced` > 0 makes it a lower bound; null: not checked. */
+  | {
+      kind: 'amount';
+      value: number;
+      unpriced: number | null;
+      subscription: number;
+    }
+  /** Requests ran and none has a price. */
+  | { kind: 'unpriced'; count: number; requests: number }
+  /** Every request with tokens was covered by a subscription. */
+  | { kind: 'subscription'; count: number }
+  /** No figure and coverage not checked: not free, not known unpriced. */
+  | { kind: 'unknown' };
+
+/**
+ * Decide what one model's spend means for this reader.
+ *
+ * @param usage The model's usage row, or null when it has none.
+ * @param allowed Whether the reader may see cost here.
+ * @param loaded Whether the per-model usage was read for this reader.
+ */
+export function modelSpendOf(
+  usage: ModelUsageSource | null | undefined,
+  allowed: boolean,
+  loaded: boolean
+): ModelSpend {
+  if (!allowed) return { kind: 'withheld' };
+  if (!usage) return loaded ? { kind: 'none' } : { kind: 'unknown' };
+  const raw = usage.estimated_cost;
+  const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+  const checked = typeof usage.subscription_request_count === 'number';
+  if (!checked)
+    return value !== null && value > 0
+      ? { kind: 'amount', value, unpriced: null, subscription: 0 }
+      : { kind: 'unknown' };
+  const unpriced = Math.max(0, Number(usage.unpriced_request_count ?? 0));
+  const subscription = Number(usage.subscription_request_count);
+  const zero = Math.max(0, Number(usage.zero_priced_request_count ?? 0));
+  const requests = Math.max(0, Number(usage.request_count ?? 0));
+  if ((value ?? 0) === 0 && unpriced > 0)
+    return { kind: 'unpriced', count: unpriced, requests };
+  if ((value ?? 0) === 0 && subscription > 0 && zero === 0)
+    return { kind: 'subscription', count: subscription };
+  if (value === null) return { kind: 'unknown' };
+  return { kind: 'amount', value, unpriced, subscription };
+}
+
+/**
+ * Visible words for a model's spend: the figure, a short note that stays on
+ * screen (narrow screens have no hover) and a fuller title.
+ */
+export function modelSpendWords(
+  spend: ModelSpend,
+  format: (value: number) => string,
+  exact: (value: number) => string
+): { text: string; note: string; title: string } {
+  const requests = (n: number) =>
+    `${n.toLocaleString()} ${n === 1 ? 'request' : 'requests'}`;
+  switch (spend.kind) {
+    case 'withheld':
+      return { text: '', note: '', title: 'Cost not shown to you' };
+    case 'none':
+      return {
+        text: 'No use',
+        note: '',
+        title: 'No requests in this range',
+      };
+    case 'unknown':
+      return {
+        text: 'Spend unknown',
+        note: 'price coverage not checked',
+        title: 'No priced figure, and price coverage was not checked',
+      };
+    case 'unpriced':
+      return {
+        text: 'Unpriced',
+        note:
+          spend.requests > spend.count
+            ? `${spend.count.toLocaleString()} of ${requests(spend.requests)} have no price`
+            : `${requests(spend.count)} with no price`,
+        title: `${requests(spend.count)} ${spend.count === 1 ? 'has' : 'have'} no price, so the spend is not known`,
+      };
+    case 'subscription':
+      return {
+        text: 'Covered by subscription',
+        note: '',
+        title: `${requests(spend.count)} covered by a subscription; no metered spend`,
+      };
+    case 'amount': {
+      if (spend.unpriced === null)
+        return {
+          text: format(spend.value),
+          note: 'price coverage not checked',
+          title: `${exact(spend.value)}; price coverage not checked`,
+        };
+      const notes: string[] = [];
+      const titles = [exact(spend.value)];
+      if (spend.unpriced > 0) {
+        notes.push(`leaves out ${requests(spend.unpriced)} with no price`);
+        titles.push(
+          `priced; leaves out ${requests(spend.unpriced)} with no price`
+        );
+      }
+      if (spend.subscription > 0) {
+        notes.push(`plus ${requests(spend.subscription)} on a subscription`);
+        titles.push(
+          `plus ${requests(spend.subscription)} covered by a subscription`
+        );
+      }
+      return {
+        text:
+          spend.unpriced > 0 ? `≥ ${format(spend.value)}` : format(spend.value),
+        note: notes.join('; '),
+        title: titles.join('; '),
+      };
+    }
+  }
+}

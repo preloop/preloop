@@ -186,6 +186,13 @@ class GatewayUsageByModel(BaseModel):
             "subscription-covered requests."
         ),
     )
+    subscription_request_count: Optional[int] = Field(
+        default=None,
+        description=(
+            "Requests covered by a subscription. Null when this reader did "
+            "not check price coverage, so the other counts are not a claim."
+        ),
+    )
     failed_request_count: int = Field(
         default=0,
         description="Requests the gateway answered with a 4xx or 5xx status.",

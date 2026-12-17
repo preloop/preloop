@@ -518,6 +518,11 @@ export interface GatewayUsageByModel {
    */
   unpriced_request_count?: number;
   zero_priced_request_count?: number;
+  /**
+   * Requests covered by a subscription. Null or absent when the server did
+   * not check price coverage, so the two counts above are not a claim.
+   */
+  subscription_request_count?: number | null;
   failed_request_count?: number;
 }
 
