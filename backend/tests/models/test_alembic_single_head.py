@@ -898,11 +898,13 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     # fails_when=the observation revision is rewritten or re-parented.
     browser_observation = script.get_revision("20270220_browser_observation")
     assert browser_observation.down_revision == set_presets.revision
+    sign_in_error = script.get_revision("20270221_sign_in_error")
+    assert sign_in_error.down_revision == browser_observation.revision
     # protects=per-person console preferences extend the published chain;
     # fails_when=the new revision forks the graph or has the wrong parent;
     # no_claim=revision graph only, PostgreSQL DDL is tested separately.
     console_preference = script.get_revision("20270218_console_preference")
-    assert console_preference.down_revision == browser_observation.revision
+    assert console_preference.down_revision == sign_in_error.revision
     repair = script.get_revision("20270218_console_policy_repair")
     assert repair.down_revision == console_preference.revision
     set_repair = script.get_revision("20270219_console_set_repair")
@@ -911,8 +913,10 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     # table; fails_when=the forward repair is dropped or a second head appears.
     observation_repair = script.get_revision("20270220_console_obs_repair")
     assert observation_repair.down_revision == set_repair.revision
+    sign_in_repair = script.get_revision("20270221_console_sign_in_repair")
+    assert sign_in_repair.down_revision == observation_repair.revision
     holds = script.get_revision("agent_holds")
-    assert holds.down_revision == observation_repair.revision
+    assert holds.down_revision == sign_in_repair.revision
     sessions = script.get_revision("work_16")
     assert sessions.down_revision == holds.revision
     console_merge = script.get_revision("20270218_console_merge")
@@ -968,6 +972,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         # Nullable unpriced counter on stored agent totals; no history scan.
         "agent_usage_unpriced",
         "price_gap_item_id_width",
+        "20270221_console_sign_in_forward",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

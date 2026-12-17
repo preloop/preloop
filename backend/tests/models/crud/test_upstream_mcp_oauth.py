@@ -877,6 +877,35 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
         callback = store.consume(
             db, state="service", browser_nonce="browser", redirect_uri=CALLBACK
         )
+        exchanging = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert exchanging["state"] == "connecting"
+        assert exchanging["sign_in_error"] is None
+        store.fail(db, callback, provider_error="invalid_scope")
+        failed = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert failed["state"] == "reconnect_required"
+        assert failed["sign_in_error"] == "invalid_scope"
+        assert (
+            connections.member_metadata(db, server, user_id)["state"] == "disconnected"
+        )
+        retry = store.member_setup(
+            db, server_id, account_id, user_id, service_id=service.id
+        )
+        store.begin(
+            db,
+            retry,
+            user_id=user_id,
+            state="retry",
+            browser_nonce="browser",
+            verifier="verifier",
+            config=CONFIG,
+        )
+        store.fail(db, callback, provider_error="access_denied")
+        pending = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert pending["state"] == "connecting"
+        assert pending["sign_in_error"] is None
+        callback = store.consume(
+            db, state="retry", browser_nonce="browser", redirect_uri=CALLBACK
+        )
         assert store.complete(
             db,
             callback,
@@ -910,6 +939,20 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
             connections.member_metadata(db, server, user_id)["state"]
             == "reconnect_required"
         )
+        store.cleanup(db)
+        assert (
+            connections.member_metadata(db, server, user_id)["sign_in_error"]
+            == "expired"
+        )
+        user = crud.crud_user.get(db, id=user_id)
+        assert user is not None
+        assert (
+            connections.member_states(db, user, [server.id])[server.id].sign_in_error
+            == "expired"
+        )
+        assigned = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert assigned["state"] == "connected"
+        assert assigned["sign_in_error"] is None
         assert store.prepare(db, server_id).config["access_token"] == "discovery"
 
 
@@ -1058,3 +1101,87 @@ def test_member_cannot_change_shared_transport(storage: tuple) -> None:
                 config=CONFIG,
                 server_url=RESOURCE,
             )
+
+
+@pytest.mark.parametrize("change", ["assignment", "role"])
+def test_dedicated_sign_in_rechecks_binding_after_exchange(
+    storage: tuple, change: str
+) -> None:
+    """A surviving grant cannot complete a superseded assignment or admin attempt."""
+    from preloop.models import crud
+    from preloop.models.crud import upstream_connections as connections
+
+    factory, (account_id, user_id, server_id) = storage
+    store = grant(storage, access_token="discovery", expires_at=time.time() + 3600)
+    with factory() as db:
+        account = crud.crud_account.get(db, id=account_id)
+        crud.crud_account.update(
+            db, db_obj=account, obj_in={"primary_user_id": user_id}
+        )
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(
+            db, db_obj=server, obj_in={"connection_mode": "per_member"}
+        )
+        key, _ = crud.crud_api_key.issue(
+            db,
+            obj_in={
+                "name": "Example service",
+                "account_id": account_id,
+                "user_id": user_id,
+                "scopes": ["mcp:read"],
+            },
+        )
+
+        def assign(mode: str) -> None:
+            connections.assign(
+                db,
+                server,
+                agent_id=None,
+                key_id=key.id,
+                mode=mode,
+                user_id=None,
+                token=None,
+            )
+            db.commit()
+
+        assign("service")
+        row = connections.owned(db, server, {"api_key_id": key.id})
+        assert row is not None
+        snapshot = store.member_setup(
+            db, server_id, account_id, user_id, service_id=row.id
+        )
+        assert snapshot.assignment_id
+        store.begin(
+            db,
+            snapshot,
+            user_id=user_id,
+            state="pending",
+            browser_nonce="browser",
+            verifier="verifier",
+            config=CONFIG,
+        )
+        callback = store.consume(
+            db, state="pending", browser_nonce="browser", redirect_uri=CALLBACK
+        )
+        assert callback.api_key_id == key.id
+        assert callback.assignment_id == snapshot.assignment_id
+        if change == "assignment":
+            assign("unassigned")
+            assert connections.service_assignment_id(db, server, row) is None
+            assign("service")
+            with pytest.raises(OAuthContextError):
+                store.member_setup(
+                    db,
+                    server_id,
+                    account_id,
+                    user_id,
+                    service_id=row.id,
+                    assignment_id=snapshot.assignment_id,
+                )
+        else:
+            crud.crud_account.update(
+                db, db_obj=account, obj_in={"primary_user_id": None}
+            )
+        with pytest.raises(OAuthContextError):
+            store.complete(db, callback, {**CONFIG, "access_token": "fixture"})
+        assert row.state == "connecting"

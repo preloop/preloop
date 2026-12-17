@@ -4,6 +4,9 @@ import { css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { scanMCPServer } from '../api';
 import {
+  watchPendingSignIns,
+  verifySignInViewer,
+  temporarySignInFailure,
   memberConnection,
   knownState,
   type ConnectionState,
@@ -40,6 +43,7 @@ interface Receipt {
   last_scan_at?: string;
   connection_state?: ConnectionState;
   member_connection_state?: ConnectionState | null;
+  member_sign_in_error?: string | null;
   connection_mode?: string;
   is_shared?: boolean;
   read_only?: boolean;
@@ -67,6 +71,72 @@ export class ConnectServer extends MCPServerForm {
   private switching = false;
   private checkedUrl = '';
   private readonly lifetime = new AbortController();
+
+  private readonly signInCurrent = watchPendingSignIns(
+    this,
+    () =>
+      (this.saved ?? this.refreshed ?? this.server)?.member_connection_state ===
+        'connecting' ||
+      (this._choosing &&
+        this.existingServers.some(
+          (s) => s.member_connection_state === 'connecting'
+        )),
+    async (signal) => {
+      const row = this.saved ?? this.refreshed ?? this.server;
+      const step = this.step;
+      const current = () =>
+        !signal.aborted &&
+        this.signInCurrent() &&
+        !this.isLoading &&
+        !this.oauthConnecting &&
+        this.step === step &&
+        row === (this.saved ?? this.refreshed ?? this.server);
+      if (!current()) return;
+      try {
+        await verifySignInViewer(signal);
+        if (!current()) return;
+        if (!row) {
+          const servers = await request<typeof this.existingServers>(
+            '/mcp-servers',
+            { signal, cache: 'no-store' }
+          );
+          if (!current()) return;
+          const resolved = await withMemberStates(servers, signal);
+          if (current()) this.existingServers = resolved;
+          return;
+        }
+        const data = await request<Receipt>(
+          '/mcp-servers/' + encodeURIComponent(row.id),
+          { signal, cache: 'no-store' }
+        );
+        if (!current()) return;
+        const [fresh] = await withMemberStates([data], signal);
+        if (!current()) return;
+        if (
+          fresh.id !== row.id ||
+          fresh.is_shared ||
+          fresh.read_only ||
+          fresh.status === 'disabled' ||
+          fresh.connection_mode !== 'per_member' ||
+          fresh.name !== row.name ||
+          fresh.auth_type !== row.auth_type
+        )
+          throw new Error('Connection changed.');
+        if (this.saved) this.saved = fresh;
+        else this.refreshed = fresh;
+      } catch (error) {
+        if (!current() || temporarySignInFailure(error)) return;
+        this.existingServers = [];
+        this.connectionsNotice = 'Could not check existing connections.';
+        if (row) this.closeModal();
+      }
+    },
+    () => {
+      this.existingServers = [];
+      this.lifetime.abort();
+      this.closeModal();
+    }
+  );
 
   static styles = [
     ...MCPServerForm.styles,

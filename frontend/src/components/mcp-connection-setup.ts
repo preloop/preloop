@@ -20,7 +20,12 @@ import { auditHref } from '../utils/audit-link';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
 import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/ide-configs';
 import type { ToolWithRules } from './tools-editor-component';
-import { incompleteSignIn, memberConnection } from '../utils/mcp-sign-in';
+import {
+  incompleteSignIn,
+  memberConnection,
+  personalServer,
+  knownState,
+} from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import './preloop-deploy-wizard';
 import './upstream-connections';
@@ -174,6 +179,18 @@ export class McpConnectionSetup extends LitElement {
   `;
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    const oldServers = changed.get('servers') as MCPServer[] | undefined;
+    const statusOnly =
+      oldServers &&
+      oldServers.length === this.servers.length &&
+      oldServers.every(
+        (row, i) =>
+          row.id === this.servers[i].id &&
+          row.auth_type === this.servers[i].auth_type &&
+          row.status === this.servers[i].status &&
+          row.connection_mode === this.servers[i].connection_mode &&
+          row.is_shared === this.servers[i].is_shared
+      );
     if (
       [
         'user',
@@ -183,7 +200,7 @@ export class McpConnectionSetup extends LitElement {
         'canRegister',
         'slug',
         'tools',
-        'servers',
+        ...(statusOnly ? [] : ['servers']),
         'sets',
         'loading',
         'inventoryReady',
@@ -209,9 +226,7 @@ export class McpConnectionSetup extends LitElement {
       !this.servers.some(
         (s) =>
           s.id === this.personalServerId &&
-          !s.is_shared &&
-          s.status !== 'disabled' &&
-          s.connection_mode === 'per_member' &&
+          personalServer(s) &&
           memberConnection(s.member_connection_state).action
       )
     ) {
@@ -633,7 +648,7 @@ export class McpConnectionSetup extends LitElement {
     }
     if (
       server.connection_mode === 'per_member' &&
-      server.member_connection_state == null
+      (!personalServer(server) || !knownState(server.member_connection_state))
     )
       return 'Your connection status is unavailable. Refresh setup status.';
     if (server.connection_mode === 'per_member' && !member?.connected)
@@ -843,10 +858,11 @@ export class McpConnectionSetup extends LitElement {
       (row) => row.slug === this.slug && row.id === this.selectionId
     );
     const member =
-      server?.connection_mode === 'per_member' &&
-      !server.is_shared &&
-      server.status !== 'disabled'
-        ? memberConnection(server.member_connection_state)
+      server && personalServer(server)
+        ? memberConnection(
+            server.member_connection_state,
+            server.member_sign_in_error
+          )
         : undefined;
     return html`
       <section aria-labelledby="mcp-connection-title">

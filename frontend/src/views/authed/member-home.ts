@@ -5,7 +5,7 @@ import '../../components/outcome-rail';
 import '../../components/plan-card';
 import '../../components/plan-step-dialogs';
 import '../../components/upstream-connections';
-import { knownState } from '../../utils/mcp-sign-in';
+import { knownState, signInError } from '../../utils/mcp-sign-in';
 import { invalidateTools } from '../../components/tool-directory';
 import { currentConsoleSession } from '../../console-session';
 import {
@@ -268,7 +268,15 @@ export class MemberHome extends LitElement {
               ${
                 knownState(provider.facts.member_connection_state)
                   ? html`<upstream-connections
-                      .personal=${{ server_id: String(provider.facts.server_id), name: String(provider.facts.provider), auth_type: String(provider.facts.auth_type), state: provider.facts.member_connection_state }}
+                      .personal=${{ server_id: String(provider.facts.server_id), name: String(provider.facts.provider), auth_type: String(provider.facts.auth_type), state: provider.facts.member_connection_state, sign_in_error: signInError(provider.facts.member_connection_state, provider.facts.member_sign_in_error) }}
+                      @personal-connection-read=${() => {
+                        currentConsoleSession()?.cache.invalidate(
+                          'console.plan'
+                        );
+                        window.dispatchEvent(
+                          new CustomEvent(PLAN_CHANGED_EVENT)
+                        );
+                      }}
                       @personal-connection-changed=${() => {
                         this.provider = undefined;
                         const cache = currentConsoleSession()?.cache;

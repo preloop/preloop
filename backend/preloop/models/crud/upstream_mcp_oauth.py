@@ -35,6 +35,34 @@ if TYPE_CHECKING:
 INCOMPLETE_SIGN_IN = "Sign-in not completed."
 
 
+# Only protocol constants may outlive the browser-bound callback. Free-form
+# errors and descriptions can include secrets or details about another user.
+_AUTHORIZATION_ERRORS = frozenset(
+    {
+        "invalid_request",
+        "unauthorized_client",
+        "access_denied",
+        "unsupported_response_type",
+        "invalid_scope",
+        "server_error",
+        "temporarily_unavailable",
+        "interaction_required",
+        "login_required",
+        "account_selection_required",
+        "consent_required",
+        "invalid_client",
+        "invalid_redirect_uri",
+        "invalid_grant",
+        "invalid_target",
+    }
+)
+
+
+def authorization_error(error: str | None) -> str:
+    """Return a fixed protocol diagnostic on both writes and legacy reads."""
+    return error if error and error in _AUTHORIZATION_ERRORS else "authorization_failed"
+
+
 ACCOUNT_CALL_OPTIONS = (
     *IDENTITY_FLAG_KEYS,
     "approval_workflow",
@@ -80,6 +108,11 @@ class OAuthSnapshot:
     connection_id: UUID | None = None
     switch_shared: bool = False
     discovery_only: bool = False
+    agent_id: UUID | None = None
+    api_key_id: UUID | None = None
+    assignment_id: str | None = None
+    initiator_id: UUID | None = None
+    auth_generation: int | None = None
 
 
 def digest(value: str) -> str:
@@ -309,6 +342,21 @@ class CRUDUpstreamMCPOAuth:
         db.commit()
         return snapshot
 
+    @staticmethod
+    def _service_binding(
+        db: Session,
+        server: models.MCPServer,
+        row: models.UpstreamConnection,
+        expected: str | None,
+    ) -> str:
+        """Reject a superseded assignment even if its grant still exists."""
+        from .upstream_connections import service_assignment_id
+
+        binding = service_assignment_id(db, server, row)
+        if binding is None or (expected is not None and str(binding) != expected):
+            raise OAuthContextError("Service assignment changed. Start sign-in again.")
+        return str(binding)
+
     def member_setup(
         self,
         db: Session,
@@ -316,6 +364,8 @@ class CRUDUpstreamMCPOAuth:
         account_id: UUID,
         user_id: UUID,
         service_id: UUID | None = None,
+        *,
+        assignment_id: str | None = None,
     ) -> OAuthSnapshot:
         """Start from the server registration without copying its discovery grant."""
         from . import upstream_connections as connections
@@ -350,6 +400,7 @@ class CRUDUpstreamMCPOAuth:
                 or row.user_id is not None
             ):
                 raise OAuthContextError("Service connection unavailable.")
+            assignment_id = self._service_binding(db, server, row, assignment_id)
         else:
             owned = connections.owned(db, server, {"user_id": user_id}, create=True)
             assert owned is not None
@@ -362,6 +413,7 @@ class CRUDUpstreamMCPOAuth:
             server.transport,
             config,
             connection_id=row.id,
+            assignment_id=assignment_id,
         )
         db.commit()
         return snapshot
@@ -417,6 +469,8 @@ class CRUDUpstreamMCPOAuth:
         )
         if user is None:
             raise OAuthContextError("OAuth initiating principal is unavailable.")
+        if isinstance(row, models.UpstreamConnection) and not row.user_id:
+            self._service_binding(db, server, row, snapshot.assignment_id)
         if server_url and server_url != server.url:
             # Member consent must never change the account's transport.
             if snapshot.connection_id is not None:
@@ -433,6 +487,7 @@ class CRUDUpstreamMCPOAuth:
         row.version += 1
         if isinstance(row, models.UpstreamConnection):
             row.authorization_id = uuid4()
+            row.sign_in_error = None
         else:
             # The provider may never redirect back. Save the outcome before
             # leaving the console, in the same commit as the pending grant.
@@ -471,6 +526,7 @@ class CRUDUpstreamMCPOAuth:
                             "verifier": verifier,
                             "switch_shared": switch_shared,
                             "server_url": server_url,
+                            "assignment_id": snapshot.assignment_id,
                         }
                     )
                 ),
@@ -549,6 +605,16 @@ class CRUDUpstreamMCPOAuth:
             raise OAuthContextError(
                 "OAuth authorization context is expired or mismatched."
             )
+        binding = None
+        if isinstance(row, models.UpstreamConnection) and not row.user_id:
+            binding = self._service_binding(
+                db, server, row, context.get("assignment_id")
+            )
+        # Consuming the one-use transaction precedes network I/O. Give the
+        # exchange a bounded lease so open tabs keep watching until it finishes.
+        if isinstance(row, models.UpstreamConnection):
+            row.lease_id = uuid4()
+            row.lease_until = datetime.now(timezone.utc) + timedelta(seconds=30)
         snapshot = OAuthSnapshot(
             server.id,
             server.account_id,
@@ -557,7 +623,17 @@ class CRUDUpstreamMCPOAuth:
             server.transport,
             context["config"],
             verifier=context["verifier"],
+            lease_id=row.lease_id,
             connection_id=transaction.connection_id,
+            assignment_id=binding,
+            initiator_id=user.id,
+            auth_generation=transaction.auth_generation,
+            agent_id=row.agent_id
+            if isinstance(row, models.UpstreamConnection)
+            else None,
+            api_key_id=row.api_key_id
+            if isinstance(row, models.UpstreamConnection)
+            else None,
             switch_shared=context.get("switch_shared") is True,
             discovery_only=(
                 server.connection_mode == "per_member"
@@ -579,6 +655,29 @@ class CRUDUpstreamMCPOAuth:
         if row.version != snapshot.version or row.lease_id != snapshot.lease_id:
             db.commit()
             return False
+        if snapshot.initiator_id is not None and isinstance(
+            row, models.UpstreamConnection
+        ):
+            from .tool_sets import can_manage
+
+            user = (
+                db.query(models.User)
+                .filter_by(
+                    id=snapshot.initiator_id,
+                    account_id=server.account_id,
+                    is_active=True,
+                )
+                .populate_existing()
+                .one_or_none()
+            )
+            if (
+                user is None
+                or (user.auth_generation or 0) != snapshot.auth_generation
+                or (not row.user_id and not can_manage(db, user))
+            ):
+                raise OAuthContextError("Sign-in is no longer available.")
+            if not row.user_id:
+                self._service_binding(db, server, row, snapshot.assignment_id)
         if snapshot.connection_id is None:
             server.status = "active"
             server.last_error = None
@@ -600,6 +699,8 @@ class CRUDUpstreamMCPOAuth:
         self._store(db, server, row, config)
         row.version += 1
         row.state = "connected"
+        if isinstance(row, models.UpstreamConnection):
+            row.sign_in_error = None
         row.lease_id = row.lease_until = row.retry_at = None
         db.commit()
         return True
@@ -617,7 +718,7 @@ class CRUDUpstreamMCPOAuth:
         row = self._selected(db, server, connection_id)
         now = datetime.now(timezone.utc)
         config = self._config(db, server, row)
-        if row.lease_id:
+        if row.lease_id and row.state != "connecting":
             if row.lease_until and row.lease_until > now:
                 db.commit()
                 return None
@@ -682,7 +783,12 @@ class CRUDUpstreamMCPOAuth:
         return snapshot
 
     def fail(
-        self, db: Session, snapshot: OAuthSnapshot, *, retry_after: float | None = None
+        self,
+        db: Session,
+        snapshot: OAuthSnapshot,
+        *,
+        retry_after: float | None = None,
+        provider_error: str | None = None,
     ) -> None:
         """Release a lease without making an ambiguous token reusable."""
         server = self._server(db, snapshot.server_id, snapshot.account_id)
@@ -690,6 +796,8 @@ class CRUDUpstreamMCPOAuth:
         if snapshot.connection_id is not None:
             retry_after = None
         if row.version == snapshot.version and row.lease_id == snapshot.lease_id:
+            if isinstance(row, models.UpstreamConnection) and row.state == "connecting":
+                row.sign_in_error = authorization_error(provider_error)
             row.lease_id = row.lease_until = None
             row.state = (
                 "connected"

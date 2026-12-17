@@ -5,6 +5,7 @@
  * variant and the plan page through the frame's read cache. Every step is
  * derived on the server from live evidence; nothing here marks a step done.
  */
+import { signInError } from './utils/mcp-sign-in';
 import { ApiError, fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
 import { INBOX_CHANGED_EVENT, refreshInboxCount } from './console-inbox-item';
@@ -206,11 +207,24 @@ export function dismissStart(signal?: AbortSignal): Promise<ConsoleOutcomes> {
   return call('/outcomes/dismiss', { method: 'POST', signal });
 }
 
-export function fetchPlan(
+export async function fetchPlan(
   signal?: AbortSignal,
   offset = 0
 ): Promise<ConsolePlan> {
-  return call(offset ? '/plan?provider_offset=' + offset : '/plan', { signal });
+  const plan = await call<ConsolePlan>(
+    offset ? '/plan?provider_offset=' + offset : '/plan',
+    { signal }
+  );
+  for (const step of plan.personal?.steps ?? []) {
+    if (!step.key.startsWith('sign_in:')) continue;
+    const facts = step.facts;
+    if ('member_sign_in_error' in facts)
+      facts.member_sign_in_error = signInError(
+        facts.member_connection_state,
+        facts.member_sign_in_error
+      );
+  }
+  return plan;
 }
 
 /** Paint the cached plan at once and refresh it in the background. */

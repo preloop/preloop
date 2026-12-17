@@ -1,5 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import { MCPSetupDialog, mcpSetupCommand } from './mcp-setup-dialog';
 import './mcp-setup-dialog';
 import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/ide-configs';
@@ -10,6 +12,106 @@ describe('Connect an agent', () => {
     sinon.restore();
     localStorage.removeItem('accessToken');
   });
+
+  for (const selected of [true, false]) {
+    it(
+      'uses the scoped setup projection on passive refresh, selected ' +
+        selected,
+      async () => {
+        const session = {
+          enabled: true,
+          permissions: null,
+          cache: new ConsoleReadCache({
+            person: 'self',
+            effectivePerson: 'self',
+            account: 'account',
+            scope: 'account',
+            accessRevision: 'one',
+          }),
+        };
+        setConsoleSession(session);
+        const access = { can_manage: true, assignments: [] };
+        const server = {
+          id: 'calendar',
+          name: 'Calendar',
+          auth_type: 'oauth',
+          connection_mode: 'per_member',
+          member_connection_state: 'connecting',
+        };
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout'],
+        });
+        const reads: string[] = [];
+        sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+          const path = String(url);
+          reads.push(path);
+          if ((init?.method ?? 'GET') !== 'GET')
+            throw new Error('Unexpected request');
+          if (path.endsWith('/users/me'))
+            return Response.json({
+              id: 'self',
+              account_id: 'account',
+              permissions: null,
+            });
+          if (path.endsWith('/tool-sets/mine')) return Response.json(access);
+          if (
+            path.endsWith(
+              '/connections/setup' + (selected ? '?selection=set' : '')
+            )
+          )
+            return Response.json({
+              member: 'self',
+              bound: null,
+              slug: selected ? 'limited' : null,
+              sets: [{ id: 'set', slug: 'limited' }],
+              servers: [
+                {
+                  id: 'calendar',
+                  name: 'Calendar',
+                  auth: 'oauth',
+                  mode: 'per_member',
+                  state: 'reconnect_required',
+                  sign_in_error: 'expired',
+                },
+              ],
+            });
+          throw new Error('Unscoped read');
+        });
+        try {
+          const el = await fixture<MCPSetupDialog>(
+            html`<mcp-setup-dialog
+              open
+              .clientSession=${session}
+              .clientAccess=${access}
+              .servers=${[server]}
+              .setId=${selected ? 'set' : ''}
+              .setSlug=${selected ? 'limited' : ''}
+            ></mcp-setup-dialog>`
+          );
+          await clock.tickAsync(30050);
+          for (
+            let i = 0;
+            i < 12 && el.servers[0].member_connection_state === 'connecting';
+            i++
+          )
+            await clock.tickAsync(10);
+          expect(
+            el.shadowRoot!.querySelector('upstream-connections')?.shadowRoot
+              ?.textContent
+          ).to.contain('Request expired');
+          expect(
+            reads.filter((path) => path.includes('/connections/setup'))
+          ).to.have.length(1);
+          await clock.tickAsync(60000);
+          expect(reads.some((path) => path.includes('/mcp-servers'))).to.be
+            .false;
+        } finally {
+          clock.restore();
+          setConsoleSession(null);
+        }
+      }
+    );
+  }
 
   it('opens the managed custom wizard and discards it on close', async () => {
     const fetch = sinon

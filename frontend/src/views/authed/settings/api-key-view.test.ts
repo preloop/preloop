@@ -323,6 +323,40 @@ describe('ApiKeyView', () => {
               .null;
           }
         );
+      it('requires a new decision when a returning key now uses an agent grant', async () => {
+        fetchStub = createFetchStub({ key: { managed_agent_id: 'worker' } });
+        connections('service');
+        fetchStub
+          .withArgs(base + '/calendar/assignments/agent/worker')
+          .callsFake(async () =>
+            json({
+              mode: 'service',
+              id: 'binding',
+              agent_id: 'worker',
+              state: 'reconnect_required',
+              sign_in_error: 'expired',
+            })
+          );
+        const el = await mount();
+        const panel = el.shadowRoot!.querySelector(
+          'upstream-connections'
+        )!.shadowRoot!;
+        await waitUntil(() =>
+          panel.textContent?.includes('Review agent sign-in')
+        );
+        expect(panel.textContent).not.to.contain('Retry');
+        panel.querySelector('sl-button')!.click();
+        await waitUntil(() => panel.textContent?.includes('Retry'));
+        expect(panel.activeElement).to.have.attribute('data-service-sign-in');
+        expect(
+          fetchStub
+            .getCalls()
+            .filter(({ args }) =>
+              String(args[0]).includes('upstream-connections')
+            )
+            .every(({ args }) => args[1]?.method === 'GET')
+        ).to.be.true;
+      });
       it('keeps a marked personal binding read-only even on an assignment link', async () => {
         fetchStub = createFetchStub();
         connections('personal');
@@ -426,6 +460,31 @@ describe('ApiKeyView', () => {
           .null;
       });
     });
+  it('uses only the bound agent for a managed key', async () => {
+    fetchStub = createFetchStub({ key: { managed_agent_id: 'agent' } });
+    const el = await mount();
+    const panel = el.shadowRoot!.querySelector('upstream-connections')!;
+    expect(panel).to.have.property('principalId', 'agent');
+    expect(panel).to.have.property('kind', 'agent');
+    expect(panel).to.have.property('sourceKey', 'key-1');
+  });
+
+  for (const key of [
+    { activity_status: 'revoked' },
+    { expires_at: '2000-01-01T00:00:00Z' },
+    { runtime_principal_type: 'managed_agent' },
+    {
+      runtime_principal_type: 'managed_agent',
+      runtime_principal_id: 'one',
+      managed_agent_id: 'two',
+    },
+  ]) {
+    it(`does not offer an assignment for ${Object.keys(key)[0]}`, async () => {
+      fetchStub = createFetchStub({ key });
+      const el = await mount();
+      expect(el.shadowRoot!.querySelector('upstream-connections')).to.be.null;
+    });
+  }
 
   it('loads and renders API key details', async () => {
     fetchStub = createFetchStub();

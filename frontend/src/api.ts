@@ -5515,7 +5515,7 @@ export async function getApiKey(
 ): Promise<ApiKey> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/auth/api-keys/${keyId}`,
-    { cache: 'no-store', signal }
+    { cache: 'no-store', signal, passive: !!signal }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch API key');
@@ -9227,12 +9227,15 @@ export async function deleteApprovalWorkflow(
 }
 
 // MCP Servers API
-export async function getMCPServers(cache?: RequestCache): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-servers', {
-    cache,
-  });
+export async function getMCPServers(
+  options?: Pick<AuthFetchOptions, 'cache' | 'signal' | 'passive'>
+): Promise<any[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/mcp-servers',
+    options
+  );
   if (!response.ok) {
-    throw new Error('Failed to fetch MCP servers');
+    throw new ApiError('Failed to fetch MCP servers', response.status);
   }
   return response.json();
 }

@@ -3,8 +3,6 @@ import { customElement, property, state } from 'lit/decorators.js';
 import {
   fetchWithAuth,
   getMCPServers,
-  getUserProfile,
-  invalidateUserProfileCache,
   scanMCPServer,
   type UserProfile,
 } from '../api';
@@ -15,7 +13,14 @@ import { Router } from '../router';
 import { assignmentBlocker, type MemberAccess } from '../services/tool-sets';
 import type { ToolWithRules } from './tools-editor-component';
 import { pageTitle } from '../utils/page-title';
-import { safeSetupError, signInFailure } from '../utils/mcp-sign-in';
+import {
+  safeSetupError,
+  signInFailure,
+  setupFailureParams,
+  watchPendingSignIns,
+  verifySignInViewer,
+  temporarySignInFailure,
+} from '../utils/mcp-sign-in';
 import {
   clearRuleSuggestions,
   pendingRuleSuggestions,
@@ -96,6 +101,77 @@ export class ConnectionSetupPage extends LitElement {
   private release?: () => void;
   private consumedAddress = '';
 
+  private readonly signInCurrent = watchPendingSignIns(
+    this,
+    () =>
+      this.ready &&
+      !this.denied &&
+      this.servers.some((s) => s.member_connection_state === 'connecting'),
+    async (signal) => {
+      const previous = this.servers;
+      const access = this.access;
+      const controller = this.controller;
+      const current = () =>
+        !signal.aborted &&
+        !this.loading &&
+        this.signInCurrent() &&
+        controller === this.controller &&
+        previous === this.servers &&
+        access === this.access;
+      if (!current()) return;
+      try {
+        await verifySignInViewer(signal);
+        if (!current()) return;
+        const [servers, mine] = await Promise.all([
+          getMCPServers({ cache: 'no-store', signal, passive: true }),
+          request<MemberAccess>('/tool-sets/mine', {
+            signal,
+            cache: 'no-store',
+          }),
+        ]);
+        if (!current()) return;
+        if (JSON.stringify(mine) !== JSON.stringify(access))
+          throw new Error('Access changed.');
+        const rows = await withMemberStates(
+          servers,
+          signal,
+          this.user ?? undefined
+        );
+        if (!current()) return;
+        const fresh = new Map(rows.map((s) => [s.id, s]));
+        this.servers = previous.map((row) => {
+          const next = fresh.get(row.id);
+          if (
+            !next ||
+            next.status !== row.status ||
+            next.connection_mode !== row.connection_mode ||
+            next.is_shared !== row.is_shared ||
+            next.auth_type !== row.auth_type ||
+            next.name !== row.name
+          )
+            throw new Error('Service changed.');
+          return {
+            ...row,
+            member_connection_state: next.member_connection_state,
+            member_sign_in_error: next.member_sign_in_error,
+          };
+        });
+      } catch (error) {
+        if (current() && !temporarySignInFailure(error)) {
+          this.ready = false;
+          this.failed = true;
+          this.access = null;
+          this.servers = [];
+        }
+      }
+    },
+    () => {
+      this.controller?.abort();
+      this.servers = [];
+      this.denied = true;
+    }
+  );
+
   private watchSession(): void {
     this.release?.();
     this.release = this.session.cache.onDispose(() => {
@@ -137,7 +213,9 @@ export class ConnectionSetupPage extends LitElement {
           ? 'Discovery sign-in completed. Check your own provider sign-in separately.'
           : result === 'success'
             ? 'Provider sign-in completed. Check the last scan before making a call.'
-            : 'Provider sign-in did not finish. ' + signInFailure(hash);
+            : result === 'error'
+              ? 'Provider sign-in did not finish. ' + signInFailure(hash)
+              : '';
       for (const key of ['setup_mcp', 'server', 'api_key', 'stage', 'reason'])
         hash.delete(key);
       const url = new URL(location.href);
@@ -175,7 +253,6 @@ export class ConnectionSetupPage extends LitElement {
       this.loading = false;
       return;
     }
-    if (this.user) invalidateUserProfileCache();
     this.failed = false;
     this.ready = false;
     this.loading = true;
@@ -196,9 +273,14 @@ export class ConnectionSetupPage extends LitElement {
         cached.refresh,
         // Server rows carry connection settings, so they stay out of the cache.
         this.can('view_mcp_servers')
-          ? getMCPServers().catch(() => null)
+          ? getMCPServers({ signal, cache: 'no-store', passive: true }).catch(
+              () => null
+            )
           : Promise.resolve([]),
-        getUserProfile().catch(() => null),
+        request<UserProfile>('/auth/users/me', {
+          signal,
+          cache: 'no-store',
+        }).catch(() => null),
         access.refresh.catch(() => null),
       ]);
       if (signal.aborted || this.session.cache.disposed) return;
@@ -214,7 +296,7 @@ export class ConnectionSetupPage extends LitElement {
       }
       const resolved =
         user && !user.enroll_only && user.account_id === account && servers
-          ? await withMemberStates(servers, signal)
+          ? await withMemberStates(servers, signal, user)
           : [];
       if (signal.aborted || this.session.cache.disposed) return;
       this.tools = tools;
@@ -495,11 +577,7 @@ export function resumeSetupAddress(href: string): string | null {
     if (pending) clearRuleSuggestions();
     return null;
   }
-  const failure = new URLSearchParams({ setup_mcp: 'error' });
-  for (const key of ['stage', 'reason']) {
-    const value = oauth.get(key);
-    if (value && /^[a-z_]{1,32}$/.test(value)) failure.set(key, value);
-  }
+  const failure = setupFailureParams(oauth);
   if (kind === 'personal') {
     clearRuleSuggestions();
     if (

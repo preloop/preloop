@@ -215,6 +215,22 @@ def test_compose_config_keeps_literal_leading_dollar_password(tmp_path: Path) ->
     assert compose_env_unescape(raw) == LEADING_DOLLAR_PASSWORD
 
 
+def test_installer_proxies_accept_large_oauth_redirects(tmp_path: Path) -> None:
+    """Both the ACME bootstrap and TLS proxy forward API calls to the console."""
+    proc = _run_installer_sh("write_tls_assets example.com", install_dir=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    for name in ("http.conf", "https.conf"):
+        config = (tmp_path / "tls" / name).read_text()
+        assert "map $uri $log_console_request" in config
+        assert "oauth/authorize|oauth/callback)/?$ 0;" in config
+        assert "main if=$log_console_request;" in config
+        body = config.split("proxy_pass http://console:80;")[1].split("}")[0]
+        assert "proxy_buffer_size 32k;" in body
+        assert "proxy_buffers 4 32k;" in body
+        assert "proxy_busy_buffers_size 64k;" in body
+        assert ("proxy_buffering off;" in body) == (name == "https.conf")
+
+
 def test_tls_proxy_image_upgrade_preserves_overlay(tmp_path: Path) -> None:
     """An existing generated overlay gets the same patched image as a new one."""
     proc = _run_installer_sh("write_tls_assets example.com", install_dir=tmp_path)

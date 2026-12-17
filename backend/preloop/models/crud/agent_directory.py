@@ -1022,7 +1022,7 @@ def setup(
             )
         ),
     )
-    from preloop.models.crud.upstream_connections import _display_state
+    from preloop.models.crud.upstream_connections import _sign_in, _sign_in_fields
 
     upstream = models.UpstreamConnection
     assignment = models.UpstreamAssignment
@@ -1032,15 +1032,17 @@ def setup(
         for record in db.execute(
             select(
                 upstream.server_id,
-                _display_state().label("state"),
+                *_sign_in_fields(),
                 upstream.version,
                 upstream.provider_identity,
             ).where(upstream.server_id.in_(personal), upstream.user_id == actor.id)
         ):
             statuses[record.server_id] = dict(
-                state=record.state,
+                **_sign_in(record)._asdict(),
                 revision=record.version,
-                provider_identity=record.provider_identity,
+                provider_identity=record.provider_identity
+                if record.state == "connected"
+                else None,
             )
     elif personal:
         member = models.User
@@ -1049,7 +1051,7 @@ def setup(
                 assignment.server_id,
                 assignment.mode,
                 assignment.consented_at,
-                _display_state().label("state"),
+                *_sign_in_fields(),
                 upstream.version,
                 upstream.user_id,
                 upstream.agent_id,
@@ -1083,6 +1085,10 @@ def setup(
                 revision=binding_row.version,
                 state=binding_row.state if valid else "disconnected",
             )
+            if valid and admin and binding_row.mode == "service":
+                statuses[binding_row.server_id]["sign_in_error"] = _sign_in(
+                    binding_row
+                ).sign_in_error
     servers = []
     for svc in visible:
         info: dict[str, Any] = dict(
