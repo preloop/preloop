@@ -87915,9 +87915,18 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
+          description: 'Null when cost_withheld: the reader may not see cost.'
           default: 0.0
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: The reader lacks view_cost for this agent, so estimated_cost
+            and subscription_usage are withheld. Requests and tokens still show.
+          default: false
         subscription_usage:
           anyOf:
           - $ref: '#/components/schemas/SubscriptionUsageSummary'

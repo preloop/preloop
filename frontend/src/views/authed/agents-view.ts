@@ -248,12 +248,20 @@ export interface AgentListRow {
    * tokens for (a flow node, whose stats window may hold no run).
    */
   tokenUsage: GatewayTokenUsage | null;
-  spend: number;
+  /** Null when unmeasured or withheld; never a stand-in zero. */
+  spend: number | null;
+  /** The server withheld this row's spend: the person lacks view_cost. */
+  spendWithheld: boolean;
   withoutSubscriptions: SubscriptionEstimate | null;
   withoutSubscriptionsStale?: boolean;
   lastSeen: string | null;
   /** The original API item, so row actions keep working on the real object. */
   source: any;
+}
+
+/** A spend figure the server sent, or null when it was absent or withheld. */
+function agentSpend(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 const CANVAS_LAYOUT_VERSION = 'polygon-rings-v1';
@@ -304,6 +312,7 @@ function agentListSnapshot(
       usage_computed: agent.usage_computed,
       token_usage: agent.token_usage,
       estimated_cost: agent.estimated_cost,
+      cost_withheld: agent.cost_withheld,
       subscription_usage: agent.subscription_usage,
       subscription_usage_computed: agent.subscription_usage_computed,
       configured_model_alias: agent.configured_model_alias,
@@ -3894,6 +3903,22 @@ export class AgentsView extends LitElement {
   }
 
   /** Model label + link target for one agent, shared by the list and cards. */
+  /**
+   * One spend figure: the amount, a dash for nothing measured, or a dash
+   * that says the figure is withheld. Never a stand-in $0.00.
+   */
+  private renderSpend(spend: number | null, withheld: boolean) {
+    if (spend !== null)
+      return html`<span title=${formatUsdExact(spend)}
+        >${formatUsd(spend)}</span
+      >`;
+    const why = withheld ? 'Cost not shown to you' : 'No spend recorded';
+    return html`<span data-testid="spend-absent" title=${why}
+      ><span aria-hidden="true">—</span
+      ><span class="visually-hidden">${why}</span></span
+    >`;
+  }
+
   private getAgentModelPresentation(agent: ManagedAgentSummary): {
     label: string;
     title: string;
@@ -4172,7 +4197,8 @@ export class AgentsView extends LitElement {
           modelGated: Boolean(item.ai_model_id),
           requests: stats.total_execs || 0,
           tokenUsage: stats.token_usage || null,
-          spend: stats.estimated_cost || 0,
+          spend: agentSpend(stats.estimated_cost),
+          spendWithheld: false,
           withoutSubscriptions: null,
           lastSeen: stats.last_seen_at || null,
           source: item,
@@ -4209,10 +4235,16 @@ export class AgentsView extends LitElement {
         modelGated: model.gated,
         requests: agent.total_requests || 0,
         tokenUsage: agent.token_usage || null,
-        spend: agent.estimated_cost || 0,
-        withoutSubscriptions: this.hasSubscriptionEstimate(agent)
-          ? subscriptionEstimate(agent.estimated_cost, agent.subscription_usage)
-          : (this.subscriptionEstimates.get(agent.id) ?? null),
+        spend: agentSpend(agent.estimated_cost),
+        spendWithheld: agent.cost_withheld === true,
+        withoutSubscriptions: agent.cost_withheld
+          ? null
+          : this.hasSubscriptionEstimate(agent)
+            ? subscriptionEstimate(
+                agent.estimated_cost as number,
+                agent.subscription_usage
+              )
+            : (this.subscriptionEstimates.get(agent.id) ?? null),
         withoutSubscriptionsStale:
           this.showingAgentSnapshot ||
           this.loading ||
@@ -4378,12 +4410,9 @@ export class AgentsView extends LitElement {
         width: 110,
         headerTitle: 'Estimated spend, all time',
         headerLabel: 'Estimated spend, all time',
-        value: (row) => row.spend,
+        value: (row) => row.spend ?? Number.MIN_SAFE_INTEGER,
         searchText: () => '',
-        cell: (row) =>
-          html`<span title=${formatUsdExact(row.spend)}
-            >${formatUsd(row.spend)}</span
-          >`,
+        cell: (row) => this.renderSpend(row.spend, row.spendWithheld),
       },
       {
         id: 'without_subscriptions',
@@ -4400,9 +4429,9 @@ export class AgentsView extends LitElement {
         cell: (row) => {
           const estimate = row.withoutSubscriptions;
           if (!estimate)
-            return html`<span title="No subscription estimate available"
-              >—</span
-            >`;
+            return row.spendWithheld
+              ? this.renderSpend(null, true)
+              : html`<span title="No subscription estimate available">—</span>`;
           return html`<span
             data-testid="without-subscriptions"
             class=${row.withoutSubscriptionsStale ? 'stale' : ''}
@@ -4526,9 +4555,10 @@ export class AgentsView extends LitElement {
     const totalRequests = isFlow
       ? flowNode?.execution_stats?.total_execs || 0
       : agent?.total_requests;
-    const estimatedCost = isFlow
-      ? flowNode?.execution_stats?.estimated_cost || 0
-      : agent?.estimated_cost || 0;
+    const estimatedCost = agentSpend(
+      isFlow ? flowNode?.execution_stats?.estimated_cost : agent?.estimated_cost
+    );
+    const costWithheld = !isFlow && agent?.cost_withheld === true;
     const model = agent
       ? this.getAgentModelPresentation(agent)
       : {
@@ -4791,12 +4821,16 @@ export class AgentsView extends LitElement {
                 : ''
             }
           </details>
-          <div class="metric-row">
-            <span class="label">Estimated spend</span>
-            <span class="value numeric"
-              >${html`<span title=${formatUsdExact(estimatedCost!)}>${formatUsd(estimatedCost!)}</span>`}</span
-            >
-          </div>
+          ${
+            costWithheld
+              ? nothing
+              : html`<div class="metric-row" data-testid="card-spend">
+                  <span class="label">Estimated spend</span>
+                  <span class="value numeric"
+                    >${this.renderSpend(estimatedCost, false)}</span
+                  >
+                </div>`
+          }
 
           <div class="metric-row">
             <span class="label">${isFlow ? 'Executions' : 'Requests'}</span>
@@ -4990,9 +5024,13 @@ export class AgentsView extends LitElement {
                   const totalExecs = isFlow
                     ? item.execution_stats?.total_execs || 0
                     : 0;
-                  const totalSpend = isFlow
-                    ? item.execution_stats?.estimated_cost || 0
-                    : agent?.estimated_cost || 0;
+                  const totalSpend = agentSpend(
+                    isFlow
+                      ? item.execution_stats?.estimated_cost
+                      : agent?.estimated_cost
+                  );
+                  const spendWithheld =
+                    !isFlow && agent?.cost_withheld === true;
                   const lastSeenFlow = isFlow
                     ? item.execution_stats?.last_seen_at
                     : null;
@@ -5327,28 +5365,22 @@ export class AgentsView extends LitElement {
                                 }</strong
                               >
                             </div>
-                            <div
-                              style="display: flex; flex-direction: column; text-align: center;"
-                            >
-                              <span
-                                style="opacity: 0.7; font-size: 0.75rem; text-transform: uppercase;"
-                                >Spend</span
-                              >
-                              <strong
-                                >${html`<span
-                                  title=${formatUsdExact(
-                                    isFlow
-                                      ? totalSpend
-                                      : agent?.estimated_cost || 0
-                                  )}
-                                  >${formatUsd(
-                                    isFlow
-                                      ? totalSpend
-                                      : agent?.estimated_cost || 0
-                                  )}</span
-                                >`}</strong
-                              >
-                            </div>
+                            ${
+                              spendWithheld
+                                ? nothing
+                                : html`<div
+                                    data-testid="canvas-spend"
+                                    style="display: flex; flex-direction: column; text-align: center;"
+                                  >
+                                    <span
+                                      style="opacity: 0.7; font-size: 0.75rem; text-transform: uppercase;"
+                                      >Spend</span
+                                    >
+                                    <strong
+                                      >${this.renderSpend(totalSpend, false)}</strong
+                                    >
+                                  </div>`
+                            }
                             <div
                               style="display: flex; flex-direction: column; text-align: right;"
                             >
@@ -5609,9 +5641,12 @@ export class AgentsView extends LitElement {
    * @returns The header for Usage and cost, Cards or Canvas.
    */
   private renderModeHeader() {
+    const permissions = currentConsoleSession()?.permissions ?? null;
+    // Cost figures follow view_cost on the server; do not promise them.
+    const cost = hasPermission(permissions, 'view_cost');
     const views = [
       ['', 'List'],
-      ['metrics', 'Usage and cost'],
+      ['metrics', cost ? 'Usage and cost' : 'Usage'],
       ['cards', 'Cards'],
       ['canvas', 'Canvas'],
     ] as const;
@@ -5621,14 +5656,13 @@ export class AgentsView extends LitElement {
       else url.searchParams.delete('view');
       return url.pathname + url.search + url.hash;
     };
-    const permissions = currentConsoleSession()?.permissions ?? null;
-    // Cost figures follow view_cost on the server; do not promise them.
-    const cost = hasPermission(permissions, 'view_cost');
     const sentence = {
       metrics: cost
         ? 'Requests, tokens and estimated cost of each agent, all time.'
         : 'Requests and tokens of each agent, all time.',
-      cards: 'Each agent as a card with its state, model and cost.',
+      cards: cost
+        ? 'Each agent as a card with its state, model and cost.'
+        : 'Each agent as a card with its state and model.',
       canvas: 'Agents and the flows they reach, drawn as a map.',
     }[this.modeBody as 'metrics' | 'cards' | 'canvas'];
     // A narrow screen paints cards for every view; say so instead of
@@ -5914,7 +5948,14 @@ export class AgentsView extends LitElement {
                             slot="count"
                             class="usage-window"
                             data-testid="agents-usage-window"
-                            title="Requests, tokens and spend are totals over all time"
+                            title=${
+                              hasPermission(
+                                currentConsoleSession()?.permissions ?? null,
+                                'view_cost'
+                              )
+                                ? 'Requests, tokens and spend are totals over all time'
+                                : 'Requests and tokens are totals over all time'
+                            }
                           >
                             · all time</span
                           >`
