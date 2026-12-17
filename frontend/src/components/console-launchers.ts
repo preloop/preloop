@@ -446,7 +446,10 @@ const ADD_SPECS: readonly AddSpec[] = [
     href: '/console/rules/edit',
     phrases: ['write a rule', 'new rule', 'add a rule'],
     entry: 'rules',
-    allowed: (a) => a.can(['manage_policies']) && a.can(['manage_tools']),
+    allowed: (a) =>
+      a.can(['manage_policies']) &&
+      a.can(['manage_tools']) &&
+      a.can(['view_approvals']),
   },
   {
     id: 'flow.create',

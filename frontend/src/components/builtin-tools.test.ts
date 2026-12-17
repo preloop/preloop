@@ -57,7 +57,12 @@ describe('Console Preloop tools', () => {
   beforeEach(() => {
     session = {
       enabled: true,
-      permissions: ['view_mcp_servers', 'view_tools', 'manage_tools'],
+      permissions: [
+        'view_mcp_servers',
+        'view_tools',
+        'manage_tools',
+        'manage_policies',
+      ],
       cache: new ConsoleReadCache({
         person: 'operator',
         effectivePerson: 'operator',
@@ -322,6 +327,27 @@ describe('Console Preloop tools', () => {
     await waitUntil(() => writes.length === 1);
     expect(writes[0].path).to.equal('/tool-configurations/c1');
     expect(writes[0].body).to.deep.equal({ is_enabled: true });
+  });
+
+  it('withholds tool configuration and rule changes from a tools-only manager', async () => {
+    session.permissions = [
+      'view_mcp_servers',
+      'view_tools',
+      'manage_tools',
+      'view_approvals',
+    ];
+    await start('?mcp_server=preloop');
+    await waitUntil(() => host() && names().length === 4);
+    const list = host().querySelector('console-windowed-list')!;
+    list
+      .shadowRoot!.querySelector<HTMLButtonElement>(
+        'tr[data-id="update_issue"] .action button'
+      )!
+      .click();
+    await list.updateComplete;
+    expect(list.shadowRoot!.textContent).not.to.contain('Write a rule');
+    expect(list.shadowRoot!.querySelector('sl-button')).to.be.null;
+    expect(writes).to.be.empty;
   });
 
   it('hides manage actions for read-only members', async () => {

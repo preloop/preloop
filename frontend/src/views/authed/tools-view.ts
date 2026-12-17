@@ -105,6 +105,7 @@ import {
 } from '../../components/mcp-connection-setup';
 import type { UserProfile } from '../../api';
 import { hasPermission } from '../../permissions';
+import { canConfigureTool } from '../../utils/rule-authority';
 import { pageTitle } from '../../utils/page-title';
 import '../../components/tools-page-header';
 import '../../components/connected-mcp-clients';
@@ -2271,6 +2272,7 @@ export class ToolsView extends LitElement {
   }
 
   private async _handleDeleteRule(e: CustomEvent) {
+    const session = this.directorySession;
     if (e.detail.tool && this._isSharedTool(e.detail.tool)) return;
     const { rule, tool } = e.detail as {
       rule: AccessRuleSummary;
@@ -2287,7 +2289,7 @@ export class ToolsView extends LitElement {
       confirmLabel: 'Delete rule',
       variant: 'danger',
     });
-    if (!confirmed) {
+    if (!confirmed || (session && !this.canChangeTool(session))) {
       return;
     }
 
@@ -2601,6 +2603,14 @@ export class ToolsView extends LitElement {
 
   // ─── Import / Export ─────────────────────────────────
 
+  private canChangeTool(session?: ConsoleSession): boolean {
+    return (
+      !!session?.enabled &&
+      this.policyScopeCurrent(session) &&
+      canConfigureTool(session.permissions)
+    );
+  }
+
   private policyScopeCurrent(session?: ConsoleSession): boolean {
     return (
       !session ||
@@ -2641,12 +2651,13 @@ export class ToolsView extends LitElement {
 
   private _triggerImport(): void {
     const session = this.directorySession;
+    if (session && !this.canChangeTool(session)) return;
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.yaml,.yml';
     input.onchange = async () => {
       const file = input.files?.[0];
-      if (!file || !this.policyScopeCurrent(session)) return;
+      if (!file || (session && !this.canChangeTool(session))) return;
       await this._importFile(file);
     };
     input.click();
@@ -2668,7 +2679,7 @@ export class ToolsView extends LitElement {
       confirmLabel: 'Apply file',
       variant: 'danger',
     });
-    if (!this.policyScopeCurrent(session)) return;
+    if (session && !this.canChangeTool(session)) return;
     if (!confirmed) {
       showToast('Nothing was imported.', 'neutral', {
         label: 'Preview on Policies',
@@ -4619,6 +4630,8 @@ export class ToolsView extends LitElement {
                 else void this._exportPolicies();
               }}
               @toggle-enabled=${async (e: CustomEvent) => {
+                const session = this.directorySession;
+                if (!this.canChangeTool(session)) return;
                 const verb = e.detail.isEnabled ? 'Enable' : 'Disable';
                 if (
                   (await confirmDialog({
@@ -4629,13 +4642,20 @@ export class ToolsView extends LitElement {
                     confirmLabel: verb,
                     variant: e.detail.isEnabled ? 'primary' : 'danger',
                   })) &&
-                  this.directorySession?.enabled
+                  this.canChangeTool(session)
                 )
                   await this._handleToggleEnabled(e);
                 await this.loadData();
               }}
-              @delete-rule=${this._handleDeleteRule}
+              @delete-rule=${(e: CustomEvent) => {
+                if (this.canChangeTool(this.directorySession))
+                  void this._handleDeleteRule(e);
+              }}
               @reorder-rules=${async (e: CustomEvent) => {
+                if (!this.canChangeTool(this.directorySession)) {
+                  e.detail.reject(new Error('You cannot change rules here.'));
+                  return;
+                }
                 await this._handleReorderRules(e);
                 await this.loadData();
               }}
