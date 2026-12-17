@@ -190,6 +190,54 @@ class TestExtractResourceKey:
 class TestMatchesTriggerConfig:
     """Tests for _matches_trigger_config method."""
 
+    @pytest.mark.parametrize("configured", [123, [456, 123]])
+    def test_gitlab_project_id(
+        self,
+        flow_trigger_service: FlowTriggerService,
+        sample_flow: MagicMock,
+        sample_gitlab_mr_event: dict,
+        configured: int | list[int],
+    ) -> None:
+        """Match a stable project ID alongside other filters after a rename."""
+        sample_flow.trigger_config = {
+            "filter_conditions": {"gitlab_project_id": configured, "draft": False}
+        }
+        payload = sample_gitlab_mr_event["payload"]
+        payload.update(project={"id": 123, "name": "Renamed"}, draft=False)
+        matches = flow_trigger_service.matches_trigger_config
+        assert matches(sample_flow, sample_gitlab_mr_event)
+        payload["draft"] = True
+        assert not matches(sample_flow, sample_gitlab_mr_event)
+
+    @pytest.mark.parametrize(
+        ("source", "project", "configured"),
+        [
+            ("gitlab", {"id": 456}, 123),
+            ("gitlab", {}, 123),
+            ("gitlab", None, 123),
+            ("gitlab", {"id": True}, 1),
+            ("gitlab", {"id": 1}, [True]),
+            ("gitlab", {"id": -1}, -1),
+            ("gitlab", {"id": "123"}, 123),
+            ("github", {"id": 123}, 123),
+        ],
+    )
+    def test_gitlab_project_id_requires_valid_gitlab_project(
+        self,
+        flow_trigger_service: FlowTriggerService,
+        sample_flow: MagicMock,
+        source: str,
+        project: dict | None,
+        configured: int | list[int],
+    ) -> None:
+        """A flat payload key cannot override or substitute for project.id."""
+        sample_flow.trigger_config = {"gitlab_project_id": configured}
+        event = {
+            "source": source,
+            "payload": {"project": project, "gitlab_project_id": configured},
+        }
+        assert not flow_trigger_service.matches_trigger_config(sample_flow, event)
+
     def test_no_trigger_config_always_matches(self, flow_trigger_service, sample_flow):
         """Test that no trigger config always matches."""
         sample_flow.trigger_config = None

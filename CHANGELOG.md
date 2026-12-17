@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- GitLab tracker flows can filter events by stable numeric project IDs
+  with `trigger_config.gitlab_project_id`, even after a repository rename.
+
 - Public password registration can require a locally verified ALTCHA
   proof of work. Enable it with `api.registrationAltcha.enabled` in Helm
   or `REGISTRATION_ALTCHA_ENABLED=true` on the API.
