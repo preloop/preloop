@@ -91,6 +91,8 @@ let identity = new AbortController();
 let reading: Promise<void> | undefined;
 let projecting: Promise<ConsoleNavigation | null> | undefined;
 let initialMask: Promise<ConsoleNavigation | null> | undefined;
+/** The foreign scope last answered by a reread, so a mismatch rereads once. */
+let resyncedScope: string | undefined;
 let writes = Promise.resolve();
 let version = 0;
 let initialViews: string | undefined;
@@ -312,8 +314,16 @@ export function loadNavigation(): Promise<ConsoleNavigation | null> {
       if (signal.aborted || !isNewConsole()) return null;
       if (!data || data.scope !== preferences.scope) {
         reset();
+        // A mask from another scope means this person moved (for example in
+        // another tab). The reset aborted any read in flight, so read the
+        // new scope's choice once; the shell then reverifies access.
+        if (data && data.scope !== resyncedScope) {
+          resyncedScope = data.scope;
+          void loadConsolePreferences();
+        }
         return null;
       }
+      resyncedScope = undefined;
       navigation = data;
       notify();
       return data;
