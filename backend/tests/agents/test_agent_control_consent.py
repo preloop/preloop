@@ -266,7 +266,11 @@ async def test_consent_handoff_keeps_authorized_dispatch_only(
         ),
     )
     crud.crud_flow_execution.record_runtime_attempt(
-        db_session, execution_id=execution.id, attempt_id=uuid4()
+        db_session,
+        account_id=account_id,
+        flow_id=flow.id,
+        execution_id=execution.id,
+        attempt_id=uuid4(),
     )
     config = {"target_agent_id": str(agent.id), "limits": {"max_turns": 5}}
     saved = {"version": 1, "execution_id": str(execution.id), "agent_config": config}
@@ -336,7 +340,11 @@ async def test_consent_handoff_keeps_authorized_dispatch_only(
             )
         if outcome == "changed_attempt":
             crud.crud_flow_execution.record_runtime_attempt(
-                db_session, execution_id=execution.id, attempt_id=uuid4()
+                db_session,
+                account_id=account_id,
+                flow_id=flow.id,
+                execution_id=execution.id,
+                attempt_id=uuid4(),
             )
         decision.status = "declined" if outcome == "declined" else "approved"
         status = await successor.get_status(reference)
