@@ -645,11 +645,24 @@ export class InboxNotice extends LitElement {
     return 'An admin with model and budget access can set this price.';
   }
 
+  /** Focus the receipt or the returning Dismiss button unless focus moved. */
+  private async focusPriceResult(row: InboxRow): Promise<void> {
+    await this.updateComplete;
+    const active = document.activeElement;
+    if (this.row !== row || (active && active !== document.body)) return;
+    this.renderRoot
+      .querySelector<HTMLElement>(
+        this.dismissed ? '.dismissed' : '[data-dismiss-price]'
+      )
+      ?.focus();
+  }
+
   private async dismissForMe(): Promise<void> {
     const row = this.row;
     const e = row.evidence as Record<string, unknown>;
     const fingerprint = e.gap_fingerprint;
     if (this.busy || typeof fingerprint !== 'string') return;
+    const held = !!this.shadowRoot?.activeElement;
     this.busy = true;
     this.error = '';
     // Optimistic: the notice folds at once and unfolds if the write fails.
@@ -666,8 +679,6 @@ export class InboxNotice extends LitElement {
         'console.inbox.count',
         'console.home.inbox'
       );
-      await this.updateComplete;
-      this.renderRoot.querySelector<HTMLElement>('.dismissed')?.focus();
       refreshInboxCount();
     } catch (error) {
       if (this.row !== row) return;
@@ -681,6 +692,7 @@ export class InboxNotice extends LitElement {
     } finally {
       this.busy = false;
     }
+    if (this.dismissed || held) await this.focusPriceResult(row);
   }
 
   private async undoDismiss(): Promise<void> {
@@ -701,25 +713,12 @@ export class InboxNotice extends LitElement {
         'console.home.inbox'
       );
       refreshInboxCount();
-      // Dismiss for me is disabled while busy and could not take focus.
-      this.busy = false;
-      await this.updateComplete;
-      const lost =
-        !this.shadowRoot?.activeElement &&
-        (!document.activeElement || document.activeElement === document.body);
-      if (held && lost)
-        [
-          ...this.renderRoot.querySelectorAll<HTMLElement>(
-            'nav.actions button, nav.actions sl-button'
-          ),
-        ]
-          .find((b) => b.textContent?.includes('Dismiss for me'))
-          ?.focus({ focusVisible: true } as FocusOptions);
     } catch {
       if (this.row === row) this.error = 'Could not restore this notice.';
     } finally {
       this.busy = false;
     }
+    if (held && !this.dismissed) await this.focusPriceResult(row);
   }
 
   /** Tell the list the row is gone, once the person has seen the receipt. */
@@ -775,6 +774,7 @@ export class InboxNotice extends LitElement {
       typeof e.gap_fingerprint === 'string'
         ? html`<sl-button
             size="small"
+            data-dismiss-price
             ?loading=${this.busy}
             title="Hides this notice for you only"
             @click=${() => void this.dismissForMe()}
@@ -823,6 +823,7 @@ export class InboxNotice extends LitElement {
               ? html`<button
                   class="link"
                   type="button"
+                  data-dismiss-price
                   title="Hides this notice for you only"
                   ?disabled=${this.busy}
                   @click=${() => void this.dismissForMe()}

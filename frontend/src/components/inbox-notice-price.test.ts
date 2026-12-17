@@ -263,8 +263,12 @@ describe('inbox-notice: unpriced models', () => {
     );
     fetchStub.resetHistory();
     fetchStub.resolves(json(null, 204));
-    button(element, 'Undo')!.click();
+    button(element, 'Undo')!.focus();
+    await sendKeys({ press: 'Enter' });
     await waitUntil(() => text(element).includes('Dismiss for me'));
+    expect(element.shadowRoot!.activeElement?.textContent?.trim()).to.equal(
+      'Dismiss for me'
+    );
     expect(fetchStub.firstCall.args[0]).to.contain(path);
     expect((fetchStub.firstCall.args[1] as RequestInit).method).to.equal(
       'DELETE'
@@ -274,10 +278,27 @@ describe('inbox-notice: unpriced models', () => {
   it('rolls the notice back when the dismissal fails', async () => {
     fetchStub.resolves(json({ detail: 'boom' }, 500));
     const element = await mount(gapRow());
-    button(element, 'Dismiss for me')!.click();
+    button(element, 'Dismiss for me')!.focus();
+    await sendKeys({ press: 'Enter' });
     await waitUntil(() => text(element).includes('Could not dismiss'));
     expect(text(element)).not.to.contain('Dismissed for you');
-    expect(button(element, 'Dismiss for me')).to.exist;
+    expect(element.shadowRoot!.activeElement?.textContent?.trim()).to.equal(
+      'Dismiss for me'
+    );
+  });
+
+  it('leaves focus where the person moved while dismissing', async () => {
+    let finish!: (response: Response) => void;
+    fetchStub.returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const element = await mount(gapRow());
+    const next = await fixture<HTMLButtonElement>(html`<button>Next</button>`);
+    button(element, 'Dismiss for me')!.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => button(element, 'Undo')?.hasAttribute('loading'));
+    next.focus();
+    finish(json({ id: element.row.id }));
+    await waitUntil(() => !button(element, 'Undo')?.hasAttribute('loading'));
+    expect(document.activeElement === next).to.equal(true);
   });
 
   it('asks for a new look when the gap changed since it was shown', async () => {
