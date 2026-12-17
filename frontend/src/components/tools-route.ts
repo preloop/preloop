@@ -11,6 +11,7 @@ export function useToolsDirectory(
   path: string,
   params: URLSearchParams
 ): boolean {
+  if (toolsSetup(params, path) === 'access') return true;
   const panel = consolePanel(path, params);
   return (
     (!panel ||
@@ -28,7 +29,11 @@ export const setupState =
   'Connect an app to the gateway with the tools you may call.';
 
 /** Old Tools bookmarks open setup on the server or tool set directory. */
-export function toolsSetup(params: URLSearchParams): '' | 'mcp' | 'access' {
+export function toolsSetup(
+  params: URLSearchParams,
+  path = '/console/tools'
+): '' | 'mcp' | 'access' {
+  if (!/^\/console\/tools(?:\/tool-sets)?\/?$/.test(path)) return '';
   const setup = params.get('setup');
   return setup === 'mcp' || setup === 'access' ? setup : '';
 }
@@ -732,7 +737,7 @@ export function toolsRoute(
   hash = ''
 ): ConsoleRouteShape | undefined {
   if (!useToolsDirectory(path, params)) return;
-  const setup = toolsSetup(params);
+  const setup = toolsSetup(params, path);
   const panel = setup === 'access' ? 'tool-sets' : consolePanel(path, params);
   if (panel === 'clients' && !setup) return connectionsRoute;
   const can = (permission: string): boolean =>
@@ -744,7 +749,10 @@ export function toolsRoute(
           pending: {
             styles: [toolsLayout, placeholderStyles],
             content: html`<div class="page">
-              <div class="links"><a href="/console/tools">← Tools</a></div>
+              <div class="links">
+                <a href="/console/tools">← Tools</a>
+                <a href="/console/tools?editor=advanced">What you can call</a>
+              </div>
               <header>
                 <div>
                   <h1 tabindex="-1">Connection setup</h1>
@@ -886,6 +894,7 @@ export function toolsRoute(
           </div>
         </header>
         ${server ? serverTabs(params, server, detail, can('view_agents')) : workflows ? rulesTabs(heading, permissions) : tabs(sets || native ? heading : 'Servers')}
+        ${servers ? html`<div class="links"><a href="/console/tools?editor=advanced">What you can call</a></div>` : nothing}
         ${native && can('view_policies') ? html`<div class="default" aria-hidden="true"></div>` : nothing}
         ${rules && !action ? html`<small>Read only. An account admin can review your access.</small>` : nothing}
         ${

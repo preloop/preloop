@@ -409,6 +409,18 @@ describe('Add descriptors', () => {
   it('limits preview to its administrator host and access grants to the hierarchy', () => {
     const member = access(['view_tools', 'view_agents']);
     const { tree, foot } = launchers(member);
+    for (const phrase of ['give access', 'grant access']) {
+      expect(findGroups(phrase, pageResults(tree, foot, member), [])).to.be
+        .empty;
+      const results = findGroups(
+        phrase,
+        pageResults(tree, foot, member, true),
+        []
+      );
+      expect(
+        results.flatMap((group) => group.results.map((result) => result.href))
+      ).to.deep.equal(['/console/tools?setup=access']);
+    }
     expect(findGroups('preview', pageResults(tree, foot, member), [])).to.be
       .empty;
     expect(
