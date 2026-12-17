@@ -1,5 +1,6 @@
 """Scoped projections for the console's server directory and tool picker."""
 
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
@@ -179,6 +180,20 @@ def _routes(
     return sources, tools
 
 
+def _coverage(t: Any, value: str) -> Any:
+    """Return the rule-state predicate for one coverage value."""
+    return t.approval if value == "require_approval" else t.coverage == value
+
+
+def _status(t: Any, value: str) -> Any:
+    """Return the availability predicate for one status value."""
+    return {
+        "enabled": t.coverage.in_(["with_rules", "no_rules"]),
+        "disabled": t.coverage == "disabled",
+        "unavailable": t.coverage == "unknown",
+    }[value]
+
+
 def inventory(
     db: Session,
     user: models.User,
@@ -197,8 +212,16 @@ def inventory(
     limit: int = 50,
     count: bool = False,
     rules: bool = True,
+    servers: Sequence[UUID] = (),
+    coverages: Sequence[str] = (),
+    statuses: Sequence[str] = (),
+    workflows: Sequence[UUID] = (),
 ) -> dict[str, Any]:
-    """Filter the page and its independent count from identical route predicates."""
+    """Filter the page and its independent count from identical route predicates.
+
+    The plural filters keep old multi-select bookmarks: values of one filter
+    match any of them, and different filters must all match.
+    """
     from preloop.services.code_call_profiles import EXECUTOR_NAMES
 
     sources, inventory = _routes(db, user, server_id, rules)
@@ -215,31 +238,29 @@ def inventory(
                 t.source_name.icontains(query, autoescape=True),
             )
         )
-    if coverage:
-        filters.append(
-            t.approval if coverage == "require_approval" else t.coverage == coverage
-        )
+    if servers:
+        filters.append(t.source_id.in_(list(servers)))
+    for value, many, predicate in (
+        (coverage, coverages, _coverage),
+        (status, statuses, _status),
+    ):
+        chosen = list(many) if many else [value] if value else []
+        if chosen:
+            filters.append(or_(*(predicate(t, v) for v in dict.fromkeys(chosen))))
     if hint:
         filters.append(
             t.read_hint.is_(True) if hint == "read" else t.read_hint.is_not(True)
         )
-    if status:
-        filters.append(
-            {
-                "enabled": t.coverage.in_(["with_rules", "no_rules"]),
-                "disabled": t.coverage == "disabled",
-                "unavailable": t.coverage == "unknown",
-            }[status]
-        )
-    if workflow and rules:
+    flows = list(dict.fromkeys(workflows)) or ([workflow] if workflow else [])
+    if flows and rules:
         rule = models.ToolAccessRule
         filters.append(
             or_(
-                t.approval_workflow_id == workflow,
+                t.approval_workflow_id.in_(flows),
                 select(rule.id)
                 .where(
                     rule.account_id == user.account_id,
-                    rule.approval_workflow_id == workflow,
+                    rule.approval_workflow_id.in_(flows),
                     rule.tool_configuration_id == t.config_id,
                 )
                 .exists(),
@@ -278,7 +299,9 @@ def inventory(
             summary = summary.where(s.status == state)
         if mode:
             summary = summary.where(s.connection_mode == mode)
-        if coverage or hint or workflow or status:
+        if servers:
+            summary = summary.where(s.id.in_(list(servers)))
+        if coverage or hint or workflow or status or coverages or statuses or flows:
             summary = summary.where(grouped.c.tools > 0)
         elif query:
             summary = summary.where(

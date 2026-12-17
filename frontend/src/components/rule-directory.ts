@@ -5,6 +5,8 @@ import {
   ruleDirectoryLayout,
 } from './tools-route';
 import { pinControl } from './pin-view';
+import { anyOf } from './tools-route';
+import { anyOfLine, withoutValue } from './any-of-filters';
 import './policy-proposals';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -296,6 +298,20 @@ export class RuleDirectory extends LitElement {
         workflow: this.can('view_approvals') ? p.get('workflow') || '' : '',
         sort: p.get('sort') || 'name',
       };
+      if (this.native) {
+        // Repeated values of old bookmarks match any of them.
+        const many = anyOf(p, ['native_rule', 'native_agent']);
+        if (many.native_rule) {
+          this.filters.state = '';
+          this.filters.states = many.native_rule
+            .map((v) => nativeFilters[v] || v)
+            .join(',');
+        }
+        if (many.native_agent) {
+          this.filters.source = '';
+          this.filters.sources = many.native_agent.join(',');
+        }
+      }
       this.extra = !!(
         this.filters.workflow ||
         this.filters.scope ||
@@ -406,7 +422,18 @@ export class RuleDirectory extends LitElement {
       ])
         url.searchParams.delete(k);
     history.replaceState(history.state, '', url);
-    this.filters = key ? { ...this.filters, [key]: value } : { sort: 'name' };
+    // A chosen value replaces the repeated values of an old bookmark.
+    const plural: Record<string, string> = {
+      state: 'states',
+      source: 'sources',
+    };
+    this.filters = key
+      ? {
+          ...this.filters,
+          [key]: value,
+          ...(plural[key] ? { [plural[key]]: '' } : {}),
+        }
+      : { sort: 'name' };
     if (['q', 'workflow', 'scope'].includes(key))
       this.timer = window.setTimeout(() => this.refresh(), 200);
     else this.refresh();
@@ -1063,114 +1090,150 @@ export class RuleDirectory extends LitElement {
       ([key, value]) => value && key !== 'q' && key !== 'sort'
     ).length;
     return html`<div class="bar" ?data-expanded=${this.phoneFilters}>
-      ${text('q', 'Search ' + this.heading.toLowerCase())}
-      <sl-button
-        size="small"
-        class="phone"
-        aria-expanded=${this.phoneFilters}
-        @click=${() => (this.phoneFilters = !this.phoneFilters)}
-        >Filters${active ? ' (' + active + ')' : nothing}</sl-button
-      >
-      <div class="choices">
-        ${choice(
-          'state',
-          'All states',
-          this.native
-            ? Object.values(nativeFilters).map((v) => [v, v])
-            : this.workflows
-              ? [
-                  ['Ready', 'Ready'],
-                  ['Needs setup', 'Needs setup'],
-                ]
-              : [
-                  ['on', 'On'],
-                  ['off', 'Off'],
-                ]
-        )}
-        ${
-          this.native
-            ? choice('source', 'Any agent', [
-                ...NATIVE_ADAPTERS.map((a) => [a.value, a.label]),
-                ['seen', 'Seen from agents'],
-              ])
-            : this.workflows
-              ? choice(
-                  'scope',
-                  'All channels',
-                  [
-                    'Inbox',
-                    'Slack',
-                    'Model',
-                    'Webhook',
-                    'Teams',
-                    'Mattermost',
-                  ].map((v) => [v, v])
-                )
-              : html` ${choice('action', 'All decisions', Object.entries(actions))}
-                  <sl-button
-                    size="small"
-                    class="wide"
-                    aria-expanded=${this.extra}
-                    @click=${() => (this.extra = !this.extra)}
-                    >Filters</sl-button
-                  >
-                  ${
-                    advanced
-                      ? html`${choice('source', 'All sources', [
-                          ['mcp', 'Servers'],
-                          ['builtin', 'Preloop'],
-                          ['agent', 'Native tools'],
-                        ])}${this.can('view_approvals') ? text('workflow', 'Workflow') : nothing}${text('scope', 'Tool or agent')}`
-                      : nothing
-                  }`
-        }
-        <sl-select
-          aria-label="Sort by"
-          class="phone"
+        ${text('q', 'Search ' + this.heading.toLowerCase())}
+        <sl-button
           size="small"
-          .value=${f.sort || 'name'}
-          @sl-change=${(event: Event) => this.updateFilter('sort', (event.target as HTMLSelectElement).value)}
+          class="phone"
+          aria-expanded=${this.phoneFilters}
+          @click=${() => (this.phoneFilters = !this.phoneFilters)}
+          >Filters${active ? ' (' + active + ')' : nothing}</sl-button
         >
-          ${columns[this.kind]
-            .filter((col) => col.sort)
-            .map(
-              (col) =>
-                html` <sl-option value=${col.sort!}
-                    >Sort by ${col.label} ↑</sl-option
-                  >
-                  <sl-option value=${'-' + col.sort}
-                    >Sort by ${col.label} ↓</sl-option
-                  >`
-            )}
-        </sl-select>
-        ${
-          this.native
-            ? pinControl('native', {
-                native_rule: Object.keys(nativeFilters).find(
-                  (k) => nativeFilters[k] === f.state
-                ),
-                native_agent: f.source,
-                sort: f.sort,
-              })
-            : this.workflows
-              ? pinControl('workflows', {
-                  state: f.state?.replace(' ', '_'),
-                  tool: f.scope,
-                  sort: f.sort,
-                })
-              : pinControl('rules', {
-                  state: f.state,
-                  outcome: f.action,
-                  server: f.source,
-                  sort: f.sort,
-                  restricted: !!(f.workflow || f.scope),
-                })
-        }
+        <div class="choices">
+          ${choice(
+            'state',
+            'All states',
+            this.native
+              ? Object.values(nativeFilters).map((v) => [v, v])
+              : this.workflows
+                ? [
+                    ['Ready', 'Ready'],
+                    ['Needs setup', 'Needs setup'],
+                  ]
+                : [
+                    ['on', 'On'],
+                    ['off', 'Off'],
+                  ]
+          )}
+          ${
+            this.native
+              ? choice('source', 'Any agent', [
+                  ...NATIVE_ADAPTERS.map((a) => [a.value, a.label]),
+                  ['seen', 'Seen from agents'],
+                ])
+              : this.workflows
+                ? choice(
+                    'scope',
+                    'All channels',
+                    [
+                      'Inbox',
+                      'Slack',
+                      'Model',
+                      'Webhook',
+                      'Teams',
+                      'Mattermost',
+                    ].map((v) => [v, v])
+                  )
+                : html` ${choice('action', 'All decisions', Object.entries(actions))}
+                    <sl-button
+                      size="small"
+                      class="wide"
+                      aria-expanded=${this.extra}
+                      @click=${() => (this.extra = !this.extra)}
+                      >Filters</sl-button
+                    >
+                    ${
+                      advanced
+                        ? html`${choice('source', 'All sources', [
+                            ['mcp', 'Servers'],
+                            ['builtin', 'Preloop'],
+                            ['agent', 'Native tools'],
+                          ])}${this.can('view_approvals') ? text('workflow', 'Workflow') : nothing}${text('scope', 'Tool or agent')}`
+                        : nothing
+                    }`
+          }
+          <sl-select
+            aria-label="Sort by"
+            class="phone"
+            size="small"
+            .value=${f.sort || 'name'}
+            @sl-change=${(event: Event) => this.updateFilter('sort', (event.target as HTMLSelectElement).value)}
+          >
+            ${columns[this.kind]
+              .filter((col) => col.sort)
+              .map(
+                (col) =>
+                  html` <sl-option value=${col.sort!}
+                      >Sort by ${col.label} ↑</sl-option
+                    >
+                    <sl-option value=${'-' + col.sort}
+                      >Sort by ${col.label} ↓</sl-option
+                    >`
+              )}
+          </sl-select>
+          ${
+            this.native && (f.states || f.sources)
+              ? nothing
+              : this.native
+                ? pinControl('native', {
+                    native_rule: Object.keys(nativeFilters).find(
+                      (k) => nativeFilters[k] === f.state
+                    ),
+                    native_agent: f.source,
+                    sort: f.sort,
+                  })
+                : this.workflows
+                  ? pinControl('workflows', {
+                      state: f.state?.replace(' ', '_'),
+                      tool: f.scope,
+                      sort: f.sort,
+                    })
+                  : pinControl('rules', {
+                      state: f.state,
+                      outcome: f.action,
+                      server: f.source,
+                      sort: f.sort,
+                      restricted: !!(f.workflow || f.scope),
+                    })
+          }
+        </div>
+        <span class="count" data-skeleton-count aria-live="polite"
+          >${count ? (count.total ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
+        >
       </div>
-      <span class="count" data-skeleton-count aria-live="polite"
-        >${count ? (count.total ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
-      >
-    </div>`;
+      ${this.native ? this.anyOf() : nothing}`;
+  }
+  /** Every value of a repeated native filter stays visible and removable. */
+  private anyOf(): unknown {
+    const many = anyOf(new URL(this.address || location.href).searchParams, [
+      'native_rule',
+      'native_agent',
+    ]);
+    const agents: Record<string, string> = Object.fromEntries([
+      ...NATIVE_ADAPTERS.map((a) => [a.value, a.label]),
+      ['seen', 'Seen from agents'],
+    ]);
+    return anyOfLine(
+      Object.entries(many).map(([key, values]) => ({
+        key,
+        label: key === 'native_rule' ? 'State' : 'Agent',
+        values: values.map((value) => ({
+          value,
+          label:
+            (key === 'native_rule' ? nativeFilters : agents)[value] || value,
+        })),
+      })),
+      (key, value) => {
+        const url = withoutValue(new URL(location.href), key, value);
+        history.replaceState(history.state, '', url);
+        this.address = url.href;
+        void this.updateComplete.then(() =>
+          (
+            this.renderRoot.querySelector<HTMLElement>('[data-any-of]') ??
+            this.renderRoot.querySelector<HTMLElement>('.bar sl-input')
+          )?.focus()
+        );
+      }
+    );
   }
   render(): unknown {
     if (!this.session?.enabled || this.session.cache.disposed) return nothing;

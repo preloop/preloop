@@ -829,3 +829,23 @@ def test_effective_workflow_index(
         details = editor.get(ROOT + "/detail", params={"rule_id": rows[3]["id"]})
         assert details.status_code == 200
         assert "approval_workflow_id" not in details.json()["rules"][0]
+
+
+def test_directory_keeps_multi_select_bookmarks(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Listed states match any value, and the count agrees with the page."""
+    empty = workflow(db_session, test_user, users=[])
+    ready = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+    path = ROOT + "/directory?kind=workflows"
+    rows = {r["id"]: r for r in editor.get(path).json()["items"]}
+    other = rows[str(ready.id)]["state"]
+    assert other != "Needs setup"
+    states = f"&states=Needs+setup,{other.replace(' ', '+')}"
+    page = editor.get(path + states).json()["items"]
+    assert {str(empty.id), str(ready.id)} <= {r["id"] for r in page}
+    count = editor.get(path + states + "&count=true").json()
+    assert count["matched"] == len(page)
+    only = editor.get(path + "&states=Needs+setup").json()["items"]
+    assert str(ready.id) not in {r["id"] for r in only}

@@ -1,4 +1,9 @@
-import { builtinTools, useToolsDirectory } from '../../components/tools-route';
+import {
+  builtinTools,
+  toolsSetup,
+  useToolsDirectory,
+} from '../../components/tools-route';
+import { resumeSetupAddress } from '../../components/connection-setup-page';
 import '../../components/builtin-tools';
 import '../../components/rule-directory';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
@@ -642,6 +647,11 @@ export class ToolsView extends LitElement {
     if (!this.isConnected || consoleSessionResolving()) return;
     this.resolving = false;
     const session = currentConsoleSession();
+    if (session?.enabled && isNewConsole()) {
+      // Provider sign-in started from setup comes back to setup.
+      const resumed = resumeSetupAddress(location.href);
+      if (resumed) history.replaceState(history.state, '', resumed);
+    }
     const params = new URLSearchParams(location.search);
     const modern =
       session?.enabled &&
@@ -3835,9 +3845,11 @@ export class ToolsView extends LitElement {
   }
 
   render() {
+    const search = new URLSearchParams(location.search);
+    // Old setup bookmarks for access open the tool set directory.
     const sets =
-      consolePanel(location.pathname, new URLSearchParams(location.search)) ===
-      'tool-sets';
+      consolePanel(location.pathname, search) === 'tool-sets' ||
+      (!!this.directorySession && toolsSetup(search) === 'access');
     if (this.resolving) return html`<sl-skeleton effect="none"></sl-skeleton>`;
     if (this.disposed)
       return html`<p role="alert">
@@ -3883,13 +3895,24 @@ export class ToolsView extends LitElement {
     if (this.directorySession) {
       const url = new URL(this.directoryAddress);
       const panel = consolePanel(url.pathname, url.searchParams);
-      if ((!panel || panel === 'mcp') && builtinTools(url.searchParams))
+      if (toolsSetup(url.searchParams) === 'mcp')
+        return html`<connection-setup-page
+            .session=${this.directorySession}
+            .address=${this.directoryAddress}
+          ></connection-setup-page>
+          ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+      const access = toolsSetup(url.searchParams) === 'access';
+      if (
+        !access &&
+        (!panel || panel === 'mcp') &&
+        builtinTools(url.searchParams)
+      )
         return html`<builtin-tools
             .session=${this.directorySession}
             .address=${this.directoryAddress}
           ></builtin-tools>
           ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
-      if (panel === 'native' || panel === 'workflows')
+      if (!access && (panel === 'native' || panel === 'workflows'))
         return html`<rule-directory
             .session=${this.directorySession}
             .address=${this.directoryAddress}
