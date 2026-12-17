@@ -1,0 +1,231 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import {
+  loadDocsIndex,
+  queryTerms,
+  searchDocs,
+  DOCS_SITE,
+} from '../console-docs-search';
+import { Router } from '../router';
+import {
+  ASK_EVENT,
+  clearPendingAsk,
+  FIND_EVENT,
+  findWords,
+  takePendingAsk,
+  type AskDetail,
+} from './agent-ask';
+import { clearFindCache, type ConsoleFindDialog } from './console-launchers';
+import './console-launchers';
+
+const QUESTION = 'How do I setup code review?';
+const REVIEW_DOCS = `${DOCS_SITE}guide/flows/pull-request-review/`;
+
+describe('local docs search', () => {
+  before(async () => {
+    await loadDocsIndex();
+  });
+
+  it('takes the setup question to the pull request review docs', () => {
+    const [first] = searchDocs(QUESTION);
+    expect(first.page.url).to.equal(REVIEW_DOCS);
+    expect(first.page.title).to.equal('Pull request review');
+    // An understandable excerpt: a sentence about what the page covers.
+    expect(first.page.excerpt).to.match(/pull request/i);
+    expect(first.page.excerpt.length).to.be.within(60, 230);
+  });
+
+  it('maps everyday words onto the words the docs use', () => {
+    expect(queryTerms('set up PR reviews')).to.include.members([
+      'setup',
+      'pull',
+      'request',
+      'review',
+    ]);
+    expect(searchDocs('turn on the kill switch')[0].page.title).to.equal(
+      'Account kill switch'
+    );
+    expect(searchDocs('invite a teammate')[0].page.title).to.equal(
+      'Roles and permissions'
+    );
+  });
+
+  it('returns nothing for words the docs do not cover or only filler', () => {
+    expect(searchDocs('xyzzy frobnicate')).to.deep.equal([]);
+    expect(searchDocs('how do I set up')).to.deep.equal([]);
+  });
+
+  it('links only public docs pages, never contributor internals', async () => {
+    const index = await loadDocsIndex();
+    expect(index.length).to.be.greaterThan(100);
+    for (const { page } of index) {
+      expect(page.url.startsWith(DOCS_SITE)).to.equal(true, page.url);
+      expect([
+        'Contributing',
+        'Architecture (for contributors)',
+      ]).not.to.include(page.section);
+      expect(page.url).not.to.match(/[?#]|\.md$/);
+    }
+  });
+});
+
+describe('Find help and Ask', () => {
+  let go: sinon.SinonStub;
+  let open: sinon.SinonStub;
+  let fetch: sinon.SinonSpy;
+  /** Requests other than static icons: none are allowed while typing. */
+  const requests = () =>
+    fetch
+      .getCalls()
+      .map((call) => String(call.args[0]))
+      .filter((url) => !/\.svg(\?|$)/u.test(url));
+
+  beforeEach(async () => {
+    await loadDocsIndex();
+    clearFindCache();
+    clearPendingAsk();
+    go = sinon.stub(Router, 'go').returns(true);
+    open = sinon.stub(window, 'open').returns(null);
+    fetch = sinon.spy(window, 'fetch');
+  });
+
+  afterEach(() => {
+    sinon.restore();
+    clearPendingAsk();
+  });
+
+  async function find(
+    props: { ask?: boolean; askUnavailable?: string } = {}
+  ): Promise<ConsoleFindDialog> {
+    const el = await fixture<ConsoleFindDialog>(
+      html`<console-find-dialog
+        scope="acct-one:one"
+        ?ask=${props.ask ?? false}
+        askUnavailable=${props.askUnavailable ?? ''}
+      ></console-find-dialog>`
+    );
+    await el.open();
+    return el;
+  }
+
+  async function type(el: ConsoleFindDialog, words: string): Promise<void> {
+    const input =
+      el.shadowRoot!.querySelector<HTMLInputElement>('input.words')!;
+    input.value = words;
+    input.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+  }
+
+  const q = (el: ConsoleFindDialog, selector: string) =>
+    el.shadowRoot!.querySelector<HTMLElement>(selector);
+  const docRows = (el: ConsoleFindDialog) => [
+    ...el.shadowRoot!.querySelectorAll<HTMLElement>('[data-kind="doc"]'),
+  ];
+
+  it('shows docs with an excerpt for a question and sends nothing while typing', async () => {
+    const el = await find({ ask: true });
+    await type(el, QUESTION);
+    const rows = docRows(el);
+    expect(rows[0].dataset.href).to.equal(REVIEW_DOCS);
+    expect(rows[0].textContent).to.contain('Pull request review');
+    expect(rows[0].querySelector('.excerpt')!.textContent).to.match(
+      /pull request/i
+    );
+    expect(rows[0].textContent).to.contain('Opens in a new tab');
+    expect(q(el, '[data-testid="find-ask"]')).not.to.equal(null);
+    expect(requests()).to.deep.equal([]);
+  });
+
+  it('opens a docs page in a new tab by keyboard without moving the console', async () => {
+    const el = await find();
+    await type(el, QUESTION);
+    q(el, 'input.words')!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    );
+    expect(open.calledOnceWith(REVIEW_DOCS, '_blank', 'noopener,noreferrer')).to
+      .be.true;
+    expect(go.called).to.equal(false);
+  });
+
+  it('keeps only the latest words', async () => {
+    const el = await find();
+    await type(el, 'kill switch');
+    await type(el, QUESTION);
+    expect(docRows(el)[0].dataset.href).to.equal(REVIEW_DOCS);
+    await type(el, '');
+    expect(docRows(el)).to.have.length(0);
+  });
+
+  it('offers Ask with no match and hands the words over as a new conversation', async () => {
+    const el = await find({ ask: true });
+    await type(el, 'xyzzy frobnicate');
+    expect(q(el, '[data-testid="find-no-match"]')!.textContent).to.contain(
+      'Ask the Preloop agent instead'
+    );
+    let asked: AskDetail | null = null;
+    const listener = (e: Event) => (asked = (e as CustomEvent).detail);
+    window.addEventListener(ASK_EVENT, listener);
+    q(el, '[data-testid="find-ask"]')!.click();
+    window.removeEventListener(ASK_EVENT, listener);
+    expect(asked).to.deep.equal({
+      text: 'xyzzy frobnicate',
+      fresh: true,
+      scope: 'acct-one:one',
+    });
+    expect(requests()).to.deep.equal([]);
+  });
+
+  it('says why Ask is unavailable and points to docs, with no agent request', async () => {
+    const reason =
+      'The Preloop agent is not turned on for this Preloop instance.';
+    const el = await find({ askUnavailable: reason });
+    await type(el, 'xyzzy frobnicate');
+    expect(q(el, '[data-testid="find-ask"]')).to.equal(null);
+    const row = q(el, '[data-testid="find-ask-unavailable"]')!;
+    expect(row.textContent).to.contain(reason);
+    expect(row.querySelector('a')!.getAttribute('href')).to.equal(DOCS_SITE);
+    await type(el, QUESTION);
+    expect(
+      q(el, '[data-testid="find-ask-unavailable"]')!.textContent
+    ).to.contain('The docs above may answer it.');
+    expect(requests()).to.deep.equal([]);
+  });
+
+  it('shows neither Ask nor a reason where the agent is not part of the frame', async () => {
+    const el = await find();
+    await type(el, 'xyzzy frobnicate');
+    expect(q(el, '[data-testid="find-ask"]')).to.equal(null);
+    expect(q(el, '[data-testid="find-ask-unavailable"]')).to.equal(null);
+  });
+
+  it('opens from another page with its words', async () => {
+    const el = await find();
+    el.close();
+    expect(findWords(QUESTION)).to.equal(true);
+    await waitUntil(() => docRows(el).length > 0);
+    expect(
+      el.shadowRoot!.querySelector<HTMLInputElement>('input.words')!.value
+    ).to.equal(QUESTION);
+  });
+});
+
+describe('Ask before the panel mounts', () => {
+  afterEach(() => clearPendingAsk());
+
+  it('is taken once and dropped for another account', async () => {
+    const { askPreloopAgent } = await import('./agent-ask');
+    askPreloopAgent({ text: 'Words', scope: 'acct-two:one' });
+    expect(takePendingAsk('acct-one:one')).to.equal(null);
+    askPreloopAgent({ text: 'Words', scope: 'acct-one:one' });
+    expect(takePendingAsk('acct-one:one')?.text).to.equal('Words');
+    expect(takePendingAsk('acct-one:one')).to.equal(null);
+  });
+
+  it('reports when no Find is mounted', () => {
+    expect(findWords('anything')).to.equal(false);
+    const handled = (e: Event) => e.preventDefault();
+    window.addEventListener(FIND_EVENT, handled);
+    expect(findWords('anything')).to.equal(true);
+    window.removeEventListener(FIND_EVENT, handled);
+  });
+});
