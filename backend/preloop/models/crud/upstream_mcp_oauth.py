@@ -13,7 +13,7 @@ import json
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import select, tuple_
@@ -26,6 +26,10 @@ from preloop.services.upstream_identity import (
 )
 from preloop.services.upstream_mcp_oauth import client_metadata_url
 from preloop.utils.encryption import decrypt_value, encrypt_value
+
+
+if TYPE_CHECKING:
+    from preloop.models.schemas.mcp_server import ConnectionState
 
 
 INCOMPLETE_SIGN_IN = "Sign-in not completed."
@@ -75,6 +79,7 @@ class OAuthSnapshot:
     verifier: str | None = field(default=None, repr=False)
     connection_id: UUID | None = None
     switch_shared: bool = False
+    discovery_only: bool = False
 
 
 def digest(value: str) -> str:
@@ -203,7 +208,7 @@ class CRUDUpstreamMCPOAuth:
                 if key in options:
                     config[key] = options[key]
             return config
-        config: dict[str, Any] = {}
+        config = {}
         if row.secret_id:
             secret = (
                 db.query(models.SecretReference)
@@ -346,8 +351,9 @@ class CRUDUpstreamMCPOAuth:
             ):
                 raise OAuthContextError("Service connection unavailable.")
         else:
-            row = connections.owned(db, server, {"user_id": user_id}, create=True)
-        assert row is not None
+            owned = connections.owned(db, server, {"user_id": user_id}, create=True)
+            assert owned is not None
+            row = owned
         snapshot = OAuthSnapshot(
             server.id,
             server.account_id,
@@ -553,6 +559,11 @@ class CRUDUpstreamMCPOAuth:
             verifier=context["verifier"],
             connection_id=transaction.connection_id,
             switch_shared=context.get("switch_shared") is True,
+            discovery_only=(
+                server.connection_mode == "per_member"
+                and transaction.connection_id is None
+                and not context.get("switch_shared")
+            ),
         )
         db.delete(transaction)
         self.cleanup(db)
@@ -754,16 +765,16 @@ class CRUDUpstreamMCPOAuth:
         self._store(db, server, row, config)
         row.state = "connected" if config.get("access_token") else "disconnected"
 
-    def state(self, db: Session, server: models.MCPServer) -> str | None:
+    def state(self, db: Session, server: models.MCPServer) -> ConnectionState | None:
         """Public connection state; expired handshakes never remain connecting."""
         return self.states_for_servers(db, [server])[server.id]
 
     def states_for_servers(
         self, db: Session, servers: list[models.MCPServer]
-    ) -> dict[UUID, str | None]:
+    ) -> dict[UUID, ConnectionState | None]:
         """Read public states in one query without loading encrypted credentials."""
         oauth_servers = {s.id: s for s in servers if s.auth_type == "oauth"}
-        states = {
+        states: dict[UUID, ConnectionState | None] = {
             s.id: (
                 (
                     "connected"
@@ -802,7 +813,7 @@ class CRUDUpstreamMCPOAuth:
             states[row.server_id] = (
                 "reconnect_required"
                 if row.state == "connecting" and not has_pending
-                else row.state
+                else cast("ConnectionState", row.state)
             )
         return states
 

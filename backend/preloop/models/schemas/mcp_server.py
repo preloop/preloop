@@ -1,7 +1,7 @@
 """Pydantic schemas for MCP server configuration."""
 
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, cast
 from uuid import UUID
 
 from pydantic import (
@@ -304,6 +304,11 @@ def introspection_auth_error(auth_type: Any, auth_config: Any) -> Optional[str]:
     return "introspection requires bearer or oauth authentication"
 
 
+ConnectionState = Literal[
+    "disconnected", "connecting", "connected", "reconnect_required"
+]
+
+
 class MCPServerResponse(MCPServerBase):
     """Schema for MCP server response."""
 
@@ -320,11 +325,13 @@ class MCPServerResponse(MCPServerBase):
     created_at: datetime
     updated_at: datetime
     added_by: str | None = Field(None, description="Recorded server creator")
-    connection_state: (
-        Literal["disconnected", "connecting", "connected", "reconnect_required"] | None
-    ) = Field(
+    connection_state: ConnectionState | None = Field(
         None,
         description="OAuth state: disconnected, connecting, connected, reconnect_required",
+    )
+    member_connection_state: ConnectionState | None = Field(
+        None,
+        description="Signed-in member's personal state for a per-member server.",
     )
     warnings: List[str] = Field(
         default_factory=list,
@@ -347,4 +354,4 @@ class MCPServerResponse(MCPServerBase):
         self, value: Optional[Dict[str, Any]]
     ) -> Optional[Dict[str, Any]]:
         """Never return stored secrets; mask them on every read."""
-        return redact_auth_config(value)
+        return cast(dict[str, Any] | None, redact_auth_config(value))

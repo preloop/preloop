@@ -72,6 +72,10 @@ def test_two_sign_ins_and_a_missing_provider(
     assert [s["state"] for s in steps] == ["todo", "done", "todo"]
     assert [s["facts"].get("provider") for s in steps[1:]] == ["Billing", "Support"]
     assert body["personal"]["progress"]["verified"] == 1
+    assert [s["facts"]["member_connection_state"] for s in steps[1:]] == [
+        "connected",
+        "disconnected",
+    ]
     assert body["rails"] == [] and body["team"] is None
 
 

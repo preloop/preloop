@@ -175,6 +175,39 @@ describe('Connect an agent', () => {
     }
   });
 
+  it('retires the prior command and key when an open selection loses authority', async () => {
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .rejects(new Error('Unexpected request'));
+    const dialog = await fixture<MCPSetupDialog>(
+      html`<mcp-setup-dialog
+        open
+        setSlug="docs"
+        setId="selection"
+      ></mcp-setup-dialog>`
+    );
+    const root = dialog.shadowRoot!;
+    Object.assign(dialog, { key: 'synthetic' });
+    await dialog.updateComplete;
+    expect(root.querySelector('[data-command]')?.textContent).to.include(
+      '/sets/docs'
+    );
+    dialog.setupBlocker = 'Checking tool set access…';
+    await dialog.updateComplete;
+    expect(
+      root.querySelector(
+        'pre,sl-select,[data-create-key],preloop-deploy-wizard'
+      )
+    ).to.be.null;
+    dialog.setId = dialog.setSlug = dialog.setupBlocker = '';
+    await dialog.updateComplete;
+    expect(root.querySelector('[role=alert]')).to.exist;
+    expect(root.querySelector('pre,[data-create-key],sl-copy-button')).to.be
+      .null;
+    expect(dialog['key']).to.equal('');
+    expect(fetch.called).false;
+  });
+
   it('withholds the command if the instance returns a broader key', async () => {
     sinon
       .stub(window, 'fetch')

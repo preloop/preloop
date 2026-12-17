@@ -994,7 +994,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/tools/member-connections/',
     headings: ['Personal provider sign-in', 'Why a call was refused'],
     excerpt:
-      'In the New UI, open Agents → Connections → My provider sign-ins. In Classic, open Tools → Your connections.',
+      'In the New UI, open Tools → Servers and choose a server’s Connections tab. To review all your sign-ins, open Agents → Connections → My provider sign-ins. In Classic, open Tools → Your connections.',
   },
   {
     title: 'Tool sets',

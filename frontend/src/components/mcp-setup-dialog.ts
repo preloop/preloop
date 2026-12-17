@@ -7,8 +7,13 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
+import './upstream-connections';
+import type { MCPServer } from './mcp-server-card';
 import './preloop-deploy-wizard';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import type { ConsoleSession } from '../console-session';
+import { knownState, type ConnectionState } from '../utils/mcp-sign-in';
+import { request } from './tool-directory';
 import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
@@ -24,6 +29,74 @@ import {
   type McpSetupClient,
   type McpSetupClientId,
 } from '../utils/ide-configs';
+
+type ClientServer = Pick<
+  MCPServer,
+  | 'id'
+  | 'name'
+  | 'auth_type'
+  | 'connection_mode'
+  | 'member_connection_state'
+  | 'is_shared'
+> & { status?: string };
+
+interface ClientSetup {
+  member: string;
+  bound: string | null;
+  agent_id?: string | null;
+  slug: string | null;
+  sets: { id: string; slug: string; enabled?: boolean }[];
+  servers: {
+    id: string;
+    name: string;
+    auth: string;
+    mode: string;
+    state?: ConnectionState;
+    assignment?: string;
+  }[];
+}
+
+/** Resolve the same effective intersection as the personal client wizard.
+ * Keep only server summaries in the open dialog, never provider identities.
+ */
+export async function clientServers(
+  session: ConsoleSession,
+  signal: AbortSignal,
+  selection?: { id: string; slug: string }
+): Promise<ClientServer[]> {
+  if (selection && (!selection.id || !selection.slug))
+    throw new Error('Choose a tool set before connecting.');
+  const path =
+    '/agents/connections/setup' +
+    (selection ? '?selection=' + encodeURIComponent(selection.id) : '');
+  const data = await request<ClientSetup>(path, { signal, cache: 'no-store' });
+  if (
+    signal.aborted ||
+    session.cache.disposed ||
+    data.member !== session.cache.scope.effectivePerson ||
+    data.bound !== null ||
+    data.agent_id ||
+    data.slug !== (selection?.slug ?? null) ||
+    (selection &&
+      !data.sets.some(
+        (set) =>
+          set.id === selection.id &&
+          set.slug === selection.slug &&
+          set.enabled !== false
+      ))
+  )
+    throw new Error('Tool set access changed.');
+  return data.servers
+    .filter((s) => s.mode === 'per_member')
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      auth_type: s.auth,
+      connection_mode: 'per_member',
+      member_connection_state:
+        !s.assignment && knownState(s.state) ? s.state : null,
+    }));
+}
 
 type KeyClient = Exclude<McpSetupClient, 'Claude Desktop / Claude web'>;
 
@@ -67,6 +140,7 @@ export class MCPSetupDialog extends LitElement {
         margin: 0 0 var(--sl-spacing-small);
       }
       p {
+        overflow-wrap: anywhere;
         margin: var(--sl-spacing-small) 0;
       }
       section {
@@ -99,6 +173,14 @@ export class MCPSetupDialog extends LitElement {
         max-width: 18rem;
         margin-block: var(--sl-spacing-medium);
       }
+      .provider {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: var(--sl-spacing-x-small);
+        overflow-wrap: anywhere;
+      }
       .meta {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta, 0.8125rem);
@@ -114,11 +196,13 @@ export class MCPSetupDialog extends LitElement {
   ];
   /** The New tool set row can already have an explicit URL choice. */
   @property({ attribute: false }) initialDiscovery = false;
+  @property({ attribute: false }) servers: ClientServer[] = [];
   @property({ attribute: false }) assignedSets: string[] = [];
   /** The personal endpoint can inherit a set without directly assigning it. */
   @property() inheritedSlug = '';
   @property() setSlug = '';
   @property() setId = '';
+  @property() setName = '';
   @property() setupBlocker = '';
   @property({ type: Boolean }) open = false;
   @state() private client: McpSetupClientId = 'claude-code';
@@ -141,7 +225,7 @@ export class MCPSetupDialog extends LitElement {
     if (changed.has('open')) this.scopeChanged = false;
     else if (
       this.open &&
-      ['setSlug', 'setId', 'inheritedSlug'].some((key) => changed.get(key))
+      ['setSlug', 'setId', 'inheritedSlug'].some((key) => changed.has(key))
     )
       this.scopeChanged = true;
     if ((changed.has('open') && !this.open) || this.blocker) {
@@ -156,8 +240,22 @@ export class MCPSetupDialog extends LitElement {
       this.discovery = this.initialDiscovery;
   }
 
-  private async createKey() {
-    if (!this.open || this.blocker || this.pending || this.key) return;
+  disconnectedCallback(): void {
+    this.generation++;
+    this.key = this.error = '';
+    this.pending = this.custom = this.discovery = false;
+    super.disconnectedCallback();
+  }
+
+  private async createKey(): Promise<void> {
+    if (
+      !this.isConnected ||
+      !this.open ||
+      this.blocker ||
+      this.pending ||
+      this.key
+    )
+      return;
     this.pending = true;
     this.error = '';
     const generation = this.generation;
@@ -228,6 +326,12 @@ export class MCPSetupDialog extends LitElement {
   }
 
   private renderClientSetup() {
+    const personal = this.servers.filter(
+      (server) =>
+        server.connection_mode === 'per_member' &&
+        !server.is_shared &&
+        server.status !== 'disabled'
+    );
     const origin = window.location.origin;
     const client = MCP_SETUP_CLIENTS[this.client];
     const url = mcpEndpoint(this.setSlug || this.inheritedSlug, this.discovery);
@@ -244,12 +348,28 @@ export class MCPSetupDialog extends LitElement {
         ? mcpSetupCommand(client, this.key, origin, url)
         : '';
     return html` ${
+        this.setSlug
+          ? html`<p data-selection>
+              Selected tool set ·
+              <strong>${this.setName || this.setSlug}</strong>
+            </p>`
+          : nothing
+      }
+      ${
         this.assignedSets.length
           ? html`<p>
                 Access is limited to tools shared by all your assigned sets
                 (${this.assignedSets.join(', ')}).
               </p>
               ${this.discovery ? nothing : html`<code>${url}</code>`}`
+          : nothing
+      }
+      ${
+        this.open && personal.length
+          ? html`<section>
+              <h3>Your connections</h3>
+              ${personal.map((server) => html`<p class="provider"><strong>${server.name}</strong><upstream-connections .summary=${server}></upstream-connections></p>`)}
+            </section>`
           : nothing
       }
       <sl-select

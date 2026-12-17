@@ -1,7 +1,10 @@
 import { css, html, nothing, unsafeCSS, type LitElement } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import { toolsLayout } from './tools-route';
-import { fetchWithAuth } from '../api';
+import { fetchWithAuth, getUserProfile } from '../api';
+import { currentConsoleSession } from '../console-session';
+import { knownState, type ConnectionState } from '../utils/mcp-sign-in';
+import type { MCPServer } from './mcp-server-card';
 import { REST_API_PREFIX } from '../api-path';
 import {
   ConsolePager,
@@ -93,6 +96,62 @@ export async function request<T>(
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
+/** Older full-server responses omit personal state. Resolve all such rows in
+ * one interactive read. Null is an explicit refusal to project a member.
+ */
+export async function withMemberStates<
+  T extends Pick<
+    MCPServer,
+    'id' | 'status' | 'is_shared' | 'member_connection_state'
+  > & { connection_mode?: string },
+>(servers: T[], signal: AbortSignal): Promise<T[]> {
+  const session = currentConsoleSession();
+  const missing = servers.filter(
+    (row) =>
+      row.connection_mode === 'per_member' &&
+      !row.is_shared &&
+      row.status &&
+      row.status !== 'disabled' &&
+      row.member_connection_state === undefined
+  );
+  if (!session?.enabled || signal.aborted || !missing.length) return servers;
+  const targets = new Set(missing);
+  try {
+    const user = await getUserProfile();
+    const scope = session.cache.scope;
+    if (
+      signal.aborted ||
+      session.cache.disposed ||
+      !user?.id ||
+      user.enroll_only ||
+      user.id !== scope.effectivePerson ||
+      user.account_id !== scope.account
+    )
+      return servers;
+    const suffix =
+      missing.length === 1
+        ? '?server_id=' + encodeURIComponent(missing[0].id)
+        : '';
+    const own = await request<{ server_id: string; state: ConnectionState }[]>(
+      '/upstream-connections' + suffix,
+      { signal, cache: 'no-store' }
+    );
+    if (signal.aborted || session.cache.disposed) return servers;
+    const states = new Map(
+      own
+        .filter((row) => knownState(row.state))
+        .map((row) => [row.server_id, row.state])
+    );
+    return servers.map((row) =>
+      targets.has(row) && states.has(row.id)
+        ? { ...row, member_connection_state: states.get(row.id) }
+        : row
+    );
+  } catch {
+    return servers;
+  }
+}
+
 export function invalidateTools(cache: ConsoleReadCache): void {
   cache.invalidate(
     inventory,
@@ -103,6 +162,12 @@ export function invalidateTools(cache: ConsoleReadCache): void {
     'tool.defaults',
     'tool.set',
     'server.cases',
+    '/tools/summary',
+    '/tool-sets/mine',
+    'tool.set.mine',
+    'console.plan',
+    '/agents/connections',
+    '/agents/connections.count',
     'home'
   );
 }
@@ -119,6 +184,9 @@ function pathFor(path: string, filters: Filters): string {
 /** The query changes as a unit so old counts cannot settle into a new filter. */
 export class Directory<R extends { id: string }> {
   readonly pager: ConsolePager<R>;
+  get confirmedCount(): Totals | undefined {
+    return this.pager.countConfirmed ? this.totals : undefined;
+  }
   get totals(): Totals | undefined {
     return this.pager.count;
   }
@@ -420,13 +488,27 @@ export class ToolDirectoryList extends ConsoleWindowedList {
       .name a:hover {
         color: var(--console-link-color);
       }
+      :host([label='Servers']) .personal {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      :host([label='Servers']) .compact-summary .personal {
+        margin-inline-start: var(--sl-spacing-x-small);
+      }
+      :host([label='Servers']) .fact:nth-child(3):has(.personal) {
+        white-space: normal;
+      }
       :host([label='Servers']) .fact:nth-child(2) {
         width: auto;
       }
       @media (min-width: 1200px) {
         :host([label='Servers']) {
           --console-columns: minmax(0, 2fr) minmax(9rem, 1.25fr) minmax(0, 1fr)
-            minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr) 5rem;
+            minmax(0, 1fr) minmax(10rem, 1.5fr) minmax(0, 1.25fr) 5rem;
         }
       }
       .details {

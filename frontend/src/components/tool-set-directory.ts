@@ -44,8 +44,7 @@ import { confirmDialog } from './confirm-dialog';
 import { type AllowsState } from './what-this-allows';
 import './what-this-allows';
 import './effective-access-preview';
-import type { MCPSetupDialog } from './mcp-setup-dialog';
-import './mcp-setup-dialog';
+import { clientServers, type MCPSetupDialog } from './mcp-setup-dialog';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 
 interface SetSummary {
@@ -184,6 +183,8 @@ export class ToolSetDirectory extends LitElement {
   @state() private busy = false;
   @state() private message = '';
   @state() private mode: Mode = 'read';
+  private clientServers: MCPSetupDialog['servers'] = [];
+  private clientRead?: AbortController;
   @state() private clientSet?: SetSummary;
   @state() private discoveryFor?: SetSummary;
   @state() private savedDiscovery = false;
@@ -241,7 +242,34 @@ export class ToolSetDirectory extends LitElement {
       }
     `,
   ];
+  private async connectClient(row: SetSummary): Promise<void> {
+    this.clientRead?.abort();
+    const { signal } = (this.clientRead = new AbortController());
+    const session = this.session;
+    this.message = 'Checking your tool sets…';
+    this.clientSet = undefined;
+    try {
+      const [mine, servers] = await Promise.all([
+        request<MemberAccess>('/tool-sets/mine', { cache: 'no-store', signal }),
+        clientServers(session, signal, row),
+      ]);
+      if (signal.aborted || session.cache.disposed) return;
+      if (!mine.can_manage || assignmentBlocker(mine) || !row.enabled)
+        throw new Error('Tool set unavailable.');
+      this.mine = mine;
+      this.clientServers = servers;
+      this.message = '';
+      this.clientSet = row;
+    } catch {
+      if (!signal.aborted && !session.cache.disposed)
+        this.message =
+          'Could not verify this tool set and your provider connections. Reopen setup to try again.';
+    }
+  }
+
   private clearEndpoint(): void {
+    this.clientRead?.abort();
+    this.clientServers = [];
     this.clientSet = undefined;
     this.discoveryFor = undefined;
     this.savedDiscovery = false;
@@ -270,6 +298,7 @@ export class ToolSetDirectory extends LitElement {
       this.message = 'Choose an enabled tool set to connect an agent.';
     }
     if (!changed.has('session') && !changed.has('address')) return;
+    this.clearEndpoint();
     const params = new URL(this.address || location.href, location.href)
       .searchParams;
     this.params = params;
@@ -809,7 +838,7 @@ export class ToolSetDirectory extends LitElement {
         <sl-button
           size="small"
           ?disabled=${!row.enabled || !!assignmentBlocker(this.mine ?? null)}
-          @click=${() => (this.clientSet = row)}
+          @click=${() => void this.connectClient(row)}
           >Connect an agent</sl-button
         >
         <sl-button size="small" @click=${() => this.open(row.id, 'review')}
@@ -1617,7 +1646,23 @@ export class ToolSetDirectory extends LitElement {
               )}`
       }
       ${this.dialog()}
-      ${this.clientSet && this.mine && !assignmentBlocker(this.mine) ? html`<mcp-setup-dialog open .setSlug=${this.clientSet.slug} .setId=${this.clientSet.id} .assignedSets=${this.mine.assignments.map((set) => set.name)} @close=${() => (this.clientSet = undefined)}></mcp-setup-dialog>` : nothing}
+      ${
+        this.clientSet && this.mine && !assignmentBlocker(this.mine)
+          ? html`<mcp-setup-dialog
+              open
+              .servers=${this.clientServers}
+              @member-connections-changed=${() => {
+                invalidateTools(this.session.cache);
+                if (this.clientSet) void this.connectClient(this.clientSet);
+              }}
+              .setSlug=${this.clientSet.slug}
+              .setId=${this.clientSet.id}
+              .setName=${this.clientSet.name}
+              .assignedSets=${this.mine.assignments.map((set) => set.name)}
+              @close=${() => (this.clientSet = undefined)}
+            ></mcp-setup-dialog>`
+          : nothing
+      }
     </div>`;
   }
 }

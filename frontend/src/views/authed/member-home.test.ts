@@ -180,7 +180,11 @@ describe('Member Home', () => {
 
   it('opens only the missing provider without the administrative connection list', async () => {
     const missing = step('sign_in:b', 'todo', 'Support');
-    Object.assign(missing.facts, { server_id: 'b', auth_type: 'bearer' });
+    Object.assign(missing.facts, {
+      server_id: 'b',
+      auth_type: 'bearer',
+      member_connection_state: 'reconnect_required',
+    });
     const body = plan([step('sign_in:a', 'done', 'Billing'), missing]);
     const view = await fixture<MemberHome>(
       html`<member-home .plan=${body}></member-home>`
@@ -192,6 +196,7 @@ describe('Member Home', () => {
     const provider = view.shadowRoot!.querySelector('upstream-connections')!;
     expect(provider.personal?.server_id).to.equal('b');
     expect(provider.personal?.name).to.equal('Support');
+    expect(provider.shadowRoot?.textContent).to.contain('Needs sign-in');
     expect(
       (window.fetch as sinon.SinonStub)
         .getCalls()

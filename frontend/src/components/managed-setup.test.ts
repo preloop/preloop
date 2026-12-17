@@ -437,6 +437,57 @@ describe('Managed setup across console entry points', () => {
     return host()!.shadowRoot!;
   }
 
+  for (const change of ['denied', 'replacement', 'changed viewer']) {
+    it(
+      'preserves a verified guided choice and blocks ' + change + ' on refresh',
+      async () => {
+        await setViewport({ width: 390, height: 844 });
+        const root = await guided();
+        const select = 'select:has(option[value="docs"])';
+        const refresh = (): void =>
+          [...root.querySelectorAll('sl-button')]
+            .find((b) => b.textContent?.includes('Refresh setup status'))!
+            .click();
+        await waitUntil(() => root.querySelector(select));
+        edit(root, select, 'docs');
+        await waitUntil(() => root.querySelector('sl-copy-button'));
+        const before = api.callsTo('/api/v1/tool-sets/mine').length;
+        refresh();
+        await waitUntil(
+          () =>
+            api.callsTo('/api/v1/tool-sets/mine').length > before &&
+            root.querySelector('sl-copy-button')
+        );
+        expect(root.querySelector('pre')?.textContent).to.equal(scoped);
+        if (change === 'denied') {
+          for (const path of ['/api/v1/tool-sets', '/api/v1/tool-sets/mine'])
+            api.stub
+              .withArgs(path)
+              .callsFake(async () => Response.json({}, { status: 403 }));
+        } else if (change === 'replacement') {
+          api.stub
+            .withArgs('/api/v1/tool-sets')
+            .callsFake(async () =>
+              Response.json([{ ...docs, id: 'replacement' }])
+            );
+        } else account = 'different';
+        refresh();
+        await waitUntil(
+          () =>
+            !root.host.isConnected ||
+            root.textContent?.includes('unavailable') ||
+            root.textContent?.includes('Could not verify')
+        );
+        if (root.host.isConnected)
+          expect(
+            root.querySelector(
+              'pre,sl-copy-button,[data-managed],preloop-deploy-wizard'
+            )
+          ).to.be.null;
+      }
+    );
+  }
+
   it('carries the scoped URL through guided setup, all copy controls and the managed handoff', async () => {
     const root = await guided();
     const select = 'select:has(option[value="docs"])';
@@ -1240,6 +1291,67 @@ describe('Managed setup across console entry points', () => {
     expect(root.querySelector('pre')!.textContent).to.include(
       '/mcp/v1/sets/docs'
     );
+  });
+
+  it('refreshes only the selected Tool set and retires the client dialog when it disappears', async () => {
+    await setViewport({ width: 390, height: 844 });
+    api.stub.withArgs(path + '/setup?selection=selection').callsFake(async () =>
+      Response.json({
+        member: 'self',
+        bound: null,
+        slug: available ? 'docs' : null,
+        sets: available ? [docs] : [],
+        servers: [
+          {
+            id: 'one',
+            name: 'Documents',
+            mode: 'per_member',
+            auth: 'oauth',
+            state: 'reconnect_required',
+          },
+          {
+            id: 'two',
+            name: 'Shared',
+            mode: 'shared',
+            auth: 'oauth',
+            state: 'connected',
+          },
+        ],
+      })
+    );
+    const panel = await fixture(
+      html`<tool-sets-panel .session=${session}></tool-sets-panel>`
+    );
+    const host =
+      panel.shadowRoot!.querySelector('tool-set-directory')!.shadowRoot!;
+    const list = () => host.querySelector('tool-directory-list')?.shadowRoot;
+    await waitUntil(() => list()?.querySelector('.action button'));
+    list()!.querySelector<HTMLElement>('.action button')!.click();
+    await waitUntil(() => list()?.querySelector('.details sl-button'));
+    [...list()!.querySelectorAll('sl-button')]
+      .find((b) => b.textContent?.includes('Connect an agent'))!
+      .click();
+    const dialog = () => host.querySelector('mcp-setup-dialog')?.shadowRoot;
+    await waitUntil(() => dialog()?.querySelector('upstream-connections'));
+    const panels = dialog()!.querySelectorAll('upstream-connections');
+    expect(panels).to.have.length(1);
+    expect(panels[0].shadowRoot?.textContent).to.include('Needs sign-in');
+    expect(dialog()!.querySelector('[data-selection]')?.textContent).to.include(
+      docs.name
+    );
+    expect(dialog()!.querySelector('pre')?.textContent).to.include(scoped);
+    available = false;
+    panels[0].dispatchEvent(
+      new CustomEvent('member-connections-changed', {
+        bubbles: true,
+        composed: true,
+        detail: [],
+      })
+    );
+    await waitUntil(() =>
+      host.textContent?.includes('Could not verify this tool set')
+    );
+    expect(dialog()).to.be.undefined;
   });
 
   it('reviews the exact set and owner from New Tools and only the active usage', async () => {

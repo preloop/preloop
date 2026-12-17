@@ -127,7 +127,7 @@ export const serverColumns: ConsoleColumn[] = [
   { label: 'State', sort: 'status' },
   { label: 'No rule', sort: 'no_rule', numeric: true },
   { label: 'Tools', sort: 'tools', numeric: true },
-  { label: 'Sign-in', sort: 'mode' },
+  { label: 'Sign-in', sort: 'mode', wrap: true },
   { label: 'Last scan', sort: 'scan' },
 ];
 export const builtinColumns: ConsoleColumn[] = [

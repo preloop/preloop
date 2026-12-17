@@ -19,6 +19,11 @@ same limit with on-demand tool search. In either interface, selecting
 **Custom agent or any MCP client** starts [managed registration](framework-agent.md)
 with the chosen set. An account administrator must confirm the assignment.
 
+Check the selected endpoint and **Your connections** before copying the
+instructions. Direct and team assignments still limit which tools you can use.
+If the selection disappears or access changes, refresh and choose the intended
+set again.
+
 In the Classic UI, use the tool set switcher.
 
 1. Open **Tools**. The **Tool set** switcher starts at **All tools**, the account endpoint.

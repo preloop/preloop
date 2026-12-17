@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import case, select
@@ -12,6 +12,10 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.utils.encryption import decrypt_value, encrypt_value
+
+
+if TYPE_CHECKING:
+    from preloop.models.schemas.mcp_server import ConnectionState
 
 
 class ConnectionUnavailableError(ValueError):
@@ -357,6 +361,25 @@ def _display_state() -> Any:
         ((connection.state == "connecting") & ~pending, "reconnect_required"),
         else_=connection.state,
     )
+
+
+def member_states(
+    db: Session, user: models.User, server_ids: list[UUID]
+) -> dict[UUID, ConnectionState]:
+    """Read one member's display states for visible servers without loading secrets."""
+    if (
+        not isinstance(user, models.User)
+        or getattr(user, "_auth_api_key", None) is not None
+    ):
+        return {}
+    states: dict[UUID, ConnectionState] = dict.fromkeys(server_ids, "disconnected")
+    if states:
+        connection = models.UpstreamConnection
+        rows = db.query(connection.server_id, _display_state()).filter(
+            connection.server_id.in_(states.keys()), connection.user_id == user.id
+        )
+        states.update({server_id: state for server_id, state in rows})
+    return states
 
 
 def member_metadata(
