@@ -1,16 +1,18 @@
 import { consoleHref } from '../console-route-aliases';
-import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
+import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
+  hasConsoleIdentity,
   listConnectedMcpClients,
   type ConnectedMcpClient,
   type UserProfile,
 } from '../api';
 import { hasPermission } from '../permissions';
 import {
+  assignmentBlocker,
   toolSetRequest,
   ToolSetRequestError,
   type MemberAccess,
@@ -31,6 +33,16 @@ import './preloop-deploy-wizard';
 import './upstream-connections';
 
 type MemberConnection = ReturnType<typeof memberConnection>;
+
+interface SetupRefresh {
+  user: UserProfile;
+  discoveryId?: string;
+  verification?: {
+    scope: string;
+    clients: ConnectedMcpClient[];
+    heights: Record<'guide' | 'scope' | 'client', number>;
+  };
+}
 
 /** Match the selected upstream route, including the saved set's restrictions. */
 export function includesSetupTool(set: ToolSet, tool: ToolWithRules): boolean {
@@ -82,7 +94,8 @@ export class McpConnectionSetup extends LitElement {
   @state() private clientError = false;
   @state() private checking = false;
   private generation = 0;
-  private refreshingFor: UserProfile | null = null;
+  private pending?: SetupRefresh;
+  private heldButton: EventTarget | null = null;
 
   static styles = css`
     :host {
@@ -115,10 +128,12 @@ export class McpConnectionSetup extends LitElement {
       font-size: 1rem;
     }
     ol {
+      display: flow-root;
       margin-block: 0;
       padding-inline-start: var(--sl-spacing-large);
     }
     li {
+      box-sizing: border-box;
       border-block-start: 1px solid var(--console-hairline);
       padding-block: var(--sl-spacing-medium);
     }
@@ -179,6 +194,18 @@ export class McpConnectionSetup extends LitElement {
   `;
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    const pending = this.pending;
+    if (
+      changed.has('user') &&
+      (!pending ||
+        pending.user.id !== this.user?.id ||
+        pending.user.account_id !== this.user?.account_id ||
+        pending.user.enroll_only !== this.user?.enroll_only)
+    ) {
+      // Retire the previous membership's sets before rendering the new one.
+      this.pending = undefined;
+      void this.refreshAccess();
+    }
     const oldServers = changed.get('servers') as MCPServer[] | undefined;
     const statusOnly =
       oldServers &&
@@ -219,8 +246,7 @@ export class McpConnectionSetup extends LitElement {
     }
     if (
       changed.has('user') ||
-      !this.user?.id ||
-      this.user.enroll_only ||
+      !this.signedIn ||
       this.personalServerId !== this.serverId ||
       !this.inventoryReady ||
       !this.servers.some(
@@ -242,35 +268,53 @@ export class McpConnectionSetup extends LitElement {
       changed.has('user') ||
       changed.has('memberAccess') ||
       changed.has('assignedSlug') ||
-      changed.has('slug')
+      changed.has('slug') ||
+      (changed.has('inventoryReady') && !this.inventoryReady) ||
+      (changed.has('setupBlocked') && this.setupBlocked) ||
+      (changed.has('loading') && this.loading)
     ) {
-      this.clientRevision++;
-      this.checking = false;
-      this.clients = null;
-      this.clientError = false;
+      this.clearVerification();
     }
+    if (this.pending) {
+      if (changed.has('serverId') || changed.has('slug')) {
+        this.pending.verification = undefined;
+        this.pending.discoveryId = undefined;
+      }
+      if (!this.loading && this.setStatus !== 'loading') {
+        const { verification } = this.pending;
+        this.pending = undefined;
+        if (verification && verification.scope === this.verificationScope())
+          this.clients = verification.clients;
+      }
+    }
+  }
+
+  private clearVerification(): void {
+    this.clientRevision++;
+    this.checking = false;
+    this.clients = null;
+    this.clientError = false;
   }
 
   disconnectedCallback(): void {
     this.generation++;
-    this.clientRevision++;
-    this.checking = false;
+    this.pending = undefined;
+    this.heldButton = null;
+    this.clearVerification();
     this.discovery = this.managed = false;
     super.disconnectedCallback();
   }
 
-  protected updated(changed: PropertyValues<this>): void {
-    if (changed.has('user')) {
-      // The profile can expire while the guide's own refresh is in flight.
-      if (
-        !this.refreshingFor ||
-        this.refreshingFor.id !== this.user?.id ||
-        this.refreshingFor.account_id !== this.user?.account_id ||
-        this.refreshingFor.enroll_only !== this.user?.enroll_only
-      )
-        void this.refreshAccess();
-    }
-    if (!this.loading) this.refreshingFor = null;
+  private get signedIn(): boolean {
+    return (
+      !!this.user?.id?.trim() &&
+      !!this.user.account_id?.trim() &&
+      !this.user.enroll_only
+    );
+  }
+
+  private get refreshing(): boolean {
+    return this.loading || !!this.pending;
   }
 
   focusHeading(): void {
@@ -289,7 +333,7 @@ export class McpConnectionSetup extends LitElement {
     const generation = ++this.generation;
     this.sets = null;
     this.setStatus = 'loading';
-    if (!this.user || this.user.enroll_only) return;
+    if (!this.signedIn) return;
     await (request ?? toolSetRequest<ToolSet[]>())
       .then((sets) => {
         if (generation !== this.generation) return;
@@ -313,12 +357,33 @@ export class McpConnectionSetup extends LitElement {
 
   private clientRevision = 0;
 
+  private get checkingBlocked(): boolean {
+    return (
+      !this.signedIn ||
+      this.refreshing ||
+      !this.inventoryReady ||
+      this.memberAccess === null ||
+      !!this.assignmentBlocker ||
+      this.setupBlocked ||
+      this.setStatus === 'error' ||
+      (this.setStatus === 'denied' && !!this.memberAccess?.can_manage)
+    );
+  }
+
   private async checkClient(): Promise<void> {
-    if (this.checking || !this.user) return;
+    if (
+      this.checking ||
+      !this.user ||
+      this.checkingBlocked ||
+      !this.isConnected
+    )
+      return;
     const revision = ++this.clientRevision;
     const userId = this.user.id;
     const current = (): boolean =>
-      this.isConnected && revision === this.clientRevision;
+      this.isConnected &&
+      !this.checkingBlocked &&
+      revision === this.clientRevision;
     this.checking = true;
     this.clientError = false;
     try {
@@ -331,7 +396,7 @@ export class McpConnectionSetup extends LitElement {
         this.clientError = true;
       }
     } finally {
-      if (current()) this.checking = false;
+      if (revision === this.clientRevision) this.checking = false;
     }
   }
 
@@ -376,6 +441,16 @@ export class McpConnectionSetup extends LitElement {
     const diagnostic = incompleteSignIn(server);
     const oauthPending =
       server?.auth_type === 'oauth' && server.connection_state !== 'connected';
+    // The routed guide also clears inventoryReady during its read. Reserve
+    // the existing shared-service row only, never authority to run an action.
+    const keepRow =
+      this.loading &&
+      this.pending?.discoveryId === server?.id &&
+      writable &&
+      server.status === 'active' &&
+      server.connection_mode !== 'per_member' &&
+      !oauthPending &&
+      this.can('manage_mcp_servers');
     return html`
       <li>
         <h3>Choose and connect a service</h3>
@@ -408,7 +483,7 @@ export class McpConnectionSetup extends LitElement {
         }
         <p role="status">
           ${
-            !this.inventoryReady
+            !this.inventoryReady && !keepRow
               ? 'Blocked: service inventory is unavailable.'
               : !server
                 ? this.servers.length
@@ -437,12 +512,20 @@ export class McpConnectionSetup extends LitElement {
           }
         </p>
         ${member && this.inventoryReady ? html`<p role="status">Your connection · ${member.label}</p>` : nothing}
-        <div class="actions">
+        <div
+          class="actions"
+          @pointerdown=${this.rememberPress}
+          @keydown=${this.preventBusyKey}
+        >
           ${
-            this.inventoryReady && this.can('create_mcp_servers')
+            (this.inventoryReady || keepRow) && this.can('create_mcp_servers')
               ? html`<sl-button
                   size="small"
-                  @click=${() => this.send('setup-add-server')}
+                  aria-disabled=${!this.inventoryReady}
+                  @click=${(event: MouseEvent) => {
+                    if (this.inventoryReady && !this.heldPress(event))
+                      this.send('setup-add-server');
+                  }}
                   >Add a service</sl-button
                 >`
               : nothing
@@ -472,14 +555,23 @@ export class McpConnectionSetup extends LitElement {
               : nothing
           }
           ${
-            canManageDiscovery &&
+            (canManageDiscovery || keepRow) &&
             server.status !== 'disabled' &&
             !oauthPending &&
             this.can('manage_mcp_servers')
               ? html`<sl-button
                   size="small"
-                  ?loading=${this.loading}
-                  @click=${() => this.send('setup-scan-server', server.id)}
+                  data-discovery
+                  aria-disabled=${this.refreshing}
+                  ?loading=${this.refreshing}
+                  @click=${(event: MouseEvent) => {
+                    if (
+                      canManageDiscovery &&
+                      !this.refreshing &&
+                      !this.heldPress(event)
+                    )
+                      this.send('setup-scan-server', server.id);
+                  }}
                   >Refresh discovery</sl-button
                 >`
               : nothing
@@ -502,8 +594,11 @@ export class McpConnectionSetup extends LitElement {
           }
           <sl-button
             size="small"
-            ?loading=${this.loading}
-            @click=${this.refresh}
+            aria-disabled=${this.refreshing}
+            ?loading=${this.refreshing}
+            @click=${(event: MouseEvent) => {
+              if (!this.heldPress(event)) void this.refresh();
+            }}
             >Refresh setup status</sl-button
           >
         </div>
@@ -518,13 +613,99 @@ export class McpConnectionSetup extends LitElement {
     await this.refreshAccess();
   }
 
+  // Loading in Shoelace is visual. Keep focus and tab order, but ignore
+  // a press that began while busy even if the reply precedes its release.
+  private rememberPress(event: PointerEvent): void {
+    const button = event.target as HTMLElement;
+    this.heldButton = button.ariaDisabled === 'true' ? button : null;
+  }
+
+  private heldPress(event: MouseEvent): boolean {
+    return (
+      !this.isConnected ||
+      !(event.currentTarget as HTMLElement).isConnected ||
+      (event.detail > 0 && this.heldButton === event.currentTarget)
+    );
+  }
+
+  private preventBusyKey(event: KeyboardEvent): void {
+    if (
+      (event.key === 'Enter' || event.key === ' ') &&
+      (event.target as HTMLElement).ariaDisabled === 'true'
+    )
+      event.preventDefault();
+  }
+
+  /** Only restore a completed observation for the same verified client setup. */
+  private verificationScope(): string | undefined {
+    const user = this.user;
+    if (
+      !hasConsoleIdentity(user) ||
+      user.enroll_only ||
+      this.setStatus !== 'ready' ||
+      !this.memberAccess ||
+      assignmentBlocker(this.memberAccess)
+    )
+      return;
+    const { server, set, blocker } = this.setupContext();
+    if (!server || blocker) return;
+    return JSON.stringify([
+      user.account_id,
+      user.id,
+      user.person_id,
+      user.is_account_owner,
+      user.is_superuser,
+      user.permissions?.slice().sort(),
+      user.team_ids?.slice().sort(),
+      this.memberAccess,
+      this.assignedSlug,
+      this.assignments,
+      server.id,
+      server.connection_mode,
+      server.auth_type,
+      server.is_shared,
+      server.read_only,
+      server.member_connection_state,
+      set,
+    ]);
+  }
+
   private async refresh(): Promise<void> {
-    if (this.loading || !this.user || this.user.enroll_only) return;
+    if (this.refreshing || !this.user || !this.signedIn) return;
+    const scope = this.clients && !this.checking && this.verificationScope();
     // The guide and the saved-set editor must see the same refresh.
-    this.refreshingFor = this.user;
+    this.pending = {
+      user: this.user,
+      discoveryId: this.renderRoot.querySelector('[data-discovery]')
+        ? this.serverId
+        : undefined,
+    };
+    if (scope && this.clients) {
+      // Keep the check button anchored without leaving commands or results
+      // in the DOM while the host and the saved sets are being rechecked.
+      const guide = this.renderRoot.querySelector('ol')!;
+      const [, limits, client] = guide.children;
+      this.pending.verification = {
+        scope,
+        clients: this.clients,
+        heights: {
+          guide: guide.getBoundingClientRect().height,
+          scope: limits.getBoundingClientRect().height,
+          client: client.getBoundingClientRect().height,
+        },
+      };
+    }
+    this.clearVerification();
     const sets = toolSetRequest<ToolSet[]>('', 'GET', undefined, 'no-store');
     this.dispatchEvent(new CustomEvent('setup-refresh', { detail: sets }));
     await this.refreshAccess(sets);
+  }
+
+  private reserveHeight(
+    section: 'guide' | 'scope' | 'client'
+  ): string | typeof nothing {
+    const height = this.pending?.verification?.heights[section];
+    return height ? `min-height: ${height}px` : nothing;
   }
 
   private renderScope(tools: ToolWithRules[], sets: ToolSet[]) {
@@ -532,7 +713,7 @@ export class McpConnectionSetup extends LitElement {
       (tool) => tool.read_only_hint !== true && !tool.code_inspection
     ).length;
     return html`
-      <li>
+      <li style=${this.reserveHeight('scope')}>
         <h3>Limit tool access</h3>
         ${
           this.assignments.length
@@ -561,7 +742,7 @@ export class McpConnectionSetup extends LitElement {
           call.
         </p>
         ${
-          this.setStatus === 'ready'
+          this.setStatus === 'ready' && !this.pending
             ? html`<p>
                   In Tool sets, select individual tools when creating the set.
                   ${
@@ -625,6 +806,7 @@ export class McpConnectionSetup extends LitElement {
     discovered: number,
     eligible: number
   ): string {
+    if (this.pending) return 'Checking access…';
     if (this.assignmentBlocker) return this.assignmentBlocker;
     if (!this.inventoryReady) return 'Service inventory is unavailable.';
     if (!server) return 'Choose a service first.';
@@ -720,9 +902,9 @@ export class McpConnectionSetup extends LitElement {
 
   private renderClient(set: ToolSet | undefined, blocker: string) {
     const slug = set?.slug || this.assignedSlug;
-    const url = mcpEndpoint(slug, this.discovery);
+    const url = blocker ? '' : mcpEndpoint(slug, this.discovery);
     const config =
-      this.client === 'other'
+      blocker || this.client === 'other'
         ? {
             code: url,
             instructions:
@@ -735,7 +917,7 @@ export class McpConnectionSetup extends LitElement {
             url
           );
     return html`
-      <li>
+      <li style=${this.reserveHeight('client')}>
         <h3>Connect a client app</h3>
         <p>
           The client is the app making the MCP request. It signs in as your
@@ -792,8 +974,13 @@ export class McpConnectionSetup extends LitElement {
         <div class="actions">
           <sl-button
             size="small"
-            ?loading=${this.checking}
-            @click=${this.checkClient}
+            ?loading=${this.checking || !!this.pending?.verification}
+            aria-disabled=${this.checkingBlocked}
+            @pointerdown=${this.rememberPress}
+            @keydown=${this.preventBusyKey}
+            @click=${(event: MouseEvent) => {
+              if (!this.heldPress(event)) void this.checkClient();
+            }}
             >Check client activity</sl-button
           >
           <a href=${consoleHref('/console/tools?tab=clients')}
@@ -847,7 +1034,7 @@ export class McpConnectionSetup extends LitElement {
     `;
   }
 
-  render() {
+  private setupContext() {
     const server = this.servers.find((row) => row.id === this.serverId);
     const tools = server ? this.availableTools(server.id) : [];
     const eligible = this.assignments.length
@@ -864,6 +1051,18 @@ export class McpConnectionSetup extends LitElement {
             server.member_sign_in_error
           )
         : undefined;
+    const blocker = this.clientBlocker(
+      server,
+      member,
+      set,
+      tools.length,
+      eligible.length
+    );
+    return { server, member, tools, sets, set, blocker };
+  }
+
+  render() {
+    const { server, member, tools, sets, set, blocker } = this.setupContext();
     return html`
       <section aria-labelledby="mcp-connection-title">
         <header>
@@ -878,12 +1077,11 @@ export class McpConnectionSetup extends LitElement {
           >
         </header>
         ${
-          this.user && !this.user.enroll_only
-            ? html`<ol>
+          this.signedIn
+            ? html`<ol style=${this.reserveHeight('guide')}>
                 ${this.renderService(server, member)}
                 ${this.renderScope(tools, sets)}
-                ${this.renderClient(set, this.clientBlocker(server, member, set, tools.length, eligible.length))}
-                ${this.renderVerification()}
+                ${this.renderClient(set, blocker)} ${this.renderVerification()}
               </ol>`
             : html`<p role="status">
                 ${
