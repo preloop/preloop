@@ -8,11 +8,15 @@ import {
   fixtureSync,
   expect,
   nextFrame,
+  oneEvent,
   waitUntil,
 } from '@open-wc/testing';
+import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { Router } from '../../router';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 
+import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '../../components/view-header.ts';
 import './flows-view';
 import type { FlowsView } from './flows-view';
@@ -2127,6 +2131,189 @@ describe('FlowsView', () => {
       );
       expect(element.shadowRoot?.querySelector('table.flows-table')).to.exist;
     });
+  });
+
+  describe('Classic flow card navigation', () => {
+    const viewport = { width: innerWidth, height: innerHeight };
+    const detail = '/console/flows/flow-1';
+    const options = { bubbles: true, composed: true, cancelable: true };
+    const sandbox = sinon.createSandbox();
+    let router: Router;
+    let shell: Element;
+    let view: FlowsView;
+    let card: HTMLElement;
+    let render: sinon.SinonSpy;
+    let run: sinon.SinonStub;
+
+    beforeEach(async () => {
+      await setViewport({ width: 390, height: 844 });
+      sandbox.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
+      sandbox.stub(history, 'pushState');
+      fetchStub = createFetchStub([
+        {
+          id: 'flow-1',
+          name: 'Review changes',
+          is_enabled: true,
+          execution_stats: {
+            since: '2026-01-01',
+            runs: 1,
+            last_run: {
+              id: 'run-1',
+              status: 'SUCCEEDED',
+              start_time: '2026-01-02T00:00:00Z',
+            },
+          },
+        },
+      ]);
+      const outlet = await fixture(html`<div></div>`);
+      router = new Router(outlet);
+      await router.setRoutes(
+        [
+          {
+            path: '/console',
+            component: 'section',
+            children: [
+              { path: 'flows', component: 'flows-view' },
+              { path: 'flows/:id', component: 'article' },
+              { path: 'flows/executions/:id', component: 'article' },
+            ],
+          },
+        ],
+        true
+      );
+      await router.render('/console/flows');
+      shell = outlet.firstElementChild!;
+      view = shell.querySelector<FlowsView>('flows-view')!;
+      run = sandbox
+        .stub(
+          view as unknown as { triggerRun: FlowsView['triggerRun'] },
+          'triggerRun'
+        )
+        .resolves();
+      await waitUntil(() => !!view.shadowRoot!.querySelector('.flow-card'));
+      card = view.shadowRoot!.querySelector<HTMLElement>('.flow-card')!;
+      render = sandbox.spy(router, 'render');
+    });
+
+    afterEach(async () => {
+      router.unsubscribe();
+      sandbox.restore();
+      await setViewport(viewport);
+    });
+
+    async function expectDestination(path: string): Promise<void> {
+      expect(render.callCount).to.equal(1);
+      await render.firstCall.returnValue;
+      expect(router.location!.pathname + router.location!.search).to.equal(
+        path
+      );
+      expect(router.getOutlet()!.firstElementChild).to.equal(shell);
+      expect(shell.querySelector('article')?.isConnected).to.equal(true);
+      expect(run.called).to.equal(false);
+    }
+
+    for (const [input, path] of [
+      ['click', detail],
+      ['touch', detail],
+      ['Enter', detail],
+      ['Edit', detail + '?edit=true'],
+      ['last run', '/console/flows/executions/run-1'],
+    ]) {
+      it(`keeps the mounted parent on ${input} through the document router`, async () => {
+        const root =
+          input === 'Edit'
+            ? card.querySelector('sl-button[href]')!.shadowRoot!
+            : card;
+        const link = root.querySelector<HTMLAnchorElement>(
+          `a[href="${path}"]`
+        )!;
+        const go = sandbox.spy(Router, 'go');
+        const click = oneEvent(link, 'click');
+        if (input === 'Enter') {
+          link.focus();
+          await sendKeys({ press: 'Enter' });
+        } else if (input === 'touch') {
+          link.dispatchEvent(
+            new PointerEvent('click', { ...options, pointerType: 'touch' })
+          );
+        } else link.click();
+        expect((await click).defaultPrevented).to.equal(true);
+        expect(go.called, 'card handled an anchor').to.equal(false);
+        await expectDestination(path);
+      });
+    }
+
+    it('leaves modified and auxiliary link gestures to the browser', () => {
+      const link = card.querySelector<HTMLAnchorElement>('.flow-title a')!;
+      const body = card.querySelector<HTMLElement>('.card-meta')!;
+      for (const [type, init] of [
+        ['click', { ctrlKey: true }],
+        ['click', { metaKey: true }],
+        ['click', { shiftKey: true }],
+        ['click', { altKey: true }],
+        ['click', { button: 1 }],
+        ['auxclick', { button: 1 }],
+        ['contextmenu', { button: 2 }],
+      ] as const) {
+        // Observe after the router, then keep the browser in the test document.
+        let claimed: boolean | undefined;
+        const observe = (event: Event): void => {
+          claimed = event.defaultPrevented;
+          event.preventDefault();
+        };
+        document.addEventListener(type, observe);
+        link.dispatchEvent(new MouseEvent(type, { ...options, ...init }));
+        document.removeEventListener(type, observe);
+        expect(claimed).to.equal(false);
+        body.dispatchEvent(new MouseEvent(type, { ...options, ...init }));
+      }
+      expect(render.called || run.called).to.equal(false);
+    });
+
+    it('opens the card background once and respects cancellation', async () => {
+      const link = card.querySelector<HTMLAnchorElement>('.flow-title a')!;
+      const body = card.querySelector<HTMLElement>('.card-meta')!;
+      for (const target of [link, body]) {
+        target.addEventListener('click', (event) => event.preventDefault(), {
+          once: true,
+        });
+        target.click();
+      }
+      expect(render.called).to.equal(false);
+      body.click();
+      await expectDestination(detail);
+    });
+
+    it('only invokes Run now for its own uncancelled click', () => {
+      const button = card
+        .querySelector('sl-button[outline]')!
+        .shadowRoot!.querySelector('button')!;
+      button.addEventListener('click', (event) => event.preventDefault(), {
+        once: true,
+      });
+      button.click();
+      expect(run.called).to.equal(false);
+      button.click();
+      expect(run.calledOnce).to.equal(true);
+      expect(render.called).to.equal(false);
+    });
+
+    for (const id of ['open', 'edit']) {
+      it(`isolates selection and routes the menu's ${id} once`, async () => {
+        card
+          .querySelector('list-select-checkbox')!
+          .shadowRoot!.querySelector('sl-checkbox')!
+          .shadowRoot!.querySelector('input')!
+          .click();
+        await view.updateComplete;
+        expect(view.selection.count).to.equal(1);
+        const actions = card.querySelector('resource-actions')!.shadowRoot!;
+        actions.querySelector<HTMLElement>('sl-button[slot=trigger]')!.click();
+        expect(render.called).to.equal(false);
+        actions.querySelector<HTMLElement>(`[data-action="${id}"]`)!.click();
+        await expectDestination(id === 'edit' ? detail + '?edit=true' : detail);
+      });
+    }
   });
 
   describe('card footer', () => {
