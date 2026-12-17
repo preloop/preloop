@@ -98,6 +98,7 @@ from preloop.services.ci_execution import (
     public_ci_result,
     trigger_ci_review,
 )
+from preloop.services.execution_event_cost import without_result_cost
 from preloop.services.execution_metrics import (
     project_execution_totals,
     project_resume_lineage,
@@ -3102,10 +3103,13 @@ def get_flow_execution_result(
     if result_availability(execution) != "available" or not _is_terminal(execution):
         _raise_result_missing(execution)
     counts = _tool_evidence_summary(db, execution)
+    result = execution.result
+    if isinstance(result, dict) and not can_view_execution_cost(db, current_user):
+        result = without_result_cost(result)
     return {
         "execution_id": str(execution.id),
         "status": execution.status,
-        "result": execution.result,
+        "result": result,
         # Digest of the restricted projection of ``result`` (members a CI
         # identity would not see are excluded), the value the publish call
         # compares ``expected_result_sha256`` with.
