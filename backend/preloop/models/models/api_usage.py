@@ -439,6 +439,28 @@ class ApiUsage(Base):
             ],
             postgresql_where=text(CUSTOMER_GATEWAY_PREDICATE),
         ),
+        # Per-flow totals check every populated resource link before grouping.
+        # Keep the link columns off the shared model and headline indexes.
+        Index(
+            "ix_api_usage_customer_flow_totals",
+            "account_id",
+            "timestamp",
+            postgresql_include=[
+                "id",
+                "flow_id",
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+                "estimated_cost",
+                "cache_read_tokens",
+                "cache_creation_tokens",
+                "flow_execution_id",
+                "runtime_session_id",
+                "runtime_principal_type",
+                "runtime_principal_id",
+            ],
+            postgresql_where=text(CUSTOMER_GATEWAY_PREDICATE),
+        ),
         # Spend sessions: the newest-first session key walk and the distinct
         # session count. Without it the planner walked the global timestamp
         # index and filtered every tenant's rows (20261203_session_keys_idx).
