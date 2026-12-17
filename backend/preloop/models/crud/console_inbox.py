@@ -1079,8 +1079,11 @@ def price_gap_entries(
                 "current_alias": gap.current_alias,
                 "can_edit_model": gap.editable,
                 # Past requests can carry a historical price only for the
-                # account's own model, named by id in the requests.
-                "past_price_target": gap.account_owned and gap.attributed,
+                # account's own model, named by id in every request, all
+                # sent through one named provider.
+                "past_price_target": gap.account_owned
+                and gap.attributed
+                and gap.provider is not None,
                 "gap_fingerprint": gap.fingerprint,
             },
         )

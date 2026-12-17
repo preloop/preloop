@@ -73,6 +73,11 @@ class PriceGap:
     last_at: datetime
     providers: list[str]
     model_ids: list[str]
+    #: Requests of the gap that carry no model id. With one model id beside
+    #: them the gap is *mixed*: the id names only part of the requests.
+    unattributed_requests: int = 0
+    #: Requests of the gap that name no provider.
+    unknown_provider_requests: int = 0
     cause: str = "unknown_price"
     ai_model_id: str | None = None
     model_name: str | None = None
@@ -92,8 +97,14 @@ class PriceGap:
 
     @property
     def provider(self) -> str | None:
-        """The single provider of the gap, or None when unknown or several."""
-        return self.providers[0] if len(self.providers) == 1 else None
+        """The single provider of every request, or None when unknown or several.
+
+        One named provider beside requests that name none is not a single
+        provider: those requests may have gone anywhere.
+        """
+        if self.unknown_provider_requests or len(self.providers) != 1:
+            return None
+        return self.providers[0]
 
 
 def _aware(value: datetime) -> datetime:
@@ -132,6 +143,10 @@ def read_gaps(
         func.array_agg(func.distinct(usage.provider_name)).label("providers"),
         func.array_agg(func.distinct(cast(usage.ai_model_id, String))).label("ids"),
         func.count(usage.id).label("requests"),
+        func.count(usage.id).filter(usage.ai_model_id.is_(None)).label("unattributed"),
+        func.count(usage.id)
+        .filter(func.coalesce(usage.provider_name, "") == "")
+        .label("no_provider"),
         func.min(usage.timestamp).label("first_at"),
         func.max(usage.timestamp).label("last_at"),
     ).filter(
@@ -157,6 +172,8 @@ def read_gaps(
             last_at=_aware(row.last_at),
             providers=sorted(p for p in (row.providers or []) if p),
             model_ids=sorted(i for i in (row.ids or []) if i),
+            unattributed_requests=int(row.unattributed or 0),
+            unknown_provider_requests=int(row.no_provider or 0),
         )
         for row in rows
     ]
@@ -205,6 +222,13 @@ def _fingerprint(account_id: UUID | str, gap: PriceGap) -> str:
         gap.cause,
         gap.ai_model_id or "",
     ]
+    # A mixed group differs from a fully attributed one: when requests
+    # without a model id or provider appear or go, the gap is new again.
+    # Only mixed groups get the marker, so other fingerprints are unchanged.
+    if gap.model_ids and gap.unattributed_requests:
+        parts.append("ids-partial")
+    if gap.providers and gap.unknown_provider_requests:
+        parts.append("providers-partial")
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
 
 
@@ -290,10 +314,19 @@ def _diagnose_one(
         model = level[0]
     gap.ai_model_id = str(model.id)
     gap.account_owned = model.account_id is not None
-    gap.attributed = gap.model_ids == [gap.ai_model_id]
+    # Attributed only when every request names this model id; one id beside
+    # requests without one may not be theirs.
+    gap.attributed = (
+        gap.model_ids == [gap.ai_model_id] and gap.unattributed_requests == 0
+    )
     gap.model_name = model.name
     gap.current_alias = _alias_of(model)
-    gap.editable = editable(model)
+    # The one-step editor only for a model every request names by id, sent
+    # through a named provider: an alias match, a mixed group or requests
+    # without a provider leave the target a guess, so they get none.
+    gap.editable = (
+        gap.attributed and gap.unknown_provider_requests == 0 and editable(model)
+    )
     if _retired(model):
         gap.cause = "retired"
     elif not _gateway_on(model):

@@ -84,6 +84,7 @@ describe('Inbox, the routed queue', () => {
   let fetchStub: sinon.SinonStub;
   let pages: (url: URL) => Response | Promise<Response>;
   let counts: Record<string, unknown>;
+  let priceGaps: Record<string, unknown>[] = [];
   const requests: URL[] = [];
 
   const mount = (
@@ -103,6 +104,7 @@ describe('Inbox, the routed queue', () => {
     await loadShoelaceTokens();
     localStorage.setItem('accessToken', 'test-only');
     requests.length = 0;
+    priceGaps = [];
     counts = {
       waiting: 3,
       decided: 327,
@@ -118,6 +120,8 @@ describe('Inbox, the routed queue', () => {
       if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
       if (url.pathname.endsWith('/console/inbox/dismissed'))
         return json({ items: [] });
+      if (url.pathname.endsWith('/console/price-gaps'))
+        return json({ items: priceGaps });
       if (url.pathname.endsWith('/console/inbox')) return pages(url);
       if (url.pathname.includes('/attention/dismissals/'))
         return json({ item_id: 'x' });
@@ -129,6 +133,51 @@ describe('Inbox, the routed queue', () => {
     localStorage.clear();
     invalidateApiCaches();
     resetConsolePreferencesForTest();
+  });
+
+  it('lists price notices dismissed for this person apart from account-wide ones', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    // Spend access only: no agent management, so no account-wide list.
+    setConsoleSession({ enabled: true, cache, permissions: ['view_cost'] });
+    priceGaps = [
+      {
+        id: 'price:example/hidden',
+        model_alias: 'example/hidden',
+        requests: 2,
+        first_at: '2026-11-02T09:30:00+00:00',
+        last_at: '2026-11-05T09:30:00+00:00',
+        providers: [],
+        cause: 'id_absent',
+        ai_model_id: null,
+        model_name: null,
+        current_alias: null,
+        fingerprint: 'a'.repeat(64),
+        editor: { available: false, ai_model_id: null },
+        historical: { available: false, reason: 'no_model_record' },
+        dismissed: true,
+      },
+    ];
+    try {
+      const view = await mount('/console/inbox');
+      await ready(view);
+      const mine = () =>
+        root(view).querySelector('price-gap-dismissed')?.shadowRoot
+          ?.textContent ?? '';
+      await waitUntil(() => mine().includes('Dismissed for you (1)'));
+      expect(mine()).to.contain('example/hidden');
+      expect(root(view).querySelector('details.dismissed')).to.equal(null);
+      const decided = await mount('/console/inbox', '?state=decided');
+      await ready(decided);
+      expect(root(decided).querySelector('price-gap-dismissed')).to.equal(null);
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   it('scopes a standalone Inbox to a fresh Web Crypto identity', async () => {
