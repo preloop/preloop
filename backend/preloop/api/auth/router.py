@@ -23,6 +23,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import Session
 
+from preloop.api.auth import registration_altcha
 from preloop.services.rate_limit import (
     AUTH_LOGIN_IP,
     AUTH_LOGIN_USER,
@@ -36,7 +37,7 @@ from preloop.services.rate_limit import (
     login_failure_identity,
     record as record_rate_limit,
 )
-from preloop.api.auth import bootstrap, registration_altcha
+from preloop.api.auth import bootstrap
 from preloop.api.auth.identity import (
     login_membership,
     require_active_identity,
