@@ -19,6 +19,7 @@ import {
   type PreloopAgentPanel,
 } from './preloop-agent-panel';
 import './preloop-agent-panel';
+import { clearPendingAsk } from './agent-ask';
 import type { AgentApproval } from './agent-approval';
 import { applyReviewedUndo, type AgentReceipt } from './agent-receipt';
 import { AgentDictation } from './agent-dictation';
@@ -1210,5 +1211,111 @@ describe('Find or ask', () => {
     expect(el.shadowRoot!.querySelector('[data-testid="find-ask"]')).to.equal(
       null
     );
+  });
+});
+
+describe('Preloop agent panel: Ask from Find and Start', () => {
+  let fetch: sinon.SinonStub;
+  let calls: { url: string; method: string }[];
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-only');
+    setConsoleSession({
+      enabled: true,
+      permissions: null,
+      cache: new ConsoleReadCache({
+        account: 'acct-one',
+        scope: 'own',
+        person: 'one',
+        effectivePerson: 'one',
+        accessRevision: '1',
+      }),
+    });
+    calls = [];
+    fetch = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      calls.push({ url, method: init?.method ?? 'GET' });
+      if (url.endsWith('/agent/eligibility')) return json(access());
+      if (url.endsWith('/auth/users/me'))
+        return json({ full_name: 'Example member', username: 'member' });
+      if (url.endsWith('/events')) return json(events());
+      if (url.endsWith(`/flows/${FLOW}/conversations`))
+        return json({ id: THREAD });
+      return json({});
+    });
+  });
+
+  afterEach(() => {
+    fetch.restore();
+    clearPendingAsk();
+    invalidateApiCaches();
+    setConsoleSession(null);
+    document.documentElement.style.removeProperty('--console-agent-push');
+  });
+
+  const SCOPE = 'acct-one:one';
+  const writes = () => calls.filter((c) => c.method !== 'GET');
+  const q = <T extends Element>(el: Element, selector: string) =>
+    el.shadowRoot!.querySelector<T>(selector);
+
+  async function mount(): Promise<PreloopAgentPanel> {
+    return fixture<PreloopAgentPanel>(
+      html`<preloop-agent-panel
+        scope=${SCOPE}
+        account="acct-one"
+      ></preloop-agent-panel>`
+    );
+  }
+
+  it('opens with words asked before the lazily loaded panel mounted', async () => {
+    askPreloopAgent({ text: 'Set up code review', fresh: true, scope: SCOPE });
+    const el = await mount();
+    await waitUntil(() => el.access !== null, 'access loads');
+    await el.updateComplete;
+    expect(el.open).to.equal(true);
+    expect(el.draft).to.equal('Set up code review');
+    expect(writes()).to.have.length(0);
+  });
+
+  it('ignores an Ask made in another account', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'Words', fresh: true, scope: 'acct-two:one' });
+    await el.updateComplete;
+    expect(el.open).to.equal(false);
+    expect(el.draft).to.equal('');
+  });
+
+  it('says what Send does and what is left today before the first send', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'Set up code review', fresh: true, scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    await el.updateComplete;
+    const line = q<HTMLElement>(el, '[data-testid="agent-allowance"]')!;
+    expect(line.textContent).to.contain('Nothing is sent until you choose Send');
+    expect(line.textContent).to.contain('$4.96 left today');
+    expect(writes()).to.have.length(0);
+  });
+
+  it('starts a new conversation each time and keeps earlier words aside', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'First question', fresh: true, scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    await el.send();
+    expect(el.conversationId).to.equal(THREAD);
+    expect(writes()).to.have.length(1);
+    el.draft = 'Unsent follow-up';
+    askPreloopAgent({ text: 'Second question', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    // The open thread is left alone; the new words never join it.
+    expect(el.conversationId).to.equal('');
+    expect(el.draft).to.equal('Second question');
+    expect(writes()).to.have.length(1);
+    q<HTMLButtonElement>(
+      el,
+      '[data-testid="agent-earlier-draft"] button'
+    )!.click();
+    await el.updateComplete;
+    expect(el.draft).to.equal('Unsent follow-up');
+    expect(writes()).to.have.length(1);
   });
 });

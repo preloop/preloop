@@ -14,6 +14,11 @@
  * Held calls and receipts are rendered from server records only.
  */
 import {
+  ASK_EVENT,
+  takePendingAsk,
+  type AskDetail,
+} from './agent-ask';
+import {
   LitElement,
   css,
   html,
@@ -104,17 +109,11 @@ export interface AgentEvents {
 
 export type InputSource = 'typed' | 'voice';
 
-/** Open the panel from anywhere, with an editable draft. Never sends. */
-export const ASK_EVENT = 'preloop-agent-ask';
-
-export interface AskDetail {
-  text?: string;
-  source?: InputSource;
-}
-
-export function askPreloopAgent(detail: AskDetail = {}): void {
-  window.dispatchEvent(new CustomEvent<AskDetail>(ASK_EVENT, { detail }));
-}
+export {
+  ASK_EVENT,
+  askPreloopAgent,
+  type AskDetail,
+} from './agent-ask';
 
 /** Suggested outcomes fill the draft; the person still reviews and sends. */
 export const STARTERS: readonly string[] = [
@@ -598,6 +597,9 @@ export class PreloopAgentPanel extends LitElement {
   @state() private person = '';
   @state() private following = true;
   @state() private offline = !navigator.onLine;
+  /** Unsent words set aside when Find or Start began a new conversation. */
+  @state() private earlierDraft: { text: string; source: InputSource } | null =
+    null;
   /** Both the popup and a tab were blocked: offer the ordinary link. */
   @state() private windowBlocked = false;
 
@@ -830,6 +832,9 @@ export class PreloopAgentPanel extends LitElement {
       media.addEventListener('change', this.onLayout);
     window.addEventListener('resize', this.onLayout);
     this.layout = panelLayout();
+    // An Ask made while this module was still loading opens the panel now.
+    const waiting = takePendingAsk(this.scope);
+    if (waiting) this.handleAsk(waiting);
   }
 
   disconnectedCallback(): void {
@@ -862,13 +867,36 @@ export class PreloopAgentPanel extends LitElement {
   };
 
   private onAsk = (event: CustomEvent<AskDetail>): void => {
+    // Handled here, so a panel mounted later does not replay it.
+    takePendingAsk(this.scope);
     const detail = event.detail ?? {};
-    // A draft from Find replaces an empty draft, never a different one.
-    if (detail.text && (!this.draft.trim() || this.draft === detail.text)) {
-      this.setDraft(detail.text, detail.source ?? 'typed');
-    }
-    void this.show();
+    if (detail.scope !== undefined && detail.scope !== this.scope) return;
+    this.handleAsk(detail);
   };
+
+  private handleAsk(detail: AskDetail): void {
+    if (detail.fresh) this.startFresh(detail.text ?? '', detail.source);
+    // A draft replaces an empty draft, never a different one.
+    else if (detail.text && (!this.draft.trim() || this.draft === detail.text))
+      this.setDraft(detail.text, detail.source ?? 'typed');
+    void this.show();
+  }
+
+  /**
+   * A new conversation for words from Find or Start. The open thread keeps
+   * running and stays under Sessions; its unsent words can be restored.
+   */
+  private startFresh(text: string, source: InputSource = 'typed'): void {
+    const earlier = this.draft.trim();
+    if (earlier && earlier !== text.trim())
+      this.earlierDraft = { text: this.draft, source: this.source };
+    this.generation++;
+    this.sending = false;
+    this.revising = '';
+    this.requestId = this.requestText = '';
+    this.newConversation();
+    this.setDraft(text, source);
+  }
 
   /** Open the panel, read access (cached first) and focus the field. */
   async show(): Promise<void> {
@@ -900,6 +928,7 @@ export class PreloopAgentPanel extends LitElement {
     this.events = null;
     this.conversationId = '';
     this.draft = this.requestId = this.requestText = '';
+    this.earlierDraft = null;
     this.source = 'typed';
     this.notice = this.loadError = '';
     this.open = this.requestingAccess = false;
@@ -1384,6 +1413,33 @@ export class PreloopAgentPanel extends LitElement {
         }}
         @keydown=${this.onKeydown}
       ></textarea>
+      ${
+        !this.conversationId && this.draft.trim() && !blocked
+          ? html`<p class="meta" data-testid="agent-allowance">
+              Nothing is sent until you choose Send. Send starts one turn as
+              you${remaining === null ? '' : html`, within ${formatUsd(remaining)} left today`}.
+            </p>`
+          : nothing
+      }
+      ${
+        this.earlierDraft
+          ? html`<p class="meta" data-testid="agent-earlier-draft">
+              Your earlier words were set aside.
+              <button
+                class="link"
+                type="button"
+                @click=${() => {
+                  const earlier = this.earlierDraft;
+                  this.earlierDraft = null;
+                  if (earlier) this.setDraft(earlier.text, earlier.source);
+                  void this.updateComplete.then(() => this.input?.focus());
+                }}
+              >
+                Put them back
+              </button>
+            </p>`
+          : nothing
+      }
       ${
         this.notice || blocked
           ? html`<p class="notice" role="status" data-testid="agent-notice">

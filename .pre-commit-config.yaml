@@ -60,6 +60,15 @@ repos:
 
 -   repo: local
     hooks:
+      - id: docs-help-index
+        name: Regenerate the console help index from the docs
+        entry: bash -c 'cd frontend && node scripts/build-docs-index.mjs'
+        language: system
+        files: ^(docs/.*\.md|mkdocs\.yml|frontend/scripts/build-docs-index\.mjs)$
+        pass_filenames: false
+
+-   repo: local
+    hooks:
     -   id: generate-openapi
         name: Generate OpenAPI schema
         entry: python scripts/generate_openapi.py

@@ -428,14 +428,18 @@ describe('Add descriptors', () => {
 
 describe('console-find-dialog', () => {
   let go: sinon.SinonStub;
+  // Docs rows open a new tab; a real one would leave the test page.
+  let open: sinon.SinonStub;
 
   beforeEach(() => {
     go = sinon.stub(Router, 'go').returns(true);
+    open = sinon.stub(window, 'open').returns(null);
     clearFindCache();
   });
 
   afterEach(async () => {
     go.restore();
+    open.restore();
     clearFindCache();
     await setViewport({ width: 1280, height: 800 });
   });
@@ -456,8 +460,11 @@ describe('console-find-dialog', () => {
   const root = (el: ConsoleFindDialog) => el.shadowRoot!;
   const input = (el: ConsoleFindDialog) =>
     root(el).querySelector('input.words') as HTMLInputElement;
+  // Console rows only: docs rows are local help, covered in find-help.test.ts.
   const options = (el: ConsoleFindDialog) => [
-    ...root(el).querySelectorAll<HTMLElement>('[role="option"]'),
+    ...root(el).querySelectorAll<HTMLElement>(
+      '[role="option"]:not([data-kind="doc"])'
+    ),
   ];
 
   async function type(el: ConsoleFindDialog, words: string) {
@@ -920,6 +927,11 @@ describe('console-find-dialog', () => {
     ).to.contain('Searching');
     expect(root(el).textContent).not.to.contain('Pages above');
     await type(el, 'create flow');
+    expect(options(el).map((row) => row.dataset.kind)).to.eql(['action']);
+    // Choose the action explicitly; docs rows may follow it in the list.
+    key(el, 'ArrowDown');
+    await el.updateComplete;
+    key(el, 'ArrowUp');
     await waitUntil(() => options(el).length === 2);
     key(el, 'Enter');
     expect(launch.calledOnceWith('flow.create')).to.be.true;
@@ -1332,6 +1344,7 @@ describe('console-add-menu', () => {
 
 describe('launchers in the console shell', () => {
   let fetchStub: sinon.SinonStub;
+  let features: Record<string, boolean>;
 
   beforeEach(async () => {
     const { resetConsolePreferencesForTest } =
@@ -1353,12 +1366,13 @@ describe('launchers in the console shell', () => {
       social: { twitter: '', linkedin: '', instagram: '' },
     };
     invalidateApiCaches();
+    features = { policies_console: true };
     localStorage.setItem('accessToken', 'test-access-token');
     fetchStub = sinon.stub(window, 'fetch');
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       const body = url.endsWith('/api/v1/features')
-        ? { plugins: [], features: { policies_console: true } }
+        ? { plugins: [], features }
         : url.endsWith('/api/v1/auth/users/me')
           ? {
               id: 'u1',
@@ -1408,6 +1422,47 @@ describe('launchers in the console shell', () => {
 
   const findIn = (el: HTMLElement) =>
     el.shadowRoot!.querySelector('console-find-dialog');
+
+  it('says why Ask is missing when the agent flag is off in the new frame', async () => {
+    const el = await mount(true);
+    const find = findIn(el)! as unknown as {
+      ask: boolean;
+      askUnavailable: string;
+    };
+    await waitUntil(() => find.askUnavailable !== '', 'reason shown');
+    expect(find.ask).to.equal(false);
+    expect(find.askUnavailable).to.equal(
+      'The Preloop agent is not turned on for this Preloop instance.'
+    );
+    expect(
+      fetchStub
+        .getCalls()
+        .map((call) => String(call.args[0]))
+        .filter((url) => /\/agent\//u.test(url))
+    ).to.deep.equal([]);
+  });
+
+  it('offers Ask, not a reason, when the agent flag is on', async () => {
+    features = { policies_console: true, preloop_agent: true };
+    const el = await mount(true);
+    const find = findIn(el)! as unknown as {
+      ask: boolean;
+      askUnavailable: string;
+    };
+    await waitUntil(() => find.ask, 'Ask offered');
+    expect(find.askUnavailable).to.equal('');
+  });
+
+  it('keeps the old frame without Ask or a reason', async () => {
+    features = { policies_console: true, preloop_agent: true };
+    const el = await mount(false);
+    const find = findIn(el) as unknown as {
+      ask: boolean;
+      askUnavailable: string;
+    } | null;
+    expect(find?.ask ?? false).to.equal(false);
+    expect(find?.askUnavailable ?? '').to.equal('');
+  });
 
   it('finds only configured Help choices and opens a link without routing', async () => {
     (window as any).BRAND_CONFIG.docs_url = 'https://example.com/docs';
