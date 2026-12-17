@@ -9,10 +9,13 @@ import { reportFlake } from './scripts/ci-flake-report.mjs';
 import { testConcurrency } from './scripts/test-concurrency.mjs';
 import { desktopMockServerPlugin } from './scripts/desktop-mock-server.mjs';
 import { createModuleRequestDiagnostics } from './scripts/module-request-diagnostics.mjs';
+import { MODULE_RELAY_ENV, relayOrigin, relayTestModules } from './scripts/module-relay.mjs';
 
 const headed = process.env.HEADED === 'true';
 const concurrency = testConcurrency();
 const retryTests = process.env.PRELOOP_CI_TEST_RETRY === '1';
+// Set by scripts/ci-browser-tests.mjs on its transport retry pass only (#3238).
+const relayModules = process.env[MODULE_RELAY_ENV] === '1';
 // Aggregate counts of failed test-server module requests (#3238).
 const moduleRequests = createModuleRequestDiagnostics();
 const reports = [moduleRequests.reporter()];
@@ -66,7 +69,10 @@ const cssInlinePlugin = {
 const browser = playwrightLauncher({
   product: 'chromium',
   launchOptions: { headless: !headed },
-  createPage: async ({ context }) => moduleRequests.observe(await context.newPage()),
+  createPage: async ({ config, context }) => {
+    const page = moduleRequests.observe(await context.newPage());
+    return relayModules ? relayTestModules(page, relayOrigin(config)) : page;
+  },
 });
 
 // The default port finder releases its probe socket before WTR listens.
