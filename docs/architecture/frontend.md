@@ -239,6 +239,25 @@ exchange revision hints and reread the authorized thread. Held calls, reviewed
 examples and Undo receipts come from the server. Dictation fills a draft
 that the person can edit before sending.
 
+The panel can suggest one page or one prefilled draft under the latest
+answered turn (`src/components/agent-suggestion.ts`,
+`backend/preloop/services/agent_suggestions.py`). The server derives it from
+the person's own words, never from the reply, and only when the person holds
+the destination's permissions. A suggestion names a destination from a fixed
+list and only that form's non-sensitive fields; it carries no address,
+identifier, role or credential, and the console resolves the route itself.
+Supported today: Home, Inbox, Approvals, Sessions, Audit log, Agents, Flows,
+Rules, Models, Tools and People; an invitation with the email filled in (role
+left for the person); and Set up review with the repository search and the
+trigger filled in (no repository, tracker or model is selected). Opening needs
+a press. The panel rereads the conversation and requires the same suggestion
+for the same access revision, the shell rereads navigation and the Add
+catalogue, an open dialog or form page is never replaced, and the draft is
+handed over once, in the same session scope. Navigation adds a history entry,
+so Back returns. Opening writes nothing; the form's own Save, Send or Enable
+and every approval gate stay as they were. Other Add forms, model and server
+drafts, and suggestions from the reply itself are not supported.
+
 ### Console surfaces (`src/styles/console-surfaces.css`, `console-styles.css`)
 
 Every console background comes from one surface ladder declared per theme at document level: `--console-page`, `--console-surface`, `--console-surface-raised`, and `--console-hairline`. Declaring them on the document matters because Shoelace's dark theme is a class on `<html>` that shadow-scoped CSS cannot select, while custom properties inherit into every shadow root. In dark mode the ladder gets lighter with elevation (cards carry no border or shadow; the lightness step is the elevation); in light mode cards keep a hairline and the smallest shadow. Two rules follow from it and are enforced across the views: a depth limit of two (page, then surface: nothing inside a card gets a filled box of its own; rows separate by hairline), and states are tints, not paint (status chips are a 16% tint of their tone with dark ink; solid fills survive only on section count badges and the danger pill of a failed run). Link text and meta text are tested for WCAG AA contrast on all three rungs in both themes (`console-surfaces.test.ts`).

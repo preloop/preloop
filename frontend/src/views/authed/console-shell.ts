@@ -72,7 +72,12 @@ import {
 } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import '../../components/console-route-skeleton';
-import { decisionRoute, flowListSession, flowsRoute } from './flows-route';
+import {
+  REVIEW_PERMISSIONS,
+  decisionRoute,
+  flowListSession,
+  flowsRoute,
+} from './flows-route';
 import { showToast } from '../../components/confirm-dialog';
 import '../../components/plan-choice-screen';
 import { consoleDialogStyles } from '../../styles/console-dialog';
@@ -118,6 +123,14 @@ import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
 import { pageTitle } from '../../utils/page-title';
 import { clearPendingAsk } from '../../components/agent-ask';
+import {
+  SUGGESTION_OPEN_EVENT,
+  clearDraft,
+  destinationOf,
+  offerDraft,
+  type OpenOutcome,
+  type OpenRequest,
+} from '../../components/agent-suggestion';
 
 /** Nav items that require at least one of the listed permissions when RBAC is on. */
 const NAV_PERMISSIONS: Record<string, string[]> = {
@@ -830,6 +843,10 @@ export class ConsoleShell extends LitElement {
     this.addEventListener('console-view-updated', this._handleHeadingReady);
     this.addEventListener('console-lane-add', this._laneAdd as EventListener);
     this.addEventListener('console-launch', this._laneLaunch as EventListener);
+    window.addEventListener(
+      SUGGESTION_OPEN_EVENT,
+      this._agentOpen as EventListener
+    );
     window.addEventListener(LOCATION_CHANGED, this._handleLocationChanged);
     window.addEventListener(
       PENDING_APPROVALS_EVENT,
@@ -913,6 +930,7 @@ export class ConsoleShell extends LitElement {
     this._cancelPermissionCheck();
     // Words asked under the previous identity never reach a later panel.
     clearPendingAsk();
+    clearDraft();
     this._scopeReset = false;
     this._accessRevision = '';
     this._findTarget = undefined;
@@ -1385,6 +1403,76 @@ export class ConsoleShell extends LitElement {
     event.stopPropagation();
     void this._launch(event.detail.id);
   };
+
+  /**
+   * A suggestion from the Preloop agent panel, after the person pressed it.
+   * The route comes from the console's own table. Navigation and the form's
+   * permission are read again; the page or form opens with a history entry,
+   * so Back returns. Nothing is saved or sent.
+   */
+  private _agentOpen = (event: CustomEvent<OpenRequest>): void => {
+    const { suggestion, scope, respond } = event.detail;
+    event.preventDefault();
+    void this._openSuggestion(suggestion, scope).then(respond, () =>
+      respond('failed')
+    );
+  };
+
+  /** The permitted tree, read again before a suggestion opens. */
+  private _readNavigation = (): ReturnType<typeof loadNavigation> =>
+    loadNavigation();
+
+  private async _openSuggestion(
+    suggestion: OpenRequest['suggestion'],
+    scope: string
+  ): Promise<OpenOutcome> {
+    if (!this._newFrame || this._windowMode || !scope || scope !== this._scope)
+      return 'denied';
+    const spec = destinationOf(suggestion);
+    const origin = location.href;
+    const [nav, catalogue] = await Promise.all([
+      this._readNavigation(),
+      spec.form ? this._refreshActions() : undefined,
+    ]);
+    if (scope !== this._scope || origin !== location.href) return 'failed';
+    if (!nav || (spec.form && !catalogue)) return 'failed';
+    const { tree, foot, actions } = this._forms(catalogue);
+    const target = new URL(spec.href, location.origin);
+    if (this._deniedPermissionForPath(target.pathname)) return 'denied';
+    if (spec.form === 'person.invite') {
+      if (!actions.some((action) => action.id === 'person.invite'))
+        return 'denied';
+      await this._launch('person.invite', suggestion.draft.email);
+      return location.pathname.startsWith('/console/people') &&
+        new URL(location.href).searchParams.get('dialog') === 'invite'
+        ? 'opened'
+        : 'failed';
+    }
+    if (spec.form === 'review.setup') {
+      if (
+        !actions.some((action) => action.id === 'flow.create') ||
+        !REVIEW_PERMISSIONS.every((p) => hasPermission(this._permissions, p))
+      )
+        return 'denied';
+      const cache = currentConsoleSession()?.cache;
+      if (!cache || cache.disposed) return 'failed';
+      offerDraft('review.setup', cache, suggestion.draft);
+    } else if (
+      ![...tree, ...foot].some(
+        (entry) =>
+          entry.href === spec.href ||
+          entry.links.some((link) => link.href === spec.href)
+      )
+    )
+      return 'denied';
+    const previous = router.location;
+    await router.render(spec.href, { history: 'push' });
+    if (previous === router.location || location.pathname !== target.pathname) {
+      clearDraft();
+      return 'failed';
+    }
+    return 'opened';
+  }
 
   /** Reauthorize first, then hand the draft to the mounted host exactly once. */
   private _launch = async (id: string, email?: string): Promise<void> => {
@@ -2492,6 +2580,11 @@ export class ConsoleShell extends LitElement {
       this._handleShowUpgradeModal
     );
     window.removeEventListener('show-toast', this._handleShowToast);
+    window.removeEventListener(
+      SUGGESTION_OPEN_EVENT,
+      this._agentOpen as EventListener
+    );
+    clearDraft();
     this.removeEventListener('keydown', this._handleKeydown);
     this.removeEventListener(
       'inbox-advisories-changed',

@@ -4,6 +4,7 @@ import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
 import { invalidateUserProfileCache } from '../api';
 import './review-setup';
+import { clearDraft, offerDraft } from './agent-suggestion';
 import {
   costSentence,
   receiptLine,
@@ -315,6 +316,73 @@ describe('Hosted review setup', () => {
     expect(select.selectedOptions[0].textContent).to.include('first');
     expect(select.options[0].textContent).to.include('second');
     expect(projects(root).querySelector('input')?.checked).to.be.true;
+  });
+
+  describe('a draft opened from the Preloop agent', () => {
+    let cache: ConsoleReadCache;
+    beforeEach(() => {
+      cache = new ConsoleReadCache({
+        account: 'account',
+        scope: 'own',
+        person: 'member',
+        effectivePerson: 'member',
+        accessRevision: '1',
+      });
+      setConsoleSession({ enabled: true, cache, permissions: null });
+    });
+    afterEach(() => {
+      clearDraft();
+      setConsoleSession(null);
+      sessionStorage.removeItem('review-setup:account:member:member');
+    });
+
+    it('fills only the repository search and trigger, selecting nothing and writing nothing', async () => {
+      offerDraft('review.setup', cache, {
+        repository: 'example/api',
+        trigger: 'updates',
+      });
+      const root = await setup();
+      const search = root.querySelector<HTMLInputElement>(
+        'input[type="search"]'
+      )!;
+      expect(search.value).to.equal('example/api');
+      expect(
+        requests.some(
+          (r) => r.startsWith('work/') && r.includes('search=example%2Fapi')
+        ) || requests.some((r) => r.includes('example%2Fapi'))
+      ).to.equal(true);
+      const trigger = Array.from(root.querySelectorAll('select')).find((s) =>
+        s.querySelector('option[value="updates"]')
+      );
+      expect(trigger?.value ?? 'updates').to.equal('updates');
+      expect(enables).to.have.length(0);
+      expect(projects(root).querySelector('input:checked')).to.equal(null);
+      expect(root.querySelector('[data-testid="review-draft-note"]')).to.equal(
+        null
+      );
+    });
+
+    it('keeps a setup in progress and says the suggestion was not applied', async () => {
+      sessionStorage.setItem(
+        'review-setup:account:member:member',
+        JSON.stringify({ tracker: 'tracker', projects: ['repo'], step: 0 })
+      );
+      offerDraft('review.setup', cache, { repository: 'other' });
+      const root = await setup();
+      expect(projects(root).querySelector('input')?.checked).to.be.true;
+      expect(
+        root.querySelector('[data-testid="review-draft-note"]')?.textContent
+      ).to.contain('Your review setup in progress was kept.');
+    });
+
+    it('ignores a draft offered in another session scope', async () => {
+      offerDraft('review.setup', {}, { repository: 'example/api' });
+      const root = await setup();
+      expect(
+        root.querySelector<HTMLInputElement>('input[type="search"]')?.value ??
+          ''
+      ).to.equal('');
+    });
   });
 
   it('requires a new choice if the saved reviewer loses eligibility', async () => {

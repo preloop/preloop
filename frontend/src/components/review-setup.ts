@@ -6,6 +6,7 @@ import './what-this-allows';
 import './cost-days';
 import { replaceListFilters } from '../utils/list-filter-url';
 import { currentConsoleSession } from '../console-session';
+import { takeDraft } from './agent-suggestion';
 import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 /**
  * Set up review: hosted pull request reviews in four steps (#3260).
@@ -462,6 +463,8 @@ export class ReviewSetup extends LitElement {
     requests: {},
   };
   @state() private query = '';
+  /** Why a draft from the Preloop agent was not applied. */
+  @state() private draftNote = '';
   @state() private confirmed = false;
   @state() private coverage: ReviewCoverage | null = null;
   @state() private outcomes: Record<string, Outcome> = {};
@@ -671,6 +674,25 @@ export class ReviewSetup extends LitElement {
         )?.executor_eligibility?.hosted?.message ||
         'Add a model available for hosted review.';
       const saved = this.restore();
+      // A draft opened from the Preloop agent fills only the repository
+      // search and the trigger, never a selection, and never replaces
+      // entries already in progress.
+      const offered = takeDraft('review.setup', currentConsoleSession()?.cache);
+      const inProgress = !!(
+        saved.step ||
+        saved.projects?.length ||
+        saved.flows?.length
+      );
+      this.draftNote =
+        offered && inProgress
+          ? 'Your review setup in progress was kept. The suggested values were not applied.'
+          : '';
+      const url = new URL(location.href);
+      const returned =
+        url.searchParams.get('setup') === 'reviews' && saved.step !== 3;
+      const modelId = returned ? url.searchParams.get('ai_model_id') : null;
+      const trackerId = returned ? url.searchParams.get('trackerId') : null;
+      const projectId = trackerId ? url.searchParams.get('project') : null;
       const tracker =
         this.trackers.find((t) => t.id === saved.tracker)?.id ||
         this.trackers[0]?.id ||
@@ -687,7 +709,12 @@ export class ReviewSetup extends LitElement {
         tracker,
         projects: [],
         model: this.models.find((m) => m.id === preferredModel)?.id || '',
-        trigger: saved.trigger === 'updates' ? 'updates' : 'opened',
+        trigger:
+          (offered && !inProgress && offered.trigger
+            ? offered.trigger
+            : saved.trigger) === 'updates'
+            ? 'updates'
+            : 'opened',
         step: 0,
         flows: Array.isArray(saved.flows) ? saved.flows : [],
         requests:
@@ -696,6 +723,8 @@ export class ReviewSetup extends LitElement {
             : {},
       };
       this.preferred = tracker === trackerId ? projectId || '' : '';
+      if (offered && !inProgress && offered.repository)
+        this.query = offered.repository;
       if (tracker && saved.step !== 3) {
         void this.readChoices(preferredModel);
         await this.readPage();
@@ -1299,6 +1328,7 @@ export class ReviewSetup extends LitElement {
         </div>
         <span class="meta">No agent install. No unrelated setup prompts.</span>
       </div>
+      ${this.draftNote ? html`<p class="meta" role="status" data-testid="review-draft-note">${this.draftNote}</p>` : nothing}
       <label class="field"
         >Tracker
         <select

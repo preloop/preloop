@@ -48,6 +48,14 @@ import type { Proposal } from './contribution-result';
 import './access-request-dialog';
 import './agent-dictation';
 import './agent-receipt';
+import {
+  checkSuggestion,
+  formInProgress,
+  requestOpen,
+  type AgentSuggestion,
+  type OpenOutcome,
+} from './agent-suggestion';
+import './agent-suggestion';
 
 // ---------------------------------------------------------------------------
 // Server shapes
@@ -78,6 +86,8 @@ export interface AgentMessage {
   text: string;
   answer: string;
   status: string;
+  /** Untrusted until {@link checkSuggestion} accepts it. */
+  suggestion?: unknown;
 }
 
 export interface AgentHold {
@@ -664,6 +674,8 @@ export class PreloopAgentPanel extends LitElement {
     null;
   /** Both the popup and a tab were blocked: offer the ordinary link. */
   @state() private windowBlocked = false;
+  /** Suggestions being checked or already opened in this view, by id. */
+  @state() private suggestions: Record<string, 'checking' | 'opened'> = {};
 
   @query('textarea') private input?: HTMLTextAreaElement;
   @query('agent-dictation') private dictation?: AgentDictation;
@@ -992,6 +1004,7 @@ export class PreloopAgentPanel extends LitElement {
     this.conversationId = '';
     this.draft = this.requestId = this.requestText = '';
     this.earlierDraft = null;
+    this.suggestions = {};
     this.source = 'typed';
     this.notice = this.loadError = '';
     this.open = this.requestingAccess = false;
@@ -1160,6 +1173,63 @@ export class PreloopAgentPanel extends LitElement {
     if (!box) return;
     this.following = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
   };
+
+  // --- suggested pages and drafts --------------------------------------------
+
+  /**
+   * Open a suggested page or draft after a deliberate press. The snapshot is
+   * read again first: the same suggestion must still be the latest one for
+   * this person's current access. An open form is never replaced, and the
+   * shell checks the route and the form's permission once more.
+   */
+  private async openSuggestion(suggestion: AgentSuggestion): Promise<void> {
+    const id = suggestion.id;
+    const conversation = this.conversationId;
+    const generation = this.generation;
+    const scope = this.scope;
+    if (this.suggestions[id] || !conversation) return;
+    this.suggestions = { ...this.suggestions, [id]: 'checking' };
+    this.notice = '';
+    let outcome: OpenOutcome | 'changed' = 'failed';
+    try {
+      const fresh = await recordRead<AgentEvents>(eventsPath(conversation));
+      if (
+        generation !== this.generation ||
+        conversation !== this.conversationId ||
+        scope !== this.scope
+      )
+        return;
+      this.events = mergeEvents(this.events, fresh);
+      const current = checkSuggestion(last(fresh.messages)?.suggestion);
+      if (
+        !current ||
+        current.id !== id ||
+        current.revision !== suggestion.revision
+      )
+        outcome = 'changed';
+      else if (formInProgress()) outcome = 'busy';
+      else outcome = await requestOpen(current, scope);
+    } catch {
+      outcome = 'failed';
+    }
+    if (generation !== this.generation || scope !== this.scope) return;
+    const next = { ...this.suggestions };
+    if (outcome === 'opened') next[id] = 'opened';
+    else delete next[id];
+    this.suggestions = next;
+    this.notice = {
+      opened: '',
+      changed: 'This suggestion changed. Ask again.',
+      busy: 'Finish or close the open form first. Your entries stay.',
+      denied: 'You cannot open this here. Ask an admin about access.',
+      failed: 'Could not open this. Try again.',
+    }[outcome];
+    // Show the opened page or form; the push layout keeps both in view.
+    if (outcome === 'opened' && this.layout !== 'push') {
+      this.returnFocus = null;
+      this.close();
+    }
+  }
 
   // --- composing and sending -------------------------------------------------
 
@@ -1453,6 +1523,7 @@ export class PreloopAgentPanel extends LitElement {
                   ? html`<p class="answer pending">Working…</p>`
                   : nothing
             }
+            ${this.renderSuggestion(events, message)}
           </div>`
       )}
       <preloop-agent-activity
@@ -1494,6 +1565,28 @@ export class PreloopAgentPanel extends LitElement {
           : nothing
       }
     </div>`;
+  }
+
+  /** Only the latest answered turn may carry a suggestion. */
+  private renderSuggestion(
+    events: AgentEvents,
+    message: AgentMessage
+  ): unknown {
+    if (
+      message !== last(events.messages) ||
+      message.status === 'pending' ||
+      events.pending_turn ||
+      !this.access?.available
+    )
+      return nothing;
+    const suggestion = checkSuggestion(message.suggestion);
+    if (!suggestion) return nothing;
+    return html`<agent-suggestion
+      .suggestion=${suggestion}
+      state=${this.suggestions[suggestion.id] ?? 'ready'}
+      @suggestion-open=${(event: CustomEvent<AgentSuggestion>) =>
+        void this.openSuggestion(event.detail)}
+    ></agent-suggestion>`;
   }
 
   private renderFooter(access: AgentAccess): unknown {
