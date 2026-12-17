@@ -26,6 +26,7 @@ import type { NavAccess, NavEntry } from './console-navigation';
 import { askPreloopAgent, FIND_EVENT } from './agent-ask';
 import {
   DOCS_SITE,
+  docsIndexLoaded,
   loadDocsIndex,
   searchDocs,
   type DocsMatch,
@@ -1720,8 +1721,11 @@ export class ConsoleFindDialog extends LitElement {
                     this._sessionStatus === 'idle' &&
                     !this._searchFailed
                       ? html`<p class="meta" data-testid="find-no-match">
-                          No matches in pages or
-                          docs.${
+                          ${
+                            docsIndexLoaded()
+                              ? 'No matches in pages or docs.'
+                              : 'No matches in pages.'
+                          }${
                             this.ask
                               ? ' Ask the Preloop agent instead.'
                               : ' Try a page name.'
@@ -1754,8 +1758,7 @@ export class ConsoleFindDialog extends LitElement {
                           >
                             <sl-icon name="stars" aria-hidden="true"></sl-icon>
                             <span class="grow"
-                              ><span class="label"
-                                >Ask the Preloop agent is not available</span
+                              ><span class="label">Chat is unavailable</span
                               ><span class="meta"
                                 >${this.askUnavailable}
                                 ${

@@ -1,8 +1,10 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import {
+  docsIndexLoaded,
   loadDocsIndex,
   queryTerms,
+  setDocsImportForTest,
   searchDocs,
   DOCS_SITE,
 } from '../console-docs-search';
@@ -182,6 +184,7 @@ describe('Find help and Ask', () => {
     await type(el, 'xyzzy frobnicate');
     expect(q(el, '[data-testid="find-ask"]')).to.equal(null);
     const row = q(el, '[data-testid="find-ask-unavailable"]')!;
+    expect(row.textContent).to.contain('Chat is unavailable');
     expect(row.textContent).to.contain(reason);
     expect(row.querySelector('a')!.getAttribute('href')).to.equal(DOCS_SITE);
     await type(el, QUESTION);
@@ -227,5 +230,54 @@ describe('Ask before the panel mounts', () => {
     window.addEventListener(FIND_EVENT, handled);
     expect(findWords('anything')).to.equal(true);
     window.removeEventListener(FIND_EVENT, handled);
+  });
+});
+
+describe('Docs index that fails to load', () => {
+  afterEach(async () => {
+    setDocsImportForTest(null);
+    await loadDocsIndex();
+    clearFindCache();
+  });
+
+  it('retries the import after a rejection and never claims no docs match before it loads', async () => {
+    let attempts = 0;
+    setDocsImportForTest(() => {
+      attempts++;
+      return attempts === 1
+        ? Promise.reject(new Error('chunk failed'))
+        : import('../generated/docs-index');
+    });
+    clearFindCache();
+    const el = await fixture<ConsoleFindDialog>(
+      html`<console-find-dialog scope="acct-one:one"></console-find-dialog>`
+    );
+    await el.open();
+    const root = el.shadowRoot!;
+    const input = root.querySelector<HTMLInputElement>('input.words')!;
+    input.value = QUESTION;
+    input.dispatchEvent(new Event('input'));
+    await waitUntil(() =>
+      root.querySelector('[data-testid="find-docs-error"]')
+    );
+    expect(docsIndexLoaded()).to.equal(false);
+    const none = root.querySelector('[data-testid="find-no-match"]');
+    if (none) expect(none.textContent).not.to.contain('docs');
+    root
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="find-docs-error"] button'
+      )!
+      .click();
+    await waitUntil(
+      () => root.querySelectorAll('[data-kind="doc"]').length > 0,
+      'docs appear after Retry'
+    );
+    expect(attempts).to.equal(2);
+    expect(root.querySelector('[data-testid="find-docs-error"]')).to.equal(
+      null
+    );
+    expect(
+      root.querySelector<HTMLElement>('[data-kind="doc"]')!.dataset.href
+    ).to.equal(REVIEW_DOCS);
   });
 });

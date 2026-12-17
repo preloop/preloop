@@ -1110,6 +1110,28 @@ describe('Preloop agent panel', () => {
       expect(writes()).to.have.length(0);
     });
 
+    it('a fresh Ask from Find ends dictation and drops its late words', async () => {
+      const el = await opened();
+      el.draft = 'typed words';
+      const dictation = q<AgentDictation>(el, 'agent-dictation')!;
+      let finish: (words: string | null) => void = () => {};
+      sinon
+        .stub(dictation, 'open')
+        .returns(new Promise((resolve) => (finish = resolve)));
+      const cancel = sinon.spy(dictation, 'cancel');
+      (q(el, '[data-testid="agent-mic"]') as HTMLElement).click();
+      await el.updateComplete;
+      askPreloopAgent({ text: 'Fresh question', fresh: true, scope: el.scope });
+      await el.updateComplete;
+      expect(cancel.calledOnce).to.equal(true);
+      finish('late spoken words');
+      await new Promise((r) => setTimeout(r, 0));
+      await el.updateComplete;
+      expect(el.draft).to.equal('Fresh question');
+      expect(el.source).to.equal('typed');
+      expect(writes()).to.have.length(0);
+    });
+
     it('a cancelled dictation leaves the typed draft as it was', async () => {
       const el = await opened();
       el.draft = 'typed words';
