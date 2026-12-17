@@ -342,7 +342,14 @@ async function signIn(browser: Browser, username: string, frame: Frame) {
             r.request().method() === 'PATCH' &&
             r.ok()
         ),
-        change.click(),
+        (async () => {
+          await change.click();
+          // Switching back asks first: it stops this person's built-in agent work.
+          if (frame !== 'new')
+            await page
+              .getByRole('button', { name: 'Stop my work and switch back' })
+              .click();
+        })(),
       ]);
       await page
         .getByText('Sign out', { exact: true })
