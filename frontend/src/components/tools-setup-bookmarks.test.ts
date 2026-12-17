@@ -212,6 +212,32 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     );
   });
 
+  it('returns to setup when a connection is added without sign-in', async () => {
+    await start('?setup=mcp');
+    await waitUntil(() =>
+      inner('connection-setup-page')?.querySelector('mcp-connection-setup')
+    );
+    inner('connection-setup-page')!
+      .querySelector('mcp-connection-setup')!
+      .dispatchEvent(new CustomEvent('setup-add-server'));
+    await waitUntil(() =>
+      inner('server-inventory')?.querySelector('connect-server')
+    );
+    expect(sessionStorage.getItem(SETUP_RESUME)).to.equal('discovery:');
+    inner('server-inventory')!
+      .querySelector('connect-server')!
+      .dispatchEvent(new CustomEvent('close-modal', { detail: true }));
+    await waitUntil(() =>
+      inner('connection-setup-page')?.querySelector('mcp-connection-setup')
+    );
+    expect(location.search).to.equal('?setup=mcp');
+    expect(sessionStorage.getItem(SETUP_RESUME)).to.equal(null);
+    expect(
+      resumeSetupAddress(location.origin + '/console/tools#setup_mcp=success')
+    ).to.equal(null);
+    expect(writes).to.deep.equal([]);
+  });
+
   it('opens access setup on the tool set directory', async () => {
     await start('?setup=access');
     await waitUntil(() => root().querySelector('tool-sets-panel'));

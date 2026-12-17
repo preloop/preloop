@@ -247,7 +247,7 @@ export class ConnectionSetupPage extends LitElement {
                     this.select(e.detail)}
                   @setup-add-server=${() => {
                     remember('discovery:');
-                    go('/console/tools?dialog=connect');
+                    go('/console/tools?dialog=connect&setup_return=mcp');
                   }}
                   @setup-connect-server=${(e: CustomEvent<string>) =>
                     void this.connect(e.detail)}
@@ -275,6 +275,19 @@ declare global {
   interface HTMLElementTagNameMap {
     'connection-setup-page': ConnectionSetupPage;
   }
+}
+
+/**
+ * When the connect form opened from setup closes in the page (saved without
+ * provider sign-in, or cancelled), forget the pending sign-in and return to
+ * setup. Returns false when the form was not opened from setup.
+ */
+export function returnToSetup(href: string): boolean {
+  const url = new URL(href);
+  if (url.searchParams.get('setup_return') !== 'mcp') return false;
+  remember(null);
+  go('/console/tools?setup=mcp');
+  return true;
 }
 
 /**
