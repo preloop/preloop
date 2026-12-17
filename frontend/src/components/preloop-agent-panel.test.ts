@@ -20,6 +20,7 @@ import {
   type AgentAccess,
   allowanceHint,
   payerCopy,
+  SET_ASIDE_LIMIT,
   unavailableCopy,
 } from './preloop-agent-panel';
 import './preloop-agent-panel';
@@ -276,6 +277,31 @@ describe('Preloop agent panel', () => {
       box.dispatchEvent(new Event('input'));
       await el.updateComplete;
       expect(catalogReads()).to.have.length(1);
+      expect(writes()).to.have.length(0);
+    });
+
+    it('labels the personal daily limit apart from a used-up allowance', async () => {
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      route = hostedRoute(0);
+      const el = await opened('Summarize review blockers');
+      await waitUntil(
+        () =>
+          q(el, '[data-testid="agent-allowance"]')?.textContent?.includes(
+            'separate from the account allowance'
+          ),
+        'limit line'
+      );
+      const line = q<HTMLElement>(el, '[data-testid="agent-allowance"]')!;
+      expect(line.textContent).to.match(
+        /personal daily limit\s+\(\$4\.96 left today\)/
+      );
+      expect(
+        q<HTMLElement>(el, '[data-testid="agent-footer"]')!.textContent
+      ).to.contain('Your daily limit: $4.96 left today');
+      // The payer caveat is unchanged.
+      expect(
+        q<HTMLElement>(el, '[data-testid="agent-payer"]')!.textContent
+      ).to.contain('The allowance looks used up');
       expect(writes()).to.have.length(0);
     });
 
@@ -1701,6 +1727,132 @@ describe('Preloop agent panel: Ask from Find and Start', () => {
     )!.click();
     await el.updateComplete;
     expect(el.draft).to.equal('Unsent follow-up');
+    // Its conversation comes back with it, and the newer words wait aside.
+    expect(el.conversationId).to.equal(THREAD);
+    expect(el.setAside.map((e) => e.text)).to.deep.equal(['Second question']);
     expect(writes()).to.have.length(1);
+  });
+
+  const asideTexts = (el: PreloopAgentPanel) => el.setAside.map((e) => e.text);
+
+  it('keeps the original draft through rapid sequential Asks', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'Draft kept for later', scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    askPreloopAgent({
+      text: 'Pause the nightly flow',
+      fresh: true,
+      scope: SCOPE,
+    });
+    await el.updateComplete;
+    askPreloopAgent({ text: 'Invite a reviewer', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    expect(el.draft).to.equal('Invite a reviewer');
+    expect(asideTexts(el)).to.deep.equal([
+      'Pause the nightly flow',
+      'Draft kept for later',
+    ]);
+    const items = el.shadowRoot!.querySelectorAll(
+      '[data-testid="agent-set-aside"]'
+    );
+    expect(items).to.have.length(2);
+    expect(writes()).to.have.length(0);
+  });
+
+  it('keeps every Ask made in the same tick, mounted or not yet', async () => {
+    askPreloopAgent({ text: 'First early', fresh: true, scope: SCOPE });
+    askPreloopAgent({ text: 'Second early', fresh: true, scope: SCOPE });
+    const el = await mount();
+    await waitUntil(() => el.access !== null, 'access loads');
+    expect(el.draft).to.equal('Second early');
+    expect(asideTexts(el)).to.deep.equal(['First early']);
+    askPreloopAgent({ text: 'Third', fresh: true, scope: SCOPE });
+    askPreloopAgent({ text: 'Fourth', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    expect(el.draft).to.equal('Fourth');
+    expect(asideTexts(el)).to.deep.equal([
+      'Third',
+      'Second early',
+      'First early',
+    ]);
+    expect(writes()).to.have.length(0);
+  });
+
+  it('puts words back reversibly and discards only on request', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'Original words', scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    askPreloopAgent({ text: 'Newer question', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    const buttons = () => [
+      ...el.shadowRoot!.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="agent-set-aside"] button'
+      ),
+    ];
+    expect(buttons().map((b) => b.textContent!.trim())).to.deep.equal([
+      'Put them back',
+      'Discard',
+    ]);
+    expect(buttons()[0].getAttribute('aria-label')).to.equal(
+      'Put back: Original words'
+    );
+    buttons()[0].click();
+    await el.updateComplete;
+    expect(el.draft).to.equal('Original words');
+    expect(asideTexts(el)).to.deep.equal(['Newer question']);
+    expect(el.shadowRoot!.activeElement).to.equal(
+      el.shadowRoot!.querySelector('textarea')
+    );
+    // Undo the put-back: the same control swaps them again.
+    buttons()[0].click();
+    await el.updateComplete;
+    expect(el.draft).to.equal('Newer question');
+    expect(asideTexts(el)).to.deep.equal(['Original words']);
+    buttons()[1].click();
+    await el.updateComplete;
+    expect(asideTexts(el)).to.deep.equal([]);
+    expect(el.draft).to.equal('Newer question');
+    expect(writes()).to.have.length(0);
+  });
+
+  it('refuses a new Ask at the limit instead of overwriting', async () => {
+    const el = await mount();
+    askPreloopAgent({ text: 'Words 0', scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    for (let i = 1; i <= SET_ASIDE_LIMIT; i++) {
+      askPreloopAgent({ text: `Words ${i}`, fresh: true, scope: SCOPE });
+      await el.updateComplete;
+    }
+    expect(el.setAside).to.have.length(SET_ASIDE_LIMIT);
+    askPreloopAgent({ text: 'One too many', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    expect(el.draft).to.equal(`Words ${SET_ASIDE_LIMIT}`);
+    expect(el.setAside).to.have.length(SET_ASIDE_LIMIT);
+    expect(asideTexts(el)).to.include('Words 0');
+    expect(asideTexts(el)).not.to.include('One too many');
+    expect(el.notice).to.contain('were not added');
+    expect(writes()).to.have.length(0);
+  });
+
+  it('holds set-aside words in memory only and drops them with the identity', async () => {
+    const before = { ...localStorage };
+    const session = { ...sessionStorage };
+    const el = await mount();
+    askPreloopAgent({ text: 'private draft words', scope: SCOPE });
+    await waitUntil(() => el.access !== null, 'access loads');
+    askPreloopAgent({ text: 'Next question', fresh: true, scope: SCOPE });
+    await el.updateComplete;
+    for (const store of [localStorage, sessionStorage])
+      for (let i = 0; i < store.length; i++)
+        expect(store.getItem(store.key(i)!) ?? '').not.to.contain(
+          'private draft'
+        );
+    expect(Object.keys(localStorage)).to.have.members(Object.keys(before));
+    expect(Object.keys(sessionStorage)).to.have.members(Object.keys(session));
+    el.scope = 'acct-two:two';
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(el.setAside).to.deep.equal([]);
+    expect(el.shadowRoot!.textContent).not.to.contain('private draft');
   });
 });

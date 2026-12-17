@@ -79,12 +79,22 @@ _INVITE = re.compile(
     r"invit(?:e|ation)(?:\s+form)?\s+(?:for|to)\s+(?P<email>\S+?)",
     re.I,
 )
+# An imperative ("Set up code review") or the plain question ("How do I set up
+# code review?"). Either may name a repository search and a trigger; any other
+# word makes the whole request unsupported.
+_REVIEW_ASK = (
+    r"(?:(?:how\s+(?:do|can|should)\s+(?:i|we)|help\s+me(?:\s+to)?|"
+    r"(?:can|could)\s+you\s+help\s+me|i\s+(?:want|would\s+like)\s+to)\s+)?"
+)
 _REVIEW = re.compile(
-    r"(?:set ?up|create|start|draft|prepare|open)\s+(?:an?\s+|the\s+)?"
-    r"(?:code|pull request|pr|merge request)\s+review(?:s|er)?"
+    _REVIEW_ASK + r"(?:set ?up|create|start|draft|prepare|open|configure|enable|add)\s+"
+    r"(?:an?\s+|the\s+)?"
+    r"(?:code|pull request|pr|merge request)\s+review(?:s|er|ing)?"
     r"(?:\s+(?:workflow|flow|form))?"
-    r"(?:\s+for\s+(?P<repo>\S+?))?"
-    r"(?:\s+on\s+(?P<when>every update|updates|new pull requests|opened))?",
+    r"(?:\s+for\s+(?:the\s+)?(?:repo(?:sitory)?\s+)?(?P<repo>\S+?)"
+    r"(?:\s+repo(?:sitory)?)?)?"
+    r"(?:\s+(?:on|for|when)\s+(?P<when>every update|each update|updates|"
+    r"every push|new pull requests|opened|a pull request is opened))?",
     re.I,
 )
 
@@ -130,12 +140,14 @@ def suggest(text: str, allowed: Callable[[str], bool]) -> Suggestion | None:
         draft: dict[str, str] = {}
         repo = review["repo"]
         if repo:
-            if not REPOSITORY.fullmatch(repo):
+            if not REPOSITORY.fullmatch(repo) or ".." in repo:
                 return None
             draft["repository"] = repo
         when = (review["when"] or "").lower()
         if when:
-            draft["trigger"] = "updates" if "update" in when else "opened"
+            draft["trigger"] = (
+                "updates" if "update" in when or "push" in when else "opened"
+            )
         return Suggestion("draft.review.setup", draft)
     invite = _INVITE.fullmatch(words)
     if invite:

@@ -13,7 +13,12 @@
  * view; when two views race, the server admits one and the other draft stays.
  * Held calls and receipts are rendered from server records only.
  */
-import { ASK_EVENT, takePendingAsk, type AskDetail } from './agent-ask';
+import {
+  ASK_EVENT,
+  takePendingAsk,
+  takePendingAsks,
+  type AskDetail,
+} from './agent-ask';
 import {
   LitElement,
   css,
@@ -120,6 +125,32 @@ export interface AgentEvents {
 export type InputSource = 'typed' | 'voice';
 
 export { ASK_EVENT, askPreloopAgent, type AskDetail } from './agent-ask';
+
+/** Unsent words kept aside in memory, with the conversation they belong to. */
+export interface SetAside {
+  text: string;
+  source: InputSource;
+  conversationId: string;
+}
+
+/** Said when the account allowance is used up or held, beside the limit. */
+const LIMIT_APART =
+  'Your daily limit is separate from the account allowance above.';
+
+/** At most this many sets of words wait aside; more are refused, not dropped. */
+export const SET_ASIDE_LIMIT = 5;
+
+function sameAside(a: SetAside, b: SetAside): boolean {
+  return (
+    a.text.trim() === b.text.trim() && a.conversationId === b.conversationId
+  );
+}
+
+/** A short single-line preview of set-aside words. */
+function preview(text: string): string {
+  const line = text.trim().replace(/\s+/g, ' ');
+  return line.length > 60 ? `${line.slice(0, 59)}…` : line;
+}
 
 /** Suggested outcomes fill the draft; the person still reviews and sends. */
 export const STARTERS: readonly string[] = [
@@ -669,9 +700,12 @@ export class PreloopAgentPanel extends LitElement {
   @state() private person = '';
   @state() private following = true;
   @state() private offline = !navigator.onLine;
-  /** Unsent words set aside when Find or Start began a new conversation. */
-  @state() private earlierDraft: { text: string; source: InputSource } | null =
-    null;
+  /**
+   * Unsent words set aside when Find or Start began a new conversation,
+   * newest first, each with the conversation it was written in. Held in
+   * memory for this account and identity only; never stored or sent.
+   */
+  @state() setAside: SetAside[] = [];
   /** Both the popup and a tab were blocked: offer the ordinary link. */
   @state() private windowBlocked = false;
   /** Suggestions being checked or already opened in this view, by id. */
@@ -749,6 +783,35 @@ export class PreloopAgentPanel extends LitElement {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
         overflow-wrap: anywhere;
+      }
+      .aside p {
+        margin: 0;
+      }
+      .aside ul {
+        margin: 4px 0 0;
+        padding: 0;
+        list-style: none;
+      }
+      .aside li {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 10px;
+        padding: 4px 0;
+        border-top: 1px solid var(--console-hairline);
+      }
+      .aside-text {
+        flex: 1 1 12rem;
+        min-width: 0;
+        color: var(--console-body-color, inherit);
+      }
+      .aside-where {
+        color: var(--console-meta-color);
+      }
+      @media (pointer: coarse) {
+        .aside .link {
+          min-height: 44px;
+        }
       }
       a,
       .link {
@@ -907,8 +970,7 @@ export class PreloopAgentPanel extends LitElement {
     window.addEventListener('resize', this.onLayout);
     this.layout = panelLayout();
     // An Ask made while this module was still loading opens the panel now.
-    const waiting = takePendingAsk(this.scope);
-    if (waiting) this.handleAsk(waiting);
+    for (const waiting of takePendingAsks(this.scope)) this.handleAsk(waiting);
   }
 
   disconnectedCallback(): void {
@@ -958,12 +1020,12 @@ export class PreloopAgentPanel extends LitElement {
 
   /**
    * A new conversation for words from Find or Start. The open thread keeps
-   * running and stays under Sessions; its unsent words can be restored.
+   * running and stays under Sessions; its unsent words are set aside with
+   * it, so they can be put back. When the set-aside list is full nothing is
+   * replaced: the new words are refused with a notice instead.
    */
   private startFresh(text: string, source: InputSource = 'typed'): void {
-    const earlier = this.draft.trim();
-    if (earlier && earlier !== text.trim())
-      this.earlierDraft = { text: this.draft, source: this.source };
+    if (!this.keepAside(text)) return;
     this.dictation?.cancel();
     this.generation++;
     this.sending = false;
@@ -971,6 +1033,73 @@ export class PreloopAgentPanel extends LitElement {
     this.requestId = this.requestText = '';
     this.newConversation();
     this.setDraft(text, source);
+  }
+
+  /**
+   * Set the current unsent words aside before they are replaced.
+   *
+   * @param incoming The words about to take the field.
+   * @returns False when the list is full and the field must stay as it is.
+   */
+  private keepAside(incoming: string): boolean {
+    const text = this.draft.trim();
+    if (!text || text === incoming.trim()) return true;
+    const entry: SetAside = {
+      text: this.draft,
+      source: this.source,
+      conversationId: this.conversationId,
+    };
+    if (this.setAside.some((e) => sameAside(e, entry))) return true;
+    if (this.setAside.length >= SET_ASIDE_LIMIT) {
+      this.notice = `${SET_ASIDE_LIMIT} earlier drafts are already set aside. Put one back or discard one, then ask again. Your new words were not added.`;
+      return false;
+    }
+    this.setAside = [entry, ...this.setAside];
+    return true;
+  }
+
+  /**
+   * Put set-aside words back, with the conversation they belong to. The
+   * words in the field are set aside in turn, so this can be undone.
+   */
+  private putBack(entry: SetAside): void {
+    const rest = this.setAside.filter((e) => e !== entry);
+    const current: SetAside = {
+      text: this.draft,
+      source: this.source,
+      conversationId: this.conversationId,
+    };
+    this.setAside =
+      current.text.trim() && !rest.some((e) => sameAside(e, current))
+        ? [current, ...rest]
+        : rest;
+    this.notice = '';
+    if (entry.conversationId !== this.conversationId) {
+      this.dictation?.cancel();
+      this.generation++;
+      this.sending = false;
+      this.revising = '';
+      this.requestId = this.requestText = '';
+      this.stopFollowing();
+      this.events = null;
+      this.conversationId = entry.conversationId;
+      this.follow();
+    }
+    this.setDraft(entry.text, entry.source);
+    void this.updateComplete.then(() => this.input?.focus());
+  }
+
+  /** Discard one set of set-aside words, deliberately. */
+  private discardAside(entry: SetAside): void {
+    this.setAside = this.setAside.filter((e) => e !== entry);
+    this.notice = '';
+    void this.updateComplete.then(() =>
+      (
+        this.renderRoot.querySelector<HTMLElement>(
+          '[data-testid="agent-set-aside"] button'
+        ) ?? this.input
+      )?.focus()
+    );
   }
 
   /** Open the panel, read access (cached first) and focus the field. */
@@ -1003,7 +1132,7 @@ export class PreloopAgentPanel extends LitElement {
     this.events = null;
     this.conversationId = '';
     this.draft = this.requestId = this.requestText = '';
-    this.earlierDraft = null;
+    this.setAside = [];
     this.suggestions = {};
     this.source = 'typed';
     this.notice = this.loadError = '';
@@ -1628,27 +1757,60 @@ export class PreloopAgentPanel extends LitElement {
         !this.conversationId && this.draft.trim() && !blocked
           ? html`<p class="meta" data-testid="agent-allowance">
               Nothing is sent until you choose Send. Send starts one turn as
-              you${remaining === null ? '' : html`, within ${formatUsd(remaining)} left today`}.
+              you${
+                remaining === null
+                  ? ''
+                  : html`, within your personal daily limit
+                    (${formatUsd(remaining)} left today)`
+              }.${
+                remaining !== null &&
+                (this.allowance === 'spent' || this.allowance === 'held')
+                  ? ` ${LIMIT_APART}`
+                  : nothing
+              }
             </p>`
           : nothing
       }
       ${
-        this.earlierDraft
-          ? html`<p class="meta" data-testid="agent-earlier-draft">
-              Your earlier words were set aside.
-              <button
-                class="link"
-                type="button"
-                @click=${() => {
-                  const earlier = this.earlierDraft;
-                  this.earlierDraft = null;
-                  if (earlier) this.setDraft(earlier.text, earlier.source);
-                  void this.updateComplete.then(() => this.input?.focus());
-                }}
-              >
-                Put them back
-              </button>
-            </p>`
+        this.setAside.length
+          ? html`<div class="meta aside" data-testid="agent-earlier-draft">
+              <p>
+                Your earlier words were set aside (${this.setAside.length} of
+                ${SET_ASIDE_LIMIT}). Put them back to continue, or discard them.
+              </p>
+              <ul>
+                ${this.setAside.map(
+                  (entry) =>
+                    html`<li data-testid="agent-set-aside">
+                      <span class="aside-text"
+                        >“${preview(entry.text)}”${
+                          entry.conversationId
+                            ? html` <span class="aside-where"
+                                >· earlier conversation</span
+                              >`
+                            : nothing
+                        }</span
+                      >
+                      <button
+                        class="link"
+                        type="button"
+                        aria-label="Put back: ${preview(entry.text)}"
+                        @click=${() => this.putBack(entry)}
+                      >
+                        Put them back
+                      </button>
+                      <button
+                        class="link"
+                        type="button"
+                        aria-label="Discard: ${preview(entry.text)}"
+                        @click=${() => this.discardAside(entry)}
+                      >
+                        Discard
+                      </button>
+                    </li>`
+                )}
+              </ul>
+            </div>`
           : nothing
       }
       ${
@@ -1730,7 +1892,9 @@ export class PreloopAgentPanel extends LitElement {
         ${[
           access.model,
           `${events?.turns ?? 0} ${events?.turns === 1 ? 'ask' : 'asks'}`,
-          remaining === null ? null : `${formatUsd(remaining)} left today`,
+          remaining === null
+            ? null
+            : `Your daily limit: ${formatUsd(remaining)} left today`,
         ]
           .filter(Boolean)
           .join(' · ')}
