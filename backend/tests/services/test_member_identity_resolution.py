@@ -509,3 +509,40 @@ def test_agent_grant_lifecycle(fixture: SimpleNamespace, operation: str) -> None
     assert not connections.assignments(f.db, f.server, agent_id=uid)
     assert refusal(f, worker).reason == "assignment_required"
     assert token(f, caller(f.a)) == TOKENS["a"]
+
+
+@pytest.mark.parametrize(
+    ("selection", "affected"),
+    [("server", True), ("named", True), ("disabled", False), ("unrelated", False)],
+)
+def test_mode_preview_before_discovery(
+    fixture: SimpleNamespace, selection: str, affected: bool
+) -> None:
+    """An empty catalog must not hide a caller bound to this server."""
+    from preloop.models.crud import tool_sets
+
+    f = fixture
+    binding = tool_sets.save(
+        f.db,
+        f.server.account_id,
+        f.a.id,
+        None,
+        name="Example set",
+        slug="example-set",
+        description="",
+        enabled=selection != "disabled",
+        include_builtins=selection == "unrelated",
+        members=set()
+        if selection == "unrelated"
+        else {(f.server.id, "lookup" if selection == "named" else None)},
+        read_only=True,
+        validate_inventory=False,
+        commit=False,
+    )
+    f.scoped.tool_set_id = binding.id
+    for mode in ("per_member", "shared"):
+        f.server.connection_mode = mode
+        f.db.flush()
+        result = connections.mode_change(f.db, f.server.id, f.a)
+        ids = {caller["principal_id"] for caller in result["callers"]}
+        assert (f.scoped.id in ids) is affected

@@ -749,6 +749,28 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
     )
     callers: list[dict[str, Any]] = []
 
+    def reaches_server(surface: tool_sets.ToolSurface) -> bool:
+        """Use explicit selections until discovery supplies tools and read hints."""
+        if tools:
+            return any(surface.allows(server_id, name) for name in tools)
+        # Missing inventory is not evidence that access is impossible. Intersect
+        # named selections, treating a whole-server selection as a wildcard.
+        candidates: set[str] | None = None
+        denied: set[str] = set()
+        for layer in (surface, *surface.inherited):
+            if not layer.enabled:
+                return False
+            denied.update(
+                name
+                for (sid, name), rule in layer.rules.items()
+                if sid == server_id and name and rule == "deny"
+            )
+            if (server_id, None) in layer.members:
+                continue
+            names = {name for sid, name in layer.members if sid == server_id and name}
+            candidates = names if candidates is None else candidates & names
+        return candidates is None or bool(candidates - denied)
+
     def include(
         kind: str,
         name: str,
@@ -764,7 +786,7 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
             )
         except LookupError:
             return
-        if surface and not any(surface.allows(server_id, tool) for tool in tools):
+        if surface and not reaches_server(surface):
             return
         callers.append(
             dict(
