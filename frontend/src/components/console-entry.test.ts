@@ -11,7 +11,11 @@ import { getUserProfile, invalidateApiCaches, signOut } from '../api';
 import { currentConsoleSession } from '../console-session';
 import { router } from '../router';
 import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
-import { resetConsolePreferencesForTest } from '../utils/console-preferences';
+import {
+  consoleSwitchState,
+  getConsolePreferences,
+  resetConsolePreferencesForTest,
+} from '../utils/console-preferences';
 import { beginOverviewShell } from '../utils/overview-bootstrap';
 import { AppHeader } from './app-header';
 import { consoleRouteLoaders } from './console-route-loaders';
@@ -28,6 +32,7 @@ describe('console entry with the prerendered landing page', () => {
   const start = location.href;
   let read: sinon.SinonStub;
   let refresh: sinon.SinonStub;
+  let choice: sinon.SinonStub;
   let overview: string;
   let requests: string[];
   let modern: boolean;
@@ -63,6 +68,17 @@ describe('console entry with the prerendered landing page', () => {
     requests = [];
     read = sinon.stub().callsFake(() => profile());
     refresh = sinon.stub();
+    choice = sinon.stub().callsFake(() =>
+      Response.json({
+        scope: 'scope',
+        revision: '1',
+        new_console: modern,
+        revealed: [],
+        sections: {},
+        pins: [],
+        show_everything: false,
+      })
+    );
     overview = '{"paths":[]}\n';
     sinon.stub(window, 'fetch').callsFake(async (url, init) => {
       const path = new URL(String(url), location.origin).pathname;
@@ -71,16 +87,7 @@ describe('console entry with the prerendered landing page', () => {
       if (path.endsWith('/auth/refresh')) return refresh();
       if (path.endsWith('/features'))
         return Response.json({ features: { policies_console: true } });
-      if (path.endsWith('/console/me'))
-        return Response.json({
-          scope: 'scope',
-          revision: '1',
-          new_console: modern,
-          revealed: [],
-          sections: {},
-          pins: [],
-          show_everything: false,
-        });
+      if (path.endsWith('/console/me')) return choice();
       if (path.endsWith('/console/navigation'))
         return Response.json({
           scope: 'scope',
@@ -410,6 +417,9 @@ describe('console entry with the prerendered landing page', () => {
           '/console?range=7d#home'
         );
         expect(attempts('GET /api/v1/console/me')).to.equal(1);
+        expect(attempts('GET /api/v1/console/navigation')).to.equal(+enabled);
+        if (!enabled)
+          expect(attempts('GET /api/v1/account/details')).to.equal(0);
         await router.render('/console/settings/profile');
         await router.render('/console');
         expect(shell()?.querySelector(leaf)).to.exist;
@@ -421,6 +431,51 @@ describe('console entry with the prerendered landing page', () => {
       }
     );
   }
+
+  for (const status of [403, 404, 503]) {
+    it(`keeps verified Classic routes after a preference reread returns ${status}`, async () => {
+      modern = false;
+      choice.onSecondCall().resolves(new Response(null, { status }));
+      await enter('/console/settings/profile');
+      await waitUntil(() => shell()?.querySelector('profile-view'));
+      const cache = currentConsoleSession()!.cache;
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: 'preloop.console.changed' })
+      );
+      await router.render('/console/settings/appearance', { history: 'push' });
+      expect(choice.callCount).to.equal(2);
+      expectSignOuts(0, 0);
+      expect(getConsolePreferences().scope).to.equal('');
+      expect(consoleSwitchState()).to.equal('hidden');
+      expect(cache.disposed).to.be.true;
+      expect(shell()?.shadowRoot?.querySelector('#console-nav')).to.exist;
+      expect(shell()?.querySelector('appearance-view')).to.exist;
+      expect(attempts('GET /api/v1/console/navigation')).to.equal(0);
+      expect(attempts('GET /api/v1/account/details')).to.equal(0);
+      await router.render('/console/rules', { history: 'push' });
+      await waitUntil(panel);
+      expect(panel()!.shadowRoot!.querySelector('h2')!.textContent).to.equal(
+        'Permission required'
+      );
+      expect(requests.some((url) => /policies|tool-access-rules/.test(url))).to
+        .be.false;
+    });
+  }
+
+  it('still expires a Classic session on a definitive preference 401', async () => {
+    modern = false;
+    choice.onSecondCall().resolves(new Response(null, { status: 401 }));
+    await enter('/console/settings/profile');
+    await waitUntil(() => shell()?.querySelector('profile-view'));
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'preloop.console.changed' })
+    );
+    await router.render('/console/settings/appearance', { history: 'push' });
+    await waitUntil(() => location.pathname === '/login');
+    expectSignOuts(0, 1);
+    expect(currentConsoleSession() === null).to.be.true;
+    expect(attempts('GET /api/v1/console/navigation')).to.equal(0);
+  });
 
   it('lets a definitive 401 expire the session exactly once', async () => {
     read.callsFake(() => new Response(null, { status: 401 }));

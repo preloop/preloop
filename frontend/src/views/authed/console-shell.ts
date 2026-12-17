@@ -120,7 +120,9 @@ import {
   setConsoleFramesAvailable,
   prepareConsoleFrame,
   preparedConsoleFrame,
+  readFrameAccount,
   subscribeConsolePreferences,
+  type PreferenceChange,
 } from '../../utils/console-preferences';
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
@@ -1619,6 +1621,20 @@ export class ConsoleShell extends LitElement {
   /** Entering the new frame or a new scope reads the permitted tree once. */
   private _loadNavigation(): void {
     const cache = currentConsoleSession()?.cache;
+    // A Classic boot did not need the new frame's account label.
+    if (cache && !this._accountName && this._profile) {
+      this._accountName = 'Account';
+      this._memberships = null;
+      void readFrameAccount(
+        this._profile.account_id,
+        hasCapability(this.features, 'multi_account')
+      ).then(({ accountName, memberships }) => {
+        if (!this.isConnected || cache !== currentConsoleSession()?.cache)
+          return;
+        this._memberships = memberships;
+        this._accountName = accountName;
+      });
+    }
     void loadNavigation()
       .catch(() => null)
       .then(() => {
@@ -1811,9 +1827,20 @@ export class ConsoleShell extends LitElement {
    * The frame choice changed (this tab's person menu, or another tab). Only
    * the chrome changes: the routed child, its draft, focus and scroll stay.
    */
-  private _handlePreferencesChanged = () => {
+  private _handlePreferencesChanged = (change: PreferenceChange) => {
     if (!this._permissionsLoaded) return;
     const preferences = getConsolePreferences();
+    // Classic access comes from the verified profile. An unavailable choice
+    // drops the scoped cache without withdrawing that profile or its guards.
+    if (
+      !preferences.scope &&
+      change === 'preferences' &&
+      !this._newFrame &&
+      this._profile
+    ) {
+      this._refreshSession();
+      return;
+    }
     // Reset belongs to an identity change or a revocation. Neither is
     // a request to switch frames or pin a Sessions URL.
     if (!preferences.scope) {

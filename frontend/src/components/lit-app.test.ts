@@ -758,7 +758,7 @@ describe('LitApp routing', () => {
     );
   }
 
-  function holdChoice() {
+  function holdChoice(choice: boolean | null = true) {
     resetConsolePreferencesForTest();
     invalidateApiCaches();
     let release!: () => void;
@@ -805,7 +805,7 @@ describe('LitApp routing', () => {
             pin_scope: 'personal',
             pins: [{ list: 'inbox', filters: { kind: 'failures' } }],
             revision: '1',
-            new_console: true,
+            new_console: choice,
             revealed: [],
           });
         }
@@ -829,6 +829,41 @@ describe('LitApp routing', () => {
       }
     );
     return { calls, release };
+  }
+
+  function expectFrameReads(calls: string[], count: number): void {
+    for (const path of ['/console/navigation', '/account/details']) {
+      expect(
+        calls.filter((url) => url.endsWith(path)),
+        path
+      ).to.have.length(count);
+    }
+  }
+
+  for (const choice of [null, false]) {
+    it(`keeps a Classic model link free of new frame reads (${choice})`, async () => {
+      const { calls, release } = holdChoice(choice);
+      const target =
+        '/console/ai-models/abcd0000-0000-4000-8000-000000000001?pricing=edit';
+      history.replaceState({}, '', target);
+      const app = await fixture<LitApp>(html`<lit-app></lit-app>`);
+      await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
+      try {
+        expectFrameReads(calls, 0);
+      } finally {
+        release();
+      }
+      await waitUntil(() =>
+        app.shadowRoot!.querySelector('console-shell > ai-model-detail-view')
+      );
+      const shell = app.shadowRoot!.querySelector('console-shell')!;
+      await waitUntil(() => shell.shadowRoot?.querySelector('#console-nav'));
+      expect(location.pathname + location.search).to.equal(target);
+      expect(calls.filter((url) => url.endsWith('/console/me'))).to.have.length(
+        1
+      );
+      expectFrameReads(calls, 0);
+    });
   }
 
   for (const [path, leaf] of [
@@ -883,6 +918,7 @@ describe('LitApp routing', () => {
     const main = el.shadowRoot!.querySelector('main')!;
     try {
       await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
+      expectFrameReads(calls, 0);
       expect(!!main.querySelector('agent-sessions-view,runtime-sessions-view'))
         .to.be.false;
       expect(
@@ -907,6 +943,7 @@ describe('LitApp routing', () => {
     expect(
       shell.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
     ).to.equal('Example');
+    expectFrameReads(calls, 1);
     // An unpositioned alias lets the case choose Replay for ended recordings.
     // Keep an explicit mode, the active range and the fragment on either path.
     for (const path of ['sessions', 'runtime-sessions']) {
@@ -940,12 +977,12 @@ describe('LitApp routing', () => {
             calls.some((url) => url.endsWith('/console/me'))
           );
           expect(main.querySelector('tools-view') !== null).to.be.false;
-          expect(calls.some((url) => url.endsWith('/console/navigation'))).to.be
-            .true;
+          expectFrameReads(calls, 0);
         } finally {
           release();
         }
         await waitUntil(() => main.querySelector('tools-view'));
+        expectFrameReads(calls, 1);
         expect(main.querySelector('tools-view')!['activeTab']).to.equal('mcp');
         expect(location.search).not.to.contain(tab);
       }

@@ -24,7 +24,10 @@ import {
   pendingDecision,
   refreshInboxCount,
 } from '../../console-inbox-item';
-import { currentConsoleSession } from '../../console-session';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 
 function json(body: unknown): Response {
@@ -528,6 +531,26 @@ describe('console frame in the shell', () => {
     // The old frame marks Policies active on the new Rules path.
     const active = el.shadowRoot!.querySelector('a.sidebar-link.active');
     expect(active?.getAttribute('href')).to.equal('/console/policies');
+  });
+
+  it('loads the authorized name and one mask only on switching to the new frame', async () => {
+    const el = await mount();
+    const child = el.firstElementChild;
+    const count = (path: string): number =>
+      fetchStub.getCalls().filter((call) => String(call.args[0]).endsWith(path))
+        .length;
+    expect(count('/account/details')).to.equal(0);
+    expect(count('/console/navigation')).to.equal(0);
+    await setNewConsole(true);
+    await waitUntil(() =>
+      el
+        .shadowRoot!.querySelector('.frame-account')
+        ?.textContent?.includes('Example Org')
+    );
+    await nav(el).updateComplete;
+    expect(el.firstElementChild).to.equal(child);
+    expect(count('/account/details')).to.equal(1);
+    expect(count('/console/navigation')).to.equal(1);
   });
 
   for (const [width, side] of [
@@ -2769,6 +2792,8 @@ describe('console frame in the shell', () => {
         await late;
         await clock.tickAsync(0);
         if (boundary === 'switch') {
+          // The verified profile now precedes the choice and account label.
+          await consoleSessionReady();
           expect(currentConsoleSession()?.cache.scope.account).to.equal(
             'account-2'
           );
