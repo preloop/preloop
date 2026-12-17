@@ -44,6 +44,9 @@ async def test_streamed_line_reuses_fresh_masking_snapshot_for_delivery() -> Non
                 CredentialMasker.from_values([TOKEN, later]),
             ],
         ) as lookup,
+        patch(
+            "preloop.services.realtime_visibility.can_share_event", return_value=True
+        ),
         patch("preloop.services.execution_realtime.run_db_async", side_effect=run_db),
         patch(
             "preloop.services.execution_realtime.crud_realtime.allocate_sequence",
@@ -462,6 +465,9 @@ async def test_large_live_event_truncates_normalized_payload() -> None:
         patch(
             "preloop.models.crud.execution_credentials.for_execution",
             return_value=CredentialMasker.from_values([TOKEN]),
+        ),
+        patch(
+            "preloop.services.realtime_visibility.can_share_event", return_value=True
         ),
         patch("preloop.services.execution_realtime.run_db_async", side_effect=run_db),
         patch(

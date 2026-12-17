@@ -18,7 +18,6 @@ from preloop.models.crud import (
     crud_user,
 )
 from preloop.models.models.flow_execution import resolve_execution_agent_selection
-from preloop.services.event_webhooks.emitters import emit_session_ended
 from preloop.services.flow_timeout_budget import (
     RUNTIME_DEADLINE_GRACE_SECONDS,
     confirmation_nudge_timeout_seconds,
@@ -140,18 +139,13 @@ def end_flow_execution_runtime_session(
     if account_id is None or execution_id is None:
         return False
     try:
-        session = crud_runtime_session.get_by_source(
+        if not crud_runtime_session.end_for_execution(
             db,
             account_id=account_id,
-            session_source_type="flow_execution",
-            session_source_id=str(execution_id),
-        )
-        if session is None or session.ended_at is not None:
+            execution_id=execution_id,
+            ended_at=ended_at or datetime.now(timezone.utc),
+        ):
             return False
-        session.ended_at = ended_at or datetime.now(timezone.utc)
-        session.last_activity_at = session.ended_at
-        db.add(session)
-        emit_session_ended(db, session, reason="execution_finished")
         db.commit()
         return True
     except Exception as exc:
