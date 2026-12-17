@@ -620,7 +620,10 @@ export class McpConnectionSetup extends LitElement {
     const set = sets.find((row) => row.slug === this.slug);
     const member =
       server?.connection_mode === 'per_member'
-        ? memberConnection(server.member_connection_state)
+        ? memberConnection(
+            server.member_connection_state,
+            server.member_sign_in_error
+          )
         : undefined;
     return html`
       <section aria-labelledby="mcp-connection-title">

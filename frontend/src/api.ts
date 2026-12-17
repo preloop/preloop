@@ -9449,7 +9449,7 @@ export async function getInvitations(
 ): Promise<import('./types').InvitationListResponse> {
   let url = `${REST_API_PREFIX}/invitations?skip=${skip}&limit=${limit}`;
   if (status) {
-    url += `&status=${status}`;
+    url += `&status_filter=${status}`;
   }
   const response = await fetchWithAuth(url);
   if (!response.ok) {
@@ -9459,17 +9459,45 @@ export async function getInvitations(
 }
 
 export async function createInvitation(
-  invitationData: import('./types').InvitationCreate
+  invitationData: import('./types').InvitationCreate,
+  options: Pick<AuthFetchOptions, 'passive'> = {}
 ): Promise<import('./types').UserInvitation> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/invitations', {
     method: 'POST',
+    passive: options.passive,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(invitationData),
   });
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to create invitation')
+    const data = await response.json().catch(() => null);
+    const detail = data?.detail;
+    const code = detail?.code;
+    // Older servers only identified the gate and suggested the next tier.
+    const teamRequired =
+      response.status === 402 &&
+      (detail?.required_plan === 'team' ||
+        (code === 'seat_limit_reached' &&
+          ['free', 'pro'].includes(detail.plan_id)) ||
+        (code === 'upgrade_required' && detail.feature === 'rbac'));
+    let message = extractErrorMessage(data, 'Failed to create invitation');
+    if (teamRequired) {
+      message = 'Inviting teammates needs the Team plan';
+    } else if (
+      detail &&
+      typeof detail === 'object' &&
+      !Array.isArray(detail) &&
+      !detail.message
+    ) {
+      message =
+        code === 'seat_limit_reached'
+          ? 'No seats are available on this plan.'
+          : 'The invitation was refused. Check your access and try again.';
+    }
+    throw new ApiError(
+      message,
+      response.status,
+      code,
+      teamRequired ? { ...detail, required_plan: 'team' } : detail
     );
   }
   return response.json();

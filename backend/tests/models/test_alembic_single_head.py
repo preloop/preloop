@@ -880,6 +880,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert set_presets.down_revision == proposals.revision
     browser_observation = script.get_revision("20270220_browser_observation")
     assert browser_observation.down_revision == set_presets.revision
+    sign_in_error = script.get_revision("20270221_sign_in_error")
+    assert sign_in_error.down_revision == browser_observation.revision
     server_owners = script.get_revision("20270221_server_owners")
-    assert server_owners.down_revision == browser_observation.revision
+    assert server_owners.down_revision == sign_in_error.revision
     assert script.get_heads() == [server_owners.revision]

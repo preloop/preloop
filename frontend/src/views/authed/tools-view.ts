@@ -37,7 +37,10 @@ import type { AccountGovernanceDefaults, McpDefault } from '../../types';
 import '../../components/mcp-server-form';
 import type { MCPServerForm } from '../../components/mcp-server-form';
 import '../../components/upstream-connections';
-import type { ConnectionState } from '../../utils/mcp-sign-in';
+import {
+  watchPendingSignIns,
+  type ConnectionState,
+} from '../../utils/mcp-sign-in';
 import {
   clearRuleSuggestions,
   pendingRuleSuggestions,
@@ -218,6 +221,36 @@ function selectValue(event: Event): string {
 
 @customElement('tools-view')
 export class ToolsView extends LitElement {
+  constructor() {
+    super();
+    watchPendingSignIns(
+      this,
+      () =>
+        this.mcpServers.some((s) => s.member_connection_state === 'connecting'),
+      async () => {
+        const previous = this.mcpServers;
+        const servers: MCPServer[] | null = await getMCPServers().catch(
+          () => null
+        );
+        if (!servers || this.mcpServers !== previous || !this.isConnected)
+          return;
+        this._updateMemberConnections(
+          servers.flatMap((server) =>
+            server.member_connection_state
+              ? [
+                  {
+                    server_id: server.id,
+                    state: server.member_connection_state,
+                    sign_in_error: server.member_sign_in_error,
+                  },
+                ]
+              : []
+          )
+        );
+      }
+    );
+  }
+
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private tools: ToolWithRules[] = [];
   @state() private mcpServers: MCPServer[] = [];
@@ -3030,16 +3063,24 @@ export class ToolsView extends LitElement {
     `;
   }
 
-  private _memberConnectionsChanged(
-    event: CustomEvent<Array<{ server_id: string; state: ConnectionState }>>
+  private _updateMemberConnections(
+    rows: Array<{
+      server_id: string;
+      state: ConnectionState;
+      sign_in_error?: string | null;
+    }>
   ): void {
-    const states = new Map(
-      event.detail.map((row) => [row.server_id, row.state])
-    );
+    const states = new Map(rows.map((row) => [row.server_id, row]));
     const update = (server: MCPServer): MCPServer => {
-      const state = states.get(server.id);
-      return state && state !== server.member_connection_state
-        ? { ...server, member_connection_state: state }
+      const row = states.get(server.id);
+      return row &&
+        (row.state !== server.member_connection_state ||
+          row.sign_in_error !== server.member_sign_in_error)
+        ? {
+            ...server,
+            member_connection_state: row.state,
+            member_sign_in_error: row.sign_in_error,
+          }
         : server;
     };
     this.mcpServers = this.mcpServers.map(update);
@@ -3672,7 +3713,7 @@ export class ToolsView extends LitElement {
       <div class="column-layout extra-wide">
         <div
           class="main-column"
-          @member-connections-changed=${this._memberConnectionsChanged}
+          @member-connections-changed=${(event: CustomEvent) => this._updateMemberConnections(event.detail)}
         >
           ${
             this.isAddingMCPServer && this._canCreateMcpServer()

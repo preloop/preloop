@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270221_server_owners"
-down_revision = "20270220_browser_observation"
+down_revision = "20270221_sign_in_error"
 branch_labels = None
 depends_on = None
 

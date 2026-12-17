@@ -172,6 +172,11 @@ export class LitApp extends LitElement {
       },
       { path: '/login', component: 'login-view' },
       {
+        path: '/join-invitation',
+        component: 'join-invitation-view',
+        load: () => import('../views/public/join-invitation-view'),
+      },
+      {
         path: '/enroll-sign-in',
         component: 'sign-in-enrollment-view',
         load: () => import('../views/public/sign-in-enrollment-view'),

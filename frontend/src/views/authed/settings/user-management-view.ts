@@ -1,4 +1,6 @@
 import '../../../components/preloop-invite-dialog';
+import './invitation-management-view';
+import type { InvitationManagementView } from './invitation-management-view';
 import { renderRoles, roleStyles } from '../../../components/role-picker';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
@@ -781,6 +783,13 @@ export class UserManagementView extends LitElement {
         </div>
       </sl-card>
       ${
+        this.editPermissions.allows('view_users')
+          ? html`<invitation-management-view
+              .directory=${{ users: this.users, roles: this.roles }}
+            ></invitation-management-view>`
+          : nothing
+      }
+      ${
         this.advancedRolesEnabled
           ? html`<details class="people-options">
               <summary>Roles and permissions</summary>
@@ -820,6 +829,12 @@ export class UserManagementView extends LitElement {
       <preloop-invite-dialog
         ?open=${this.inviting}
         @close=${() => (this.inviting = false)}
+        @invitations-sent=${() =>
+          this.renderRoot
+            .querySelector<InvitationManagementView>(
+              'invitation-management-view'
+            )
+            ?.fetchInvitations()}
       ></preloop-invite-dialog>
 
       ${

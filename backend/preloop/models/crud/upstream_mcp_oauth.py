@@ -31,6 +31,29 @@ from preloop.utils.encryption import decrypt_value, encrypt_value
 INCOMPLETE_SIGN_IN = "Sign-in not completed."
 
 
+# Only protocol constants may outlive the browser-bound callback. Free-form
+# errors and descriptions can include secrets or details about another user.
+_AUTHORIZATION_ERRORS = frozenset(
+    {
+        "invalid_request",
+        "unauthorized_client",
+        "access_denied",
+        "unsupported_response_type",
+        "invalid_scope",
+        "server_error",
+        "temporarily_unavailable",
+        "interaction_required",
+        "login_required",
+        "account_selection_required",
+        "consent_required",
+        "invalid_client",
+        "invalid_redirect_uri",
+        "invalid_grant",
+        "invalid_target",
+    }
+)
+
+
 ACCOUNT_CALL_OPTIONS = (
     *IDENTITY_FLAG_KEYS,
     "approval_workflow",
@@ -76,6 +99,8 @@ class OAuthSnapshot:
     connection_id: UUID | None = None
     switch_shared: bool = False
     discovery_only: bool = False
+    agent_id: UUID | None = None
+    api_key_id: UUID | None = None
 
 
 def digest(value: str) -> str:
@@ -428,6 +453,7 @@ class CRUDUpstreamMCPOAuth:
         row.version += 1
         if isinstance(row, models.UpstreamConnection):
             row.authorization_id = uuid4()
+            row.sign_in_error = None
         else:
             # The provider may never redirect back. Save the outcome before
             # leaving the console, in the same commit as the pending grant.
@@ -544,6 +570,11 @@ class CRUDUpstreamMCPOAuth:
             raise OAuthContextError(
                 "OAuth authorization context is expired or mismatched."
             )
+        # Consuming the one-use transaction precedes network I/O. Give the
+        # exchange a bounded lease so open tabs keep watching until it finishes.
+        if isinstance(row, models.UpstreamConnection):
+            row.lease_id = uuid4()
+            row.lease_until = datetime.now(timezone.utc) + timedelta(seconds=30)
         snapshot = OAuthSnapshot(
             server.id,
             server.account_id,
@@ -552,7 +583,14 @@ class CRUDUpstreamMCPOAuth:
             server.transport,
             context["config"],
             verifier=context["verifier"],
+            lease_id=row.lease_id,
             connection_id=transaction.connection_id,
+            agent_id=row.agent_id
+            if isinstance(row, models.UpstreamConnection)
+            else None,
+            api_key_id=row.api_key_id
+            if isinstance(row, models.UpstreamConnection)
+            else None,
             switch_shared=context.get("switch_shared") is True,
             discovery_only=(
                 server.connection_mode == "per_member"
@@ -595,6 +633,8 @@ class CRUDUpstreamMCPOAuth:
         self._store(db, server, row, config)
         row.version += 1
         row.state = "connected"
+        if isinstance(row, models.UpstreamConnection):
+            row.sign_in_error = None
         row.lease_id = row.lease_until = row.retry_at = None
         db.commit()
         return True
@@ -612,7 +652,7 @@ class CRUDUpstreamMCPOAuth:
         row = self._selected(db, server, connection_id)
         now = datetime.now(timezone.utc)
         config = self._config(db, server, row)
-        if row.lease_id:
+        if row.lease_id and row.state != "connecting":
             if row.lease_until and row.lease_until > now:
                 db.commit()
                 return None
@@ -677,7 +717,12 @@ class CRUDUpstreamMCPOAuth:
         return snapshot
 
     def fail(
-        self, db: Session, snapshot: OAuthSnapshot, *, retry_after: float | None = None
+        self,
+        db: Session,
+        snapshot: OAuthSnapshot,
+        *,
+        retry_after: float | None = None,
+        provider_error: str | None = None,
     ) -> None:
         """Release a lease without making an ambiguous token reusable."""
         server = self._server(db, snapshot.server_id, snapshot.account_id)
@@ -685,6 +730,12 @@ class CRUDUpstreamMCPOAuth:
         if snapshot.connection_id is not None:
             retry_after = None
         if row.version == snapshot.version and row.lease_id == snapshot.lease_id:
+            if isinstance(row, models.UpstreamConnection) and row.state == "connecting":
+                row.sign_in_error = (
+                    provider_error
+                    if provider_error in _AUTHORIZATION_ERRORS
+                    else "authorization_failed"
+                )
             row.lease_id = row.lease_until = None
             row.state = (
                 "connected"

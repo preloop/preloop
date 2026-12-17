@@ -25,6 +25,7 @@ export interface MCPServer {
   owner_user_id?: string | null;
   connection_state?: ConnectionState | null;
   member_connection_state?: ConnectionState | null;
+  member_sign_in_error?: string | null;
   created_at: string;
   updated_at: string;
   tool_count?: number;

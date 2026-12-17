@@ -334,6 +334,9 @@ class MCPServerResponse(MCPServerBase):
         None,
         description="Signed-in member's personal state for a per-member server.",
     )
+    member_sign_in_error: str | None = Field(
+        None, description="Safe OAuth error code for the member's unfinished sign-in."
+    )
     warnings: List[str] = Field(
         default_factory=list,
         description=(

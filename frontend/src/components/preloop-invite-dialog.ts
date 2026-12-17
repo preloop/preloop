@@ -1,6 +1,13 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { getTeams, getRoles, getFeatures, createInvitation } from '../api';
+import {
+  ApiError,
+  getTeams,
+  getRoles,
+  getFeatures,
+  createInvitation,
+} from '../api';
+import { startTeamTrial, takeInviteDraft } from './invitation-checkout';
 import type { Team, Role } from '../types';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
@@ -46,7 +53,8 @@ export class PreloopInviteDialog extends LitElement {
       }
 
       .error-alert {
-        margin-top: 1rem;
+        display: block;
+        overflow-wrap: anywhere;
       }
 
       .success-alert,
@@ -55,7 +63,7 @@ export class PreloopInviteDialog extends LitElement {
       }
 
       .failure-list {
-        margin: var(--sl-spacing-x-small) 0 0;
+        margin: var(--sl-spacing-x-small) 0;
         padding-left: var(--sl-spacing-large);
       }
 
@@ -107,10 +115,52 @@ export class PreloopInviteDialog extends LitElement {
   @state()
   private unsentInvites: FailedInvite[] = [];
 
+  @state() private teamRequired = false;
   private closeTimer?: number;
   /** Whether the teams and roles have been asked for. */
   private dataRequested = false;
   @state() private loadFailed = false;
+
+  protected async firstUpdated(): Promise<void> {
+    const draft = await takeInviteDraft().catch(() => null);
+    if (!draft || !this.isConnected || this.open) return;
+    this.emailsText = draft.emails;
+    this.selectedRoleIds = draft.roleIds;
+    this.selectedTeamIds = draft.teamIds;
+    this.open = true;
+  }
+
+  protected updated(changed: Map<string, unknown>): void {
+    if (changed.has('error') && this.error) {
+      // Wait until Shoelace has rendered the alert inside the scrolling body.
+      requestAnimationFrame(() =>
+        this.renderRoot
+          .querySelector('.error-alert')
+          ?.scrollIntoView({ block: 'start' })
+      );
+    }
+  }
+
+  private async checkout(): Promise<void> {
+    if (this.isSending) return;
+    this.isSending = true;
+    try {
+      const message = await startTeamTrial({
+        emails: this.emailsText,
+        roleIds: this.selectedRoleIds,
+        teamIds: this.selectedTeamIds,
+      });
+      if (message) {
+        this.teamRequired = false;
+        this.error = message;
+      }
+    } catch (error) {
+      this.error =
+        error instanceof Error ? error.message : 'Could not open checkout.';
+    } finally {
+      this.isSending = false;
+    }
+  }
 
   /**
    * The teams and roles are read when the dialog first opens, not when the
@@ -126,6 +176,7 @@ export class PreloopInviteDialog extends LitElement {
       this.selectedRoleIds = [];
       this.selectedTeamIds = [];
       this.emailsText = '';
+      this.teamRequired = false;
       this.error = null;
       this.successMessage = null;
       this.failedInvites = [];
@@ -213,6 +264,7 @@ export class PreloopInviteDialog extends LitElement {
 
   async handleSendInvitations(): Promise<void> {
     if (this.isLoading || this.loadFailed || this.isSending) return;
+    this.teamRequired = false;
     this.error = null;
     this.successMessage = null;
     this.failedInvites = [];
@@ -237,16 +289,19 @@ export class PreloopInviteDialog extends LitElement {
     try {
       const results = await Promise.allSettled(
         emails.map((email) =>
-          createInvitation({
-            email,
-            role_ids: this.advancedRolesEnabled
-              ? this.selectedRoleIds
-              : undefined,
-            team_ids:
-              this.selectedTeamIds.length > 0
-                ? this.selectedTeamIds
+          createInvitation(
+            {
+              email,
+              role_ids: this.advancedRolesEnabled
+                ? this.selectedRoleIds
                 : undefined,
-          })
+              team_ids:
+                this.selectedTeamIds.length > 0
+                  ? this.selectedTeamIds
+                  : undefined,
+            },
+            { passive: true }
+          )
         )
       );
       const failed: FailedInvite[] = [];
@@ -260,6 +315,12 @@ export class PreloopInviteDialog extends LitElement {
             });
           }
         } else {
+          if (
+            result.reason instanceof ApiError &&
+            result.reason.detail?.required_plan === 'team'
+          ) {
+            this.teamRequired = true;
+          }
           failed.push({
             email: emails[index],
             reason:
@@ -287,11 +348,12 @@ export class PreloopInviteDialog extends LitElement {
       if (failed.length > 0) {
         // Keep only the failed addresses, so a retry does not invite the
         // others twice.
-        this.emailsText = failed.map((entry) => entry.email).join('\n');
+        if (sent > 0)
+          this.emailsText = failed.map((entry) => entry.email).join('\n');
         this.failedInvites = failed;
         this.error =
           sent > 0
-            ? `Sent ${sent} · ${failed.length} failed. The failed ${failed.length === 1 ? 'address is' : 'addresses are'} left above to retry.`
+            ? `Sent ${sent} · ${failed.length} failed. The failed ${failed.length === 1 ? 'address is' : 'addresses are'} left in the form to retry.`
             : `No invitations were sent.`;
         return;
       }
@@ -344,9 +406,46 @@ export class PreloopInviteDialog extends LitElement {
         style="--width: 38rem;"
       >
         <div class="form-grid">
+          ${
+            this.error
+              ? html`
+                  <sl-alert
+                    variant="danger"
+                    open
+                    class="error-alert"
+                    role="alert"
+                  >
+                    <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+                    ${this.error}
+                    ${
+                      this.failedInvites.length > 0
+                        ? html`<ul class="failure-list">
+                            ${this.failedInvites.map(
+                              (entry) =>
+                                html`<li>${entry.email}: ${entry.reason}</li>`
+                            )}
+                          </ul>`
+                        : ''
+                    }
+                    ${
+                      this.teamRequired
+                        ? html`
+                            <sl-button
+                              variant="primary"
+                              size="small"
+                              ?loading=${this.isSending}
+                              @click=${this.checkout}
+                              >Start Team trial</sl-button
+                            >
+                          `
+                        : ''
+                    }
+                  </sl-alert>
+                `
+              : ''
+          }
           <div class="role-hint">
-            Each person chooses their own username and password or signs in with
-            single sign-on when available.
+            People can join with their existing account or create one.
           </div>
           <sl-textarea
             label="Email addresses"
@@ -440,31 +539,6 @@ export class PreloopInviteDialog extends LitElement {
             )}
           </sl-select>
 
-          ${
-            this.error
-              ? html`
-                  <sl-alert
-                    variant="danger"
-                    open
-                    class="error-alert"
-                    role="alert"
-                  >
-                    <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
-                    ${this.error}
-                    ${
-                      this.failedInvites.length > 0
-                        ? html`<ul class="failure-list">
-                            ${this.failedInvites.map(
-                              (entry) =>
-                                html`<li>${entry.email}: ${entry.reason}</li>`
-                            )}
-                          </ul>`
-                        : ''
-                    }
-                  </sl-alert>
-                `
-              : ''
-          }
           ${
             this.unsentInvites.length > 0
               ? html`

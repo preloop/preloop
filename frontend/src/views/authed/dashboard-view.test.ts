@@ -660,6 +660,7 @@ describe('DashboardView', () => {
             email: 'tester@example.com',
             email_verified: true,
             is_superuser: meSuperuser,
+            is_account_owner: true,
             permissions: mePermissions,
           });
         }
@@ -1616,6 +1617,13 @@ describe('DashboardView', () => {
       await waitUntil(
         () => element.shadowRoot?.querySelector('.welcome-container'),
         'get-started card never rendered'
+      );
+      expect(
+        element.shadowRoot
+          ?.querySelector('.welcome-container')
+          ?.textContent?.replace(/\s+/g, ' ')
+      ).to.contain(
+        'Waiting for an invitation? Ask your admin to invite tester@example.com'
       );
       // The theme-aware badge is decorative for screen readers.
       expect(

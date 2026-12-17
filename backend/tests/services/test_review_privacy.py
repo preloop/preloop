@@ -126,9 +126,9 @@ def test_no_auxiliary_requests() -> None:
 
 
 @pytest.mark.parametrize("stream", [True, False])
-@pytest.mark.parametrize("tamper", [False, True])
+@pytest.mark.parametrize("tamper,retry", [(False, False), (True, False), (False, True)])
 def test_real_adapter_checks_wire(
-    stream: bool, tamper: bool, monkeypatch: pytest.MonkeyPatch
+    stream: bool, tamper: bool, retry: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     m = model()
     service = gateway(m)
@@ -147,6 +147,8 @@ def test_real_adapter_checks_wire(
 
     def send(_transport: object, request: httpx.Request) -> httpx.Response:
         sent.append(request)
+        if retry and len(sent) == 1:
+            return httpx.Response(502, json={"error": {"message": "synthetic"}})
         result = {
             "id": "gen-test",
             "provider": "Host A",
@@ -186,8 +188,10 @@ def test_real_adapter_checks_wire(
         ),
         patch(
             "preloop.services.openai_gateway._upstream_retry_max_attempts",
-            return_value=1,
+            return_value=2 if retry else 1,
         ),
+        patch("preloop.services.openai_gateway._sleep_before_upstream_retry"),
+        patch.object(review_privacy.logger, "info") as audit,
     ):
         secret.return_value.resolve_ai_model_credentials.return_value = SimpleNamespace(
             credential_type="api_key",
@@ -207,18 +211,37 @@ def test_real_adapter_checks_wire(
                 else:
                     service.create_response(payload)
             assert not sent
+            audit.assert_not_called()
             return
         if stream:
             list(service.stream_response(payload))
         else:
             service.create_response(payload)
-    assert len(sent) == 1
+    assert len(sent) == (2 if retry else 1)
+    assert service._strict_dispatches is not None
+    assert service._strict_dispatches.count == len(sent)
+    execution = service.auth_context.api_key.context_data["flow_execution_id"]
+    assert [args[0] % args[1:] for args, _ in audit.call_args_list] == [
+        f"strict_review_dispatch execution_id={execution} gateway_request_id={service._gateway_request_id} attempt={n}"
+        for n in range(1, len(sent) + 1)
+    ]
     assert str(sent[0].url) == m.api_endpoint + "/chat/completions"
     body = json.loads(sent[0].content)
     assert body["provider"] == m.model_parameters["provider"]
     assert "models" not in body
     assert service._last_upstream_generation_id == "gen-test"
     assert service._last_upstream_provider == "Host A"
+    previous = service._gateway_request_id
+    service._begin_request_accounting()
+    assert service._strict_dispatches is None
+    assert service._gateway_request_id != previous
+
+
+def test_reject_invalid_dispatch_identity() -> None:
+    with pytest.raises(ModelGatewayAPIError):
+        review_privacy.StrictDispatches("synthetic-secret", uuid4().hex)
+    with pytest.raises(ModelGatewayAPIError):
+        review_privacy.StrictDispatches(uuid4(), None)
 
 
 def test_classifier_does_not_get_review_context() -> None:
@@ -280,6 +303,7 @@ def test_no_redirect_or_fallback_even_if_adapter_alters_request(
             destination, headers={"Authorization": "Bearer synthetic"}, json=body
         )
 
+    dispatches = review_privacy.StrictDispatches(uuid4(), uuid4().hex)
     for override in (
         {"provider": {"zdr": False}},
         {"models": ["unapproved/model"]},
@@ -287,10 +311,15 @@ def test_no_redirect_or_fallback_even_if_adapter_alters_request(
     ):
         body = {"model": m.model_identifier, **m.model_parameters, **override}
         with pytest.raises(ModelGatewayAPIError):
-            review_privacy.checked_completion(complete, m, kwargs, lambda _: None)
-    assert not sent
+            review_privacy.checked_completion(
+                complete, m, kwargs, lambda _: None, dispatches
+            )
+    assert not sent and dispatches.count == 0
     body = {"model": m.model_identifier, **m.model_parameters}
-    response = review_privacy.checked_completion(complete, m, kwargs, lambda _: None)
+    response = review_privacy.checked_completion(
+        complete, m, kwargs, lambda _: None, dispatches
+    )
+    assert dispatches.count == 1
     assert response.status_code == 307 and sent == [destination]
 
 
