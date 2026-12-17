@@ -200,6 +200,39 @@ def new_console(db: Session, user: models.User) -> bool:
     return bool(frame and frame.new_console is True)
 
 
+def _readable_history(
+    db: Session, user: models.User, flow: models.Flow | None
+) -> UUID | None:
+    """Apply both endpoint permissions and resource policy to the bound host."""
+    if not flow or not flow.builtin_agent or flow.account_id != user.account_id:
+        return None
+    ctx = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    for permission in ("view_flows", "view_runtime_sessions"):
+        if (
+            not user_holds_permission(db, user, permission)
+            or not authorize(ctx, permission, None).allowed
+        ):
+            return None
+    if not filter_viewable(db, user, VISIBLE_FLOW, [flow]):
+        return None
+    return flow.id
+
+
+def history_flow_id(db: Session, user: models.User) -> UUID | None:
+    """Resolve the current reader's private host without model or budget lookups."""
+    if not instance_enabled() or not personal(user) or not new_console(db, user):
+        return None
+    policy = agent_settings.get(db, user.account_id)
+    # Account disablement stops new turns. Existing records keep the same
+    # read policy as the agent panel until the person or instance opts out.
+    if not policy or not policy.flow_id or not rollout(db, user):
+        return None
+    flow = crud_flow.get(
+        db, id=policy.flow_id, account_id=user.account_id, include_builtin=True
+    )
+    return _readable_history(db, user, flow)
+
+
 def eligibility(
     db: Session, user: models.User, *, lock: bool = False
 ) -> dict[str, Any]:
@@ -350,17 +383,8 @@ def eligibility(
         if member and flag
         else [],
         flow_id=(flow.id if flow and reason in {"daily_cap", "available"} else None),
-        history_flow_id=flow.id
-        if (
-            flow
-            and flow.builtin_agent
-            and frame
-            and flag
-            and member
-            and allowed("view_flows")
-            and allowed("view_runtime_sessions")
-            and filter_viewable(db, user, VISIBLE_FLOW, [flow])
-        )
+        history_flow_id=_readable_history(db, user, flow)
+        if flag and frame and member and personal(user)
         else None,
         hosted=settings.flow_artifact_direct_upload,
     )

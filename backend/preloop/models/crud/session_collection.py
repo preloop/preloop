@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.schemas.session_reader import SessionQuery
 
+from .agent_settings import private_sources
 from .console_search import matches_word, normalize_query, normalized
 from .runtime_session import CRUDRuntimeSession, _exclude_internal_usage_condition
 from .runtime_session_activity import prompt_boundary
@@ -253,6 +254,10 @@ def _runtime(scope: ReaderScope, snapshot: datetime, subject: str | None) -> Any
         .where(
             Runtime.account_id == scope.account,
             Runtime.created_at <= snapshot,
+            or_(
+                Runtime.session_source_type != "flow_execution",
+                Runtime.session_source_id.notin_(private_sources(scope.account)),
+            ),
             ~select(Binding.id)
             .where(
                 Binding.account_id == scope.account,
