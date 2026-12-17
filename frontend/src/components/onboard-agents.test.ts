@@ -685,6 +685,173 @@ describe('Onboard agents (new console)', () => {
     expect(session.cache.disposed).to.equal(false);
   });
 
+  it('rail: rebinds the receipt when only the installation or decision changes', async () => {
+    const OTHER = '00000000-0000-4000-8000-000000000006';
+    const KEY2 = '00000000-0000-4000-8000-000000000007';
+    const receipt = (id: string) => ({
+      id: 'evt-' + id,
+      agent_kind: 'claude_code',
+      extension_kind: 'skill',
+      extension_id: id,
+      revision: 1,
+      decision: 'approved',
+      at: '2026-12-16T11:00:00Z',
+      version: '1.0.0',
+      content_scope: 'exact',
+      content_hash: null,
+      href: '/console/agents/extensions/claude_code/skill/' + id,
+    });
+    // Synthetic replies keyed by the bound pair; some are held open.
+    const held = new Map<string, () => void>();
+    const answers: Record<string, { status: number; body: unknown }> = {
+      [`${INSTALLATION}/${KEY}`]: { status: 200, body: receipt('first-skill') },
+      [`${OTHER}/${KEY}`]: { status: 200, body: receipt('second-skill') },
+      [`${OTHER}/${KEY2}`]: { status: 403, body: { detail: 'Refused.' } },
+    };
+    api = mockApi({ routes: routes() });
+    const hold = new Set<string>();
+    api.stub
+      .withArgs(
+        sinon.match((u: unknown) => String(u).includes('installation_id'))
+      )
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const q = new URL(String(input), location.origin).searchParams;
+        const pair = `${q.get('installation_id')}/${q.get('decision_key')}`;
+        if (hold.has(pair))
+          await new Promise<void>((resolve, reject) => {
+            held.set(pair, resolve);
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError'))
+            );
+          });
+        const a = answers[pair];
+        const body =
+          a.status === 200 ? { ...COUNTS, decision_receipt: a.body } : a.body;
+        return Response.json(body, { status: a.status });
+      });
+    const base = `/console/agents?dialog=onboard&source=cli&step=4&since=2026-12-16T10:00:00Z`;
+    const at = (i: string, k: string | null) =>
+      `${base}&installation=${i}${k ? '&decision=' + k : ''}`;
+    const el = await fixture<OnboardAgents>(
+      html`<onboard-agents
+        .session=${session}
+        .address=${at(INSTALLATION, KEY)}
+      ></onboard-agents>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => text(root).includes('first-skill'));
+
+    // Installation alone changes; its read is held: no stale receipt shows.
+    hold.add(`${OTHER}/${KEY}`);
+    el.address = at(OTHER, KEY);
+    await el.updateComplete;
+    expect(text(root)).not.to.contain('first-skill');
+    expect(text(root)).not.to.contain('First decision complete');
+    await waitUntil(() => held.has(`${OTHER}/${KEY}`));
+    held.get(`${OTHER}/${KEY}`)!();
+    await waitUntil(() => text(root).includes('second-skill'));
+
+    // Back to the first pair, then forward again while the first is held:
+    // the late first reply never lands on the second address.
+    hold.add(`${INSTALLATION}/${KEY}`);
+    held.clear();
+    el.address = at(INSTALLATION, KEY);
+    await el.updateComplete;
+    expect(text(root)).not.to.contain('second-skill');
+    await waitUntil(() => held.has(`${INSTALLATION}/${KEY}`));
+    hold.delete(`${OTHER}/${KEY}`);
+    el.address = at(OTHER, KEY);
+    held.get(`${INSTALLATION}/${KEY}`)!();
+    await waitUntil(() => text(root).includes('second-skill'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(text(root)).not.to.contain('first-skill');
+
+    // Decision cleared: the receipt goes and no receipt read is made.
+    const reads = () =>
+      api!.stub
+        .getCalls()
+        .filter((c) => String(c.args[0]).includes('installation_id')).length;
+    el.address = at(OTHER, null);
+    await el.updateComplete;
+    expect(text(root)).not.to.contain('second-skill');
+    expect(text(root)).not.to.contain('Decision saved');
+    const before = reads();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(reads()).to.equal(before);
+
+    // Back to the bound pair, then the decision alone changes to a refused
+    // read: the earlier receipt is gone at once and after the refusal.
+    el.address = at(OTHER, KEY);
+    await waitUntil(() => text(root).includes('second-skill'));
+    el.address = at(OTHER, KEY2);
+    await el.updateComplete;
+    expect(text(root)).not.to.contain('second-skill');
+    await waitUntil(() => reads() > before + 1);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(text(root)).not.to.contain('second-skill');
+    expect(text(root)).not.to.contain('First decision complete');
+  });
+
+  it('rail: a held Check again reply never lands after the binding moved', async () => {
+    const OTHER = '00000000-0000-4000-8000-000000000006';
+    let release: (() => void) | undefined;
+    let holdFirst = false;
+    api = mockApi({ routes: routes() });
+    api.stub
+      .withArgs(
+        sinon.match((u: unknown) => String(u).includes('installation_id'))
+      )
+      .callsFake(async (input: RequestInfo | URL) => {
+        const q = new URL(String(input), location.origin).searchParams;
+        const first = q.get('installation_id') === INSTALLATION;
+        if (first && holdFirst) await new Promise<void>((r) => (release = r));
+        return Response.json({
+          ...COUNTS,
+          decision_receipt:
+            first && holdFirst
+              ? {
+                  id: 'evt-late',
+                  agent_kind: 'claude_code',
+                  extension_kind: 'skill',
+                  extension_id: 'late-skill',
+                  revision: 2,
+                  decision: 'approved',
+                  at: '2026-12-16T11:00:00Z',
+                  version: '1.0.0',
+                  content_scope: 'exact',
+                  content_hash: null,
+                  href: '/console/agents/extensions/claude_code/skill/late-skill',
+                }
+              : null,
+        });
+      });
+    const base = `/console/agents?dialog=onboard&source=cli&step=4&since=2026-12-16T10:00:00Z`;
+    const el = await fixture<OnboardAgents>(
+      html`<onboard-agents
+        .session=${session}
+        .address=${`${base}&installation=${INSTALLATION}&decision=${KEY}`}
+      ></onboard-agents>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => text(root).includes('Waiting for its receipt'));
+    holdFirst = true;
+    [...root.querySelectorAll('sl-button')]
+      .find((b) => b.textContent?.includes('Check again'))!
+      .click();
+    await waitUntil(() => !!release);
+    el.address = `${base}&installation=${OTHER}&decision=${KEY}`;
+    await waitUntil(
+      () =>
+        api!.stub.getCalls().filter((c) => String(c.args[0]).includes(OTHER))
+          .length > 0
+    );
+    release!();
+    await new Promise((r) => setTimeout(r, 30));
+    await el.updateComplete;
+    expect(text(root)).not.to.contain('late-skill');
+    expect(text(root)).to.contain('Waiting for its receipt');
+  });
+
   // Only the managed-distribution read is refused; the CLI stays allowed.
   function memberApi(delay?: Promise<void>): MockApi {
     const m = mockApi({ routes: routes() });
