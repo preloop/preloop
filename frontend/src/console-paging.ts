@@ -42,6 +42,7 @@ export class ConsolePager<Row extends { id: string }> {
   rows: Row[] = [];
   count?: ConsoleCount;
   private loadingKind?: 'refresh' | 'append';
+  private inflight?: Promise<void>;
   pageFailed = false;
   countFailed = false;
 
@@ -173,8 +174,21 @@ export class ConsolePager<Row extends { id: string }> {
     return this.load(this.blocks.length, this.generation);
   }
 
+  /** Resolves when the page read in flight, if any, has settled. */
+  settled(): Promise<void> {
+    return this.inflight ?? Promise.resolve();
+  }
+
+  private load(start: number, generation: number): Promise<void> {
+    const run = this.read(start, generation).finally(() => {
+      if (this.inflight === run) this.inflight = undefined;
+    });
+    this.inflight = run;
+    return run;
+  }
+
   /** A changed continuation invalidates its suffix, even if it is still cached. */
-  private async load(start: number, generation: number): Promise<void> {
+  private async read(start: number, generation: number): Promise<void> {
     this.loadingKind =
       start > 0 && start === this.blocks.length ? 'append' : 'refresh';
     this.pageFailed = false;
