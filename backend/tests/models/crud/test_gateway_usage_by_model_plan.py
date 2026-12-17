@@ -76,10 +76,21 @@ def _generic_sql(statement: str, parameters: dict[str, Any]) -> str:
     Only literals already in the executed query may inform the generic plan.
     """
     numbers: dict[str, int] = {}
+    # psycopg2 leaves both arms of these counts untyped. PostgreSQL resolves
+    # that CASE to text before applying SUM. One integer arm types both.
+    count_flags = {
+        then_name
+        for then_name, else_name in re.findall(
+            r"\bTHEN %\(([^)]+)\)s ELSE %\(([^)]+)\)s END\b", statement
+        )
+        if type(parameters[then_name]) is int and type(parameters[else_name]) is int
+    }
 
     def _placeholder(match: re.Match[str]) -> str:
         name = match.group(1)
         number = numbers.setdefault(name, len(numbers) + 1)
+        if name in count_flags:
+            return f"${number}::INTEGER"
         return f"${number}"
 
     generic = re.sub(r"%\(([^)]+)\)s", _placeholder, statement)
