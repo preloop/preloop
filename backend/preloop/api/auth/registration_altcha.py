@@ -13,8 +13,10 @@ from sqlalchemy.orm import Session
 
 from preloop.config import is_placeholder_jwt_secret, settings
 from preloop.models.crud import crud_rate_limit
+from preloop.services.rate_limit import maybe_purge_postgres
 
 TTL_SECONDS = 300
+NONCE_PREFIX = "registration.altcha:"
 INVALID_PROOF = "Complete the registration verification again."
 
 
@@ -81,7 +83,7 @@ def require_proof(db: Session, proof: str | None) -> None:
     try:
         count = crud_rate_limit.hit(
             db,
-            key=f"registration.altcha:{params.nonce}",
+            key=f"{NONCE_PREFIX}{params.nonce}",
             window_start=start,
             window_s=2 * TTL_SECONDS,
         )
@@ -89,7 +91,7 @@ def require_proof(db: Session, proof: str | None) -> None:
             db.rollback()
             raise invalid
         # Also clean up when ordinary request limiting uses memory.
-        crud_rate_limit.purge_expired(db, now=datetime.now(UTC).replace(tzinfo=None))
+        maybe_purge_postgres(db)
         db.commit()
     except SQLAlchemyError as exc:
         raise HTTPException(503, "Registration verification unavailable.") from exc

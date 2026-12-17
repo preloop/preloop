@@ -203,3 +203,17 @@ def test_challenge_has_separate_ip_budget(monkeypatch: pytest.MonkeyPatch) -> No
         assert a.json()["signature"] != b.json()["signature"]
         assert client.get(url).status_code == 429
         assert client.post("/api/v1/auth/register", json={}).status_code == 422
+
+
+def test_successful_proofs_share_cleanup_cadence(
+    proof: Payload, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rate_limit, "_postgres_store", rate_limit.PostgresStore())
+    monkeypatch.setattr(rate_limit, "_clock", lambda: 1_800_000_030.0)
+    with (
+        patch.object(guard.crud_rate_limit, "hit", return_value=1),
+        patch.object(guard.crud_rate_limit, "purge_expired") as purge,
+    ):
+        for _ in range(2):
+            guard.require_proof(MagicMock(), proof.to_base64())
+        purge.assert_called_once()

@@ -393,6 +393,11 @@ _fallback_store = MemoryStore()
 _postgres_store = PostgresStore()
 
 
+def maybe_purge_postgres(db: Any) -> None:
+    """Share the store's cleanup cadence with caller-owned transactions."""
+    _postgres_store._maybe_purge(db, _clock())
+
+
 def reset_memory_store() -> None:
     """Clear the in-process counters (tests)."""
     _memory_store.reset()

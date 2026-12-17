@@ -766,7 +766,12 @@ api:
     enabled: true
 ```
 
-Outside Helm, set `REGISTRATION_ALTCHA_ENABLED=true` on every API replica.
+For the OSS Docker Compose installer, add `REGISTRATION_ALTCHA_ENABLED=true`
+to `~/.preloop-oss/.env` and recreate the API service with
+`docker compose up -d api` from that directory. For other installations,
+set the same variable on every API replica. Confirm that
+`GET /api/v1/features` reports `features.registration_altcha` as true when
+public signup is open and first-user setup is complete.
 The default is off. Keep the installation's unique `SECRET_KEY` consistent
 across replicas. Challenge signatures use separate keys derived from it.
 The API rejects known development placeholders. Rotating the secret invalidates
