@@ -1254,6 +1254,129 @@ describe('Inbox, the routed queue', () => {
       await waitUntil(() => current(view) === 'approval:req-7');
     });
 
+    const cursorReads = () =>
+      requests.filter(
+        (u) =>
+          u.pathname.endsWith('/console/inbox') && u.searchParams.get('cursor')
+      ).length;
+    const said = (view: InboxView) =>
+      root(view)
+        .querySelector('.review-said')!
+        .textContent!.replace(/\s+/g, ' ');
+
+    it('a single notice: the first press visibly answers and fires nothing', async () => {
+      pages = () => json({ items: [failure], next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      expect(said(view)).to.contain('No more items to review');
+      expect(primary(view).textContent).to.contain('Back to first');
+      await press(view);
+      expect(current(view)).to.equal(failure.id);
+      const notice = root(view).querySelector('inbox-notice')!;
+      await waitUntil(() => notice.shadowRoot!.activeElement);
+      expect(
+        fetchStub.getCalls().some((c) => /dismissals/.test(String(c.args[0])))
+      ).to.equal(false);
+      expect(location.pathname).to.not.contain('flows');
+    });
+
+    it('a failed next page says so, keeps Review next and retries', async () => {
+      let fail = true;
+      pages = (url) =>
+        url.searchParams.get('cursor')
+          ? fail
+            ? json({ detail: 'unavailable' }, 503)
+            : json({ items: [approval(7)], next_cursor: null })
+          : json({
+              items: [approval(1), approval(2, { eligible: false })],
+              next_cursor: 'c2',
+            });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      await waitUntil(() => said(view).includes('Could not load'));
+      expect(said(view)).not.to.contain('No more items');
+      expect(primary(view).textContent).to.contain('Review next');
+      fail = false;
+      await press(view);
+      await waitUntil(() => current(view) === 'approval:req-7');
+    });
+
+    it('a press while a page is still loading does not claim the end', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      pages = async (url) => {
+        if (!url.searchParams.get('cursor'))
+          return json({
+            items: [approval(1), approval(2, { eligible: false })],
+            next_cursor: 'c2',
+          });
+        await gate;
+        return json({ items: [approval(7)], next_cursor: null });
+      };
+      const view = await mount();
+      await ready(view);
+      // Another reader (scrolling) starts the next page first.
+      void view['pager']!.loadMore();
+      primary(view).click();
+      primary(view).click();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(said(view)).not.to.contain('No more items');
+      release();
+      await waitUntil(() => current(view) === 'approval:req-7');
+      expect(cursorReads()).to.equal(1);
+      expect(said(view)).not.to.contain('No more items');
+    });
+
+    it('stops after a bounded scan of rows that cannot be reviewed', async () => {
+      let page = 0;
+      pages = (url) =>
+        url.searchParams.get('cursor')
+          ? json({
+              items: [approval(100 + ++page, { eligible: false })],
+              next_cursor: `c${page + 1}`,
+            })
+          : json({ items: [approval(1)], next_cursor: 'c1' });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      await waitUntil(() => said(view).includes('None of the next'));
+      expect(cursorReads()).to.equal(2);
+      expect(said(view)).not.to.contain('No more items');
+      expect(primary(view).textContent).to.contain('Review next');
+    });
+
+    it('a filter change during a press takes no focus and opens nothing', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      pages = async (url) => {
+        if (!url.searchParams.get('cursor'))
+          return json({
+            items: [approval(1), approval(2, { eligible: false })],
+            next_cursor: 'c2',
+          });
+        await gate;
+        return json({ items: [approval(7)], next_cursor: null });
+      };
+      const view = await mount();
+      await ready(view);
+      primary(view).click();
+      await waitUntil(() => cursorReads() === 1);
+      view.location = { pathname: '/console/inbox', search: '?kind=failures' };
+      await view.updateComplete;
+      const before = document.activeElement;
+      release();
+      await new Promise((r) => setTimeout(r, 50));
+      // The new list opens its own first row; the stale press opens nothing.
+      expect(current(view)).not.to.equal('approval:req-7');
+      expect(
+        root(view).querySelector('article[data-id="approval:req-7"]')
+      ).to.equal(null);
+      expect(document.activeElement).to.equal(before);
+      expect(said(view)).not.to.contain('No more items');
+    });
+
     it('keeps Open latest in Decided', async () => {
       const view = await mount('/console/inbox', '?state=decided');
       await ready(view);

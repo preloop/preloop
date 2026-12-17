@@ -103,6 +103,9 @@ const KIND_ICON: Record<InboxKind, string> = {
   assignments: 'arrow-right-circle',
 };
 
+/** Pages one Review next press may read while looking for a reviewable row. */
+const REVIEW_SCAN_PAGES = 2;
+
 const LIVE_TOPICS = [
   'approvals',
   'managed_agents',
@@ -189,6 +192,10 @@ export class InboxView extends LitElement {
   /** Review next cursor: the row it last showed, and whether it ran out. */
   @state() private reviewAt?: string;
   @state() private reviewEnd = false;
+  /** A visible status that is not the end: a failed or fruitless scan. */
+  @state() private reviewShown = false;
+  private reviewBusy = false;
+  private reviewToken = 0;
   @state() private reviewSaid = '';
   @state() private notice = '';
   @state() private linkedFinding?: LinkedFinding;
@@ -1344,8 +1351,11 @@ export class InboxView extends LitElement {
   }
 
   private resetReview(): void {
+    this.reviewToken++;
+    this.reviewBusy = false;
     this.reviewAt = undefined;
     this.reviewEnd = false;
+    this.reviewShown = false;
     this.reviewSaid = '';
   }
 
@@ -1354,44 +1364,82 @@ export class InboxView extends LitElement {
    * open it, scroll it into view and focus its first useful control without
    * triggering it. Past the last row it says so, and the next press starts
    * again from the first. In Decided it opens the latest row.
+   *
+   * One press runs at a time and reads at most REVIEW_SCAN_PAGES more pages.
+   * A failed or unfinished read is reported as unavailable, never as the end,
+   * and a filter or scope change during the press cancels it without focus.
    */
   private async reviewNext(): Promise<void> {
     const pager = this.pager;
-    if (!pager) return;
+    if (!pager || this.reviewBusy) return;
+    const token = this.reviewToken;
+    const live = (): boolean =>
+      this.pager === pager && this.reviewToken === token;
     if (this.filters.state === 'decided') {
       const latest = pager.rows[0];
-      if (latest) await this.reveal(latest, 0);
+      if (latest) await this.reveal(latest, 0, live);
       return;
     }
-    const after = (): number => {
-      const from = this.reviewEnd
-        ? -1
-        : pager.rows.findIndex((row) => row.id === this.reviewAt);
-      return pager.rows.findIndex((row, i) => i > from && row.eligible);
-    };
-    let index = after();
-    while (index < 0 && pager.hasMore && !pager.pageFailed) {
-      const before = pager.rows.length;
-      await pager.loadMore();
-      if (this.pager !== pager || pager.rows.length === before) break;
-      index = after();
+    this.reviewBusy = true;
+    try {
+      const after = (): number => {
+        const from = this.reviewEnd
+          ? -1
+          : pager.rows.findIndex((row) => row.id === this.reviewAt);
+        return pager.rows.findIndex((row, i) => i > from && row.eligible);
+      };
+      // A read already in flight (scrolling, refresh) may hold the next row.
+      if (pager.loading) await pager.settled();
+      // The status asked for another press after a failed read: retry it.
+      if (pager.pageFailed && this.reviewShown) await pager.retry();
+      if (!live()) return;
+      let index = after();
+      let reads = 0;
+      while (
+        index < 0 &&
+        pager.hasMore &&
+        !pager.pageFailed &&
+        reads < REVIEW_SCAN_PAGES
+      ) {
+        reads++;
+        await pager.loadMore();
+        if (pager.loading) await pager.settled();
+        if (!live()) return;
+        index = after();
+      }
+      const target = pager.rows[index];
+      if (!target) {
+        if (pager.pageFailed) {
+          this.reviewSaid =
+            'Could not load more items. Press Review next to try again.';
+        } else if (pager.hasMore) {
+          this.reviewSaid =
+            'None of the next items can be reviewed here. Press Review next to keep looking.';
+        } else {
+          this.reviewEnd = true;
+          this.reviewSaid =
+            'No more items to review. Press Back to first to start again.';
+          return;
+        }
+        this.reviewShown = true;
+        return;
+      }
+      this.reviewAt = target.id;
+      this.reviewEnd = false;
+      this.reviewShown = false;
+      this.reviewSaid = `Reviewing ${target.title}`;
+      await this.reveal(target, index, live);
+    } finally {
+      if (this.reviewToken === token) this.reviewBusy = false;
     }
-    if (this.pager !== pager) return;
-    const target = pager.rows[index];
-    if (!target) {
-      this.reviewEnd = true;
-      this.reviewSaid =
-        'No more items to review. Press Back to first to start again.';
-      return;
-    }
-    this.reviewAt = target.id;
-    this.reviewEnd = false;
-    this.reviewSaid = `Reviewing ${target.title}`;
-    await this.reveal(target, index);
   }
 
   /** Open a row inside the rendered window and focus its useful control. */
-  private async reveal(target: InboxRow, position: number): Promise<void> {
+  private async reveal(
+    target: InboxRow,
+    position: number,
+    live: () => boolean = () => true
+  ): Promise<void> {
     if (
       position < this.windowStart ||
       position >= this.windowStart + 2 * CONSOLE_PAGE_SIZE
@@ -1401,6 +1449,7 @@ export class InboxView extends LitElement {
     this.includeRow(position - this.windowStart);
     this.expanded = new Set([...this.expanded, target.id]);
     await this.updateComplete;
+    if (!live()) return;
     const article = this.renderRoot.querySelector<HTMLElement>(
       `article[data-id="${CSS.escape(target.id)}"]`
     );
@@ -1412,6 +1461,7 @@ export class InboxView extends LitElement {
       }
     >('inbox-decision, inbox-access, inbox-discovery, inbox-notice');
     if (body?.updateComplete) await body.updateComplete;
+    if (!live()) return;
     article.scrollIntoView({ block: 'nearest' });
     // A click on Review next leaves no keyboard modality, so ask for the
     // focus ring explicitly: the person must see where they landed.
@@ -1708,8 +1758,9 @@ export class InboxView extends LitElement {
         <h1 tabindex="-1">Inbox</h1>
         <div class="state" role="status">${this.sentence()}</div>
         <div class="review-said" role="status" aria-live="polite">
-          ${this.reviewEnd ? this.reviewSaid : nothing}<span class="sr-only"
-            >${this.reviewEnd ? nothing : this.reviewSaid}</span
+          ${this.reviewEnd || this.reviewShown ? this.reviewSaid : nothing}<span
+            class="sr-only"
+            >${this.reviewEnd || this.reviewShown ? nothing : this.reviewSaid}</span
           >
         </div>
       </div>
