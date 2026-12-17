@@ -139,6 +139,38 @@ describe('Discovery rules and follow-up', () => {
         expect(api.callsTo(path).length).to.equal(refused ? 2 : 3);
       }
     );
+  for (const [checkable, manual, line] of [
+    [0, 0, '0 known definitions with a supported check · 0 need manual review'],
+    [1, 1, '1 known definition with a supported check · 1 needs manual review'],
+    [1, 3, '1 known definition with a supported check · 3 need manual review'],
+    [
+      4,
+      1,
+      '4 known definitions with a supported check · 1 needs manual review',
+    ],
+  ] as const)
+    it(`counts ${checkable} checkable and ${manual} manual independently`, async () => {
+      api = mockApi({
+        routes: [
+          {
+            path,
+            body: {
+              ...initial,
+              draft: { ...draft, enabled: true, mode: 'refuse' },
+            },
+          },
+          {
+            path: path + '/preview',
+            method: 'POST',
+            body: { ...impact, checkable, manual, examples: [] },
+          },
+        ],
+      });
+      const root = await form();
+      const text = () => (root.textContent ?? '').replace(/\s+/g, ' ');
+      await waitUntil(() => text().includes('known definition'));
+      expect(text()).to.include(line);
+    });
   it('clears a warm result and the draft on membership loss', async () => {
     api = mockApi({
       routes: [

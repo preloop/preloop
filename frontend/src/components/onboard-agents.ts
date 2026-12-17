@@ -276,6 +276,8 @@ export class OnboardAgents extends LitElement {
   @state() private message = '';
   @state() private busy = false;
   @state() private denied = '';
+  /** The source whose setup read the server refused for this person. */
+  @state() private refused: SetupSource | '' = '';
   @state() private copied = false;
   /** In memory only. Cleared on close, cancel, replace and disconnect. */
   private token = '';
@@ -353,6 +355,9 @@ export class OnboardAgents extends LitElement {
     const { signal } = (this.read = new AbortController());
     this.error = '';
     const source = this.source;
+    // Never show one source's setup, or an earlier refusal, under another.
+    if (this.setup && this.setup.source !== source) this.setup = undefined;
+    if (this.refused !== source) this.refused = '';
     const tasks: Promise<unknown>[] = [];
     if (source && this.step >= 2)
       tasks.push(
@@ -361,7 +366,29 @@ export class OnboardAgents extends LitElement {
           this.destination,
           this.params.get('connection') || '',
           signal
-        ).then((s) => (this.setup = s))
+        ).then(
+          (s) => {
+            if (signal.aborted) return;
+            this.setup = s;
+            this.refused = '';
+          },
+          (e) => {
+            // Managed distribution needs an admin; the CLI may still be open.
+            // Only this exact refusal is recoverable. Signed-out, other
+            // sources and other reads keep their own handling below.
+            if (
+              source === 'mdm' &&
+              e instanceof DirectoryError &&
+              e.status === 403
+            ) {
+              if (signal.aborted) return;
+              this.setup = undefined;
+              this.refused = 'mdm';
+              return;
+            }
+            throw e;
+          }
+        )
       );
     if (source === 'organization' && this.step >= 2 && !this.orgs)
       tasks.push(
@@ -873,6 +900,21 @@ export class OnboardAgents extends LitElement {
       >`;
   }
 
+  /** Managed distribution refused: explain, and offer the CLI in place. */
+  private renderRefused() {
+    return html`<div class="refused" role="alert">
+        <p>
+          Managed distribution needs an admin. You can start discovery with the
+          CLI on one machine, or ask an admin to set up distribution.
+        </p>
+      </div>
+      <sl-button
+        size="small"
+        @click=${() => this.go({ source: 'cli', step: '2' })}
+        >Use the CLI on one machine</sl-button
+      >`;
+  }
+
   private renderReview() {
     const source = this.source;
     return html`<p>
@@ -1018,14 +1060,17 @@ export class OnboardAgents extends LitElement {
       ></extension-bulk-review>`;
     const step = this.step;
     const source = this.source;
+    const refused = !!this.refused && this.refused === source && step > 1;
     const body = this.denied
       ? html`<p role="alert">${this.denied} <a href="/console">Home</a></p>`
-      : [
-          () => this.renderSource(),
-          () => this.renderCoverage(),
-          () => this.renderReview(),
-          () => this.renderVerify(),
-        ][step - 1]();
+      : refused
+        ? this.renderRefused()
+        : [
+            () => this.renderSource(),
+            () => this.renderCoverage(),
+            () => this.renderReview(),
+            () => this.renderVerify(),
+          ][step - 1]();
     const primary =
       step === 4
         ? 'Review agents'
@@ -1077,6 +1122,7 @@ export class OnboardAgents extends LitElement {
                 size="small"
                 ?disabled=${
                   this.busy ||
+                  refused ||
                   (step === 1 && !source) ||
                   (step === 2 && !this.setup)
                 }
