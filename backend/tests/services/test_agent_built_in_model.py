@@ -44,24 +44,39 @@ def built_in(db: Session, name: str = "Hosted example", **meta: Any) -> models.A
 
 
 class Meter:
-    """Local stand-in for the hosted metering plugin."""
+    """Local stand-in with exactly the public surface of the metering service.
 
-    def __init__(self, *, selectable: bool = True, exhausted: Any = False) -> None:
-        """Record the answers this deployment's plugin would give."""
-        self._selectable = selectable
-        self._exhausted = exhausted
-        self.asked: list[Any] = []
+    The deployment's hosted metering service answers ``applies``,
+    ``initialize_new_account``, ``guard_unmetered``, ``prepare`` and
+    ``prepare_native``. It has no ``selectable`` or ``allowance_exhausted``
+    hook, so this stand-in has none either: a test can only pass against hooks
+    that really exist.
+    """
 
-    def selectable(self, model: models.AIModel) -> bool:
-        """Report whether the operator verified a tariff."""
-        return self._selectable
+    def __init__(self) -> None:
+        """Record which calls core made."""
+        self.calls: list[str] = []
 
-    def allowance_exhausted(self, db: Session, *, account_id: Any) -> bool:
-        """Report the account allowance, or fail like an unavailable ledger."""
-        self.asked.append(account_id)
-        if isinstance(self._exhausted, Exception):
-            raise self._exhausted
-        return bool(self._exhausted)
+    def applies(self, model: Any) -> bool:
+        """Meter only deployment-provided models."""
+        self.calls.append("applies")
+        return getattr(model, "account_id", None) is None
+
+    def initialize_new_account(self, db: Session, *, account_id: Any) -> None:
+        """Nothing to establish for a synthetic account."""
+        self.calls.append("initialize_new_account")
+
+    def guard_unmetered(self, model: Any) -> None:
+        """Every path in these tests is metered."""
+        self.calls.append("guard_unmetered")
+
+    def prepare(self, db: Session, **kwargs: Any) -> None:
+        """Admission never reserves; only a gateway request would."""
+        self.calls.append("prepare")
+
+    def prepare_native(self, db: Session, **kwargs: Any) -> None:
+        """Admission never reserves; only a gateway request would."""
+        self.calls.append("prepare_native")
 
 
 def hosted(
@@ -165,16 +180,20 @@ def test_two_built_in_defaults_are_ambiguous(
     assert rig.save().status_code == 409
 
 
-def test_unverified_tariff_and_lost_scope(
+def test_missing_tariff_and_lost_scope(
     rig: Fixture,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A tariff the meter rejects, or no model access, is named not guessed."""
+    """A built-in without a price the gateway can bound is named, not offered."""
     no_own_default(rig)
-    built_in(rig.db)
-    hosted(monkeypatch, meter=Meter(selectable=False))
-    assert agent.default_model(rig.db, rig.user) == (None, "unpriced")
+    model = built_in(rig.db)
+    model.meta_data = {
+        "provider_runtime": PRICED["provider_runtime"],
+        "gateway": {"enabled": True},
+    }
+    rig.db.flush()
     hosted(monkeypatch, meter=Meter())
+    assert agent.default_model(rig.db, rig.user) == (None, "unpriced")
     monkeypatch.setattr(
         agent,
         "user_holds_permission",
@@ -183,47 +202,68 @@ def test_unverified_tariff_and_lost_scope(
     assert agent.default_model(rig.db, rig.user) == (None, "inaccessible")
 
 
-def test_exhausted_allowance_refuses_new_sends(
+def test_own_alias_shadows_the_built_in_default(
     rig: Fixture,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A spent allowance blocks new turns but keeps the funded one alive."""
+    """The gateway routes an alias to the account's own model first.
+
+    A built-in default whose alias an own model also uses would be routed to
+    that own model and refused by the reservation pin, so it is not offered.
+    """
     no_own_default(rig)
     model = built_in(rig.db)
+    rig.model.model_identifier = model.model_identifier
+    rig.model.provider_name = model.provider_name
+    rig.model.meta_data = {
+        **(rig.model.meta_data or {}),
+        "gateway": {"enabled": True},
+    }
+    rig.db.flush()
+    hosted(monkeypatch, meter=Meter())
+    from preloop.services.model_runtime_resolver import effective_gateway_alias
+
+    assert effective_gateway_alias(rig.model) == effective_gateway_alias(model)
+    assert agent.default_model(rig.db, rig.user) == (None, "incompatible")
+
+
+def test_who_pays_is_stated_without_a_balance(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Eligibility says which model pays; it never reads account balances."""
+    hosted(monkeypatch, meter=Meter())
+    own = rig.state()
+    assert own["model_source"] == "own"
+    no_own_default(rig)
+    built_in(rig.db)
+    meter = Meter()
+    hosted(monkeypatch, meter=meter)
+    state = rig.state()
+    assert state["model_source"] == "built_in"
+    assert "allowance" not in str(sorted(state)) and "balance" not in str(state)
+    assert meter.calls == []
+
+
+def test_admission_does_not_assume_an_allowance_hook(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The metering service has no allowance read; the gateway decides.
+
+    Admission never reports a spent allowance from a hook that does not exist,
+    and never calls the metering service. The gateway's metered reservation
+    refuses at request time with its own 402 or 429.
+    """
+    no_own_default(rig)
+    built_in(rig.db)
     meter = Meter()
     hosted(monkeypatch, meter=meter)
     row = rig.start()
-    assert meter.asked == [rig.user.account_id] * len(meter.asked) and meter.asked
-    hosted(monkeypatch, meter=Meter(exhausted=True))
     state = rig.state()
-    assert state["reason"] == "allowance" and not state["available"]
-    assert state["model_id"] == str(model.id)
-    path = f"/api/v1/flows/{row.flow_id}/conversations"
-    body = {"request_id": str(uuid4()), "message": "Summarize the review blockers."}
-    assert rig.client.post(path, json=body).status_code == 403
-    assert agent.live_owner(rig.db, row).id == rig.user.id
-
-
-@pytest.mark.parametrize(
-    "meter,enforced",
-    [
-        (Meter(exhausted=RuntimeError("ledger unavailable")), True),
-        (Meter(exhausted=True), False),
-        (None, True),
-    ],
-)
-def test_allowance_unknown_leaves_gateway_in_charge(
-    rig: Fixture,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-    meter: Meter | None,
-    enforced: bool,
-) -> None:
-    """Unknown or unenforced allowance is not reported as spent."""
-    no_own_default(rig)
-    model = built_in(rig.db)
-    hosted(monkeypatch, meter=meter, enforced=enforced)
-    assert not agent.hosted_allowance_exhausted(rig.db, rig.user.account_id, model)
-    assert not agent.hosted_allowance_exhausted(rig.db, rig.user.account_id, rig.model)
+    assert state["reason"] == "available" and state["flow_id"] == str(row.flow_id)
+    assert not hasattr(agent, "hosted_allowance_exhausted")
+    assert meter.calls == []
 
 
 def test_built_in_request_is_reserved_against_the_owner(
