@@ -7,16 +7,22 @@ no longer hold.
 """
 
 from datetime import datetime, timezone
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.endpoints import session_saved_searches
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
     crud_runtime_session,
     crud_role,
+    crud_session_saved_search,
     crud_session_search_document,
     crud_user,
     crud_user_role,
@@ -144,6 +150,73 @@ def test_the_list_holds_mine_and_the_shared_ones_only(
     assert payload["total"] == 2
     assert set(ids) == {mine["id"], shared["id"]}
     assert private["id"] not in ids
+
+
+@pytest.mark.parametrize(("version", "query"), [(2, ""), (3, "ledger")])
+def test_unsupported_search_is_absent_before_paging_and_actions(
+    client: TestClient,
+    app: FastAPI,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    version: int,
+    query: str,
+) -> None:
+    """Only supported definitions can be read, run or changed by this reader."""
+    peer = _colleague(db_session, test_user.account_id, role_name="editor")
+    shared = _create(client, name="shared", visibility="account").json()
+    _act_as(app, peer)
+    mine = _create(client, name="mine").json()
+    future = crud_session_saved_search.create_for_user(
+        db_session,
+        account_id=peer.account_id,
+        owner_user_id=peer.id,
+        name="future",
+        query=query,
+        mode="keyword",
+        filters={"version": version, "agent_kind": "custom"},
+        filters_version=version,
+        ranking_identity="future",
+        max_snippets_per_session=3,
+        include_snippet_text=False,
+        visibility="account",
+    )
+    # Put the unsupported definition ahead of every readable row.
+    crud_session_saved_search.record_run(db_session, saved=future, commit=True)
+    url = f"{SAVED_URL}/{future.id}"
+    ids = set()
+    for offset in range(2):
+        page = client.get(SAVED_URL, params={"offset": offset, "limit": 1}).json()
+        assert page["total"] == 2
+        assert len(page["items"]) == 1
+        ids.add(page["items"][0]["id"])
+    assert ids == {mine["id"], shared["id"]}
+
+    assert _create(client, name="future").status_code == 409
+    rename = client.patch(f"{SAVED_URL}/{mine['id']}", json={"name": "future"})
+    assert rename.status_code == 409
+    with (
+        patch.object(
+            session_saved_searches.saved_search_service, "run_saved_search"
+        ) as run,
+        patch.object(crud_session_saved_search, "update_owned") as edit,
+        patch.object(crud_session_saved_search, "delete_owned") as delete,
+    ):
+        for caller in (peer, test_user, test_viewer_user):
+            _act_as(app, caller)
+            assert client.get(url).status_code == 404
+            assert client.post(f"{url}/run").status_code == 404
+            assert client.patch(url, json={"filters": {}}).status_code == 404
+            assert client.delete(url).status_code == 404
+        run.assert_not_called()
+        edit.assert_not_called()
+        delete.assert_not_called()
+
+    _act_as(app, test_user)
+    page = client.get(SAVED_URL).json()
+    assert page["total"] == 1
+    assert [row["id"] for row in page["items"]] == [shared["id"]]
+    assert _create(client, name="future").status_code == 201
 
 
 def test_an_unknown_update_key_is_refused_rather_than_ignored(client):

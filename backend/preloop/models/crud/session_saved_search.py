@@ -137,7 +137,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         name: str,
         exclude_id: Optional[Any] = None,
     ) -> bool:
-        """Whether this author already saved a search under this name."""
+        """Check uniqueness across all versions, including unreadable ones."""
         statement = select(func.count(SessionSavedSearch.id)).where(
             SessionSavedSearch.account_id == account_id,
             SessionSavedSearch.owner_user_id == owner_user_id,
@@ -154,21 +154,25 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         account_id: Any,
         user_id: Any,
         saved_search_id: Any,
+        for_update: bool = False,
     ) -> Optional[SessionSavedSearch]:
         """Return a saved search this caller may see, or ``None``.
 
-        Visible means "mine, whatever its visibility" or "shared with my
-        account by somebody else". Both halves of that are in the SQL.
+        Only load supported definitions. Runs lock the row through the counter
+        update so a concurrent edit cannot switch its protocol mid-run.
         """
         statement = select(SessionSavedSearch).where(
             SessionSavedSearch.id == saved_search_id,
             SessionSavedSearch.account_id == account_id,
+            SessionSavedSearch.filters_version == FILTER_SCHEMA_VERSION,
             or_(
                 SessionSavedSearch.owner_user_id == user_id,
                 SessionSavedSearch.visibility == VISIBILITY_ACCOUNT,
             ),
         )
-        return db.execute(statement).scalars().one_or_none()
+        if for_update:
+            statement = statement.with_for_update()
+        return db.scalar(statement.execution_options(populate_existing=True))
 
     def get_owned(
         self,
@@ -178,13 +182,16 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         user_id: Any,
         saved_search_id: Any,
     ) -> Optional[SessionSavedSearch]:
-        """Return a saved search this caller wrote, or ``None``."""
+        """Lock a supported definition for an author edit or deletion."""
         statement = select(SessionSavedSearch).where(
             SessionSavedSearch.id == saved_search_id,
             SessionSavedSearch.account_id == account_id,
+            SessionSavedSearch.filters_version == FILTER_SCHEMA_VERSION,
             SessionSavedSearch.owner_user_id == user_id,
         )
-        return db.execute(statement).scalars().one_or_none()
+        return db.scalar(
+            statement.with_for_update().execution_options(populate_existing=True)
+        )
 
     def list_visible(
         self,
@@ -203,6 +210,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         """
         visible = (
             SessionSavedSearch.account_id == account_id,
+            SessionSavedSearch.filters_version == FILTER_SCHEMA_VERSION,
             or_(
                 SessionSavedSearch.owner_user_id == user_id,
                 SessionSavedSearch.visibility == VISIBILITY_ACCOUNT,
@@ -217,6 +225,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
             db.execute(
                 select(SessionSavedSearch)
                 .where(*visible)
+                .execution_options(populate_existing=True)
                 .order_by(
                     SessionSavedSearch.last_run_at.desc().nullslast(),
                     SessionSavedSearch.created_at.desc(),
