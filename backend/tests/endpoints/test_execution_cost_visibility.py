@@ -1,5 +1,6 @@
 """Run projections honor the account authorizer even for a cost-capable role."""
 
+import asyncio
 import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -16,13 +17,17 @@ from sqlalchemy.orm import Session
 from preloop.api.auth.permissions import has_permission
 from preloop.api.endpoints import flows
 from preloop.models import crud, models, schemas
-from preloop.plugins import account_hooks
-from preloop.utils import permissions
 from preloop.models.crud import crud_flow_execution
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
+from preloop.plugins import account_hooks
 from preloop.plugins.account_hooks import AuthorizationContext, Decision
 from preloop.schemas.auth import TokenData
-from preloop.services import work_selection
+from preloop.services import db_executor, websocket_manager, work_selection
+from preloop.services.execution_event_cost import ExecutionRecipient
+from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
+from preloop.services.review_completion_evidence import result_sha256
+from preloop.utils import permissions
+
 from tests.endpoints.test_flow_execution_totals import _create_flow, _gateway_row
 
 
@@ -282,7 +287,11 @@ def _gateway_event() -> dict[str, Any]:
             "budget": {"remaining": 1.0},
             "request": {"max_tokens": 40},
             "tool_activity": [{"arguments": {"cost": "unit price"}}],
-            "response": {"text": "OK", "usage": {"total_tokens": 15}},
+            "response": {
+                "text": "OK",
+                "usage": {"total_tokens": 15},
+                "choices": [{"delta": {"text": "part", "usage": {"cost": 0}}}],
+            },
             "stream_events": [
                 {"data": {"delta": {"text": "OK"}, "usage": {"output_tokens": 5}}}
             ],
@@ -324,11 +333,14 @@ def test_run_events_hide_metering_without_changing_evidence(
             assert "estimated_cost" not in payload and "budget" not in payload
         detail = f"{path}/gateway-events/{event.id}"
         call = client.get(detail).json()["payload"]
-        assert call["response"] == {"text": "OK"}
+        assert call["response"] == {
+            "text": "OK",
+            "choices": [{"delta": {"text": "part"}}],
+        }
         assert call["stream_events"] == [{"data": {"delta": {"text": "OK"}}}]
     original = client.get(detail).json()["payload"]
     assert original["estimated_cost"] == 0.25
-    assert original["response"]["usage"]["total_tokens"] == 15
+    assert original["response"] == _gateway_event()["payload"]["response"]
 
 
 @pytest.mark.asyncio
@@ -381,7 +393,10 @@ async def test_live_run_usage_is_projected_per_connection(
         assert "total_tokens" not in sent["payload"]
         assert "estimated_cost" not in sent["payload"]
         if event["type"] == "model_gateway_call":
-            assert sent["payload"]["response"] == {"text": "OK"}
+            assert sent["payload"]["response"] == {
+                "text": "OK",
+                "choices": [{"delta": {"text": "part"}}],
+            }
 
     async def restrict(check: Any) -> bool:
         assert "full" not in manager.execution_recipients
@@ -557,7 +572,15 @@ def test_execution_cost_projection(
     prefix = "/flows/executions"
     path = f"{prefix}/{root.id}"
     with _reader(db_session, user) as client:
-        for suffix in ("", "/metrics", "/tree", "/gateway-events", "/logs"):
+        for suffix in (
+            "",
+            "/metrics",
+            "/tree",
+            "/gateway-events",
+            "/logs",
+            "/result",
+            "/routing-receipt",
+        ):
             assert client.get(f"{prefix}/{foreign.id}{suffix}").status_code == 404
         page = client.get(prefix)
         assert page.headers["X-Total-Count"] == "2"
@@ -768,9 +791,6 @@ async def test_stored_status_preserves_progress_without_usage(
     nested_only: bool,
 ) -> None:
     """Stored results and queued status updates share a reader boundary."""
-    from asyncio import Queue
-
-    from preloop.services import websocket_manager
     from preloop.services.execution_visibility import without_event_usage
 
     root, child = runs
@@ -788,7 +808,7 @@ async def test_stored_status_preserves_progress_without_usage(
     }
     public = {**content, "response": {"text": "OK"}, "stream_events": [{"data": {}}]}
     crud.crud_flow_execution.update(db_session, child, {"result": result})
-    queue: Queue[tuple[str, dict[str, Any]]] = Queue()
+    queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
     progress = {"status": "SUCCEEDED", "tool_calls_count": 2, "fleet_context": fleet}
     event: dict[str, Any] = {
         "execution_id": str(child.id),
@@ -866,3 +886,166 @@ def test_price_coverage_across_views(
                 assert row["estimated_cost"] == (expected if visible else None)
                 assert row["cost_is_partial"] == (visible and partial)
                 assert row.get("cost_withheld", False) != visible
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "amount"), [("SUCCEEDED", 0.42), ("FAILED", 0.0), (None, 0.42)]
+)
+async def test_stored_and_live_status_cost(
+    db_session: Session,
+    test_viewer_user: models.User,
+    realtime_reads: None,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str | None,
+    amount: float,
+) -> None:
+    """Compare the same published update across storage and recipient changes."""
+    flow = _create_flow(db_session, test_viewer_user)
+    parent = crud.crud_flow_execution.create(db_session, _run(flow_id=flow.id))
+    run = crud.crud_flow_execution.create(
+        db_session,
+        _run(
+            flow_id=flow.id,
+            parent_execution_id=parent.id,
+            status="RUNNING" if status else "PARKED",
+        ),
+    )
+    dispatches = 0 if status == "FAILED" else None
+    _gateway_row(
+        db_session,
+        test_viewer_user,
+        run.id,
+        amount,
+        flow.id,
+        meta_data={
+            "gateway_request_id": "b" * 32,
+            "route_snapshot": {"strict": True},
+            "transport_attempts": dispatches,
+        },
+    )
+    ordinary = {
+        "text": "The cost is an input",
+        "cost": "label",
+        "tool_calls": [{"arguments": {"cost": 23, "usage": {"cost": 2}}}],
+        "artifacts": [{"cost": 0.9, "usage": "example"}],
+    }
+    usage = {"input_tokens": 10, "output_tokens": 5, "cost": str(amount)}
+    result = {
+        **ordinary,
+        "response": {
+            "choices": [{"message": {"text": "OK", "usage": usage}}],
+            "stream_events": [
+                {"data": {"delta": {"text": "part", "cost_usd": amount}}}
+            ],
+        },
+    }
+    public_result = {
+        **ordinary,
+        "response": {
+            "choices": [{"message": {"text": "OK"}}],
+            "stream_events": [{"data": {"delta": {"text": "part"}}}],
+        },
+    }
+    bus = AsyncMock()
+    worker = FlowExecutionOrchestrator(db_session, flow.id, {}, bus)
+    worker.flow = flow
+    monkeypatch.setattr(worker, "execution_log", run)
+    monkeypatch.setattr(worker, "_captured_result", result, raising=False)
+    # A park checkpoint contains only nested metering and no status transition.
+    fields = {"total_tokens": 15, "estimated_cost": amount} if status else {}
+    await worker._update_execution_log(
+        status=status,
+        result=result,
+        tool_calls_count=2,
+        end_time=datetime.now(UTC),
+        **fields,
+    )
+    bus.publish.assert_awaited_once()
+    event = json.loads(bus.publish.await_args.args[1])
+    original = deepcopy(event)
+    payload = original["payload"]
+    assert event["type"] == "status_update" and event["seq"] > 0
+    assert event["lifecycle_seq"] > 0
+    assert payload.get("status") == status
+    assert payload["fleet_context"]["parent_execution_id"] == str(parent.id)
+    assert payload["result"] == result and payload["tool_calls_count"] == 2
+    if status:
+        assert payload["estimated_cost"] == amount and payload["total_tokens"] == 15
+    else:
+        assert not {"estimated_cost", "total_tokens", "status"}.intersection(payload)
+
+    queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+    monkeypatch.setattr(websocket_manager, "get_log_queue", lambda: queue)
+    assert await websocket_manager.persist_flow_update(event)
+    entry = queue.get_nowait()
+    crud.crud_flow_execution_log.append_logs(db_session, [entry])
+
+    manager = websocket_manager.WebSocketManager()
+    sink = AsyncMock()
+    connection = await manager.connect_with_account(sink, event["account_id"])
+    monkeypatch.setattr(
+        test_viewer_user,
+        "_auth_token_data",
+        TokenData(sub=str(test_viewer_user.id), gen=test_viewer_user.auth_generation),
+        raising=False,
+    )
+    manager.execution_recipients[connection] = ExecutionRecipient.from_user(
+        test_viewer_user
+    )
+    path = f"/flows/executions/{run.id}"
+    # Receipt reads use a narrow projection. A real request starts with a
+    # fresh identity map, even when it follows a receipt on the same run.
+    with _reader(db_session, test_viewer_user) as client:
+        assert isinstance(client.app, FastAPI)
+        client.app.dependency_overrides[flows.get_db] = db_executor.get_db_session
+        for count, access in enumerate(("viewer", "denied", "oss"), start=1):
+            monkeypatch.setattr(
+                permissions,
+                "_plugin_require_permission",
+                object() if access == "viewer" else None,
+            )
+            monkeypatch.setattr(
+                account_hooks,
+                "_authorizer",
+                lambda context, action, resource, deny=access == "denied": Decision(
+                    "deny" if action == "view_cost" and deny else "allow"
+                ),
+            )
+            allowed = access == "oss"
+            detail = client.get(path).json()
+            (stored,) = client.get(f"{path}/logs").json()["logs"]
+            await manager.broadcast_json(event, event["account_id"])
+            assert sink.send_text.await_count == count
+            assert sink.send_text.await_args is not None
+            live = json.loads(sink.send_text.await_args.args[0])
+            assert stored["log_id"] == entry[1]["_persistence_id"]
+            assert stored["type"] == event["type"]
+            assert stored["execution_id"] == event["execution_id"]
+            assert detail["estimated_cost"] == (amount if allowed else None)
+            assert detail["total_tokens"] == (15 if allowed else None)
+            assert detail["tool_calls_count"] == 2
+            assert client.get(f"{path}/metrics").status_code == (
+                200 if allowed else 403
+            )
+            receipt_page = client.get(f"{path}/routing-receipt").json()
+            assert receipt_page["execution_id"] == str(run.id)
+            (receipt,) = receipt_page["requests"]
+            assert receipt["gateway_request_id"] == "b" * 32
+            assert receipt["transport_attempts"] == dispatches
+            assert not {"estimated_cost", "total_tokens", "usage"}.intersection(receipt)
+            expected = payload.copy()
+            if not allowed:
+                expected.pop("estimated_cost", None)
+                expected.pop("total_tokens", None)
+                expected["result"] = public_result
+            assert event == original
+            assert stored["payload"] == {**expected, "message": None}
+            assert live == {**original, "payload": expected}
+            assert detail["result"] == expected["result"]
+            artifact = client.get(f"{path}/result")
+            if status:
+                assert artifact.json()["result"] == expected["result"]
+                assert artifact.json()["result_sha256"] == result_sha256(result)
+            else:
+                assert artifact.status_code == 409

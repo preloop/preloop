@@ -121,6 +121,7 @@ from preloop.services.execution_metrics import (
 from preloop.services.execution_visibility import (
     mask_execution_usage,
     without_event_usage,
+    without_result_usage,
 )
 from preloop.services.gateway_event_history import (
     elide_replayed_history,
@@ -3890,7 +3891,9 @@ def get_flow_execution_result(
     return {
         "execution_id": str(execution.id),
         "status": execution.status,
-        "result": execution.result,
+        "result": execution.result
+        if work_selection.holds_permission(db, current_user, "view_cost")
+        else without_result_usage(execution.result),
         # Digest of the restricted projection of ``result`` (members a CI
         # identity would not see are excluded), the value the publish call
         # compares ``expected_result_sha256`` with.
