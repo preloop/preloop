@@ -3,7 +3,11 @@ import { REST_API_PREFIX } from '../../api-path';
 import type { ConsoleCount, CursorSource } from '../../console-paging';
 import { ceilToMinute, resolveTimeRange } from '../../utils/time-range';
 import type { AIModelPricingResponse } from '../../types';
-import type { ConsoleQuery, ConsoleReadCache } from '../../console-read-cache';
+import {
+  SectionRefused,
+  type ConsoleQuery,
+  type ConsoleReadCache,
+} from '../../console-read-cache';
 import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
 
 export type ModelRow = {
@@ -104,11 +108,19 @@ export function returnToCase(): string | null {
 export function priceQuery(id: string): ConsoleQuery {
   return { resource: 'model.price', filters: { id } };
 }
-export function readPrice(
+export async function readPrice(
   id: string,
   signal: AbortSignal
 ): Promise<AIModelPricingResponse> {
-  return readModel('/' + encodeURIComponent(id) + '/pricing', signal);
+  const price = await readModel<AIModelPricingResponse>(
+    '/' + encodeURIComponent(id) + '/pricing',
+    signal
+  );
+  // A warm read and a detail read can share a cache entry. Validate before
+  // either one can save a price under the wrong model.
+  if (price.ai_model_id !== id)
+    throw new SectionRefused('Unexpected model price.');
+  return price;
 }
 
 export function modelSource(
