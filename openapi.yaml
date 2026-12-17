@@ -77799,6 +77799,11 @@ components:
           maxItems: 5000
           minItems: 1
           title: Rules
+        read_only_preset:
+          type: boolean
+          title: Read Only Preset
+          description: Verify the reviewed actions against current read-only hints.
+          default: false
         expected_rules:
           anyOf:
           - additionalProperties:

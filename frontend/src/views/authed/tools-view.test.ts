@@ -3463,6 +3463,148 @@ describe('ToolsView – suggested rules', () => {
     expect(body.wait_seconds).to.equal(45);
   });
 
+  it('previews and saves the whole custom OAuth inventory from discovery', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z', 'Records'),
+        connection_state: 'connected',
+      },
+    ];
+    tools = [
+      ...Array.from({ length: 95 }, (_, i) => ({
+        ...makeTool('srv-1', 'records_' + i),
+        read_only_hint: i < 41,
+      })),
+      makeTool('srv-1', 'get_unknown'),
+      { ...makeTool('srv-1', 'disabled'), is_enabled: false },
+      { ...makeTool('srv-1', 'missing'), missing_tool: true },
+      { ...makeTool('srv-1', 'shadowed'), shadowed: true },
+      makeTool('another', 'unrelated'),
+    ];
+    rememberRuleSuggestions('srv-1');
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => accessDialog(el));
+    const dialog = accessDialog(el)!;
+    expect(dialog.textContent).to.contain('Reads run, writes need approval');
+    const groups = dialog.querySelectorAll('details');
+    expect(groups[0].textContent).to.contain('Run without approval (41)');
+    expect(groups[1].textContent).to.contain('Need approval (55)');
+    expect(groups[1].textContent).to.contain('get_unknown');
+    expect(suggestionCalls()).to.be.empty;
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => !accessDialog(el));
+    const [save] = suggestionCalls();
+    expect(String(save.args[0])).to.include('/srv-1/rule-suggestions/save');
+    const body = JSON.parse(String(save.args[1].body));
+    expect(body.read_only_preset).to.equal(true);
+    expect(body.rules).to.deep.equal(
+      tools.slice(0, 96).map(({ name }, i) => ({
+        tool: name,
+        action: i < 41 ? 'allow' : 'require_approval',
+      }))
+    );
+    expect(body.expected_rules.get_unknown).to.equal(null);
+  });
+
+  it('warns about a missing workflow in Tool access even with existing rules', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'connected',
+      },
+    ];
+    tools = [
+      {
+        ...makeTool('srv-1', 'list_records'),
+        read_only_hint: true,
+        access_rules: [{ id: 'existing', action: 'allow', is_enabled: true }],
+      },
+      makeTool('srv-1', 'update_record'),
+    ];
+    rememberRuleSuggestions('srv-1');
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => accessDialog(el));
+    const dialog = accessDialog(el)!;
+    expect(dialog.textContent).to.contain('already has tool rules');
+    expect(dialog.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'Approval rules block calls until a default approval workflow is configured.'
+    );
+    expect(accessButton(dialog, 'Apply preset')).to.exist;
+  });
+
+  it('refreshes the server menu preview after a stale hint rejection', async () => {
+    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
+    tools = [
+      { ...makeTool('srv-1', 'list_records'), read_only_hint: true },
+      { ...makeTool('srv-1', 'update_record'), read_only_hint: false },
+    ];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !(el as any).loading);
+    el.shadowRoot!.querySelector('tools-editor-component')!.dispatchEvent(
+      new CustomEvent('suggest-rules', { detail: 'srv-1' })
+    );
+    await el.updateComplete;
+    const dialog = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid=suggest-rules-dialog]'
+    )!;
+    expect(dialog.textContent).to.contain('Reads run, writes need approval');
+    const saveUrl = '/api/v1/mcp-servers/srv-1/rule-suggestions/save';
+    const save = fetchStub.withArgs(saveUrl);
+    save.onFirstCall().resolves(
+      new Response(JSON.stringify({ detail: 'The read-only hints changed.' }), {
+        status: 400,
+      })
+    );
+    tools[0].read_only_hint = undefined;
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(
+      () => dialog.querySelector('[role=alert]') && !(el as any).accessSaving
+    );
+    expect(dialog.textContent).to.contain('read-only hints changed');
+    expect(dialog.textContent).to.contain('Need approval (2)');
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => !dialog.hasAttribute('open'));
+    expect(
+      JSON.parse(String(save.secondCall.args[1].body)).rules
+    ).to.deep.equal([
+      { tool: 'list_records', action: 'require_approval' },
+      { tool: 'update_record', action: 'require_approval' },
+    ]);
+  });
+
+  it('keeps existing blocks and conditional rules out of a blanket change', async () => {
+    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
+    tools = [
+      {
+        ...makeTool('srv-1', 'list_records'),
+        read_only_hint: true,
+        access_rules: [{ id: 'block', action: 'deny', is_enabled: true }],
+      },
+      {
+        ...makeTool('srv-1', 'edit_record'),
+        access_rules: [
+          {
+            id: 'limit',
+            action: 'allow',
+            is_enabled: true,
+            condition_expression: 'args.test',
+          },
+        ],
+      },
+    ];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !(el as any).loading);
+    el.shadowRoot!.querySelector('tools-editor-component')!.dispatchEvent(
+      new CustomEvent('suggest-rules', { detail: 'srv-1' })
+    );
+    await el.updateComplete;
+    const dialog = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid=suggest-rules-dialog]'
+    )!;
+    expect(dialog.textContent).to.contain('Existing rules to review (2)');
+    expect(accessButton(dialog, 'Apply preset')).to.be.undefined;
+  });
+
   it('opens inspection presets after connecting a catalog code-mode server', async () => {
     servers = [
       {
@@ -3480,6 +3622,9 @@ describe('ToolsView – suggested rules', () => {
     const presets = accessDialog(el)!.querySelector('code-rule-presets') as any;
     expect(presets.toolName).to.equal('execute');
     expect(presets.serverId).to.equal('srv-1');
+    expect(accessDialog(el)!.textContent).not.to.contain(
+      'Reads run, writes need approval'
+    );
   });
 
   it('keeps the OAuth choice open, including when there are no suggestions', async () => {

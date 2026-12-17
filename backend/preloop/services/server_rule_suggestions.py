@@ -1641,6 +1641,7 @@ def save_rules(
     rules: Sequence[DraftRule],
     approval_workflow_id: Optional[str] = None,
     expected_rules: Optional[Dict[str, Optional[ExpectedRule]]] = None,
+    read_only_preset: bool = False,
 ) -> List[SavedRule]:
     """Check the chosen rules again and create them as access rules.
 
@@ -1669,6 +1670,14 @@ def save_rules(
         problem = rule_problem(rule, server, scoped)
         if problem:
             raise ValueError(f"A rule was not saved: {problem.rstrip('.')}.")
+        if read_only_preset:
+            hints = server.tools[rule.tool].annotations
+            read = isinstance(hints, dict) and hints.get("readOnlyHint") is True
+            if rule.action != ("allow" if read else "require_approval"):
+                raise ValueError(
+                    "The server's read-only hints changed. Refresh tools and review "
+                    "the preset again."
+                )
 
     workflow = None
     if approval_workflow_id:

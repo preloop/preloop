@@ -858,6 +858,41 @@ def test_disabled_rule_does_not_count_as_an_explicit_access_choice(
     assert client.post(route, json=payload).json()["results"][0]["status"] == "exists"
 
 
+def test_read_only_preset_checks_current_hints_before_saving(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """Only explicit reads can run, even if hints changed after preview."""
+    from preloop.models.crud import crud_tool_configuration
+
+    tools = copy.deepcopy(BILLING_TOOLS)
+    tools[0]["annotations"] = {"readOnlyHint": False}
+    tools[2]["annotations"] = {"readOnlyHint": True}
+    server = _server(db_session, test_user, tools=tools, model=False)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    rules = [{"tool": tool["name"], "action": "require_approval"} for tool in tools]
+    rules[2]["action"] = "allow"
+    payload = {
+        "read_only_preset": True,
+        "rules": rules,
+        "expected_rules": {rule["tool"]: None for rule in rules},
+    }
+    for candidate in rules[:2]:
+        candidate["action"] = "allow"
+        result = client.post(route, json=payload)
+        assert result.status_code == 400
+        assert "read-only" in result.json()["detail"]
+        assert not crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+        candidate["action"] = "require_approval"
+
+    result = client.post(route, json=payload)
+    assert result.is_success, result.text
+    assert {r["tool"]: r["action"] for r in result.json()["results"]} == {
+        "create_refund": "require_approval",
+        "delete_customer": "require_approval",
+        "list_invoices": "allow",
+    }
+
+
 def test_bulk_edit_checks_reviewed_rules_and_changes_their_action_atomically(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:
