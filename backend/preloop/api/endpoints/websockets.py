@@ -1178,6 +1178,9 @@ def _authorize_session_attach(
         uuid.UUID(runtime_session_id)
     except ValueError:
         return {"error": 404, "detail": "Runtime session not found"}
+    from preloop.services.artifact_access import bind_user
+
+    bind_user(db, user)
     session = crud_runtime_session.get_account_session(
         db, account_id=str(user.account_id), runtime_session_id=runtime_session_id
     )

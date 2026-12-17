@@ -1563,6 +1563,8 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         the lookup is account scoped for the same reason every other read
         here is: a session id from another account must resolve to nothing.
         """
+        from .agent_settings import private_aliases
+
         wanted = [value for value in session_ids if value is not None]
         if not wanted:
             return {}
@@ -1578,6 +1580,10 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
             ).where(
                 RuntimeSession.account_id == account_id,
                 RuntimeSession.id.in_(wanted),
+                *(
+                    RuntimeSession.id.notin_(hidden)
+                    for hidden in private_aliases(db, account_id)
+                ),
             )
         ).all()
         return {

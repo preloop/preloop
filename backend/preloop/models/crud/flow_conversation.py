@@ -1,9 +1,10 @@
 """Conversation transactions serialize admission across clients and workers."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import ColumnElement, func, tuple_
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
@@ -29,26 +30,95 @@ def list_conversations(
     *,
     flow_id: UUID | None = None,
     owner_id: UUID | None = None,
+    builtin_flow_id: UUID | None = None,
+    viewable: Callable[[list[models.Flow]], list[models.Flow]] | None = None,
     offset: int = 0,
     limit: int = 50,
-) -> list[models.FlowConversation]:
-    """Return a bounded page of account conversations."""
-    query = db.query(models.FlowConversation).filter_by(account_id=account_id)
-    ordinary = db.query(models.Flow.id).filter_by(
-        account_id=account_id, builtin_agent=False
+) -> list[tuple[models.FlowConversation, str, bool]]:
+    """Page authorized identities and labels without reading any messages.
+
+    An owner alone never grants access to a private flow. A resource authorizer
+    can further narrow the set of flows before the visible offset is applied.
+    """
+    thread, flow = models.FlowConversation, models.Flow
+    visible: ColumnElement[bool] = flow.builtin_agent.is_(False)
+    if owner_id is not None and builtin_flow_id is not None:
+        visible |= (flow.id == builtin_flow_id) & (thread.owner_user_id == owner_id)
+    query = (
+        db.query(thread, flow.name, flow.builtin_agent)
+        .join(flow, thread.flow_id == flow.id)
+        .filter(thread.account_id == account_id, flow.account_id == account_id, visible)
+        .order_by(thread.created_at.desc(), thread.id.desc())
     )
-    query = query.filter(
-        models.FlowConversation.flow_id.in_(ordinary)
-        | (models.FlowConversation.owner_user_id == owner_id)
+    if flow_id is not None:
+        query = query.filter(thread.flow_id == flow_id)
+    if viewable is not None:
+        # The plugin accepts flow objects. Probe only flows that can affect this
+        # page, in batches. Each denial removes the entire flow from later probes.
+        allowed: set[UUID] = set()
+        while True:
+            prefix = query.with_entities(thread.flow_id).limit(offset + limit)
+            candidates = (
+                db.query(flow)
+                .filter(
+                    flow.account_id == account_id,
+                    flow.id.in_(prefix),
+                    flow.id.notin_(allowed),
+                )
+                .limit(100)
+                .all()
+            )
+            if not candidates:
+                break
+            allowed.update(row.id for row in viewable(candidates))
+            denied = {row.id for row in candidates} - allowed
+            if denied:
+                query = query.filter(thread.flow_id.notin_(denied))
+            elif len(candidates) < 100:
+                break
+        query = query.filter(thread.flow_id.in_(allowed))
+    return [
+        (row, name, builtin) for row, name, builtin in query.offset(offset).limit(limit)
+    ]
+
+
+def page_checkpoints(
+    db: Session, rows: list[models.FlowConversation]
+) -> dict[tuple[str, str], UUID]:
+    """Return usable latest checkpoint ids without fetching encrypted bodies."""
+    if not rows:
+        return {}
+    artifact = models.FlowArtifact
+    keys = [(row.flow_id, row.execution_id, str(row.id)) for row in rows]
+    latest = (
+        db.query(
+            artifact.thread_id,
+            artifact.kind,
+            artifact.id,
+            artifact.ciphertext.isnot(None).label("stored"),
+            artifact.expires_at,
+        )
+        .filter(
+            artifact.account_id == rows[0].account_id,
+            tuple_(artifact.flow_id, artifact.execution_id, artifact.thread_id).in_(
+                keys
+            ),
+            artifact.kind.in_(("native_session", "workspace")),
+        )
+        .distinct(artifact.thread_id, artifact.kind)
+        .order_by(
+            artifact.thread_id,
+            artifact.kind,
+            artifact.created_at.desc(),
+            artifact.updated_at.desc(),
+        )
     )
-    if flow_id:
-        query = query.filter_by(flow_id=flow_id)
-    return (
-        query.order_by(models.FlowConversation.created_at.desc())
-        .offset(offset)
-        .limit(limit)
-        .all()
-    )
+    now = datetime.now(UTC)
+    return {
+        (item.thread_id, item.kind): item.id
+        for item in latest
+        if item.stored and item.expires_at > now
+    }
 
 
 def messages(
@@ -165,14 +235,37 @@ def bind_execution(
 
 def save(db: Session, row: models.FlowConversation, **changes: object) -> None:
     """Persist a transition under the caller's admission lock."""
+    _apply(row, changes)
+    db.add(row)
+    db.commit()
+
+
+def save_page(
+    db: Session,
+    rows: list[models.FlowConversation],
+    changes: dict[UUID, dict[str, object]],
+) -> None:
+    """Commit recovered states together and reload expired rows in one read."""
+    if not changes or not rows:
+        return
+    ids = [row.id for row in rows]
+    account_id = rows[0].account_id
+    for row in rows:
+        if row.id in changes:
+            _apply(row, changes[row.id])
+    db.commit()
+    thread = models.FlowConversation
+    db.query(thread).filter(thread.account_id == account_id, thread.id.in_(ids)).all()
+
+
+def _apply(row: models.FlowConversation, changes: dict[str, object]) -> None:
+    """Clear the broker session on every terminal transition."""
     if changes.get("state") in {"failed", "ended", "stopped"} or changes.get(
         "end_requested"
     ):
         row.broker_session = None
     for key, value in changes.items():
         setattr(row, key, value)
-    db.add(row)
-    db.commit()
 
 
 def fail_dispatch(db: Session, row: models.FlowConversation, notice: str) -> None:

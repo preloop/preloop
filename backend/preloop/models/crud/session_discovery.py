@@ -184,21 +184,25 @@ def family_ids(
     Context does not inherit a text or state filter: a matching child must still
     identify its parent. The caller applies the account's history entitlement.
     """
+    from .agent_settings import private_aliases
+
     if not session_ids:
         return [], False
     session = models.RuntimeSession
+    visible = [session.id.notin_(hidden) for hidden in private_aliases(db, account_id)]
     ancestors = (
         select(session.id, session.parent_session_id)
-        .where(session.account_id == account_id, session.id.in_(session_ids))
+        .where(session.account_id == account_id, session.id.in_(session_ids), *visible)
         .cte("session_ancestors", recursive=True)
     )
     ancestors = ancestors.union(
         select(session.id, session.parent_session_id)
         .join(ancestors, session.id == ancestors.c.parent_session_id)
-        .where(session.account_id == account_id)
+        .where(session.account_id == account_id, *visible)
     )
     query = db.query(session.id).filter(
         session.account_id == account_id,
+        *visible,
         or_(
             session.id.in_(select(ancestors.c.id)),
             session.parent_session_id.in_(select(ancestors.c.id)),
