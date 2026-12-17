@@ -7,7 +7,7 @@ no longer hold.
 """
 
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -113,6 +113,27 @@ def test_a_saved_search_is_private_until_it_is_shared(client):
     assert payload["owned_by_caller"] is True
     assert payload["run_count"] == 0
     assert payload["mode"] == "keyword"
+
+
+def test_create_and_edit_snapshot_before_commit(client: TestClient) -> None:
+    """Release the write lock only after building the response for that version."""
+    service = session_saved_searches.saved_search_service
+    order = Mock()
+    with (
+        patch.object(service, "to_read", wraps=service.to_read) as read,
+        patch.object(
+            crud_session_saved_search, "commit", wraps=crud_session_saved_search.commit
+        ) as commit,
+    ):
+        order.attach_mock(read, "read")
+        order.attach_mock(commit, "commit")
+        created = _create(client)
+        assert created.status_code == 201
+        updated = client.patch(
+            f"{SAVED_URL}/{created.json()['id']}", json={"query": "ledger"}
+        )
+        assert updated.status_code == 200 and updated.json()["query"] == "ledger"
+    assert [call[0] for call in order.mock_calls] == ["read", "commit"] * 2
 
 
 def test_an_unknown_filter_key_is_refused_at_save_time(client):

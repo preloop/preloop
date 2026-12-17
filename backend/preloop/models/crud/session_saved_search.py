@@ -59,6 +59,10 @@ class SessionSavedSearchNameConflictError(ValueError):
 class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
     """CRUD operations for :class:`SessionSavedSearch`."""
 
+    def commit(self, db: Session) -> None:
+        """Commit a flushed definition after the caller snapshots its response."""
+        db.commit()
+
     def create_for_user(
         self,
         db: Session,
