@@ -85,6 +85,12 @@ def _deny_execute_flows():
 @contextmanager
 def _ws_env(db_session, token_user):
     """Route the endpoint's DB and NATS access to the test session and a mock."""
+    from preloop.schemas.auth import TokenData
+
+    if token_user is not None:
+        token_user._auth_token_data = TokenData(
+            sub=str(token_user.id), gen=token_user.auth_generation
+        )
     nats = MagicMock()
     nats.is_connected = True
     nats.publish = AsyncMock()
@@ -105,6 +111,7 @@ def _ws_env(db_session, token_user):
         patch(f"{WS}.get_db_session", _session),
         patch(f"{WS}._safe_close_db_session", lambda db: None),
         patch(f"{WS}.run_db_async", _run_db),
+        patch("preloop.services.db_executor.run_db_async", _run_db),
         patch(f"{WS}.get_nats_client", AsyncMock(return_value=nats)),
         patch(f"{WS}._resolve_token_user", AsyncMock(return_value=token_user)),
         patch(
@@ -125,6 +132,7 @@ def _ws_env(db_session, token_user):
         sm.end_session = AsyncMock()
         sm.update_activity = MagicMock()
         mgr.connect_with_account = AsyncMock(return_value="m")
+        mgr.watch_user_connection.return_value = None
         mgr.unwatch_user_connection = AsyncMock()
         mgr.get_subscriptions = MagicMock(return_value=set())
         mgr.active_connections = {}

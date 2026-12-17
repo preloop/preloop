@@ -5,6 +5,7 @@ from typing import Any
 from preloop.models import schemas
 from preloop.models.models.flow_execution import STOP_COVERAGE_KEY
 from preloop.schemas.run_groups import RunGroupMember
+from preloop.services.execution_realtime import LIFECYCLE_TYPES
 
 
 def _without_stop_cost(details: dict[str, Any]) -> dict[str, Any]:
@@ -106,20 +107,38 @@ _METERING_FIELDS = frozenset(
 )
 
 
-def _without_metering(value: Any) -> Any:
+_ENVELOPES = {"response", "stream_events", "result", "message", "delta", "data"}
+_LIVE_ENVELOPES = _ENVELOPES | {
+    "choices",
+    "execution_limits",
+    "limits",
+    "limit_sources",
+    "limit_status",
+}
+_LIVE_METERING = _METERING_FIELDS | {
+    "budget_limit",
+    "budget_remaining",
+    "total_estimated_cost",
+    "unpriced_requests",
+    "resume_totals",
+}
+
+
+def _without_metering(value: Any, *, live: bool = False) -> Any:
     """Remove structured usage, including provider replies and stream chunks."""
     if isinstance(value, list):
-        return [_without_metering(item) for item in value]
+        return [_without_metering(item, live=live) for item in value]
     if not isinstance(value, dict):
         return value
     # Only descend through provider envelopes. Request settings and tool
     # arguments can legitimately contain fields named max_tokens or cost.
+    envelopes = _LIVE_ENVELOPES if live else _ENVELOPES
+    fields = _LIVE_METERING if live else _METERING_FIELDS
     return {
-        key: _without_metering(item)
-        if key in {"response", "stream_events", "result", "message", "delta", "data"}
-        else item
+        key: _without_metering(item, live=live) if key in envelopes else item
         for key, item in value.items()
-        if key not in _METERING_FIELDS
+        if key not in fields
+        and not (live and key.endswith("_usd"))
         and (
             key.startswith("max_")
             or not key.endswith(("_tokens", "_tokens_details", "_tokens_reported"))
@@ -151,3 +170,32 @@ def without_event_usage(event: dict[str, Any]) -> dict[str, Any]:
                 public = {**public, "message": message.partition("; tree cost ")[0]}
             return {**event, "payload": public}
     return event
+
+
+def without_live_usage(event: dict[str, Any]) -> dict[str, Any]:
+    """Project the wire envelope and the full, unslimmed provider payload.
+
+    Preserve the stored reader's empty usage frames and tree-stop summary.
+    Return the original object when there is no metering to authorize.
+    """
+    kind = event.get("type")
+    if kind not in LIFECYCLE_TYPES and kind not in (
+        "model_gateway_call",
+        "model_gateway_request_started",
+        "milestone",
+        "token_usage_update",
+        "budget_update",
+        "budget_health_updated",
+    ):
+        return event
+    public = _without_metering(event, live=True)
+    if kind in (
+        "milestone",
+        "token_usage_update",
+        "budget_update",
+        "budget_health_updated",
+    ):
+        public = without_event_usage(public)
+    if "payload" in public:
+        public["payload"] = _without_metering(public["payload"], live=True)
+    return event if public == event else public

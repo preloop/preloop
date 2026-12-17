@@ -22,7 +22,10 @@ async def test_runner_batch_reaches_only_its_account() -> None:
     bus = SimpleNamespace(publish=AsyncMock())
     manager = sockets.WebSocketManager()
     local, other, anonymous = AsyncMock(), AsyncMock(), AsyncMock()
-    await manager.connect_with_account(local, str(account))
+    key = await manager.connect_with_account(local, str(account))
+    manager.execution_recipients[key] = MagicMock(
+        account_id=account, delivery=AsyncMock(return_value=sockets.Delivery.FULL)
+    )
     await manager.connect_with_account(other, str(uuid4()))
     await manager.connect(anonymous)
     with (
@@ -83,7 +86,10 @@ async def test_runner_relay_denies_missing_or_conflicting_scope() -> None:
     db.execute.return_value.one_or_none.return_value = (account, flow)
     manager = sockets.WebSocketManager()
     local, peer = AsyncMock(), AsyncMock()
-    await manager.connect_with_account(local, str(account))
+    key = await manager.connect_with_account(local, str(account))
+    manager.execution_recipients[key] = MagicMock(
+        account_id=account, delivery=AsyncMock(return_value=sockets.Delivery.FULL)
+    )
     await manager.connect_with_account(peer, str(other))
     frame = {
         "type": "agent_log_line",
@@ -139,14 +145,27 @@ async def test_bound_socket_checks_the_authorized_snapshot() -> None:
             {"execution_id": str(uuid4())},
             {},
         ):
-            await send(SimpleNamespace(data=json.dumps({**event, **changes}).encode()))
+            await send(
+                SimpleNamespace(
+                    subject=f"flow-updates.{execution}",
+                    data=json.dumps({**event, **changes}).encode(),
+                )
+            )
         raise WebSocketDisconnect()
 
     client.receive_json = deliver
     with (
         patch.object(websockets, "EventBus", return_value=transport),
+        patch.object(websockets, "run_db_async", side_effect=[account, snapshot]),
         patch.object(
-            websockets, "run_db_async", side_effect=[account, False, snapshot]
+            websockets.ExecutionRecipient,
+            "delivery",
+            return_value=sockets.Delivery.FULL,
+        ),
+        patch.object(
+            websockets,
+            "delivery_scope",
+            return_value=websockets.EventScope(execution, flow),
         ),
     ):
         await websockets.flow_execution_websocket(client, execution)

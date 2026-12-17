@@ -7,13 +7,14 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from preloop.api.auth import get_current_active_user
 from preloop.models.crud import execution_realtime as crud_realtime
+from preloop.plugins import account_hooks
 from preloop.services import work_selection
 from preloop.services.execution_realtime import (
     lifecycle_event,
     MAX_LIFECYCLE_BYTES,
     LIFECYCLE_TYPES,
 )
-from preloop.services.execution_visibility import without_event_usage
+from preloop.services.execution_visibility import without_live_usage
 from sqlalchemy.orm import Session
 from nats.aio.msg import Msg
 
@@ -27,6 +28,12 @@ from preloop.models.db.session import (
     release_transaction,
 )
 from preloop.services.db_executor import detach_user, run_db_async
+from preloop.services.execution_event_cost import (
+    Delivery,
+    EventScope,
+    ExecutionRecipient,
+    delivery_scope,
+)
 from preloop.services.flow_execution_stop import stop_execution
 from preloop.models.crud import crud_flow, crud_flow_execution
 from preloop.models import models
@@ -196,29 +203,17 @@ async def _set_presence_visibility(connection_id: str, user: models.User) -> Non
         logger.warning("Presence websocket authorization failed")
 
 
-async def _cost_visible(user: models.User) -> bool:
-    """Resolve metering access once on authentication, failing closed."""
-    try:
-        allowed = await run_db_async(
-            lambda db: work_selection.holds_permission(db, user, "view_cost")
-        )
-        return allowed is True
-    except Exception:
-        logger.warning("Cost websocket authorization unavailable")
-        return False
-
-
 async def _set_topic_visibility(connection_id: str, user: models.User) -> None:
-    """Apply every per-permission topic gate for one authenticated socket."""
-    # Withdraw the previous grant before any asynchronous topic checks.
-    manager.cost_visibility[connection_id] = False
+    """Withhold execution frames until the new identity has been registered."""
+    manager.execution_recipients.pop(connection_id, None)
     await _set_approval_visibility(connection_id, user)
     await _set_presence_visibility(connection_id, user)
-    manager.cost_visibility[connection_id] = await _cost_visible(user)
+    if connection_id in manager.active_connections:
+        manager.execution_recipients[connection_id] = ExecutionRecipient.from_user(user)
 
 
 @router.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
+async def websocket_endpoint(websocket: WebSocket) -> None:
     """
     WebSocket endpoint for streaming Flow execution updates.
     Includes authentication and account-based filtering.
@@ -272,15 +267,14 @@ async def websocket_endpoint(websocket: WebSocket):
 
     # Connect with account_id for filtering
     connection_id = await manager.connect_with_account(websocket, str(user.account_id))
-    await _set_topic_visibility(connection_id, user)
-
-    logger.info(
-        f"WebSocket session {session.id} established for {user.username} "
-        f"(connection_id={connection_id}, type={client_type})"
-    )
-
-    revocation_id = _watch_user(websocket, user)
+    revocation_id = None
     try:
+        await _set_topic_visibility(connection_id, user)
+        revocation_id = _watch_user(websocket, user)
+        logger.info(
+            f"WebSocket session {session.id} established for {user.username} "
+            f"(connection_id={connection_id}, type={client_type})"
+        )
         while True:
             # Wait for a message from the client (e.g., a pong response)
             # Set a timeout to detect unresponsive clients.
@@ -330,8 +324,8 @@ async def websocket_endpoint(websocket: WebSocket):
     except Exception as e:
         logger.error(f"Error in WebSocket session {session.id}: {type(e).__name__}")
     finally:
-        await manager.unwatch_user_connection(revocation_id)
         manager.disconnect(connection_id)
+        await manager.unwatch_user_connection(revocation_id)
         try:
             await session_manager.end_session(session.id)
         except Exception as e:
@@ -355,7 +349,7 @@ def _execution_hidden(db: Session, user: Any, execution_id: Any) -> bool:
 async def flow_execution_websocket(
     websocket: WebSocket,
     execution_id: uuid.UUID,
-):
+) -> None:
     """
     WebSocket endpoint for bidirectional flow execution monitoring.
 
@@ -394,7 +388,7 @@ async def flow_execution_websocket(
             await websocket.close(code=1008)
             return
 
-    def _load_execution(db: Session):
+    def _load_execution(db: Session) -> uuid.UUID | str | None:
         flow_id = crud_flow_execution.get_flow_id(db, id=str(execution_id))
         if flow_id is None:
             return None
@@ -408,6 +402,13 @@ async def flow_execution_websocket(
         ):
             # A member kept to their own work may not follow another
             # member's run; the answer matches a missing execution.
+            return None
+        if flow.account_id == user.account_id and (
+            not work_selection.holds_permission(db, user, "view_flows")
+            or not account_hooks.filter_viewable(
+                db, user, account_hooks.VISIBLE_FLOW, [flow]
+            )
+        ):
             return None
         return flow.account_id
 
@@ -439,10 +440,11 @@ async def flow_execution_websocket(
         f"WebSocket authorized for user {user.username} to access execution {execution_id}"
     )
 
-    cost_visible = await _cost_visible(user)
     # Connect to NATS event bus
     event_bus = EventBus()
     nats_sub = None
+    recipient = ExecutionRecipient.from_user(user)
+    stopped = False
     revocation_id = _watch_user(websocket, user)
 
     try:
@@ -456,17 +458,25 @@ async def flow_execution_websocket(
         await send_lock.acquire()
         snapshot_seq = 0
         snapshot_sent = False
+        snapshot: dict[str, Any] | None = None
 
-        async def nats_message_handler(msg):
+        async def nats_message_handler(msg: Msg) -> None:
             """Forward NATS messages to WebSocket client."""
             try:
                 data = json.loads(msg.data.decode())
                 async with send_lock:
-                    if data.get("type") == "agent_log_line" and (
-                        not snapshot_sent
+                    if stopped or not snapshot_sent or snapshot is None:
+                        return
+                    if (
+                        getattr(msg, "subject", None) != update_subject
+                        or manager.resolve_topic(data) == "approvals"
                         or data.get("account_id") != str(flow_account_id)
                         or data.get("execution_id") != str(execution_id)
-                        or data.get("flow_id") != snapshot["flow_id"]
+                        or data.get("flow_id") not in (None, snapshot["flow_id"])
+                        or (
+                            data.get("type") == "agent_log_line"
+                            and not data.get("flow_id")
+                        )
                     ):
                         return
                     seq = data.get("seq")
@@ -476,8 +486,28 @@ async def flow_execution_websocket(
                         and seq <= snapshot_seq
                     ):
                         return
+                    scope = await delivery_scope(data, str(flow_account_id))
+                    if (
+                        scope is None
+                        or scope.execution_id != execution_id
+                        or str(scope.flow_id) != snapshot["flow_id"]
+                    ):
+                        return
+                    public = without_live_usage(data)
+                    decision = await recipient.delivery(
+                        scope, metered=public is not data
+                    )
+                    if (
+                        stopped
+                        or decision not in (Delivery.FULL, Delivery.PROJECT)
+                        or (
+                            revocation_id is not None
+                            and revocation_id not in manager.revocable_connections
+                        )
+                    ):
+                        return
                     await websocket.send_json(
-                        data if cost_visible else without_event_usage(data)
+                        data if decision is Delivery.FULL else public
                     )
             except Exception as e:
                 logger.error(
@@ -502,7 +532,17 @@ async def flow_execution_websocket(
                 db, execution_id, user.account_id
             )
         )
-        if snapshot is None:
+        if (
+            snapshot is None
+            or await recipient.delivery(
+                EventScope(execution_id, uuid.UUID(snapshot["flow_id"]))
+            )
+            is not Delivery.FULL
+            or (
+                revocation_id is not None
+                and revocation_id not in manager.revocable_connections
+            )
+        ):
             await websocket.close(code=1008)
             return
         snapshot_seq = snapshot["seq"]
@@ -568,6 +608,7 @@ async def flow_execution_websocket(
         await websocket.send_json({"error": f"Connection error: {e}"})
 
     finally:
+        stopped = True
         await manager.unwatch_user_connection(revocation_id)
         if "send_lock" in locals() and not snapshot_sent and send_lock.locked():
             send_lock.release()
@@ -632,9 +673,12 @@ async def flow_lifecycle_websocket(websocket: WebSocket, flow_id: uuid.UUID) -> 
     @require_permission("view_flows")
     def authorize(*, db: Session, current_user: models.User) -> bool:
         ensure_permission_in_oss(db, current_user, "view_flows")
-        return (
-            crud_flow.get(db, id=flow_id, account_id=current_user.account_id)
-            is not None
+        flow = crud_flow.get(db, id=flow_id, account_id=current_user.account_id)
+        return bool(
+            flow
+            and account_hooks.filter_viewable(
+                db, current_user, account_hooks.VISIBLE_FLOW, [flow]
+            )
         )
 
     try:
@@ -647,6 +691,7 @@ async def flow_lifecycle_websocket(websocket: WebSocket, flow_id: uuid.UUID) -> 
     bus = EventBus()
     subscription = None
     ready = asyncio.Event()
+    recipient = ExecutionRecipient.from_user(user)
     stopped = asyncio.Event()
     send_lock = asyncio.Lock()
     revocation_id = _watch_user(websocket, user)
@@ -660,18 +705,11 @@ async def flow_lifecycle_websocket(websocket: WebSocket, flow_id: uuid.UUID) -> 
                 user.account_id
             ):
                 return
+            subject = f"flow-updates.{data.get('execution_id')}"
+            if getattr(msg, "subject", None) != subject:
+                return
             event = lifecycle_event(data)
             if event is None:
-                return
-            # Authorization can change while a long-lived socket is open.
-            try:
-                still_allowed = await run_db_async(
-                    lambda db: authorize(db=db, current_user=user)
-                )
-            except HTTPException:
-                still_allowed = False
-            if not still_allowed:
-                stopped.set()
                 return
             encoded = json.dumps(event)
             if len(encoded.encode("utf-8")) > MAX_LIFECYCLE_BYTES:
@@ -682,6 +720,22 @@ async def flow_lifecycle_websocket(websocket: WebSocket, flow_id: uuid.UUID) -> 
                 encoded = json.dumps(event)
             await ready.wait()
             async with send_lock:
+                if stopped.is_set():
+                    return
+                scope = await delivery_scope(data, str(user.account_id))
+                if (
+                    scope is None
+                    or scope.flow_id != flow_id
+                    or scope.execution_id is None
+                ):
+                    return
+                # Recheck after the handshake and any slow earlier delivery.
+                if await recipient.delivery(scope) is not Delivery.FULL or (
+                    revocation_id is not None
+                    and revocation_id not in manager.revocable_connections
+                ):
+                    stopped.set()
+                    return
                 if not stopped.is_set():
                     await websocket.send_text(encoded)
         except (ValueError, TypeError):
@@ -729,19 +783,21 @@ async def flow_lifecycle_websocket(websocket: WebSocket, flow_id: uuid.UUID) -> 
     except (WebSocketDisconnect, asyncio.TimeoutError):
         pass
     finally:
+        close_code = 1008 if stopped.is_set() else 1000
+        stopped.set()
         await manager.unwatch_user_connection(revocation_id)
         ready.set()
         if subscription is not None:
             await subscription.unsubscribe()
         await bus.close()
         try:
-            await websocket.close(code=1008 if stopped.is_set() else 1000)
+            await websocket.close(code=close_code)
         except RuntimeError:
             pass
 
 
 @router.websocket("/ws/unified")
-async def unified_websocket(websocket: WebSocket):
+async def unified_websocket(websocket: WebSocket) -> None:
     """Unified WebSocket endpoint for all real-time updates.
 
     Features:
@@ -870,11 +926,6 @@ async def unified_websocket(websocket: WebSocket):
                         )
                         continue
 
-                    await session_manager.upgrade_session(session.id, auth_user)
-                    user = auth_user
-                    await manager.unwatch_user_connection(revocation_id)
-                    revocation_id = None
-
                     # Re-register with manager for account-based broadcasts
                     subscribed_topics = (
                         manager.get_subscriptions(manager_connection_id)
@@ -882,12 +933,17 @@ async def unified_websocket(websocket: WebSocket):
                         else set()
                     )
 
-                    # Remove old anonymous registration first
+                    # Withdraw the old identity before the first upgrade await.
                     if (
                         manager_connection_id
                         and manager_connection_id in manager.active_connections
                     ):
                         manager.disconnect(manager_connection_id)
+
+                    await session_manager.upgrade_session(session.id, auth_user)
+                    user = auth_user
+                    await manager.unwatch_user_connection(revocation_id)
+                    revocation_id = None
 
                     # Register with account filtering for broadcast messages
                     manager_connection_id = await manager.connect_with_account(
@@ -1089,7 +1145,6 @@ async def unified_websocket(websocket: WebSocket):
             )
     finally:
         # Cleanup
-        await manager.unwatch_user_connection(revocation_id)
         if heartbeat_task:
             heartbeat_task.cancel()
 
@@ -1100,6 +1155,7 @@ async def unified_websocket(websocket: WebSocket):
             except Exception as e:
                 logger.error(f"Error disconnecting from manager: {type(e).__name__}")
 
+        await manager.unwatch_user_connection(revocation_id)
         try:
             await session_manager.end_session(session.id)
         except Exception as e:
@@ -1265,7 +1321,9 @@ def _audit_session_attach(
 
 
 @router.websocket("/ws/runtime-sessions/{runtime_session_id}")
-async def runtime_session_websocket(websocket: WebSocket, runtime_session_id: str):
+async def runtime_session_websocket(
+    websocket: WebSocket, runtime_session_id: str
+) -> None:
     """Stream one runtime session's live events to an attached client.
 
     Authentication: ``Authorization: Bearer <token>`` on the upgrade request.
@@ -1356,10 +1414,11 @@ async def runtime_session_websocket(websocket: WebSocket, runtime_session_id: st
         execution_id=execution_id,
         approvals_visible=decision["approvals_visible"],
     )
-    manager.cost_visibility[connection_id] = await _cost_visible(user)
-    await audit(SESSION_ATTACH_AUDIT_ATTACHED)
-    revocation_id = manager.watch_user_connection(websocket, user, token)
+    revocation_id = None
     try:
+        manager.execution_recipients[connection_id] = ExecutionRecipient.from_user(user)
+        await audit(SESSION_ATTACH_AUDIT_ATTACHED)
+        revocation_id = manager.watch_user_connection(websocket, user, token)
         await websocket.send_json(
             {
                 "type": "attached",
@@ -1384,6 +1443,6 @@ async def runtime_session_websocket(websocket: WebSocket, runtime_session_id: st
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
-        await manager.unwatch_user_connection(revocation_id)
         manager.disconnect(connection_id)
+        await manager.unwatch_user_connection(revocation_id)
         await audit(SESSION_ATTACH_AUDIT_DETACHED)

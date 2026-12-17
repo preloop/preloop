@@ -436,7 +436,7 @@ class TestBroadcastLoggingVolume:
 
         with (
             patch("preloop.services.websocket_manager.logger") as mock_logger,
-            patch.object(wsm, "event_visible", return_value=True),
+            patch.object(wsm, "delivery_scope", return_value=MagicMock()),
         ):
             mock_logger.isEnabledFor.return_value = False
             await manager.broadcast_json(
@@ -457,7 +457,7 @@ class TestBroadcastLoggingVolume:
 
         with (
             patch("preloop.services.websocket_manager.logger") as mock_logger,
-            patch.object(wsm, "event_visible", return_value=True),
+            patch.object(wsm, "delivery_scope", return_value=MagicMock()),
         ):
             mock_logger.isEnabledFor.return_value = True
             await manager.broadcast_json(
@@ -603,7 +603,10 @@ class TestWebSocketManager:
     async def test_broadcast_json_with_complex_data(self, manager, mock_websocket):
         """Test broadcasting complex JSON data."""
         account, flow, execution = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-        await manager.connect_with_account(mock_websocket, str(account))
+        key = await manager.connect_with_account(mock_websocket, str(account))
+        manager.execution_recipients[key] = MagicMock(
+            account_id=account, delivery=AsyncMock(return_value=wsm.Delivery.FULL)
+        )
         data = {
             "type": "execution_update",
             "execution_id": str(execution),

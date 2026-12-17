@@ -2,15 +2,19 @@
 
 import asyncio
 import json
+from collections.abc import Callable, Coroutine
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import WebSocketDisconnect
 
 from preloop.api.endpoints import websockets as ws
 from preloop.services.execution_realtime import MAX_LIFECYCLE_BYTES, lifecycle_event
+
+Callback = Callable[[SimpleNamespace], Coroutine[Any, Any, None]]
 
 
 def socket() -> MagicMock:
@@ -61,12 +65,13 @@ async def test_execution_socket_sends_snapshot_after_subscribe(
         "stop_confirmed_at": "2026-10-28T10:01:00+00:00",
     }
 
-    async def subscribe(subject: str, cb: object) -> MagicMock:
+    async def subscribe(subject: str, cb: Callback) -> MagicMock:
         nonlocal callback_task
         order.append("subscribed")
         callback_task = asyncio.create_task(
             cb(
                 SimpleNamespace(
+                    subject=subject,
                     data=json.dumps(
                         {
                             "type": event_type,
@@ -76,7 +81,7 @@ async def test_execution_socket_sends_snapshot_after_subscribe(
                             "seq": seq,
                             "payload": {"status": "STOPPED"},
                         }
-                    ).encode()
+                    ).encode(),
                 )
             )
         )
@@ -87,17 +92,23 @@ async def test_execution_socket_sends_snapshot_after_subscribe(
         if not order:
             return client.scope["state"]["user"].account_id
         order.append("snapshot_read")
-        assert not callback_task.done()
+        assert callback_task is not None and not callback_task.done()
         return snapshot
 
     async def receive() -> None:
+        assert callback_task is not None
         await callback_task
         if event_type == "agent_log_line":
             relay = event_bus.nc.subscribe.await_args.kwargs["cb"]
             event = client.send_json.await_args.args[0]
             for field in ("execution_id", "flow_id", "account_id"):
                 frame = {**event, field: str(uuid4())}
-                await relay(SimpleNamespace(data=json.dumps(frame).encode()))
+                await relay(
+                    SimpleNamespace(
+                        subject=f"flow-updates.{execution_id}",
+                        data=json.dumps(frame).encode(),
+                    )
+                )
         raise WebSocketDisconnect()
 
     event_bus.nc.subscribe.side_effect = subscribe
@@ -105,6 +116,12 @@ async def test_execution_socket_sends_snapshot_after_subscribe(
     with (
         patch.object(ws, "EventBus", return_value=event_bus),
         patch.object(ws, "run_db_async", load),
+        patch.object(ws.ExecutionRecipient, "delivery", return_value=ws.Delivery.FULL),
+        patch.object(
+            ws,
+            "delivery_scope",
+            return_value=ws.EventScope(execution_id, UUID(str(snapshot["flow_id"]))),
+        ),
     ):
         await ws.flow_execution_websocket(client, execution_id)
     assert order == ["subscribed", "snapshot_read"]
@@ -125,20 +142,23 @@ async def test_flow_stream_filters_before_send_and_rechecks_permission(
     client, event_bus = socket(), bus()
     flow_id = uuid4()
     account_id = client.scope["state"]["user"].account_id
-    handler = None
-    reads = AsyncMock(side_effect=[True, not revoked])
+    handler: Callback | None = None
+    execution = uuid4()
+    reads = AsyncMock(return_value=True)
+    decision = AsyncMock(return_value=ws.Delivery.DROP if revoked else ws.Delivery.FULL)
 
-    async def subscribe(subject: str, cb: object, **kwargs: object) -> MagicMock:
+    async def subscribe(subject: str, cb: Callback, **kwargs: object) -> MagicMock:
         nonlocal handler
         handler = cb
         assert subject == "flow-updates.*"
         return MagicMock(unsubscribe=AsyncMock())
 
     async def receive() -> None:
+        assert handler is not None
         base = {
             "flow_id": str(flow_id),
             "account_id": str(account_id),
-            "execution_id": str(uuid4()),
+            "execution_id": str(execution),
             "type": "status_update",
             "seq": 200,
             "lifecycle_seq": 2,
@@ -156,12 +176,19 @@ async def test_flow_stream_filters_before_send_and_rechecks_permission(
             {},
         ):
             await handler(
-                SimpleNamespace(data=json.dumps({**base, **changes}).encode())
+                SimpleNamespace(
+                    subject=f"flow-updates.{execution}",
+                    data=json.dumps({**base, **changes}).encode(),
+                )
             )
         if revoked:
             # A queued event must not authorize again after revocation, and
             # an idle receive must be cancelled without waiting sixty seconds.
-            await handler(SimpleNamespace(data=json.dumps(base).encode()))
+            await handler(
+                SimpleNamespace(
+                    subject=f"flow-updates.{execution}", data=json.dumps(base).encode()
+                )
+            )
             await asyncio.Event().wait()
         raise WebSocketDisconnect()
 
@@ -170,9 +197,30 @@ async def test_flow_stream_filters_before_send_and_rechecks_permission(
     with (
         patch.object(ws, "EventBus", return_value=event_bus),
         patch.object(ws, "run_db_async", reads),
+        patch.object(
+            ws, "delivery_scope", return_value=ws.EventScope(execution, flow_id)
+        ),
+        patch.object(ws.ExecutionRecipient, "delivery", decision),
     ):
         await ws.flow_lifecycle_websocket(client, flow_id)
-    assert reads.await_count == 2  # wrong scope and log frames never query or send
+        # A queued callback cannot outlive an ordinary client disconnect.
+        assert handler is not None
+        await handler(
+            SimpleNamespace(
+                subject=f"flow-updates.{execution}",
+                data=json.dumps(
+                    {
+                        "execution_id": str(execution),
+                        "flow_id": str(flow_id),
+                        "account_id": str(account_id),
+                        "type": "status_update",
+                    }
+                ).encode(),
+            )
+        )
+    # Wrong scope and log frames never reauthorize or send.
+    reads.assert_awaited_once()
+    decision.assert_awaited_once()
     if revoked:
         client.send_text.assert_not_called()
         client.close.assert_awaited_once_with(code=1008)

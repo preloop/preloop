@@ -1,6 +1,7 @@
 """Resolve realtime recipients independently of event payloads."""
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -159,12 +160,11 @@ class _References:
             if route is None:
                 return False
             self.read(route)
-        if "retry_of_api_usage_id" in ids and not _References(
-            ids={"api_usage_id": ids["retry_of_api_usage_id"]}
-        ).ordinary(db, account_id):
-            return False
+        # A retry may be the only stored link to the run. Keep its verified
+        # context and reject a different execution or runtime on the new call.
         for key, lookup in (
             ("approval_id", realtime_visibility.approval_links),
+            ("retry_of_api_usage_id", realtime_visibility.usage_links),
             ("api_usage_id", realtime_visibility.usage_links),
         ):
             if key in ids:
@@ -254,14 +254,25 @@ def ordinary_session_end(
         return False
 
 
+def routing_fields(data: dict, payload: dict) -> Iterator[dict]:
+    """Visit wire references only, leaving arbitrary user content untouched."""
+    for fields in (data, payload):
+        yield fields
+        for key in ("details", "metadata", "fleet_context", "gateway_subject"):
+            nested = fields.get(key)
+            if isinstance(nested, dict):
+                yield nested
+
+
 async def event_visible(data: dict, account_id: str | None) -> bool:
-    """Authorize once per event, independently of topics and the listener count."""
+    """Check publication independently of topics and the listener count."""
+    return await event_links(data, account_id) is not None
+
+
+async def event_links(data: dict, account_id: str | None) -> _References | None:
+    """Return checked links, including associations found only in storage."""
     payload = data.get("payload")
     payload = payload if isinstance(payload, dict) else {}
-    if any(
-        fields.get("account_id") not in (None, account_id) for fields in (data, payload)
-    ):
-        return False
     kind = data.get("type")
     owner_notice = bool(
         account_id
@@ -273,18 +284,16 @@ async def event_visible(data: dict, account_id: str | None) -> bool:
     if kind == "agent_log_line" and not all(
         data.get(key) for key in ("account_id", "flow_id", "execution_id")
     ):
-        return False
+        return None
     try:
         refs = _References()
         from preloop.services.execution_realtime import LIFECYCLE_TYPES
 
         topic = data.get("topic")
-        for fields in (data, payload):
+        for fields in routing_fields(data, payload):
+            if fields.get("account_id") not in (None, account_id):
+                return None
             refs.read(fields, owner_notice=fields is data and owner_notice)
-            for key in ("details", "metadata", "fleet_context", "gateway_subject"):
-                nested = fields.get(key)
-                if isinstance(nested, dict):
-                    refs.read(nested)
         if topic == "agent_control":
             for message in (
                 payload,
@@ -307,15 +316,16 @@ async def event_visible(data: dict, account_id: str | None) -> bool:
             or data.get("sequence_domain") == "execution"
             or "fleet_context" in payload
         ) and "execution_id" not in refs.ids:
-            return False
+            return None
         if not (refs.ids or refs.flows or refs.runs or refs.sessions or refs.commands):
-            return not runtime_notice
+            return None if runtime_notice else refs
         if not account_id:
-            return False
+            return None
         account = UUID(account_id)
-        return await run_db_async(lambda db: refs.ordinary(db, account)) is True
+        allowed = await run_db_async(lambda db: refs.ordinary(db, account))
+        return refs if allowed is True else None
     except (ValueError, TypeError, AttributeError):
-        return False
+        return None
     except Exception:
         logger.warning("Realtime event scope unavailable")
-        return False
+        return None

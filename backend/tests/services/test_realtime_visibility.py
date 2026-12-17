@@ -12,10 +12,20 @@ from preloop.models import models
 from preloop.models.crud import realtime_visibility as crud
 from preloop.services import realtime_visibility as visibility
 from preloop.services.account_realtime import build_account_event, emit_account_event
+from preloop.services.execution_event_cost import Delivery
 from preloop.services.websocket_manager import SessionStreamFilter, WebSocketManager
 from preloop.sync.services.realtime_publisher import RealtimePublisher
 
 ACCOUNT, FLOW, RUN, SESSION = (uuid4() for _ in range(4))
+
+
+def _bind(
+    manager: WebSocketManager, key: str, decision: Delivery = Delivery.FULL
+) -> None:
+    """Isolate routing queries from the independent permission reads."""
+    manager.execution_recipients[key] = MagicMock(
+        account_id=ACCOUNT, delivery=AsyncMock(return_value=decision)
+    )
 
 
 @pytest.fixture
@@ -140,7 +150,8 @@ async def test_no_private_copies(
             socket, str(uuid4() if index == 3 else ACCOUNT)
         )
         manager.connection_users[key] = "owner" if index == 0 else "peer"
-        manager.approval_visibility[key] = manager.cost_visibility[key] = True
+        manager.approval_visibility[key] = True
+        _bind(manager, key)
         if index == 1:
             manager.subscribe(key, topic)
         if index == 2:
@@ -174,8 +185,7 @@ async def test_ordinary_execution_relay(database: MagicMock, kind: str) -> None:
         key = await manager.connect_with_account(
             socket, str(uuid4() if socket is unrelated else ACCOUNT)
         )
-        if socket is full:
-            manager.cost_visibility[key] = True
+        _bind(manager, key, Delivery.FULL if socket is full else Delivery.PROJECT)
         if socket is disconnected:
             manager.disconnect(key)
     event = {
@@ -468,7 +478,7 @@ async def test_mixed_relay_and_persistence(database: MagicMock) -> None:
 
     manager = WebSocketManager()
     peer = AsyncMock()
-    await manager.connect_with_account(peer, str(ACCOUNT))
+    _bind(manager, await manager.connect_with_account(peer, str(ACCOUNT)))
     callbacks: dict[tuple[str, str], Any] = {}
     ready = asyncio.Event()
 
@@ -570,7 +580,7 @@ async def test_scope_lookup_once_off_loop(database: MagicMock) -> None:
     manager = WebSocketManager()
     first, second, unrelated = (AsyncMock() for _ in range(3))
     for member in (first, second):
-        await manager.connect_with_account(member, str(ACCOUNT))
+        _bind(manager, await manager.connect_with_account(member, str(ACCOUNT)))
     await manager.connect_with_account(unrelated, str(uuid4()))
     threads: list[int] = []
 

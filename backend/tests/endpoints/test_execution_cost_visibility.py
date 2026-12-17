@@ -1,7 +1,6 @@
 """Run projections honor the account authorizer even for a cost-capable role."""
 
 import json
-from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -22,6 +21,7 @@ from preloop.utils import permissions
 from preloop.models.crud import crud_flow_execution
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.plugins.account_hooks import AuthorizationContext, Decision
+from preloop.schemas.auth import TokenData
 from preloop.services import work_selection
 from tests.endpoints.test_flow_execution_totals import _create_flow, _gateway_row
 
@@ -333,62 +333,71 @@ def test_run_events_hide_metering_without_changing_evidence(
 
 @pytest.mark.asyncio
 async def test_live_run_usage_is_projected_per_connection(
-    monkeypatch: pytest.MonkeyPatch, test_user: models.User, db_session: Session
+    monkeypatch: pytest.MonkeyPatch,
+    test_user: models.User,
+    realtime_reads: None,
+    runs: tuple[models.FlowExecution, ...],
 ) -> None:
-    """A socket without cost access cannot see metering on a shared event."""
+    """Withhold execution content until the new credential is registered."""
     from preloop.api.endpoints import websockets
     from preloop.services.websocket_manager import WebSocketManager
 
     manager = WebSocketManager()
     monkeypatch.setattr(websockets, "manager", manager)
-
-    async def lookup(check: Callable[[Session], bool]) -> bool:
-        return check(db_session)
-
-    monkeypatch.setattr(websockets, "run_db_async", lookup)
+    account = str(test_user.account_id)
+    routing = {"execution_id": str(runs[0].id), "account_id": account}
     sockets = {key: AsyncMock() for key in ("limited", "full", "pending")}
     for key, socket in sockets.items():
         manager.active_connections[key] = socket
         manager.connection_accounts[key] = str(test_user.account_id)
-    with patch.object(work_selection, "holds_permission", return_value=False):
-        await websockets._set_topic_visibility("limited", test_user)
-    await websockets._set_topic_visibility("full", test_user)
+
+    def veto(context: AuthorizationContext, action: str) -> Decision:
+        claims = context.user._auth_token_data
+        return Decision(
+            "deny"
+            if action == "view_cost" and claims.claims.get("limited")
+            else "allow"
+        )
+
+    monkeypatch.setattr(work_selection, "authorize", veto)
+    for name in ("limited", "full"):
+        claims = TokenData(
+            sub=str(test_user.id),
+            gen=test_user.auth_generation,
+            claims={"limited": name == "limited"},
+        )
+        monkeypatch.setattr(test_user, "_auth_token_data", claims, raising=False)
+        await websockets._set_topic_visibility(name, test_user)
     for event in (
         _gateway_event(),
         {"type": "token_usage_update", "payload": {"total_tokens": 15}},
         {"type": "budget_health_updated", "payload": {"estimated_cost": 0.25}},
     ):
-        await manager.broadcast_json(event, account_id=str(test_user.account_id))
+        event.update(routing)
+        await manager.broadcast_json(event, account_id=account)
         assert json.loads(sockets["full"].send_text.await_args.args[0]) == event
-        for key in ("limited", "pending"):
-            sent = json.loads(sockets[key].send_text.await_args.args[0])
-            assert "total_tokens" not in sent["payload"]
-            assert "estimated_cost" not in sent["payload"]
-            if event["type"] == "model_gateway_call":
-                assert sent["payload"]["response"] == {"text": "OK"}
-    # Re-checking the same socket must withhold metering even while the
-    # other topic permissions are being resolved.
-    seen: list[bool] = []
+        sockets["pending"].send_text.assert_not_awaited()
+        sent = json.loads(sockets["limited"].send_text.await_args.args[0])
+        assert "total_tokens" not in sent["payload"]
+        assert "estimated_cost" not in sent["payload"]
+        if event["type"] == "model_gateway_call":
+            assert sent["payload"]["response"] == {"text": "OK"}
 
-    async def restrict(check: Callable[[Session], bool]) -> bool:
-        seen.append(manager.cost_visibility.get("full", False))
+    async def restrict(check: Any) -> bool:
+        assert "full" not in manager.execution_recipients
         return False
 
     monkeypatch.setattr(websockets, "run_db_async", restrict)
     await websockets._set_topic_visibility("full", test_user)
-    await manager.broadcast_json(_gateway_event(), account_id=str(test_user.account_id))
-    hidden = json.loads(sockets["full"].send_text.await_args.args[0])
-    assert "estimated_cost" not in hidden["payload"]
-    assert "total_tokens" not in hidden["payload"]
-    assert seen and not any(seen)
     assert not manager.approval_visibility["full"]
     manager.disconnect("full")
-    assert "full" not in manager.cost_visibility
+    assert "full" not in manager.execution_recipients
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("visible", [False, True])
-async def test_execution_socket_projects_usage_once_on_connect(
+async def test_execution_socket_projects_usage_per_frame(
+    realtime_reads: None,
     runs: tuple[models.FlowExecution, ...],
     db_session: Session,
     test_user: models.User,
@@ -403,7 +412,11 @@ async def test_execution_socket_projects_usage_once_on_connect(
     )
     with (
         _ws_env(db_session, test_user),
-        patch.object(work_selection, "holds_permission", return_value=visible) as check,
+        patch.object(
+            work_selection,
+            "holds_permission",
+            side_effect=lambda db, user, action: action != "view_cost" or visible,
+        ) as check,
     ):
         subscribe = websockets.EventBus().nc.subscribe
 
@@ -411,13 +424,23 @@ async def test_execution_socket_projects_usage_once_on_connect(
             """Deliver synthetic updates after the initial snapshot."""
             callback = subscribe.await_args.kwargs["cb"]
             for seq in (1, 2):
-                event = {**_gateway_event(), "seq": seq}
-                await callback(SimpleNamespace(data=json.dumps(event).encode()))
+                event = {
+                    **_gateway_event(),
+                    "seq": seq,
+                    "account_id": str(test_user.account_id),
+                    "execution_id": str(runs[0].id),
+                }
+                await callback(
+                    SimpleNamespace(
+                        subject=f"flow-updates.{runs[0].id}",
+                        data=json.dumps(event).encode(),
+                    )
+                )
             raise WebSocketDisconnect()
 
         socket.receive_json.side_effect = send_updates
         await websockets.flow_execution_websocket(socket, runs[0].id)
-        check.assert_called_once_with(db_session, test_user, "view_cost")
+        assert [c.args[2] for c in check.call_args_list].count("view_cost") == 2
     sent = [call.args[0] for call in socket.send_json.await_args_list]
     updates = [event for event in sent if event.get("type") == "model_gateway_call"]
     assert [event["seq"] for event in updates] == [1, 2]
