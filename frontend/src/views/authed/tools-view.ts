@@ -1,4 +1,8 @@
-import { useToolsDirectory } from '../../components/tools-route';
+import {
+  builtinTools,
+  useToolsDirectory,
+} from '../../components/tools-route';
+import '../../components/builtin-tools';
 import '../../components/rule-directory';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
@@ -4967,6 +4971,12 @@ export class ToolsView extends LitElement {
     if (this.directorySession) {
       const url = new URL(this.directoryAddress);
       const panel = consolePanel(url.pathname, url.searchParams);
+      if ((!panel || panel === 'mcp') && builtinTools(url.searchParams))
+        return html`<builtin-tools
+            .session=${this.directorySession}
+            .address=${this.directoryAddress}
+          ></builtin-tools>
+          ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
       if (panel === 'native' || panel === 'workflows')
         return html`<rule-directory
             .session=${this.directorySession}

@@ -897,9 +897,7 @@ export class ServerInventory extends LitElement {
                 (v) => this.updateFilter('hint', v)
               )}
               ${filter('All workflows', f.workflow, this.workflows || [], (v) => this.updateFilter('mcp_workflow', v))}
-              <a href="/console/tools?editor=advanced&mcp_server=preloop"
-                >Built-in tools</a
-              >
+              <a href="/console/tools?mcp_server=preloop">Preloop tools</a>
             </div>`
           : nothing
       }
