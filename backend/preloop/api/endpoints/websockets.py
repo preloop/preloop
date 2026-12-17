@@ -28,7 +28,6 @@ from preloop.models.db.session import (
 )
 from preloop.services.db_executor import detach_user, run_db_async
 from preloop.services.execution_event_cost import (
-    EventAccess,
     ExecutionRecipient,
     cost_event_scope,
     without_execution_cost,
@@ -216,8 +215,7 @@ async def _cost_visible(user: models.User) -> bool:
 
 async def _set_topic_visibility(connection_id: str, user: models.User) -> None:
     """Apply every per-permission topic gate for one authenticated socket."""
-    # Withdraw the previous grant before any asynchronous topic checks.
-    manager.cost_visibility[connection_id] = False
+    manager.execution_recipients[connection_id] = ExecutionRecipient.from_user(user)
     await _set_approval_visibility(connection_id, user)
     await _set_presence_visibility(connection_id, user)
     manager.cost_visibility[connection_id] = await _cost_visible(user)
@@ -470,7 +468,7 @@ async def flow_execution_websocket(
             try:
                 data = json.loads(msg.data.decode())
                 async with send_lock:
-                    if not snapshot_sent:
+                    if stopped or not snapshot_sent or snapshot is None:
                         return
                     if data.get("type") == "agent_log_line" and (
                         data.get("account_id") != str(user.account_id)
@@ -485,9 +483,25 @@ async def flow_execution_websocket(
                         and seq <= snapshot_seq
                     ):
                         return
-                    await websocket.send_json(
-                        data if cost_visible else without_event_usage(data)
-                    )
+                    public = without_execution_cost(data)
+                    if public is not data:
+                        if data.get("account_id") != str(flow_account_id) or data.get(
+                            "flow_id"
+                        ) not in (None, snapshot["flow_id"]):
+                            return
+                        valid, run_id = await cost_event_scope(
+                            data, str(flow_account_id)
+                        )
+                        if not valid or run_id != str(execution_id):
+                            return
+                        if not await recipient.can_view_cost(run_id):
+                            data = public
+                    if stopped or (
+                        revocation_id is not None
+                        and revocation_id not in manager.revocable_connections
+                    ):
+                        return
+                    await websocket.send_json(data)
             except Exception as e:
                 logger.error(
                     f"Error forwarding NATS message to WebSocket: {type(e).__name__}"
@@ -1368,9 +1382,7 @@ async def runtime_session_websocket(
         execution_id=execution_id,
         approvals_visible=decision["approvals_visible"],
     )
-    manager.cost_visibility[connection_id] = await _cost_visible(user)
-    await audit(SESSION_ATTACH_AUDIT_ATTACHED)
-    revocation_id = manager.watch_user_connection(websocket, user, token)
+    revocation_id = None
     try:
         manager.execution_recipients[connection_id] = ExecutionRecipient.from_user(user)
         await audit(SESSION_ATTACH_AUDIT_ATTACHED)

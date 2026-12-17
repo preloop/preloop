@@ -21,6 +21,11 @@ from sqlalchemy.exc import (
 from preloop.sync.services.event_bus import get_task_publisher
 from preloop.sync.services.realtime_publisher import PERSISTED_FLAG
 from preloop.models.db.session import get_db_session as get_db
+from preloop.services.execution_event_cost import (
+    ExecutionRecipient,
+    cost_event_scope,
+    without_execution_cost,
+)
 from preloop.services.realtime_visibility import can_share_event
 from preloop.services.account_realtime import (
     ACCOUNT_REALTIME_TOPICS,
@@ -812,11 +817,23 @@ class WebSocketManager:
 
         topic = self.resolve_topic(data)
         encoded = json.dumps(data)
-        if not await can_share_event(data, account_id):
-            return
+        public = without_execution_cost(data)
+        run_id = None
+        if public is data:
+            if not await can_share_event(data, account_id):
+                return
+            connections = list(self.active_connections.items())
+        else:
+            connections = list(self.active_connections.items())
+            valid, run_id = await cost_event_scope(data, account_id)
+            if not valid:
+                return
+        masked = json.dumps(public) if run_id is not None else encoded
 
         sent_count = 0
-        for connection_id, connection in list(self.active_connections.items()):
+        for connection_id, connection in connections:
+            if self.active_connections.get(connection_id) is not connection:
+                continue
             if account_id is not None:
                 conn_account = self.connection_accounts.get(connection_id)
                 if conn_account != account_id:
@@ -841,17 +858,16 @@ class WebSocketManager:
             if stream is not None and not stream.accepts(data, topic):
                 continue
             message = encoded
-            if scope is not None:
+            if run_id is not None:
                 recipient = self.execution_recipients.get(connection_id)
-                if recipient is None or str(recipient.account_id) != account_id:
-                    continue
-                access = await recipient.event_access(
-                    scope, stream.runtime_session_id if stream else None
-                )
-                if access is EventAccess.MASKED:
+                if not (
+                    recipient is not None
+                    and str(recipient.account_id) == account_id
+                    and await recipient.can_view_cost(
+                        run_id, stream.runtime_session_id if stream else None
+                    )
+                ):
                     message = masked
-                elif access is not EventAccess.FULL:
-                    continue
                 # The connection may have closed or changed while waiting for
                 # an earlier recipient or for this recipient's authorization.
                 if (
@@ -863,13 +879,7 @@ class WebSocketManager:
                 ):
                     continue
             try:
-                if self.cost_visibility.get(connection_id, False):
-                    await connection.send_text(encoded)
-                else:
-                    if masked is None:
-                        public = without_event_usage(data)
-                        masked = encoded if public is data else json.dumps(public)
-                    await connection.send_text(masked)
+                await connection.send_text(message)
                 sent_count += 1
             except Exception as e:
                 logger.warning(
