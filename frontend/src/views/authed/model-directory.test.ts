@@ -273,6 +273,39 @@ describe('Scoped model directory and budgets', () => {
     localStorage.removeItem('accessToken');
     invalidateApiCaches();
   });
+  it('sends the new Models search to both rows and counts on entry and re-entry', async () => {
+    at('/console/ai-models?q=custom%2Fdemo');
+    const host = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    const directory = host.shadowRoot!.querySelector('model-directory')!;
+    const search =
+      directory.shadowRoot!.querySelector<HTMLInputElement>(
+        'input[type=search]'
+      )!;
+    const check = async (value: string): Promise<void> => {
+      const requests = () =>
+        paths
+          .filter((path) => path.includes('/directory?'))
+          .map((path) => new URL(path, location.origin).searchParams)
+          .filter((params) => params.get('q') === value);
+      await waitUntil(() => requests().length === 2);
+      expect(requests().map((p) => p.has('count_only'))).to.have.members([
+        false,
+        true,
+      ]);
+      expect(search.value).to.equal(value);
+    };
+    await check('custom/demo');
+    at('/console/models?q=Review');
+    host.onAfterEnter();
+    await check('Review');
+    search.value = 'demo';
+    search.dispatchEvent(new Event('input'));
+    await check('demo');
+    expect(location.search).to.equal('?q=demo');
+  });
+
   it('counts independently, keeps last rows during refresh and erases them on a scope change', async () => {
     const host = await fixture<AIModelsView>(
       html`<ai-models-view></ai-models-view>`
