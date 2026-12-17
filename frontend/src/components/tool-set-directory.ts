@@ -163,7 +163,7 @@ export class ToolSetDirectory extends LitElement {
   @state() private busy = false;
   @state() private message = '';
   @state() private mode: Mode = 'read';
-  @state() private clientSlug = '';
+  @state() private clientSet?: SetSummary;
   @state() private discoveryFor?: SetSummary;
   @state() private savedDiscovery = false;
   private forgetSession?: () => void;
@@ -221,7 +221,7 @@ export class ToolSetDirectory extends LitElement {
     `,
   ];
   private clearEndpoint(): void {
-    this.clientSlug = '';
+    this.clientSet = undefined;
     this.discoveryFor = undefined;
     this.savedDiscovery = false;
   }
@@ -234,12 +234,15 @@ export class ToolSetDirectory extends LitElement {
         this.requestUpdate();
       });
     }
-    if (changed.get('clientSlug') && !this.clientSlug)
+    if (changed.get('clientSet') && !this.clientSet)
       this.discoveryFor = undefined;
     if (
-      this.clientSlug &&
+      this.clientSet &&
       !this.list?.pager.rows.some(
-        (row) => row.enabled && row.slug === this.clientSlug
+        (row) =>
+          row.enabled &&
+          row.id === this.clientSet?.id &&
+          row.slug === this.clientSet.slug
       )
     ) {
       this.clearEndpoint();
@@ -258,7 +261,7 @@ export class ToolSetDirectory extends LitElement {
       ++this.requestId;
       this.release();
       this.stage = undefined;
-      this.clientSlug = '';
+      this.clientSet = undefined;
     }
     if (!hasPermission(this.session.permissions, 'view_tools')) {
       this.mine = undefined;
@@ -349,7 +352,7 @@ export class ToolSetDirectory extends LitElement {
       void this.open(id === 'create' ? '' : id, 'edit');
     }
     // Seed the newly mounted dialog once. Its own controls take over on open.
-    if (this.clientSlug && this.discoveryFor?.slug === this.clientSlug) {
+    if (this.clientSet && this.discoveryFor === this.clientSet) {
       const dialog =
         this.renderRoot.querySelector<MCPSetupDialog>('mcp-setup-dialog');
       if (dialog && !dialog.hasUpdated) dialog.initialDiscovery = true;
@@ -788,7 +791,7 @@ export class ToolSetDirectory extends LitElement {
         <sl-button
           size="small"
           ?disabled=${!row.enabled || !!assignmentBlocker(this.mine ?? null)}
-          @click=${() => (this.clientSlug = row.slug)}
+          @click=${() => (this.clientSet = row)}
           >Connect an agent</sl-button
         >
         <sl-button size="small" @click=${() => this.open(row.id, 'review')}
@@ -1559,7 +1562,7 @@ export class ToolSetDirectory extends LitElement {
               )}`
       }
       ${this.dialog()}
-      ${this.clientSlug && this.mine && !assignmentBlocker(this.mine) ? html`<mcp-setup-dialog open .setSlug=${this.clientSlug} .assignedSets=${this.mine.assignments.map((set) => set.name)} @close=${() => (this.clientSlug = '')}></mcp-setup-dialog>` : nothing}
+      ${this.clientSet && this.mine && !assignmentBlocker(this.mine) ? html`<mcp-setup-dialog open .setSlug=${this.clientSet.slug} .setId=${this.clientSet.id} .assignedSets=${this.mine.assignments.map((set) => set.name)} @close=${() => (this.clientSet = undefined)}></mcp-setup-dialog>` : nothing}
     </div>`;
   }
 }

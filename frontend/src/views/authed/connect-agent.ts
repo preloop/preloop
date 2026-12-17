@@ -664,7 +664,8 @@ export class ConnectAgent extends LitElement {
               .initialPath=${'custom'}
               .initialUsage=${'mcp'}
               .discovery=${this.discovery}
-              .initialSetSlug=${this.options?.slug ?? ''}
+              .initialSetSlug=${this.endpoint ? (this.options?.slug ?? '') : ''}
+              .initialSetId=${this.endpoint}
               @deploy-cancel=${this.returnToConnection}
               @deploy-wizard-done=${this.close}
             ></preloop-deploy-wizard>`

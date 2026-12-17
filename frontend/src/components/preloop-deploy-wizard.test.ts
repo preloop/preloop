@@ -122,7 +122,12 @@ describe('PreloopDeployWizard custom agent path', () => {
     onMint?: () => void;
     failBindings?: boolean;
     failTags?: boolean;
-    check?: () => Promise<Response>;
+    // Number of GET /agents/{id} polls that return total_requests=0 before the
+    // agent "connects". Default: never connects (stays at 0).
+    pollsUntilActive?: number;
+    activeRequestCount?: number;
+    usedCredential?: string;
+    selection?: { id: string };
   }) {
     const agentId = opts?.agentId || 'agent-123';
     const token = opts?.token || 'pl_gw_secret_token_value';
@@ -132,10 +137,11 @@ describe('PreloopDeployWizard custom agent path', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
-        if (url.endsWith('/auth/users/me'))
-          return Response.json({ id: 'member-1', account_id: 'account-1' });
-        if (url.endsWith('/credentials/cred-1/first-use'))
-          return opts?.check?.() ?? Response.json(pending);
+        if (
+          opts?.selection &&
+          url.endsWith('/tool-sets/selection/' + opts.selection.id)
+        )
+          return Response.json(opts.selection);
 
         // Model bindings replace.
         if (
@@ -495,25 +501,6 @@ describe('PreloopDeployWizard custom agent path', () => {
   });
 
   it('happy path: registers, mints credential, and keeps the key separate from the example', async () => {
-    stubApi({ agentId: 'agent-xyz', token: 'pl_gw_TESTTOKEN' });
-    stubChoices().callsFake(async (url: string) => {
-      if (url.endsWith('/tool-sets/callers'))
-        return Response.json([
-          { kind: 'users', id: 'member-1', name: 'Review operator' },
-        ]);
-      if (url.endsWith('/tool-sets'))
-        return Response.json([
-          {
-            id: 'set-1',
-            name: 'Support',
-            slug: 'support',
-            enabled: true,
-            include_builtins: true,
-            members: [],
-          },
-        ]);
-      return Response.json([{ name: 'list_projects', source: 'builtin' }]);
-    });
     const el = await createWizard();
     (await findCustomCard(el))!.click();
     await el.updateComplete;
@@ -534,6 +521,11 @@ describe('PreloopDeployWizard custom agent path', () => {
         members: [],
       },
     ];
+    stubApi({
+      agentId: 'agent-xyz',
+      token: 'pl_gw_TESTTOKEN',
+      selection: el['customSets'][0],
+    });
     (el as any).selectCustomSet('set-1');
     (el as any).customDisplayName = 'Support agent';
     await (el as any).handleCustomRegister();
@@ -889,6 +881,7 @@ describe('PreloopDeployWizard custom agent path', () => {
       ack.dispatchEvent(new Event('sl-change'));
       await el.updateComplete;
       expect(button.disabled).to.be.false;
+      stubApi({ selection: el['assignedSet'] });
       button.click();
       await waitUntil(() => !!root.querySelector('[data-key]'));
       expect(root.textContent).to.include('/mcp/v1/sets/projects');
@@ -1013,6 +1006,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     ack.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
     expect(register.disabled).to.be.false;
+    stubApi({ selection: el['assignedSet'] });
     register.click();
     await waitUntil(() => !!root.querySelector('[data-key]'));
     expect(root.textContent).to.include('/mcp/v1/sets/new-projects');

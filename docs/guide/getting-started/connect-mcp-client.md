@@ -8,9 +8,22 @@ and keep your existing model login.
 
 ## Sign in to Preloop
 
-Open **Tools → Connect an agent**, choose your client, and use **MCP tools
-only, without the Preloop CLI**. Replace `https://preloop.example.com` in the
-examples with the origin of your Preloop instance.
+In the New UI, open **Agents → Connections → Connect an agent**. Choose
+**My Preloop sign-in**, the app and an available tool set or your current
+inherited access. Confirm the provider accounts, review the endpoint and
+follow the client instructions. The same dialog is available from Home and
+Find. If you manage your own agents, **Existing agent key** lets you reuse
+an active binding. Supply the key separately in your app.
+
+For the client picker, use **Tools → More → Connect an agent** in the New UI
+or **Tools → Connect an agent** in Classic. Choose your client and follow
+**MCP tools only, without the Preloop CLI**. To register a separate identity,
+see [Connect a custom agent](../tools/framework-agent.md).
+
+Use the full URL shown for your instance in place of
+`https://preloop.example.com/mcp/v1` in the examples. Keep any tool set
+path and optional [discovery suffix](../tools/external-mcp.md#discovery-mode-for-agents).
+Activity confirms a request reached Preloop. Check the result in your client.
 
 Preloop attributes tool calls to the MCP client and the Preloop user who signs
 in. Setup uses no Preloop API key or client secret. Your client manages the OAuth
@@ -69,7 +82,7 @@ permissions govern who can add custom connectors.
 ## API key setup
 
 For headless setup, or for a client that accepts bearer headers, create a
-tool-scoped key. In **Connect an agent**, open **Use a tool-scoped key for headless
+tool-scoped key. In the **Tools** client picker, open **Use a tool-scoped key for headless
 setup** to generate a client-specific command. Keep the key private. Preloop
 attributes calls to the key and its owner.
 

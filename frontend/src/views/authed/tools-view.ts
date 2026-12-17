@@ -26,6 +26,7 @@ import {
   assignmentBlocker,
   toolSetRequest,
   type MemberAccess,
+  type ToolSet,
 } from '../../services/tool-sets';
 import { request } from '../../components/tool-directory';
 import '../../components/approval-readiness';
@@ -101,8 +102,7 @@ import { hasPermission } from '../../permissions';
 import { pageTitle } from '../../utils/page-title';
 import '../../components/tools-page-header';
 import '../../components/connected-mcp-clients';
-import '../../components/tool-sets-panel';
-import type { ToolSetsPanel } from '../../components/tool-sets-panel';
+import { selectedSetBlocker } from '../../components/tool-sets-panel';
 import '../../components/approval-workflow-dialog';
 import '../../components/list-toolbar';
 import type { Tool, ApprovalWorkflow } from '../../components/tool-card';
@@ -538,32 +538,6 @@ export class ToolsView extends LitElement {
   @state() private showSetupDialog = false;
   @state() private features: { [key: string]: boolean | string[] } = {};
   @state() private selectedToolSet: ToolSet | null = null;
-  @state() private lostToolSet = false;
-  @state() private toolsDenied = false;
-  @state() private setupError = '';
-
-  private get setupBlocked(): boolean {
-    return (
-      this.toolsContextLoading ||
-      this.refreshing ||
-      this.toolsDenied ||
-      !!this.setupError ||
-      this.lostToolSet ||
-      this.selectedToolSet?.enabled === false
-    );
-  }
-
-  private openSetupDialog(): void {
-    if (!this.setupBlocked) this.showSetupDialog = true;
-  }
-
-  private async reviewToolSet(): Promise<void> {
-    if (!this.memberAccess) return this.loadData();
-    this.lostToolSet = false;
-    await this.updateComplete;
-    this.renderRoot.querySelector<HTMLElement>('[data-connect-agent]')?.focus();
-  }
-
   @state() private activeTab: ToolsTab = 'mcp';
   @state() private viewMode: ListViewMode = loadViewMode(VIEW_MODE_KEY);
   @state() private filters: ToolsFilters = { ...EMPTY_FILTERS };
@@ -1048,7 +1022,7 @@ export class ToolsView extends LitElement {
     if (this.directorySession) {
       this.resetConnection();
       this.fullCatalogue = false;
-      this.toolSetSlug = '';
+      this.selectedToolSet = null;
     }
     this.directorySession = undefined;
     this.disposed = false;
@@ -4759,6 +4733,9 @@ export class ToolsView extends LitElement {
     return html`<mcp-connection-setup
       .user=${this.currentUser}
       .assignedSlug=${this.assignments[0]?.slug ?? ''}
+      .memberAccess=${this.memberAccess}
+      .assignmentBlocker=${assignmentBlocker(this.memberAccess)}
+      .canRegister=${this.can('manage_own_agents')}
       .servers=${this.visibleServers.filter((server) => Boolean(server.status))}
       .tools=${this._mcpTools()}
       .serverId=${this.mcpSetupServer}
@@ -5125,7 +5102,7 @@ export class ToolsView extends LitElement {
         this.connectionAccess
           ? html`<mcp-setup-dialog
               open
-              .setSlug=${this.connectionAccess.assignments[0]?.slug ?? ''}
+              .inheritedSlug=${this.connectionAccess.assignments[0]?.slug ?? ''}
               .assignedSets=${this.connectionAccess.assignments.map((set) => set.name)}
               @close=${this.resetConnection}
             ></mcp-setup-dialog>`
@@ -5424,28 +5401,13 @@ export class ToolsView extends LitElement {
                   tabindex="-1"
                   aria-label="Tool sets"
                 >
-                  ${keyed(
-                    JSON.stringify([
-                      this.currentUser?.account_id,
-                      this.currentUser?.id,
-                    ]),
-                    html`<tool-sets-panel
-                      .tools=${this.tools}
-                      .servers=${this.mcpServers}
-                      .setupBlocked=${this.setupBlocked}
-                      @tool-set-unavailable=${(event: Event) => {
-                        if ((event.currentTarget as HTMLElement).isConnected)
-                          this.lostToolSet = true;
-                      }}
-                      @tool-set-changed=${(e: CustomEvent<ToolSet | null>) => {
-                        if (!(e.currentTarget as HTMLElement).isConnected)
-                          return;
-                        this.showSetupDialog = false;
-                        this.selectedToolSet = e.detail;
-                        this.lostToolSet = false;
-                      }}
-                    ></tool-sets-panel>`
-                  )}
+                  <tool-sets-panel
+                    .tools=${this.tools}
+                    .servers=${this.mcpServers}
+                    @tool-set-changed=${(e: CustomEvent<ToolSet | null>) => {
+                      this.selectedToolSet = e.detail;
+                    }}
+                  ></tool-sets-panel>
                 </div>`
               : nothing
           }
@@ -5485,22 +5447,15 @@ export class ToolsView extends LitElement {
                       </div>`
                     : this._renderNativeTab()
                   : (sets && isNewConsole()) ||
-                      (this.toolSetSlug && this.activeTab !== 'clients')
+                      (this.selectedToolSet && this.activeTab !== 'clients')
                     ? nothing
                     : this._renderTabs()
           }
           <mcp-setup-dialog
-            .servers=${
-              selected
-                ? this.visibleServers.filter((server) =>
-                    selected.members.some(
-                      (member) => member.mcp_server_id === server.id
-                    )
-                  )
-                : this.visibleServers
-            }
-            .selectedSet=${selected}
-            .setSlug=${selected?.slug || this.assignments[0]?.slug || ''}
+            .setupBlocker=${this.toolsContextLoading ? 'Checking tool set access…' : selectedSetBlocker(this.selectedToolSet) || assignmentBlocker(this.memberAccess)}
+            .setSlug=${this.selectedToolSet?.slug ?? ''}
+            .setId=${this.selectedToolSet?.id ?? ''}
+            .inheritedSlug=${this.assignments[0]?.slug ?? ''}
             .assignedSets=${this.assignments.map((a) => a.name)}
             ?open=${this.showSetupDialog}
             @close=${() => (this.showSetupDialog = false)}

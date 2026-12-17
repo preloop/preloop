@@ -27,6 +27,7 @@ import {
   personalServer,
 } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
+import './preloop-deploy-wizard';
 import './upstream-connections';
 
 type MemberConnection = ReturnType<typeof memberConnection>;
@@ -36,7 +37,7 @@ export class McpConnectionSetup extends LitElement {
   @property({ attribute: false }) user: UserProfile | null = null;
   @property({ attribute: false }) servers: MCPServer[] = [];
   @property({ attribute: false }) tools: ToolWithRules[] = [];
-  /** Only the new setup page supplies a membership read. Null means it failed. */
+  /** Null means the host could not verify the current membership. */
   @property({ attribute: false }) memberAccess?: MemberAccess | null;
   @property({ attribute: false }) canRegister = false;
   @state() private discovery = false;
@@ -591,12 +592,12 @@ export class McpConnectionSetup extends LitElement {
     </div>`;
   }
 
-  private managedSetup(slug: string): unknown {
+  private managedSetup(set?: ToolSet): unknown {
     if (
       !this.memberAccess ||
       !this.canRegister ||
       !this.can('manage_own_agents') ||
-      (slug && !this.memberAccess.can_manage)
+      ((set || this.assignedSlug) && !this.memberAccess.can_manage)
     )
       return nothing;
     const close = (): void => {
@@ -622,7 +623,8 @@ export class McpConnectionSetup extends LitElement {
               <preloop-deploy-wizard
                 .initialPath=${'custom'}
                 .initialUsage=${'mcp'}
-                .initialSetSlug=${slug}
+                .initialSetSlug=${set?.slug ?? ''}
+                .initialSetId=${set?.id ?? ''}
                 .discovery=${this.discovery}
                 @deploy-cancel=${close}
                 @deploy-wizard-done=${close}
@@ -676,7 +678,7 @@ export class McpConnectionSetup extends LitElement {
                 ${this.memberAccess && config.code !== url ? this.copyBlock(url, 'Copy endpoint') : nothing}
                 ${this.copyBlock(config.code, 'Copy client configuration')}
                 <p>${config.instructions}</p>
-                ${this.managedSetup(slug)}`
+                ${this.managedSetup(set)}`
             : html`<p role="status">${blocker}</p>`
         }
       </li>
