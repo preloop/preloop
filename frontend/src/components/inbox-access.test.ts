@@ -165,7 +165,7 @@ describe('inbox-needs-you on Home', () => {
       expect(el.hasAttribute('data-estimating')).to.equal(true);
       expect(
         el.shadowRoot!.querySelectorAll('[data-skeleton-row]')
-      ).to.have.length(1);
+      ).to.have.length(3);
       count.resolve();
       await waitUntil(
         () =>
