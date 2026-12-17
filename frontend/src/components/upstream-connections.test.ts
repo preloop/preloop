@@ -307,14 +307,17 @@ describe('Machine connection choices', () => {
     mode: string,
     server = false,
     auth = 'oauth',
-    identity = 'Provider account'
+    identity = 'Provider account',
+    credentialKind = 'oauth',
+    kind = 'agent'
   ) {
     localStorage.setItem('accessToken', 'synthetic');
     const machine = {
       mode,
       state,
+      credential_kind: credentialKind,
       principal_name: 'Worker',
-      kind: 'agent',
+      kind,
       principal_id: 'worker',
       user_id: mode === 'service' ? undefined : 'member',
       provider_identity: identity,
@@ -345,6 +348,7 @@ describe('Machine connection choices', () => {
       html`<upstream-connections
         .serverId=${server ? 'example' : ''}
         .principalId=${server ? '' : 'worker'}
+        .kind=${kind}
       ></upstream-connections>`
     );
     const root = panel.shadowRoot!;
@@ -370,6 +374,108 @@ describe('Machine connection choices', () => {
           'Use own connection'
         );
     });
+
+  for (const kind of ['agent', 'key']) {
+    it(`saves a restricted key on an OAuth server for a ${kind} without starting sign-in`, async () => {
+      const { root, fetch } = await load(
+        'disconnected',
+        'unassigned',
+        false,
+        'oauth',
+        '',
+        '',
+        kind
+      );
+      root.querySelector<HTMLElement>('sl-button')!.click();
+      await waitUntil(() => !!root.querySelector('form'));
+      expect(root.textContent).to.include('Sign in with a dedicated account');
+      expect(root.textContent).to.include('Use an API key');
+      root.querySelector<HTMLInputElement>('input[value="key"]')!.click();
+      await waitUntil(() => !!root.querySelector('input[name="token"]'));
+      const input = root.querySelector<HTMLInputElement>(
+        'input[name="token"]'
+      )!;
+      expect(input.type).to.equal('password');
+      expect(input.required).to.be.true;
+      input.value = 'restricted';
+      root.querySelector('form')!.requestSubmit();
+      await waitUntil(() => !root.querySelector('form'));
+      const writes = fetch
+        .getCalls()
+        .filter((c) => ['PUT', 'POST'].includes(c.args[1]?.method || ''));
+      expect(writes).to.have.length(1);
+      expect(String(writes[0].args[0])).to.include(
+        '/assignments/' + kind + '/worker'
+      );
+      expect(JSON.parse(writes[0].args[1]!.body as string)).to.deep.equal({
+        mode: 'service',
+        user_id: null,
+        token: 'restricted',
+      });
+      expect(input.value).to.equal('');
+    });
+  }
+
+  it('starts dedicated OAuth only after saving the service assignment', async () => {
+    const { root, fetch } = await load('disconnected', 'unassigned');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    expect(root.querySelector('input[name="token"]')).not.to.exist;
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() =>
+      fetch.getCalls().some((c) => c.args[1]?.method === 'POST')
+    );
+    const writes = fetch
+      .getCalls()
+      .filter((c) => ['PUT', 'POST'].includes(c.args[1]?.method || ''));
+    expect(writes.map((c) => c.args[1]?.method)).to.deep.equal(['PUT', 'POST']);
+    expect(JSON.parse(writes[0].args[1]!.body as string)).to.deep.equal({
+      mode: 'service',
+      user_id: null,
+      token: null,
+    });
+    expect(String(writes[1].args[0])).to.include(
+      '/assignments/agent/worker/authorize-token'
+    );
+  });
+
+  it('offers replacement instead of OAuth retry after a rejected API key', async () => {
+    const { root, fetch } = await load(
+      'reconnect_required',
+      'service',
+      false,
+      'oauth',
+      '',
+      'key'
+    );
+    expect(root.textContent).to.include('Needs replacement');
+    expect(root.textContent).to.include('Replace');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('input[name="token"]'));
+    expect(fetch.getCalls().some((c) => c.args[1]?.method === 'POST')).to.be
+      .false;
+  });
+
+  it('identifies active keys and lets an admin replace them with OAuth', async () => {
+    const { root } = await load(
+      'connected',
+      'service',
+      false,
+      'oauth',
+      '',
+      'key'
+    );
+    expect(root.textContent).to.include('Own connection · API key');
+    expect(root.textContent).not.to.include('Identity unverified');
+    expect(root.textContent).to.include('Disconnect');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    expect(root.querySelector<HTMLInputElement>('input[value="key"]')!.checked)
+      .to.be.true;
+    root.querySelector<HTMLInputElement>('input[value="oauth"]')!.click();
+    await waitUntil(() => !root.querySelector('input[name="token"]'));
+    expect(root.querySelector('form')!.textContent).to.include('Sign in');
+  });
 
   for (const auth of ['api_key', 'bearer'])
     it(`writes only a fresh ${auth} to the agent assignment`, async () => {

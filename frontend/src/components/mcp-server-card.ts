@@ -11,6 +11,7 @@ import type { ConnectionState } from '../utils/mcp-sign-in';
 import { consoleDialogStyles } from '../styles/console-dialog';
 
 export interface MCPServer {
+  agent_key_header?: string;
   connection_mode?: 'shared' | 'per_member';
   is_shared?: boolean;
   read_only?: boolean;

@@ -719,9 +719,12 @@ async def _evaluate_snapshot_grant(
         snapshot.client_config["auth_config"] = auth
     config = IntrospectionConfig.model_validate(auth["introspection"])
     auth_type = snapshot.client_config["auth_type"]
-    if auth_type not in {"bearer", "oauth"}:
+    if auth_type == "api_key" and snapshot.identity.get("credential_kind") == "key":
+        token = auth.get("api_key")
+    elif auth_type in {"bearer", "oauth"}:
+        token = auth.get("token" if auth_type == "bearer" else "access_token")
+    else:
         raise ValueError("introspection requires bearer or OAuth authentication")
-    token = auth.get("token" if auth_type == "bearer" else "access_token")
     result = await grant_introspector.evaluate(
         token if isinstance(token, str) else None,
         config,
@@ -824,8 +827,11 @@ async def _prepare_grant_dispatch(
             }
             version = None
             per_member = getattr(server, "connection_mode", "shared") == "per_member"
+            auth_type = server.auth_type
             if per_member:
                 auth, identity, version = select_connection(db, server, caller)
+                if identity.get("credential_kind") == "key":
+                    auth_type = "api_key" if "api_key" in auth else "bearer"
             if check_justification and caller is not None:
                 _check_proxy_justification(db, caller, tool_name, server)
             if not per_member:
@@ -852,7 +858,7 @@ async def _prepare_grant_dispatch(
                 client_config={
                     "server_id": str(server.id),
                     "url": server.url,
-                    "auth_type": server.auth_type,
+                    "auth_type": auth_type,
                     "auth_config": auth,
                     **(
                         {

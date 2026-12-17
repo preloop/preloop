@@ -78,6 +78,7 @@ from typing import Any, Dict, List, Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
+from preloop.models.schemas.mcp_server import AgentKeyHeader
 from preloop.schemas.access_rule import (
     AccessRuleDefinition,
     Action,
@@ -179,6 +180,7 @@ class MCPServerDefinition(BaseModel):
     transport: MCPServerTransport = Field(
         MCPServerTransport.STREAMABLE_HTTP, description="Transport protocol"
     )
+    agent_key_header: AgentKeyHeader = "Authorization"
     connection_mode: Literal["shared", "per_member"] = "shared"
     auth_type: MCPServerAuthType = Field(
         MCPServerAuthType.NONE, description="Authentication type"
