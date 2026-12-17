@@ -369,7 +369,13 @@ class TestRegisteredToolBehaviour:
 
     @pytest.mark.parametrize(
         "channel,match",
-        [("api_key_id", True), ("api_key_id", False), ("oauth_client_id", False)],
+        [
+            ("api_key_id", True),
+            ("api_key_id", False),
+            ("oauth_client_id", False),
+            ("managed_agent_id", True),
+            ("managed_agent_id", False),
+        ],
     )
     async def test_tool_set_approval_replay_requires_original_caller(
         self, mcp_server: DynamicFastMCP, channel: str, match: bool
@@ -380,7 +386,9 @@ class TestRegisteredToolBehaviour:
 
         account_id = str(uuid4())
         caller = UserContext(str(uuid4()), account_id, "Member")
-        setattr(caller, channel, "original")
+        setattr(caller, channel, str(uuid4()))
+        if channel == "managed_agent_id":
+            caller.api_key_id = str(uuid4())
         transport = AsyncMock()
         middleware = MCPPathRewriteMiddleware(transport)
         await middleware(
@@ -398,6 +406,8 @@ class TestRegisteredToolBehaviour:
             tool_name="desk_read",
             tool_args={},
             responses=[],
+            managed_agent_id=original["agent_id"],
+            api_key_id=original["api_key_id"],
             rule_context={"tool_set_caller": original, "mcp_execution": "poll"},
         )
         result = MagicMock()

@@ -60,10 +60,19 @@ class MCPPathRewriteMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        selected = re.fullmatch(r"/mcp(?:/v1)?/sets/([a-z0-9]+(?:-[a-z0-9]+)*)/?", path)
-        if scope["type"] == "http" and (path == "/mcp" or selected):
+        selected = re.fullmatch(
+            r"/mcp(?:/v1)?(?:/sets/([a-z0-9]+(?:-[a-z0-9]+)*))?(/discovery)?/?",
+            path,
+        )
+        if (
+            scope["type"] == "http"
+            and selected
+            and (path == "/mcp" or selected[1] or selected[2])
+        ):
             scope = dict(scope)
-            if selected:
+            if selected[2]:
+                scope["preloop.discovery_mode"] = True
+            if selected[1]:
                 scope["preloop.tool_set_slug"] = selected[1]
             scope[MCP_ORIGINAL_PATH_KEY] = scope["path"]
             scope["path"] = "/mcp/v1"
