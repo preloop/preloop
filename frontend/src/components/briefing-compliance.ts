@@ -100,13 +100,18 @@ export class BriefingCompliance extends LitElement {
     briefingBodyStyles,
     css`
       h3 {
-        margin: 0 0 2px;
+        margin: 0 0 var(--sl-spacing-x-small);
         font-size: var(--console-text-meta);
         font-weight: 600;
         color: var(--console-meta-color);
       }
       section + section {
-        margin-top: var(--sl-spacing-small);
+        margin-top: var(--sl-spacing-large);
+      }
+      ul.list > li {
+        padding-block: var(--sl-spacing-x-small);
+        min-height: 2rem;
+        align-items: center;
       }
       li {
         display: flex;

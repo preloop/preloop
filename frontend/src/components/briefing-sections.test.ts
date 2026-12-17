@@ -284,6 +284,42 @@ describe('Home Briefing sections', () => {
     expect(el.shadowRoot!.querySelector('briefing-delivery')).to.equal(null);
   });
 
+  it('gives open Usage, Activity and Compliance room and leaves Delivery as it was', async () => {
+    answers.delivery = () =>
+      json(section('delivery', { headline: 2, series: [1, 1, 1] }));
+    const el = await mount();
+    const root = el.shadowRoot!;
+    for (const id of ['compliance', 'delivery']) {
+      root
+        .querySelector<HTMLButtonElement>(
+          `li[data-section="${id}"] button.head`
+        )!
+        .click();
+    }
+    await el.updateComplete;
+    const body = (id: string) =>
+      root.querySelector<HTMLElement>(`li[data-section="${id}"] .body`)!;
+    const space = (token: string) => {
+      const probe = document.createElement('div');
+      probe.style.paddingTop = `var(${token})`;
+      document.body.append(probe);
+      const px = parseFloat(getComputedStyle(probe).paddingTop);
+      probe.remove();
+      return px;
+    };
+    const small = space('--sl-spacing-small');
+    const large = space('--sl-spacing-large');
+    expect(small).to.be.greaterThan(0);
+    for (const id of ['usage', 'activity', 'compliance']) {
+      const style = getComputedStyle(body(id));
+      expect(parseFloat(style.paddingTop), id).to.equal(small);
+      expect(parseFloat(style.paddingBottom), id).to.equal(large);
+    }
+    const delivery = getComputedStyle(body('delivery'));
+    expect(parseFloat(delivery.paddingTop)).to.equal(0);
+    expect(body('delivery').classList.contains('roomy')).to.be.false;
+  });
+
   it('keeps a refused change for this visit only, including through a range change', async () => {
     const el = await mount();
     const delivery = () =>

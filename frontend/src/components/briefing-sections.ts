@@ -58,6 +58,13 @@ type AnyRead = BriefingSection<
 >;
 type Status = 'loading' | 'ready' | 'error';
 
+/** Sections whose open body gets extra breathing space. */
+const ROOMY: ReadonlySet<BriefingSectionId> = new Set([
+  'usage',
+  'activity',
+  'compliance',
+]);
+
 /** Today's browser-only unit choice (the old Usage card's key). */
 const LEGACY_UNIT_KEY = 'overview_usage_unit';
 
@@ -277,6 +284,11 @@ export class BriefingSections extends LitElement {
       }
       .body {
         padding: 0 var(--sl-spacing-large) var(--sl-spacing-medium);
+      }
+      /* Usage, Activity and Compliance carry the most facts: give the open
+         body room under its head and a calm end before the next row. */
+      .body.roomy {
+        padding-block: var(--sl-spacing-small) var(--sl-spacing-large);
       }
       .manage {
         display: flex;
@@ -880,7 +892,7 @@ export class BriefingSections extends LitElement {
       ${
         open
           ? html`<div
-              class="body"
+              class=${ROOMY.has(id) ? 'body roomy' : 'body'}
               id=${body}
               role="region"
               aria-label=${`${NAMES[id]}, ${RANGE_LABEL[read.range]}`}
