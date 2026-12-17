@@ -41,3 +41,45 @@ test('excerpts skip editions lines, code and markup', () => {
   assert.equal(page.excerpt, 'Reviews a pull request for quality.');
   assert.deepEqual(page.headings, ['Set up']);
 });
+
+test('nested markup keeps the visible heading and excerpt text', () => {
+  const page = readPage(
+    '## <span title="a > b">Set <em>up</em></span> **reviews** {#setup}\n\n' +
+      'Read <a href="other.md"><strong>tips</strong> &amp; examples</a>.<br>Try `review`.'
+  );
+  assert.deepEqual(page.headings, ['Set up reviews']);
+  assert.equal(page.excerpt, 'Read tips & examples. Try review.');
+});
+
+test('comments and non-content elements never supply search text', () => {
+  const page = readPage(
+    '## Review <!-- a > b --> changes\n\n' +
+      '<style>.hidden { color: red }</style><script>ignore()</script>\n\n' +
+      'Keep <template>hidden</template>the explanation.'
+  );
+  assert.deepEqual(page.headings, ['Review changes']);
+  assert.equal(page.excerpt, 'Keep the explanation.');
+});
+
+test('incomplete tags stop at the current heading or paragraph', () => {
+  const page = readPage(
+    '## Review <span title="unfinished\n\n' +
+      'Read the guide. <script\n\n' +
+      '### Next <strong>steps'
+  );
+  assert.deepEqual(page.headings, ['Review', 'Next steps']);
+  assert.equal(page.excerpt, 'Read the guide.');
+});
+
+test('broken markup cannot join fragments into a script tag', () => {
+  const { excerpt } = readPage('Use <<b>script</b> or <scr<script>ipt> safely.');
+  assert.doesNotMatch(excerpt, /<script/iu);
+  assert.match(excerpt, /^Use .* safely\.$/u);
+});
+
+test('empty markup leaves room for meaningful headings and comparisons', () => {
+  const { headings } = readPage(
+    '## <span></span>\n'.repeat(24) + '### Limits when 1 < 2 and 3 > 2'
+  );
+  assert.deepEqual(headings, ['Limits when 1 < 2 and 3 > 2']);
+});
