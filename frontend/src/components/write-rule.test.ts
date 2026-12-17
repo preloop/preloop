@@ -1,0 +1,393 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession, type ConsoleSession } from '../console-session';
+import type { CodePreset } from '../api';
+import './write-rule';
+import type { WriteRule } from './write-rule';
+
+const tool = {
+  id: 'reports/run_query',
+  source: 'mcp',
+  source_name: 'Reports',
+  name: 'reports_run_query',
+  revision: 'one',
+  fields: { query: 'string' },
+  adapters: [],
+  unavailable: false,
+};
+const presets: CodePreset[] = ['Standard', 'Strict'].map((name, i) => ({
+  name,
+  tool: tool.name,
+  rules: (i
+    ? ['!sql.strict_read_only', 'sql.strict_read_only']
+    : ['sql.writes', 'sql.read_only']
+  ).map((expression, j) => ({
+    id: 'sql-' + j,
+    expression,
+    tool: tool.name,
+    action: j ? 'allow' : 'require_approval',
+    sentence: name,
+    ticked: true,
+  })),
+  checks: [
+    {
+      label: 'Call a reporting function',
+      tool: tool.name,
+      matches: [{ rule: 'prior', action: 'deny' }],
+    },
+  ],
+}));
+
+describe('Write a rule · inspection and account settings', () => {
+  let session: ConsoleSession;
+  let mode: string | undefined;
+  let failed: boolean;
+  let mismatch: boolean;
+  let offered: CodePreset[];
+  let ordered: CodePreset['rules'];
+  let unavailable: boolean;
+  let release: () => void;
+  let pending: Promise<void> | undefined;
+  let calls: { path: string; method: string; body: Record<string, unknown> }[];
+  const changes = () =>
+    calls.filter(
+      (c) =>
+        c.method === 'PUT' ||
+        c.path.endsWith('/save') ||
+        c.path.endsWith('/apply')
+    );
+  const defaults = () =>
+    calls.filter((c) => c.path.endsWith('/governance-defaults'));
+  const suggestions = () =>
+    calls.filter((c) => c.path.endsWith('/rule-suggestions'));
+
+  beforeEach(() => {
+    session = {
+      enabled: true,
+      permissions: [
+        'manage_tools',
+        'view_tools',
+        'view_approvals',
+        'view_policies',
+        'manage_policies',
+        'manage_approval_workflows',
+      ],
+      cache: new ConsoleReadCache({
+        person: 'viewer',
+        effectivePerson: 'viewer',
+        account: 'workspace',
+        scope: 'account',
+        accessRevision: '1',
+      }),
+    };
+    setConsoleSession(session);
+    localStorage.setItem('accessToken', 'test');
+    calls = [];
+    offered = presets;
+    ordered = [];
+    unavailable = false;
+    failed = mismatch = false;
+    mode = undefined;
+    pending = undefined;
+    sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+      const path = new URL(String(url), location.origin).pathname.replace(
+        '/api/v1',
+        ''
+      );
+      const body = JSON.parse(String(init?.body || '{}'));
+      const method = init?.method || 'GET';
+      calls.push({ path, body, method });
+      if (path.endsWith('/directory'))
+        return Response.json({
+          items: [tool],
+          nextCursor: null,
+          total: 1,
+          matched: 1,
+        });
+      if (path.endsWith('/detail'))
+        return Response.json({
+          tool: ordered.length ? { ...tool, revision: 'two' } : tool,
+          rules: ordered.map((r) => ({
+            ...r,
+            condition_expression: r.expression,
+            is_enabled: true,
+          })),
+        });
+      if (
+        unavailable &&
+        (path.endsWith('/rule-suggestions') ||
+          path.endsWith('/governance-defaults'))
+      )
+        return Response.json({ detail: 'private failure' }, { status: 403 });
+      if (path.endsWith('/rule-suggestions'))
+        return Response.json({
+          server_id: 'reports',
+          code_presets: offered,
+          workflow: null,
+        });
+      if (method === 'PUT' || path.endsWith('/save')) {
+        await pending;
+        if (failed)
+          return Response.json({ detail: 'private failure' }, { status: 403 });
+        if (path.endsWith('/save')) {
+          ordered = mismatch ? [...body.rules].reverse() : body.rules;
+          return Response.json({
+            results: body.rules.map((r: object) => ({
+              ...r,
+              status: 'created',
+            })),
+          });
+        }
+        if (!mismatch) mode = body.justification_mode;
+      }
+      return Response.json({ defaults: { justification_mode: mode } });
+    });
+  });
+
+  afterEach(() => {
+    sinon.restore();
+    setConsoleSession(null);
+    localStorage.removeItem('accessToken');
+  });
+  async function mount(query = '', overlay = false): Promise<WriteRule> {
+    return fixture<WriteRule>(
+      html`<write-rule
+        .session=${session}
+        .overlay=${overlay}
+        .address=${location.origin + '/console/rules/edit' + query}
+      ></write-rule>`
+    );
+  }
+  function click(node: WriteRule, text: string): void {
+    const btn = Array.from(node.shadowRoot!.querySelectorAll('sl-button')).find(
+      (el) => el.textContent?.trim() === text
+    );
+    expect(btn, text).to.exist;
+    btn!.click();
+  }
+  function choose(node: WriteRule, detail: unknown): void {
+    node
+      .shadowRoot!.querySelector('rule-picker')!
+      .dispatchEvent(new CustomEvent('choose', { detail }));
+  }
+  function intent(node: WriteRule): ShadowRoot | null | undefined {
+    return node.shadowRoot!.querySelector('approval-intent-setting')
+      ?.shadowRoot;
+  }
+  function setMode(node: WriteRule, value: string): void {
+    const field = intent(node)!.querySelector('sl-select')!;
+    field.value = value;
+    field.dispatchEvent(new Event('sl-change'));
+  }
+
+  it('retries failed reads without writing or inventing a default', async () => {
+    unavailable = true;
+    const node = await mount('?source=reports&tool=reports_run_query');
+    const panel = () =>
+      node.shadowRoot!.querySelector('code-rule-presets')?.shadowRoot;
+    await waitUntil(
+      () =>
+        !!panel()?.querySelector('[role=alert]') &&
+        !!intent(node)?.querySelector('sl-button')
+    );
+    expect(intent(node)?.querySelector('sl-select')).not.to.exist;
+    expect(panel()?.textContent).not.to.include('private failure');
+    unavailable = false;
+    panel()!.querySelector('sl-button')!.click();
+    intent(node)!.querySelector('sl-button')!.click();
+    await waitUntil(
+      () =>
+        !!panel()?.querySelector('summary') &&
+        !!intent(node)?.querySelector('sl-select')
+    );
+    expect(changes()).to.be.empty;
+  });
+
+  it('checks a reversed readback again without resubmitting the preset', async () => {
+    const node = await mount('?source=reports&tool=reports_run_query');
+    const panel = () =>
+      node.shadowRoot!.querySelector('code-rule-presets')?.shadowRoot;
+    await waitUntil(() => !!panel()?.querySelector('summary'));
+    mismatch = true;
+    panel()!.querySelector('summary')!.click();
+    panel()!.querySelector('sl-button')!.click();
+    await waitUntil(() => !!panel()?.querySelector('[role=alert]'));
+    expect(
+      panel()?.querySelector('section sl-button')?.hasAttribute('disabled')
+    ).to.equal(true);
+    ordered.reverse();
+    panel()!.querySelectorAll('sl-button')[2].click();
+    await waitUntil(() => !!panel()?.querySelector('[role=status]'));
+    expect(changes().map((c) => c.body)).to.deep.equal([
+      { rules: presets[0].rules },
+    ]);
+    expect(calls.filter((c) => c.path.endsWith('/detail'))).to.have.length(3);
+  });
+
+  it('uses the selected route, keeps the draft on Back and separates browsing from Add', async () => {
+    const node = await mount('', true);
+    choose(node, tool);
+    const root = node.shadowRoot!;
+    const panel = () => root.querySelector('code-rule-presets')?.shadowRoot;
+    await waitUntil(() => !!panel()?.querySelector('summary'));
+    expect(suggestions()[0].path).to.equal(
+      '/mcp-servers/reports/rule-suggestions'
+    );
+    expect(suggestions()[0].body.code_tool).to.equal(tool.name);
+    expect(panel()!.textContent?.replace(/\s+/g, ' ')).to.include(
+      'Earlier rules'
+    );
+    expect(panel()!.textContent).to.include('known-pure');
+    expect(panel()!.textContent).to.include('Blocked');
+    expect(panel()!.textContent).to.include('No default workflow');
+    panel()!.querySelector('summary')!.click();
+    click(node, 'Continue');
+    await node.updateComplete;
+    const name = root.querySelector<HTMLInputElement>('input[placeholder]')!;
+    name.value = 'Review records';
+    name.dispatchEvent(new Event('input'));
+    node.session = { ...session };
+    await node.updateComplete;
+    expect(name.value).to.equal('Review records');
+    click(node, 'Back');
+    await node.updateComplete;
+    await waitUntil(() => !!panel()?.querySelector('summary'));
+    expect(changes()).to.be.empty;
+    panel()!.querySelector('summary')!.click();
+    failed = true;
+    panel()!.querySelectorAll('sl-button')[1].click();
+    await waitUntil(() => !!panel()?.querySelector('[role=alert]'));
+    expect(panel()!.textContent).not.to.include('private failure');
+    failed = false;
+    panel()!.querySelectorAll('sl-button')[1].click();
+    await waitUntil(() => !!panel()?.querySelector('[role=status]'));
+    expect(changes().map((c) => c.body)).to.deep.equal([
+      { rules: presets[1].rules },
+      { rules: presets[1].rules },
+    ]);
+    click(node, 'Continue');
+    await node.updateComplete;
+    expect(
+      root.querySelector<HTMLInputElement>('input[placeholder]')?.value
+    ).to.equal('Review records');
+  });
+
+  it('accepts a pinned route but drops presets for a class, another tool or an unavailable route', async () => {
+    const node = await mount('?source=reports&tool=reports_run_query');
+    const root = node.shadowRoot!;
+    await waitUntil(
+      () =>
+        !!root
+          .querySelector('code-rule-presets')
+          ?.shadowRoot?.querySelector('summary')
+    );
+    const pattern = root.querySelector<HTMLInputElement>(
+      'input[placeholder="*_refund"]'
+    )!;
+    pattern.value = '*_query';
+    pattern.dispatchEvent(new Event('input'));
+    await node.updateComplete;
+    expect(root.querySelector('code-rule-presets')).to.equal(null);
+    choose(node, { ...tool, unavailable: true });
+    await node.updateComplete;
+    expect(suggestions()).to.have.length(1);
+    choose(node, { ...tool, id: 'other/run_query' });
+    await waitUntil(() => suggestions().length === 2);
+    expect(
+      root
+        .querySelector('code-rule-presets')
+        ?.shadowRoot?.querySelector('sl-button')
+    ).not.to.exist;
+    expect(changes()).to.be.empty;
+  });
+
+  it('omits unsupported tools and never broadens agent scope', async () => {
+    offered = [];
+    const node = await mount(
+      '?source=reports&tool=reports_run_query&agent_id=agent'
+    );
+    await waitUntil(() => !!node.shadowRoot!.querySelector('rule-picker'));
+    expect(suggestions()).to.be.empty;
+    const other = await mount('?source=reports&tool=reports_run_query');
+    await waitUntil(() => !!suggestions().length);
+    expect(
+      other
+        .shadowRoot!.querySelector('code-rule-presets')
+        ?.shadowRoot?.querySelector('summary')
+    ).not.to.exist;
+    expect(changes()).to.be.empty;
+  });
+
+  it('separates policy read and write authority from workflow management', async () => {
+    session.permissions = [
+      'manage_tools',
+      'view_tools',
+      'manage_approval_workflows',
+      'view_approvals',
+    ];
+    const node = await mount('?source=reports&tool=reports_run_query');
+    await waitUntil(() => !!node.shadowRoot!.querySelector('rule-picker'));
+    expect(defaults()).to.be.empty;
+    expect(intent(node)?.querySelector('sl-select')).not.to.exist;
+    session.permissions.push('view_policies');
+    mode = 'optional';
+    const viewer = await mount('?source=reports&tool=reports_run_query');
+    await waitUntil(() => !!intent(viewer)?.querySelector('sl-select'));
+    expect(intent(viewer)!.querySelector('sl-select')!.disabled).to.equal(true);
+    setMode(viewer, 'required');
+    expect(changes()).to.be.empty;
+    expect(suggestions()).to.have.length(1);
+  });
+
+  it('starts Off, checks the response and sends only the account choice on a hold', async () => {
+    const node = await mount('', true);
+    choose(node, tool);
+    click(node, 'Continue');
+    await waitUntil(() => !!intent(node)?.querySelector('sl-select'));
+    const select = intent(node)!.querySelector('sl-select')!;
+    expect(select.value).to.equal('off');
+    expect(select.helpText).to.include('immediately');
+    expect(changes()).to.be.empty;
+    mismatch = true;
+    setMode(node, 'required');
+    await waitUntil(() => !!intent(node)?.textContent?.includes('Could not'));
+    expect(select.value).to.equal('off');
+    mismatch = false;
+    setMode(node, 'optional');
+    await waitUntil(() => !!intent(node)?.textContent?.includes('saved'));
+    expect(changes().map((c) => c.body)).to.deep.equal([
+      { justification_mode: 'required' },
+      { justification_mode: 'optional' },
+    ]);
+    const decision = node.shadowRoot!.querySelector('select')!;
+    decision.value = 'deny';
+    decision.dispatchEvent(new Event('change'));
+    await node.updateComplete;
+    expect(intent(node)).not.to.exist;
+    click(node, 'Back');
+    await node.updateComplete;
+    click(node, 'Cancel');
+    expect(changes()).to.have.length(2);
+    expect(mode).to.equal('optional');
+  });
+
+  it('blocks competing changes while saving and drops late confirmations on a profile change', async () => {
+    const node = await mount('?source=reports&tool=reports_run_query');
+    await waitUntil(() => !!intent(node)?.querySelector('sl-select'));
+    pending = new Promise((resolve) => {
+      release = resolve;
+    });
+    setMode(node, 'required');
+    setMode(node, 'optional');
+    await waitUntil(() => !!intent(node)?.querySelector('sl-select')?.disabled);
+    expect(changes()).to.have.length(1);
+    session.cache.dispose();
+    release();
+    await node.updateComplete;
+    expect(node.shadowRoot!.querySelector('approval-intent-setting')).to.equal(
+      null
+    );
+    expect(node.shadowRoot!.textContent).not.to.include('saved');
+  });
+});
