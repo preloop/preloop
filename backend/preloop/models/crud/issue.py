@@ -682,19 +682,10 @@ class CRUDIssue(CRUDBase[Issue]):
     def update(self, db: Session, *, db_obj: Issue, obj_in: Dict) -> Optional[Issue]:
         """Update issue and optionally sync to tracker."""
         values = dict(obj_in)
-        # A comment on an already closed issue must not move its delivery
-        # date. Older rows use their first known provider update as a proxy.
-        if str(values.get("status", db_obj.status)).lower() not in CLOSED_STATES:
-            values.update(closed_at=None, closed_observed_at=None)
-        elif db_obj.status.lower() in CLOSED_STATES:
-            if not db_obj.closed_at and not db_obj.closed_observed_at:
-                values["closed_observed_at"] = (
-                    db_obj.last_updated_external or db_obj.updated_at
-                )
-        elif not values.get("closed_at"):
-            values["closed_observed_at"] = values.get(
-                "last_updated_external"
-            ) or datetime.now(timezone.utc).replace(tzinfo=None)
+        # Closure dates are cleared or set only when the update states a
+        # status. A partial update (for example a metadata-only webhook) never
+        # clears or re-dates them; it may only back-fill a legacy closed row.
+        self._apply_closure_dates(db_obj, values)
         if "meta_data" in values:
             # A webhook may have loaded this row before the writer committed
             # its receipt. Serialize metadata merges against the latest row.
@@ -708,6 +699,46 @@ class CRUDIssue(CRUDBase[Issue]):
         retval = super().update(db, db_obj=db_obj, obj_in=values)
         issue_compliance_result.delete_by_issue_id(db, issue_id=db_obj.id)
         return retval
+
+    @staticmethod
+    def _apply_closure_dates(db_obj: Issue, values: Dict[str, Any]) -> None:
+        """Set the closure date fields of an issue update.
+
+        A reopen clears both dates. A first close keeps the provider's
+        ``closed_at`` or records when the close was observed. A later edit of
+        an already closed issue keeps its known dates; older rows without
+        either date use their first known provider update as a proxy. An
+        update without a status never clears or invents a close.
+
+        Args:
+            db_obj: The issue as currently stored.
+            values: The update values; modified in place.
+        """
+        status = values.get("status")
+        was_closed = str(getattr(db_obj, "status", "") or "").lower() in CLOSED_STATES
+        if status is None:
+            if not values.get("closed_at"):
+                values.pop("closed_at", None)
+            if not was_closed:
+                return
+        elif str(status).lower() not in CLOSED_STATES:
+            values.update(closed_at=None, closed_observed_at=None)
+            return
+        elif not was_closed:
+            if not values.get("closed_at"):
+                values["closed_observed_at"] = values.get(
+                    "last_updated_external"
+                ) or datetime.now(timezone.utc).replace(tzinfo=None)
+            return
+        # Already closed: an update without a close date must not clear one.
+        if not values.get("closed_at"):
+            values.pop("closed_at", None)
+            if not getattr(db_obj, "closed_at", None) and not getattr(
+                db_obj, "closed_observed_at", None
+            ):
+                values["closed_observed_at"] = getattr(
+                    db_obj, "last_updated_external", None
+                ) or getattr(db_obj, "updated_at", None)
 
     def update_status(
         self, db: Session, *, id: str, status: str, sync_to_tracker: bool = True
