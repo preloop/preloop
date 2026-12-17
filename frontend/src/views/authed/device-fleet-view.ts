@@ -73,6 +73,13 @@ import { currentConsoleSession } from '../../console-session';
 import { isNewConsole } from '../../utils/console-preferences';
 import { keyed } from 'lit/directives/keyed.js';
 import './device-coverage';
+import '../../components/console-route-skeleton';
+import {
+  devicesSection,
+  devicesSectionShape,
+  findingDeviceHref,
+  type DevicesSection,
+} from './device-routes';
 import '../../components/fleet-map';
 import { getFleetMap, type FleetMapGraph } from '../../fleet-map-api';
 import {
@@ -370,6 +377,9 @@ export class DeviceFleetView extends LitElement {
       attention: this.attention,
       sort: this.sortKey === 'device' ? '' : this.sortKey,
       desc: this.sortDescending ? '1' : '',
+      // Classic stays Classic while moving between its own sections.
+      classic:
+        new URLSearchParams(this.routeSearch).get('classic') === '1' ? '1' : '',
     };
     for (const [key, value] of Object.entries(values)) {
       if (value) url.searchParams.set(key, value);
@@ -377,7 +387,9 @@ export class DeviceFleetView extends LitElement {
     }
     if (
       this.view === 'canvas' ||
-      Object.values(values).some(Boolean) ||
+      Object.entries(values).some(
+        ([key, value]) => key !== 'classic' && value
+      ) ||
       new URLSearchParams(this.routeSearch).has('view')
     )
       url.searchParams.set('view', this.view);
@@ -386,7 +398,9 @@ export class DeviceFleetView extends LitElement {
   }
 
   onBeforeEnter(context: { search: string }): void {
+    if (this.redirectFinding(context.search)) return;
     this.routeSearch = context.search;
+    this.ruleFocused = '';
     this.restoreList(context.search);
     this.revealedExtensionsFor = '';
     this.tab = new URLSearchParams(context.search).get('tab') || 'devices';
@@ -429,6 +443,25 @@ export class DeviceFleetView extends LitElement {
       .map-content .limits {
         flex: none;
         margin: 0;
+      }
+      .section-lead {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        margin-bottom: var(--sl-spacing-medium);
+      }
+      @media (max-width: 600px) {
+        .section-lead a.back {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
+      }
+      .section-body {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-large);
       }
       .view-switch {
         display: inline-flex;
@@ -773,7 +806,32 @@ export class DeviceFleetView extends LitElement {
       `${Math.max(300, window.innerHeight - top - bottom)}px`
     );
   };
+  /** The rule a finding linked to, focused once its settings have loaded. */
+  private ruleFocused = '';
+  private focusLinkedRule(): void {
+    const hash = location.hash.slice(1);
+    if (
+      this.tab !== 'settings' ||
+      this.loading ||
+      !hash.startsWith('rule-') ||
+      this.ruleFocused === hash
+    )
+      return;
+    const target = this.shadowRoot?.getElementById(hash);
+    if (!target) return;
+    this.ruleFocused = hash;
+    // In the frame the rule is slotted: wait until the frame shows its body.
+    const frame = this.shadowRoot?.querySelector<LitElement>(
+      'console-route-skeleton'
+    );
+    void (frame?.updateComplete ?? Promise.resolve(true)).then(() => {
+      if (!target.isConnected) return;
+      target.scrollIntoView({ block: 'start' });
+      target.focus({ preventScroll: true });
+    });
+  }
   protected updated(changes: Map<PropertyKey, unknown>): void {
+    this.focusLinkedRule();
     if (
       this.hasUpdated &&
       legacyConsolePath(location.pathname) ===
@@ -831,6 +889,7 @@ export class DeviceFleetView extends LitElement {
   }
   connectedCallback(): void {
     super.connectedCallback();
+    if (this.redirectFinding(this.routeSearch)) return;
     this.restoreList(this.routeSearch);
     this.hostObserver = new ResizeObserver(this.scheduleSizeMap);
     this.hostObserver.observe(this);
@@ -847,7 +906,25 @@ export class DeviceFleetView extends LitElement {
     super.disconnectedCallback();
   }
 
+  /** A finding link is moving to its device page: read nothing here. */
+  private redirecting = false;
+  /**
+   * With the new console, one finding on a discovered machine opens on its
+   * device page, replacing this address so Back skips the fleet detail.
+   */
+  private redirectFinding(search: string): boolean {
+    const target =
+      isNewConsole() && currentConsoleSession()?.enabled
+        ? findingDeviceHref(search)
+        : null;
+    this.redirecting = Boolean(target);
+    if (!target) return false;
+    history.replaceState(history.state, '', target + location.hash);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    return true;
+  }
   private async load(): Promise<void> {
+    if (this.redirecting) return;
     this.controller?.abort();
     const controller = (this.controller = new AbortController());
     this.loading = true;
@@ -1053,9 +1130,17 @@ export class DeviceFleetView extends LitElement {
           <sl-button size="small" @click=${() => void this.loadMap()}
             >Retry</sl-button
           >
-          <sl-button size="small" @click=${() => this.setView('list')}
-            >Back to the table</sl-button
-          >
+          ${
+            this.frameSection
+              ? html`<sl-button size="small" href="/console/devices"
+                  >Back to Devices</sl-button
+                >`
+              : html`<sl-button
+                  size="small"
+                  @click=${() => this.setView('list')}
+                  >Back to the table</sl-button
+                >`
+          }
         </div>
       </sl-alert>`;
     return html`<fleet-map
@@ -2213,7 +2298,12 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
         }
         set by the server.
       </p>`;
-    return html`<fieldset ?disabled=${this.saving} data-rule=${rule.rule}>
+    return html`<fieldset
+      ?disabled=${this.saving}
+      data-rule=${rule.rule}
+      id=${'rule-' + rule.rule}
+      tabindex="-1"
+    >
       <legend>${copy.title}</legend>
       <p class="meta" data-testid="limitation">${copy.limitation}</p>
       <label
@@ -2231,7 +2321,12 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
           ? this.renderSources(rule, index)
           : nothing
       }
-      <div>
+      <div
+        id=${'rule-' + rule.rule + '-channels'}
+        tabindex="-1"
+        role="group"
+        aria-label="Alert channels"
+      >
         ${FLEET_CHANNELS.map(
           (channel) =>
             html`<label
@@ -2314,7 +2409,96 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
     return this.device ? this.renderDevice(this.device) : this.renderDevices();
   }
 
+  /**
+   * Roster, coverage settings or Map in the new Devices frame. The fleet body,
+   * its reads, gates and forms are today's; only the frame around them is new.
+   * With the switch off, or with ``classic=1``, the classic page stays.
+   */
+  private get frameSection(): DevicesSection | null {
+    if (!isNewConsole() || !currentConsoleSession()?.enabled) return null;
+    const section = devicesSection(this.routeSearch);
+    // A section the gate moved back to the list is no longer a section.
+    if (section && section !== 'map' && this.tab !== section) return null;
+    return section;
+  }
+
+  /** What the fleet can and cannot prove, under every fleet body. */
+  private renderLimits(): TemplateResult {
+    return html`<div class="limits" data-testid="fleet-limits">
+      <p>
+        Self-reported observations, not attestation. Devices without Preloop are
+        invisible unless they are on the roster.
+      </p>
+      <details>
+        <summary>What this page can and cannot prove</summary>
+        <p>
+          Runner heartbeats, collector reports and governed traffic describe
+          what Preloop last observed. Sources have independent freshness
+          windows; stale or missing reports do not establish a machine's current
+          state.
+        </p>
+        <p>
+          The roster supplies an expected inventory. “Expected, never seen”
+          means no matching observation is available, not proof that a device is
+          offline. Hostname similarities are hints, not verified device
+          identity.
+        </p>
+        <p>
+          Nothing here proves that traffic did not bypass Preloop or that all
+          agents on a device are governed.
+        </p>
+      </details>
+    </div>`;
+  }
+
+  private renderSection(section: DevicesSection): TemplateResult {
+    const permissions = currentConsoleSession()?.permissions ?? null;
+    const shape = devicesSectionShape(section, permissions, this.manage);
+    const busy =
+      !this.active ||
+      (section === 'map' ? this.mapLoading && !this.map : this.loading);
+    const back = new URL(this.listHref(), location.origin);
+    back.pathname = '/console/devices';
+    back.searchParams.delete('view');
+    back.searchParams.delete('tab');
+    return html`<console-route-skeleton .shape=${shape} .busy=${busy}>
+      <div slot="lead" class="section-lead">
+        <a class="back" href=${back.pathname + back.search}>← Devices</a>
+        ${
+          section === 'map' && this.active
+            ? pinControl('devices', {
+                view: 'canvas',
+                window: this.mapWindow,
+                idle: this.mapIncludeIdle ? '1' : '0',
+                restricted:
+                  this.mapUsers.length > 0 || this.mapUserIds.length > 0,
+              })
+            : nothing
+        }
+      </div>
+      <div slot="notice">
+        ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
+      </div>
+      ${
+        this.error
+          ? this.renderError()
+          : !busy
+            ? html`<div
+                class="section-body ${section === 'map' ? 'content map-content' : ''}"
+                data-section=${section}
+              >
+                ${section === 'map' ? this.renderMap() : this.renderBody()}
+                ${this.renderLimits()}
+              </div>`
+            : nothing
+      }
+    </console-route-skeleton>`;
+  }
+
   render() {
+    if (this.redirecting) return nothing;
+    const section = this.frameSection;
+    if (section) return this.renderSection(section);
     if (!this.active)
       return this.error
         ? html`<div class="content">${this.renderError()}</div>`
@@ -2391,32 +2575,7 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
               </nav>`
         }
         ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
-        ${this.renderBody()}
-        <div class="limits" data-testid="fleet-limits">
-          <p>
-            Self-reported observations, not attestation. Devices without Preloop
-            are invisible unless they are on the roster.
-          </p>
-          <details>
-            <summary>What this page can and cannot prove</summary>
-            <p>
-              Runner heartbeats, collector reports and governed traffic describe
-              what Preloop last observed. Sources have independent freshness
-              windows; stale or missing reports do not establish a machine's
-              current state.
-            </p>
-            <p>
-              The roster supplies an expected inventory. “Expected, never seen”
-              means no matching observation is available, not proof that a
-              device is offline. Hostname similarities are hints, not verified
-              device identity.
-            </p>
-            <p>
-              Nothing here proves that traffic did not bypass Preloop or that
-              all agents on a device are governed.
-            </p>
-          </details>
-        </div>
+        ${this.renderBody()} ${this.renderLimits()}
       </div>`;
   }
 }
