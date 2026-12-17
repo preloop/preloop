@@ -1,3 +1,8 @@
+import type {
+  DeliveryReportDocument,
+  DeliveryReportRow,
+} from '../../delivery-reports-api';
+
 interface PricedRun {
   cost_withheld?: boolean;
   result?: unknown;
@@ -194,7 +199,11 @@ function meteredUsage(value: unknown): boolean {
   );
 }
 
-function withoutResultCost(value: unknown, field = ''): unknown {
+function withoutResultCost(
+  value: unknown,
+  field = '',
+  deliveryReport = false
+): unknown {
   if (Array.isArray(value))
     return value.map((item) => withoutResultCost(item, field));
   if (!isRecord(value)) return value;
@@ -218,7 +227,13 @@ function withoutResultCost(value: unknown, field = ''): unknown {
       result[key] = withoutResultCost(item, key);
     }
   }
-  if (!field && result.schema === 'preloop.delivery_report/v1') {
+  if (
+    deliveryReport ||
+    (!field &&
+      result.schema === 'preloop.delivery_report/v1' &&
+      isRecord(result.spend) &&
+      result.spend.source === 'gateway')
+  ) {
     removeReportCost(result);
   } else if (!field && result.schema === 'preloop.review.portfolio/v1') {
     removePortfolioCost(result);
@@ -226,30 +241,97 @@ function withoutResultCost(value: unknown, field = ''): unknown {
   return result;
 }
 
-function removeReportCost(result: Record<string, unknown>): void {
-  const { spend, delta, shipped } = result;
-  if (!isRecord(spend) || spend.source !== 'gateway') return;
-  const counters = { ...spend };
-  delete counters.total_tokens;
-  delete counters.cost_usd;
-  delete counters.limit_usd;
-  result.spend = counters;
-  delete result.report_markdown;
-  delete result.reviewer_week;
-  if (isRecord(delta) && isRecord(delta.previous_report)) {
-    const previous = { ...delta.previous_report };
-    delete previous.spend_usd;
-    result.delta = { ...delta, previous_report: previous };
+/** A server grant can cover an unknown price. Only a measured value
+ * disambiguates an older response without a permission marker. */
+export function reportPriceReadable(
+  row: Pick<DeliveryReportRow, 'cost_withheld' | 'cost_usd'>
+): boolean {
+  return (
+    row.cost_withheld === false ||
+    (row.cost_withheld === undefined && Number.isFinite(row.cost_usd))
+  );
+}
+
+/** Dedicated report reads also cover documents without finalizer markers.
+ * A legacy null is ambiguous, so never recover prices from nested fields. */
+export function visibleDeliveryReport<
+  T extends DeliveryReportRow & { report?: DeliveryReportDocument },
+>(row: T, allowed: boolean): T {
+  const withheld = row.cost_withheld || !allowed;
+  if (allowed && reportPriceReadable(row)) return row;
+
+  const copy = { ...row, cost_usd: null };
+  delete copy.cost_per_pr;
+  if (withheld) copy.cost_withheld = true;
+  if (row.report) {
+    copy.report = withoutResultCost(
+      row.report,
+      '',
+      true
+    ) as DeliveryReportDocument;
   }
-  if (Array.isArray(shipped)) {
-    result.shipped = shipped.map((change) => {
-      if (!isRecord(change)) return change;
-      const copy = { ...change };
-      delete copy.cost_usd;
-      delete copy.runs;
-      delete copy.unpriced;
-      return copy;
-    });
+  return copy;
+}
+
+const reportFields = [
+  'spend_usd',
+  'cost_per_pr',
+  'per_run_usd',
+  'monthly_usd',
+  'spent_this_month_usd',
+  'credit_available_usd',
+  'price_usd',
+  'priced_usd',
+  'provider_reported_usd',
+  'priced_requests',
+  'executions_with_prices',
+  'attributed_executions',
+  'unattributed_executions',
+  'unpriced',
+  'runs',
+  'reviewer_week',
+  'report_markdown',
+];
+const reportMetering = new Set([
+  ...resultMetering,
+  ...budgetAmounts,
+  ...reportFields,
+  'spend',
+]);
+
+function withoutReportUsage(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutReportUsage);
+  if (!isRecord(value)) return value;
+  const copy = { ...value };
+  for (const [key, item] of Object.entries(value)) {
+    if (
+      key === 'cost' &&
+      typeof item === 'string' &&
+      Number.isNaN(Number(item))
+    )
+      continue;
+    if (reportMetering.has(key) || (key === 'usage' && meteredUsage(item)))
+      delete copy[key];
+    else copy[key] = withoutReportUsage(item);
+  }
+  return copy;
+}
+
+function removeReportCost(result: Record<string, unknown>): void {
+  for (const key of reportFields) delete result[key];
+  for (const key of [
+    'spend',
+    'delta',
+    'summary',
+    'shipped',
+    'closed_issues',
+    'open_past_window',
+    'open_questions',
+    'follow_ups',
+    'reopen_requests',
+    'proposal_actions',
+  ]) {
+    if (key in result) result[key] = withoutReportUsage(result[key]);
   }
 }
 

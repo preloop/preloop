@@ -19,7 +19,7 @@ from preloop.api.auth.permissions import has_permission
 from preloop.api.endpoints import delivery_reports, flows
 from preloop.cra.evidence_pack import results_bind_content
 from preloop.models import crud, models, schemas
-from preloop.models.crud import crud_flow_execution
+from preloop.models.crud import console_preference, crud_flow_execution
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.plugins import account_hooks
 from preloop.plugins.account_hooks import AuthorizationContext, Decision
@@ -1223,6 +1223,7 @@ def _report_flow(db_session: Session, user: models.User) -> models.Flow:
             account_id=user.account_id,
         ),
         account_id=user.account_id,
+        created_by_user_id=user.id,
     )
 
 
@@ -1329,6 +1330,8 @@ async def test_delivery_report_cost(
             rows = client.get("/delivery-reports").json()["items"]
             row = next(item for item in rows if item["id"] == str(run.id))
             assert row["cost_usd"] == page["cost_usd"] == price
+            assert all(item["cost_withheld"] is not allowed for item in rows)
+            assert page["cost_withheld"] is not allowed
             assert page["report"] == {**expected, "proposal_actions": {}}
             assert client.get(path).json()["result"] == expected
             standalone = client.get(f"{path}/result").json()
@@ -1344,3 +1347,74 @@ async def test_delivery_report_cost(
                 == expected
             )
     assert run.result == report == event["payload"]["result"]
+
+
+@pytest.mark.parametrize(
+    ("access", "amount", "visible_price"),
+    [("owner", 0, 0), ("owner", False, None), ("viewer", 0, None), ("veto", 0, None)],
+)
+def test_legacy_delivery_report_cost(
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    access: str,
+    amount: int | bool,
+    visible_price: int | None,
+) -> None:
+    """A dedicated report can predate the finalizer's schema and source markers."""
+    user = test_viewer_user if access == "viewer" else test_user
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    assert has_permission(user, "view_flows", db_session)
+    assert has_permission(user, "view_cost", db_session) == (access != "viewer")
+    if access == "veto":
+        monkeypatch.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda context, action, resource: account_hooks.Decision(
+                "deny" if action == "view_cost" else "allow"
+            ),
+        )
+    flow = _report_flow(db_session, user)
+    report = {
+        "spend": {"cost_usd": amount, "limit_usd": 7, "total_tokens": 15},
+        "shipped": [{"ref": "example/app#1", "cost_usd": 0.25}],
+        "delta": {"previous_report": {"spend_usd": 1.5, "shipped": 2}},
+        "report_markdown": "This run had a $7.00 ceiling.",
+        "proposal_actions": {},
+    }
+    run = crud.crud_flow_execution.create(
+        db_session, _run(flow_id=flow.id, result=deepcopy(report))
+    )
+    preferences = console_preference.get(db_session, user)
+    console_preference.update(
+        db_session, user, revision=preferences.revision, changes={"new_console": True}
+    )
+    withheld = access != "owner"
+    with _reader(db_session, user) as client:
+        path = f"/delivery-reports/{run.id}"
+        page = client.get(path).json()
+        (row,) = client.get("/delivery-reports").json()["items"]
+        (week,) = client.post("/delivery-reports/page", json={}).json()["items"]
+        summary = client.get(path + "/summary").json()
+        work = client.post(path + "/work/page", json={}).json()
+        for result in (week, summary):
+            assert result["cost_withheld"] is withheld
+            assert ("cost_usd" in result) is not withheld
+            assert result.get("cost_usd") == visible_price
+        assert work["cost_withheld"] is withheld
+        assert ("cost_usd" in work["items"][0]) is not withheld
+        assert ("cost_per_pr" in week) is not withheld
+    assert page["report"] == (
+        {
+            "spend": {},
+            "shipped": [{"ref": "example/app#1"}],
+            "delta": {"previous_report": {"shipped": 2}},
+            "proposal_actions": {},
+        }
+        if withheld
+        else report
+    )
+    assert row["cost_usd"] == page["cost_usd"] == visible_price
+    assert row["cost_withheld"] is page["cost_withheld"] is withheld
+    assert run.result == report

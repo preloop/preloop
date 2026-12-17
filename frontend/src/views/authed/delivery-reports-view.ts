@@ -6,7 +6,6 @@ import {
 import {
   mountReports,
   reportStyles,
-  ReportsPage,
   day,
   selectField,
   warm,
@@ -14,7 +13,14 @@ import {
 import { badge, recordRead } from './record-list';
 import type { ConsoleSession } from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
-import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
+import {
+  LitElement,
+  html,
+  css,
+  unsafeCSS,
+  nothing,
+  type TemplateResult,
+} from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
@@ -24,13 +30,15 @@ import {
 } from '../../delivery-reports-api';
 import { PermissionError } from '../../permissions';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
-import { formatUsd } from '../../utils/money';
+import { formatUsd, formatUsdExact } from '../../utils/money';
 import {
   collectionFailed,
   failureLabel,
   periodLabel,
   runLabel,
 } from '../../utils/delivery-report';
+import { ClassicReportAccess, DeliveryPage } from './delivery-report-access';
+import { reportPriceReadable, visibleDeliveryReport } from './execution-cost';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -60,9 +68,22 @@ function storedViewMode(): ViewMode {
   }
 }
 
-/** Money as the console prints it; unknown spend is a dash, never $0.00. */
+/** Only format an actual measurement as money. */
 export function spendLabel(value: number | null | undefined): string {
-  return typeof value === 'number' ? `${formatUsd(value)} est.` : '—';
+  return Number.isFinite(value) ? `${formatUsd(value)} est.` : '—';
+}
+
+/** Use the same price and explanation in every view of a report. */
+export function reportSpend(row: DeliveryReportRow): TemplateResult {
+  if (row.cost_withheld)
+    return html`<span title="Spend is restricted">Withheld</span>`;
+  if (typeof row.cost_usd === 'number' && Number.isFinite(row.cost_usd))
+    return html`<span title=${formatUsdExact(row.cost_usd)}
+      >${spendLabel(row.cost_usd)}</span
+    >`;
+  return row.cost_withheld === false
+    ? html`<span title="No price was recorded for this run">Unknown</span>`
+    : html`<span title="Spend unavailable">Unavailable</span>`;
 }
 
 /**
@@ -74,6 +95,7 @@ export function spendLabel(value: number | null | undefined): string {
  */
 @customElement('delivery-reports-view')
 export class DeliveryReportsView extends LitElement {
+  private access?: ClassicReportAccess;
   private reports?: DeliveryWeeks;
   static styles = [
     reportStyles,
@@ -183,6 +205,13 @@ export class DeliveryReportsView extends LitElement {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
         font-variant-numeric: tabular-nums;
+        text-wrap: balance;
+      }
+      .cards .spend {
+        display: flex;
+        gap: var(--sl-spacing-x-small);
+        margin-top: var(--sl-spacing-2x-small);
+        color: var(--console-body-color);
       }
       .empty {
         display: flex;
@@ -246,12 +275,22 @@ export class DeliveryReportsView extends LitElement {
           this.narrow = this.media.matches;
           this.media.addEventListener?.('change', this.onMedia);
         }
+        this.access = new ClassicReportAccess(() => {
+          this.clearReport();
+          this.permissionError = new PermissionError(
+            'Report access changed.',
+            'view_flows'
+          );
+        });
         void this.load();
       }
     );
   }
 
   disconnectedCallback(): void {
+    this.access?.disconnect();
+    this.access = undefined;
+    this.clearReport();
     this.reports?.disconnect();
     this.reports = undefined;
     this.media?.removeEventListener?.('change', this.onMedia);
@@ -264,44 +303,68 @@ export class DeliveryReportsView extends LitElement {
     return new Date(Date.now() - days * 86400000).toISOString();
   }
 
+  private clearReport(): void {
+    this.rows = [];
+    this.failing = [];
+    this.total = 0;
+  }
+
   async load(): Promise<void> {
+    const access = this.access;
+    if (!access?.current) return;
+    const current = access.begin();
+    this.clearReport();
+    this.permissionError = null;
     this.loading = true;
     this.error = null;
     try {
+      await access.resolve(current);
+      if (!current()) return;
+      if (!access.can('view_flows'))
+        throw new PermissionError(
+          'Report access is unavailable.',
+          'view_flows'
+        );
       const page = await listDeliveryReports({
         limit: PAGE_SIZE,
         offset: this.offset,
         since: this.since(),
       });
-      this.rows = page.items;
+      if (!current() || !access.can('view_flows')) return;
+      this.rows = page.items.map((row) =>
+        visibleDeliveryReport(row, access.can('view_cost'))
+      );
       this.total = page.total;
       this.failing = page.failing_flows ?? [];
     } catch (error) {
+      if (!current()) return;
       if (error instanceof PermissionError) {
         this.permissionError = error;
       } else {
         this.error = 'Could not load delivery reports.';
       }
     } finally {
-      this.loading = false;
+      if (current()) this.loading = false;
     }
   }
 
   private visibleRows(): DeliveryReportRow[] {
     const needle = this.search.trim().toLowerCase();
-    return this.rows.filter((row) => {
-      if (this.project && !row.projects.includes(this.project)) return false;
-      if (!needle) return true;
-      const haystack = [
-        runLabel(row.window, row.started_at),
-        periodLabel(row.window),
-        row.flow_name ?? '',
-        ...row.projects,
-      ]
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(needle);
-    });
+    return this.rows
+      .map((row) => visibleDeliveryReport(row, !!this.access?.can('view_cost')))
+      .filter((row) => {
+        if (this.project && !row.projects.includes(this.project)) return false;
+        if (!needle) return true;
+        const haystack = [
+          runLabel(row.window, row.started_at),
+          periodLabel(row.window),
+          row.flow_name ?? '',
+          ...row.projects,
+        ]
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(needle);
+      });
   }
 
   private setViewMode(mode: ViewMode): void {
@@ -370,7 +433,7 @@ export class DeliveryReportsView extends LitElement {
                     : html`<td class="num">${row.shipped}</td>
                         <td class="num">${row.closed_unverified}</td>
                         <td class="num">${row.proposals}</td>
-                        <td class="num">${spendLabel(row.cost_usd)}</td>`
+                        <td class="num">${reportSpend(row)}</td>`
                 }
                 <td>${this.renderTime(row.started_at)}</td>
               </tr>`
@@ -411,9 +474,11 @@ export class DeliveryReportsView extends LitElement {
               ${
                 collectionFailed(row)
                   ? this.renderFailure(row)
-                  : html`${row.shipped} shipped · ${row.closed_unverified}
-                    unverified closes · ${row.proposals} proposals ·
-                    ${spendLabel(row.cost_usd)}`
+                  : html`${row.shipped} shipped ·
+                      ${row.closed_unverified}&nbsp;unverified
+                      ${row.closed_unverified === 1 ? 'close' : 'closes'} ·
+                      ${row.proposals}&nbsp;${row.proposals === 1 ? 'proposal' : 'proposals'}
+                      <span class="spend">Spend ${reportSpend(row)}</span>`
               }
             </div>
           </li>`
@@ -492,7 +557,10 @@ export class DeliveryReportsView extends LitElement {
   }
 
   render() {
-    if (this.reports) return this.reports.render();
+    if (this.reports)
+      return this.reports.readable
+        ? this.reports.render()
+        : html`<p role="alert">An admin can grant the required access.</p>`;
     if (this.permissionError) {
       return html`<view-header
           headerText="Delivery reports"
@@ -668,12 +736,13 @@ function deliveryTime(when: string, zone: string): string {
   });
 }
 
-class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
+class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
   private range = 'all';
   private preference?: boolean;
   private undoUntil = 0;
   constructor(host: LitElement, session: ConsoleSession) {
     super(host, session, 'Delivery');
+    if (!this.readable) return;
     const { state, days } = readPinOptions('reports');
     this.range = days || 'all';
     this.bind(
@@ -972,7 +1041,9 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
       ${this.table(
         'Weekly reports',
         ['Week', 'Delivery', 'Repository'],
-        (r) => {
+        (raw) => {
+          const r = visibleDeliveryReport(raw, this.mayReadCost);
+          const priced = this.pageConfirmed && reportPriceReadable(r);
           const failed = collectionFailed(r),
             sent =
               r.delivered ||
@@ -991,17 +1062,27 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
                 failed ? 'Failed' : sent ? 'Delivered' : 'Generated',
                 failed ? 'danger' : sent ? 'success' : 'neutral'
               ),
-              (r.projects.join(', ') || r.flow_name || 'No repository') +
-                (this.can('view_cost') && r.cost_per_pr != null
-                  ? ' · ' + spendLabel(r.cost_per_pr) + ' per pull request'
-                  : ''),
+              html`<span style="white-space: normal; overflow-wrap: anywhere"
+                >${r.projects.join(', ') || r.flow_name || 'No repository'}${
+                  !failed && this.pageConfirmed
+                    ? html` ·
+                      ${
+                        priced && Number.isFinite(r.cost_per_pr)
+                          ? spendLabel(r.cost_per_pr) + ' per pull request'
+                          : html`Report run · ${reportSpend(r)}`
+                      }`
+                    : nothing
+                }</span
+              >`,
             ],
             actions: html`<p>
-                ${periodLabel(r.window)} · ${r.flow_name} · ${r.shipped} pull
-                requests · ${r.closed} closed · ${r.closed_unverified}
-                unverified · ${r.proposals} proposals
+                ${periodLabel(r.window)} · ${r.flow_name} ·
+                ${r.shipped}&nbsp;${r.shipped === 1 ? 'pull request' : 'pull requests'}
+                · ${r.closed}&nbsp;closed ·
+                ${r.closed_unverified}&nbsp;unverified ·
+                ${r.proposals}&nbsp;${r.proposals === 1 ? 'proposal' : 'proposals'}
               </p>
-              ${this.can('view_cost') ? html`<p>Per pull request · ${spendLabel(r.cost_per_pr)} · Report run · ${spendLabel(r.cost_usd)}</p>` : nothing}
+              ${priced && !failed ? html`<p>Per pull request · ${Number.isFinite(r.cost_per_pr) ? spendLabel(r.cost_per_pr) : r.cost_withheld === false ? 'Unknown' : 'Unavailable'} · Report run · ${reportSpend(r)}</p>` : nothing}
               <a href=${href}
                 >${failed && this.can('execute_flows') ? 'Review and run again' : 'Open delivery report'}</a
               >`,
@@ -1028,7 +1109,7 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
         <p>Only people with current project access receive the report.</p>
         <p>Weekly reports cover repository changes and closed issues.</p>
         <a href="/console/delivery">What counts as delivery on Home?</a>
-        ${this.can('view_cost') ? html`<a href="/console/spend">Spend</a>` : nothing}
+        ${this.pageConfirmed && this.mayReadCost && this.list?.pager?.rows.some(reportPriceReadable) ? html`<a href="/console/spend">Spend</a>` : nothing}
         <details>
           <summary>More</summary>
           <button @click=${this.changeMail}>Change delivery</button>

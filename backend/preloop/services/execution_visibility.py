@@ -246,35 +246,70 @@ def _result_value(value: Any, field: str) -> Any:
     return public
 
 
+# Report work and previous-week snapshots include fields outside the standard
+# execution envelopes. Keep application currency fields such as invoice_usd.
+_REPORT_FIELDS = {
+    "spend_usd",
+    "cost_per_pr",
+    "per_run_usd",
+    "monthly_usd",
+    "spent_this_month_usd",
+    "credit_available_usd",
+    "price_usd",
+    "priced_usd",
+    "provider_reported_usd",
+    "priced_requests",
+    "executions_with_prices",
+    "attributed_executions",
+    "unattributed_executions",
+    "unpriced",
+    "runs",
+    "reviewer_week",
+    "report_markdown",
+}
+_REPORT_METERING = _RESULT_METERING | _BUDGET_AMOUNTS | _REPORT_FIELDS
+
+
+def without_report_usage(value: Any) -> Any:
+    """Remove report charges and attribution without matching arbitrary USD labels."""
+    if isinstance(value, list):
+        return [without_report_usage(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    public: dict[str, Any] = {}
+    for key, item in value.items():
+        if key == "cost" and isinstance(item, str):
+            try:
+                float(item)
+            except ValueError:
+                public[key] = item
+        elif key in _REPORT_METERING or key == "spend":
+            continue
+        elif key == "usage" and _metered_usage(item):
+            continue
+        else:
+            public[key] = without_report_usage(item)
+    return public
+
+
 def _without_report_cost(report: dict[str, Any]) -> None:
-    """Remove only the finalized Delivery Report's structured and rendered spend."""
-    spend = report.get("spend")
-    if isinstance(spend, dict):
-        report["spend"] = {
-            k: v
-            for k, v in spend.items()
-            if k not in {"cost_usd", "limit_usd", "total_tokens"}
-        }
-    # The finalizer renders the price and ceiling into this derived copy.
-    report.pop("report_markdown", None)
-    report.pop("reviewer_week", None)
-    delta = report.get("delta")
-    if isinstance(delta, dict) and isinstance(delta.get("previous_report"), dict):
-        previous = delta["previous_report"].copy()
-        previous.pop("spend_usd", None)
-        report["delta"] = {**delta, "previous_report": previous}
-    shipped = report.get("shipped")
-    if isinstance(shipped, list):
-        report["shipped"] = [
-            {
-                k: v
-                for k, v in change.items()
-                if k not in {"cost_usd", "runs", "unpriced"}
-            }
-            if isinstance(change, dict)
-            else change
-            for change in shipped
-        ]
+    """Only visit report sections, leaving unrelated application payloads intact."""
+    for key in _REPORT_FIELDS:
+        report.pop(key, None)
+    for section in (
+        "spend",
+        "delta",
+        "summary",
+        "shipped",
+        "closed_issues",
+        "open_past_window",
+        "open_questions",
+        "follow_ups",
+        "reopen_requests",
+        "proposal_actions",
+    ):
+        if section in report:
+            report[section] = without_report_usage(report[section])
 
 
 def _without_portfolio_cost(report: dict[str, Any]) -> None:

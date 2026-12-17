@@ -71678,7 +71678,12 @@ components:
           - type: number
           - type: 'null'
           title: Cost Usd
-          description: Gateway spend; null when the gateway could not price it.
+          description: Gateway spend in USD. Null when withheld or unknown.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         report:
           additionalProperties: true
           type: object
@@ -72089,7 +72094,12 @@ components:
           - type: number
           - type: 'null'
           title: Cost Usd
-          description: Gateway spend; null when the gateway could not price it.
+          description: Gateway spend in USD. Null when withheld or unknown.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
       type: object
       required:
       - id

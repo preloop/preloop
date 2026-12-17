@@ -299,13 +299,15 @@ interface Dialog {
 export abstract class ReportsPage<T extends { id: string }, D> {
   list?: RecordList<T>;
   data?: D;
+  /** A cached document can paint before the server confirms current access. */
+  protected readConfirmed = false;
   filters: Selection = {};
   private stop = new AbortController();
   private detach: () => void;
   private generation = 0;
   private failed = '';
   private retry?: () => void;
-  private timer?: number;
+  protected filterTimer?: number;
   private modal?: Dialog;
   private saving = false;
   private problem = '';
@@ -338,7 +340,7 @@ export abstract class ReportsPage<T extends { id: string }, D> {
     this.data = undefined;
     this.modal = undefined;
     this.filters = {};
-    window.clearTimeout(this.timer);
+    window.clearTimeout(this.filterTimer);
   }
   protected bind(path: string, filters: Selection = {}, viewKey = ''): void {
     this.viewKey = viewKey;
@@ -357,14 +359,18 @@ export abstract class ReportsPage<T extends { id: string }, D> {
   protected filter(key: string, value: string, delay = false): void {
     this.filters = { ...this.filters, [key]: value };
     if (!value) delete this.filters[key];
-    window.clearTimeout(this.timer);
+    window.clearTimeout(this.filterTimer);
     this.changed();
-    const load = () => this.list?.load(this.filters);
-    if (delay) this.timer = window.setTimeout(load, 160);
+    const load = () => {
+      this.filterTimer = undefined;
+      this.list?.load(this.filters);
+    };
+    if (delay) this.filterTimer = window.setTimeout(load, 160);
     else load();
   }
   protected read(path: string, done?: (data: D) => void): Promise<void> {
     const generation = ++this.generation;
+    this.readConfirmed = false;
     this.unavailable = false;
     this.failed = '';
     this.retry = () => void this.read(path, done);
@@ -381,6 +387,7 @@ export abstract class ReportsPage<T extends { id: string }, D> {
     return saved.refresh.then(
       (value) => {
         if (!this.active || generation !== this.generation) return;
+        this.readConfirmed = true;
         this.data = value;
         done?.(value);
         this.changed();
@@ -431,6 +438,14 @@ export abstract class ReportsPage<T extends { id: string }, D> {
       if (!node?.open) node?.showModal();
       else node?.querySelector<HTMLElement>('h2')?.focus();
     });
+  }
+  protected dialogCurrent(): () => boolean {
+    const modal = this.modal;
+    return () =>
+      this.active &&
+      !!modal &&
+      this.modal === modal &&
+      !!this.host.renderRoot.querySelector('dialog[open]');
   }
   private submit = async (): Promise<void> => {
     if (!this.modal || this.saving) return;
@@ -612,7 +627,7 @@ export abstract class ReportsPage<T extends { id: string }, D> {
         (item) => {
           const row = present(item);
           if (this.cards)
-            row.content = html`<article>
+            row.content = html`<article class="details">
               <a href=${row.href}>${row.name}</a> ${row.facts[0]}
               <div>
                 ${row.facts.slice(1).map((v, i) => html`${columns[i + 2]} · ${v} `)}
@@ -628,8 +643,7 @@ export abstract class ReportsPage<T extends { id: string }, D> {
               <button
                 @click=${() => {
                   this.filters = { ...base };
-                  list.load(this.filters);
-                  this.changed();
+                  this.filter('q', '');
                 }}
               >
                 Clear filters
