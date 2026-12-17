@@ -14,6 +14,7 @@ from preloop.schemas.invitation import (
     InvitationCreate,
     InvitationCreated,
     InvitationEmailDelivery,
+    InvitationJoin,
     InvitationListResponse,
     InvitationPublicInfo,
     InvitationResponse,
@@ -103,7 +104,30 @@ def create_invitation(
         HTTPException: If user already exists, invitation already pending, or
             the account has no seat left on its plan (402).
     """
-    return issue_invitation(db, current_user, invitation_data)
+    try:
+        return issue_invitation(db, current_user, invitation_data)
+    except HTTPException as exc:
+        detail = exc.detail
+        if exc.status_code != 402 or not isinstance(detail, dict):
+            raise
+        # The next billing tier after Free still has just one seat.
+        seat = detail.get("code") == "seat_limit_reached"
+        roles = (
+            detail.get("code") == "upgrade_required"
+            and detail.get("feature") == "rbac"
+            and multiuser.access_control() is not None
+        )
+        if not (roles or (seat and detail.get("plan_id") in ("free", "pro"))):
+            raise
+        raise HTTPException(
+            status_code=402,
+            detail={
+                **detail,
+                "required_plan": "team",
+                "upgrade_plan_id": "team",
+                "message": "Inviting teammates needs the Team plan",
+            },
+        ) from exc
 
 
 def issue_invitation(
@@ -648,6 +672,11 @@ def get_invitation_info(
         organization_name=account.organization_name if account else None,
         expires_at=invitation.expires_at,
         is_valid=True,
+        existing_account=membership_module() is not None
+        and any(
+            person.email_verified_at is not None
+            for person in crud_person.list_by_email(db, email=invitation.email)
+        ),
         sso_available=_sso_available(db, invitation),
         role_names=role_names,
         team_names=team_names,
@@ -686,8 +715,34 @@ def accept_sso_invitation(
     return _accept_invitation(db, accept_data.token, None)
 
 
+@router.post("/invitations/accept/existing", status_code=status.HTTP_201_CREATED)
+def join_with_existing_account(
+    invitation: InvitationJoin,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Join as the signed-in person without creating another login.
+
+    Args:
+        invitation: Token received by the invited address.
+        current_user: Authenticated membership in the original workspace.
+        db: Request database session.
+
+    Returns:
+        The new membership and the workspace to switch to.
+
+    Raises:
+        HTTPException: The invitation is invalid or belongs to another person.
+    """
+    return _accept_invitation(db, invitation.token, None, current_user=current_user)
+
+
 def _accept_invitation(
-    db: Session, token: str, credentials: InvitationAccept | None
+    db: Session,
+    token: str,
+    credentials: InvitationAccept | None,
+    *,
+    current_user: User | None = None,
 ) -> dict[str, Any]:
     """Redeem inbox proof once, applying the same seats, roles and teams for SSO."""
     invitation = crud_user_invitation.get_by_token(db=db, token=token)
@@ -713,16 +768,23 @@ def _accept_invitation(
             detail=f"This invitation has status: {invitation.status}",
         )
 
-    if credentials is None and not _sso_available(db, invitation):
-        raise HTTPException(status_code=400, detail="Single sign-on is unavailable")
-
-    username = credentials.username if credentials else f"sso-{uuid4().hex}"
-    existing_user = crud_user.get_by_username(db=db, username=username)
-    if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Username already exists",
-        )
+    if current_user is not None:
+        # A membership needs a distinct internal name. Login stays on the Person.
+        username = f"member-{uuid4().hex}"
+        source = current_user.user_source
+    elif credentials is not None:
+        username = credentials.username
+        source = "local"
+        if crud_user.get_by_username(db=db, username=username):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Username already exists",
+            )
+    else:
+        if not _sso_available(db, invitation):
+            raise HTTPException(status_code=400, detail="Single sign-on is unavailable")
+        username = f"sso-{uuid4().hex}"
+        source = "sso"
 
     # Seat cap, re-checked at accept time: the cap can be hit between send and
     # accept (plan downgrade, other invites accepted first). This invitation
@@ -743,6 +805,13 @@ def _accept_invitation(
         else None
     )
 
+    if current_user is not None and (
+        person is None or person.id != current_user.person_id
+    ):
+        raise HTTPException(
+            status_code=403, detail="Sign in with the invited email address."
+        )
+
     if person is not None and (
         person.identity_status == "quarantined"
         or not person.username
@@ -753,7 +822,6 @@ def _accept_invitation(
             detail="Identity is unavailable; contact a platform administrator",
         )
 
-    # Create the new user
     user_dict = {
         "account_id": invitation.account_id,
         "username": username,
@@ -766,7 +834,7 @@ def _accept_invitation(
             else None
         ),
         "is_active": True,
-        "user_source": "local" if credentials else "sso",
+        "user_source": source,
         # Accepting an invitation is joining an account somebody else already
         # chose a plan for. Stamping it here keeps the first-login plan choice
         # off a colleague's first console visit, and stops their console
@@ -858,6 +926,8 @@ def _accept_invitation(
         logger.warning(f"Failed to notify admins about new user: {type(e).__name__}")
         # Don't fail user creation if notification fails
 
+    if current_user is not None:
+        return {"user_id": str(user.id), "account_id": str(invitation.account_id)}
     if person is not None:
         return {
             "message": (
