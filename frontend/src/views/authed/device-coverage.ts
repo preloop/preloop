@@ -144,6 +144,46 @@ export interface DevicesSummary {
   discovered?: number;
 }
 
+/** How the page loaded: a reload keeps the entry's state but is no return. */
+let loadType = (
+  performance.getEntriesByType('navigation')[0] as
+    PerformanceNavigationTiming | undefined
+)?.type;
+
+/**
+ * The address Back or Forward just returned to. The router may render the
+ * list inside its own popstate listener, before this one, so the list reads
+ * it once that task ends. It is used once and lapses after a second.
+ */
+let poppedTo = '';
+let poppedTimer: ReturnType<typeof setTimeout> | undefined;
+window.addEventListener('popstate', () => {
+  poppedTo = location.href;
+  clearTimeout(poppedTimer);
+  poppedTimer = setTimeout(() => (poppedTo = ''), 1000);
+});
+
+/** The first link with this href, inside nested open shadow roots too. */
+function findLink(root: ParentNode, href: string): HTMLAnchorElement | null {
+  for (const element of root.querySelectorAll<HTMLElement>('*')) {
+    if (element instanceof HTMLAnchorElement) {
+      if (element.getAttribute('href') === href) return element;
+    } else if (element.shadowRoot) {
+      const found = findLink(element.shadowRoot, href);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/** The focused element, through open shadow roots. */
+function deepActive(): Element | null {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement)
+    active = active.shadowRoot.activeElement;
+  return active;
+}
+
 const FP = /^[0-9a-f]{64}$/;
 const evidenceHref = (fp: string): string =>
   '/console/devices/' + fp + '?tab=evidence';
@@ -272,6 +312,11 @@ export class DeviceCoverage extends LitElement {
   @state() private askLoading = false;
   private cleanup: Array<() => void> = [];
   private searchTimer?: number;
+  /**
+   * After Back or Forward into this list, the link that left it: focus goes
+   * there once the rows show, or to the heading when it is gone.
+   */
+  private returnFocus: string | null = null;
   private ticket = 0;
 
   static styles = [
@@ -473,6 +518,23 @@ export class DeviceCoverage extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    // Back or Forward into this list: return to the link that left it, or
+    // to the heading for an entry entered directly.
+    const load = loadType;
+    loadType = undefined;
+    // Before this list rewrites its own address.
+    const entered = location.href;
+    setTimeout(() => {
+      if (!this.isConnected || load === 'reload') return;
+      const popped = poppedTo === entered;
+      poppedTo = '';
+      const opener = history.state?.devicesOpener;
+      if (typeof opener === 'string') this.returnFocus = opener;
+      else if (popped || load === 'back_forward') this.returnFocus = '';
+      else return;
+      void this.updateComplete.then(() => this.restoreFocus());
+    });
+    this.addEventListener('click', this.rememberOpener);
     this.readLocation(location.search);
     // A classic attention or sort link becomes the matching new one in place.
     const classic = new URLSearchParams(location.search);
@@ -507,7 +569,76 @@ export class DeviceCoverage extends LitElement {
       .catch(() => {});
   }
 
+  /**
+   * A link that leaves this list is written into the entry being left, so
+   * Back can return focus to it. The router writes the new entry afterwards.
+   */
+  private rememberOpener = (e: MouseEvent): void => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
+      return;
+    const link = e
+      .composedPath()
+      .find(
+        (node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement
+      );
+    const href = link?.getAttribute('href');
+    if (!link || !href || link.target || link.origin !== location.origin)
+      return;
+    history.replaceState({ ...history.state, devicesOpener: href }, '');
+  };
+
+  /**
+   * Once the rows show after Back, focus the link that left the list, or the
+   * heading when it is gone or the entry was entered directly. Focus the
+   * person moved meanwhile is kept; the frame's own heading focus is not a
+   * choice of theirs.
+   */
+  private restoreFocus(): void {
+    const target = this.returnFocus;
+    const pager = this.pager;
+    if (target === null || !pager || (!pager.ready && !pager.pageFailed))
+      return;
+    this.returnFocus = null;
+    // Used once: a later reload of this entry is not a return.
+    const { devicesOpener: _used, ...rest } = history.state ?? {};
+    history.replaceState(rest, '');
+    // After a frame, the page being left is gone and its heading with it.
+    requestAnimationFrame(() => {
+      if (!this.isConnected) return;
+      const skeleton = this.renderRoot.querySelector<ConsoleRouteSkeleton>(
+        'console-route-skeleton'
+      );
+      const active = deepActive();
+      // A frame heading took focus on entry; anything else was a choice.
+      if (
+        active &&
+        active !== document.body &&
+        active.isConnected &&
+        !(active instanceof HTMLHeadingElement && active.tabIndex === -1)
+      )
+        return;
+      this.focusReturn(skeleton, target);
+    });
+  }
+
+  private focusReturn(
+    skeleton: ConsoleRouteSkeleton | null,
+    target: string
+  ): void {
+    const link = target ? findLink(this.renderRoot, target) : null;
+    if (link) {
+      link.focus({ preventScroll: true });
+      link.scrollIntoView({ block: 'nearest' });
+    } else skeleton?.focusHeading();
+  }
+
+  protected updated(): void {
+    if (this.returnFocus !== null)
+      void this.updateComplete.then(() => this.restoreFocus());
+  }
+
   disconnectedCallback(): void {
+    this.removeEventListener('click', this.rememberOpener);
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
     clearTimeout(this.searchTimer);
