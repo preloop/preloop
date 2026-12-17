@@ -4,6 +4,7 @@ import asyncio
 import json
 from copy import deepcopy
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -519,6 +520,10 @@ def test_unmetered_application_report(
         "report_markdown": "Invoice total $12",
         "delta": {"previous_report": {"spend_usd": 2}},
         "shipped": [{"cost_usd": 4}],
+        "projects": [{"cost_usd": 3, "lenses": [{"child": {"cost_usd": 3}}]}],
+        "rollup": {"children_cost_usd": 3},
+        "fan_out": {"max_cost_usd_per_child": 5},
+        "inputs_declared": {"max_cost_usd_per_child": 5, "max_cost_usd": 15},
     }
     run = crud.crud_flow_execution.create(
         db_session, _run(flow_id=flow.id, result=result)
@@ -529,6 +534,75 @@ def test_unmetered_application_report(
             body = client.get(url).json()
             assert body["result"] == result
             results_bind_content(body["result"], result)
+
+
+@pytest.mark.asyncio
+async def test_portfolio_result_cost(
+    db_session: Session,
+    test_viewer_user: models.User,
+    realtime_reads: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the original capture and stop context across all Classic readers."""
+    fixtures = Path(__file__).parents[1] / "fixtures/review/portfolio"
+    schema = json.loads((fixtures / "schemas/portfolio-v1.json").read_text())
+    report = json.loads((fixtures / "results/result-ceiling-stopped.json").read_text())
+    report["inputs_declared"].update(max_cost_usd=5, invoice_usd=12)
+    report.update(
+        summary="Agency cost for this invoice is $12.",
+        tool_calls=[{"arguments": {"cost_usd": 3, "max_cost_usd_per_child": 4}}],
+        premium_requests=2,
+    )
+    validation = validate_result_document(report, schema)
+    assert validation["valid"]
+    digest = result_sha256(report)
+    limited = deepcopy(report)
+    for section in ("inputs_declared", "fan_out"):
+        del limited[section]["max_cost_usd_per_child"]
+    del limited["inputs_declared"]["max_cost_usd"]
+    del limited["budget"]["max_cost_usd"], limited["budget"]["spent_usd"]
+    del limited["rollup"]["children_cost_usd"]
+    for project in limited["projects"]:
+        del project["cost_usd"]
+        for lens in project["lenses"]:
+            if lens["child"] is not None:
+                del lens["child"]["cost_usd"]
+
+    user = test_viewer_user
+    flow = _create_flow(db_session, user)
+    run = crud.crud_flow_execution.create(
+        db_session,
+        _run(flow_id=flow.id, result=report, result_schema_validation=validation),
+    )
+    event: dict[str, Any] = {
+        "type": "status_update",
+        "account_id": str(user.account_id),
+        "execution_id": str(run.id),
+        "payload": {"result": deepcopy(report)},
+    }
+    manager, sink, _ = await _status_reader(db_session, user, event, monkeypatch)
+    path = f"/flows/executions/{run.id}"
+    with _reader(db_session, user) as client:
+        for access in ("viewer", "denied", "oss"):
+            allowed = _set_cost_access(monkeypatch, access)
+            expected = report if allowed else limited
+            detail = client.get(path).json()
+            assert detail.get("cost_withheld", False) is not allowed
+            assert detail["result"] == expected
+            standalone = client.get(f"{path}/result").json()
+            assert standalone["result"] == expected
+            assert standalone["result_sha256"] == digest
+            assert standalone["schema_validation"] == validation
+            (stored,) = client.get(f"{path}/logs").json()["logs"]
+            assert stored["payload"]["result"] == expected
+            sink.reset_mock()
+            await manager.broadcast_json(event, event["account_id"])
+            sink.send_text.assert_awaited_once()
+            assert json.loads(sink.send_text.await_args.args[0])["payload"] == {
+                "result": expected
+            }
+    assert run.result == report == event["payload"]["result"]
+    assert result_sha256(report) == digest
 
 
 @pytest.mark.asyncio

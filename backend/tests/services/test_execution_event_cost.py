@@ -200,6 +200,30 @@ async def test_shared_copies_keep_counts_and_authorized_amounts(
 
 
 @pytest.mark.asyncio
+async def test_portfolio_child_charge_alone_selects_each_recipient_copy(
+    manager: WebSocketManager,
+    test_user: models.User,
+    viewer: models.User,
+    event: dict[str, Any],
+) -> None:
+    """A child price alone must trigger the relay's per-reader access check."""
+    _, restricted = await _connect(manager, viewer)
+    _, allowed = await _connect(manager, test_user)
+    lens = {"child": {"state": "SUCCEEDED", "cost_usd": 0.0}}
+    result = {
+        "schema": "preloop.review.portfolio/v1",
+        "projects": [{"lenses": [{"child": None}, lens]}],
+    }
+    frame = {**event, "type": "status_update", "payload": {"result": result}}
+    original = deepcopy(frame)
+    expected = deepcopy(frame)
+    del expected["payload"]["result"]["projects"][0]["lenses"][1]["child"]["cost_usd"]
+    await manager.broadcast_json(frame, event["account_id"])
+    assert _last(restricted) == expected
+    assert _last(allowed) == frame == original
+
+
+@pytest.mark.asyncio
 async def test_current_role_and_own_work_scope(
     db_session: Session,
     manager: WebSocketManager,

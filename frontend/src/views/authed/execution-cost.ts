@@ -197,6 +197,8 @@ function withoutResultCost(value: unknown, field = ''): unknown {
   }
   if (!field && result.schema === 'preloop.delivery_report/v1') {
     removeReportCost(result);
+  } else if (!field && result.schema === 'preloop.review.portfolio/v1') {
+    removePortfolioCost(result);
   }
   return result;
 }
@@ -222,6 +224,36 @@ function removeReportCost(result: Record<string, unknown>): void {
       return copy;
     });
   }
+}
+
+function removePortfolioCost(result: Record<string, unknown>): void {
+  for (const [section, amounts] of [
+    ['inputs_declared', ['max_cost_usd', 'max_cost_usd_per_child']],
+    ['fan_out', ['max_cost_usd_per_child']],
+    ['rollup', ['children_cost_usd']],
+  ] as const) {
+    const fields = result[section];
+    if (!isRecord(fields)) continue;
+    const copy = { ...fields };
+    for (const key of amounts) delete copy[key];
+    result[section] = copy;
+  }
+
+  if (!Array.isArray(result.projects)) return;
+  result.projects = result.projects.map((project) => {
+    if (!isRecord(project)) return project;
+    const row = { ...project };
+    delete row.cost_usd;
+    if (Array.isArray(project.lenses)) {
+      row.lenses = project.lenses.map((lens) => {
+        if (!isRecord(lens) || !isRecord(lens.child)) return lens;
+        const child = { ...lens.child };
+        delete child.cost_usd;
+        return { ...lens, child };
+      });
+    }
+    return row;
+  });
 }
 
 function withoutCharges(value: unknown, context?: 'status'): unknown {
