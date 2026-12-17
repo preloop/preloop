@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import { BudgetsView, warningSuggestion } from './budgets-view';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import { forgetPriceGapTargets } from '../../components/price-gap-fix';
 
 const budget = {
   id: 'p1',
@@ -26,6 +27,8 @@ const json = (value: unknown, status = 200) =>
 describe('Budget periods and delivery', () => {
   let previous: string;
   let failRead = false;
+  let budgetGaps: string[] = [];
+  let priceGaps: () => Response = () => json({ items: [] });
   let fetchStub: sinon.SinonStub;
   let requests: URL[];
   let writes: Record<string, unknown>[];
@@ -44,11 +47,15 @@ describe('Budget periods and delivery', () => {
     setConsoleSession({ enabled: true, permissions: null, cache });
     requests = [];
     writes = [];
+    budgetGaps = [];
+    priceGaps = () => json({ items: [] });
+    forgetPriceGapTargets();
     fetchStub = sinon
       .stub(window, 'fetch')
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), location.origin);
         requests.push(url);
+        if (url.pathname.endsWith('/console/price-gaps')) return priceGaps();
         if (url.pathname.endsWith('/auth/users/me'))
           return json({ id: 'self', permissions: null });
         if (url.pathname.endsWith('/configuration-capabilities'))
@@ -62,7 +69,10 @@ describe('Budget periods and delivery', () => {
           return json({ detail: 'Read failed' }, 503);
         }
         if (url.pathname.endsWith('/budget/page'))
-          return json({ items: [budget], nextCursor: null });
+          return json({
+            items: [{ ...budget, gaps: budgetGaps }],
+            nextCursor: null,
+          });
         if (url.pathname.endsWith('/budget/count'))
           return json({ matched: 1, total: 296 });
         if (url.pathname.endsWith('/budget/review')) {
@@ -216,5 +226,80 @@ describe('Budget periods and delivery', () => {
       soft_limit_usd: null,
       notify_on_soft: false,
     });
+  });
+  it('fixes a price through the server target, never an empty model search', async () => {
+    const gap = (alias: string, editor: string | null, extra = {}) => ({
+      id: `price:${alias}`,
+      model_alias: alias,
+      requests: 2,
+      first_at: '2026-12-01T00:00:00+00:00',
+      last_at: '2026-12-02T00:00:00+00:00',
+      providers: ['example-provider'],
+      cause: editor ? 'unknown_price' : 'id_absent',
+      ai_model_id: editor,
+      model_name: null,
+      current_alias: alias,
+      fingerprint: 'f'.repeat(64),
+      editor: { available: editor !== null, ai_model_id: editor },
+      historical: { available: false, reason: 'use_editor' },
+      dismissed: false,
+      ...extra,
+    });
+    budgetGaps = [
+      'example/editable',
+      'example/no-record',
+      'example/mine-dismissed',
+      'example/closed',
+    ];
+    let failures = 1;
+    priceGaps = () =>
+      failures-- > 0
+        ? json({ detail: 'unavailable' }, 503)
+        : json({
+            items: [
+              gap('example/editable', 'model-1'),
+              gap('example/no-record', null),
+              gap('example/mine-dismissed', null, { dismissed: true }),
+            ],
+          });
+    history.replaceState({}, '', '/console/spend/budgets?policy=p1&dialog=set');
+    const el = await mount(true);
+    await waitUntil(() => !!el.shadowRoot!.querySelector('price-gap-fix'));
+    const fixes = () => [...el.shadowRoot!.querySelectorAll('price-gap-fix')];
+    const shown = () =>
+      fixes()
+        .map((f) => f.shadowRoot!.textContent!.replace(/\s+/g, ' ').trim())
+        .join(' | ');
+    // An unknown reply is said, with Retry; no link pretends to know.
+    await waitUntil(() => shown().includes('Could not check this price'));
+    expect(fixes().flatMap((f) => [...f.shadowRoot!.querySelectorAll('a')])).to
+      .be.empty;
+    fixes()[0].shadowRoot!.querySelector<HTMLButtonElement>('button')!.click();
+    await waitUntil(() => shown().includes('Fix price'));
+    const links = fixes().flatMap((f) => [
+      ...f.shadowRoot!.querySelectorAll('a'),
+    ]);
+    const hrefs = links.map((a) => new URL(a.href));
+    expect(hrefs.some((u) => u.pathname === '/console/models')).to.be.false;
+    expect(
+      hrefs.some((u) => u.search.includes('q=') || u.search.includes('search='))
+    ).to.be.false;
+    const editor = hrefs.find((u) => u.pathname === '/console/models/model-1')!;
+    expect(editor.searchParams.get('pricing')).to.equal('edit');
+    expect(editor.searchParams.get('back')).to.contain(
+      '/console/spend/budgets'
+    );
+    expect(shown()).to.contain(
+      'These requests name no model record you can open.'
+    );
+    expect(
+      hrefs.some(
+        (u) => u.searchParams.get('item') === 'price:example/no-record'
+      )
+    ).to.be.true;
+    expect(shown()).to.contain('Dismissed for you');
+    expect(shown()).to.contain('Not among your open price gaps');
+    expect(shown()).not.to.match(/deleted/i);
+    expect(writes).to.be.empty;
   });
 });

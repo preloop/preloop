@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import './spend-console';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import { forgetPriceGapTargets } from '../../components/price-gap-fix';
 import {
   type SpendConsole,
   fixPriceHref,
@@ -118,6 +119,40 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+/** A server price gap for `alias`, as GET /console/price-gaps lists it. */
+function serverGap(
+  alias: string,
+  editor: string | null,
+  cause = 'unknown_price'
+) {
+  return {
+    id: `price:${alias}`,
+    model_alias: alias,
+    requests: 1,
+    first_at: '2026-12-15T00:00:00+00:00',
+    last_at: '2026-12-15T01:00:00+00:00',
+    providers: ['example-provider'],
+    cause,
+    ai_model_id: editor,
+    model_name: null,
+    current_alias: alias,
+    fingerprint: 'f'.repeat(64),
+    editor: { available: editor !== null, ai_model_id: editor },
+    historical: { available: false, reason: 'use_editor' },
+    dismissed: false,
+  };
+}
+
+/** The links a price-gap-fix resolved to, once the server answered. */
+async function fixLinks(root: ParentNode): Promise<HTMLAnchorElement[]> {
+  const fixes = [...root.querySelectorAll('price-gap-fix')];
+  await waitUntil(
+    () => fixes.every((f) => !f.shadowRoot?.querySelector('[aria-busy]')),
+    'price targets resolve'
+  );
+  return fixes.flatMap((f) => [...f.shadowRoot!.querySelectorAll('a')]);
+}
+
 describe('spend-console', () => {
   let fetchStub: sinon.SinonStub;
   let routes: Record<string, (url: URL, init?: RequestInit) => Response>;
@@ -137,6 +172,8 @@ describe('spend-console', () => {
     routes = {
       '/cost/spend/series': () => json(series()),
       '/cost/spend/attention': () => json(ATTENTION),
+      '/console/price-gaps': () =>
+        json({ items: [serverGap('example-model', 'model-1')] }),
       '/cost/spend/groups': (url) =>
         json(groups(50, Number(url.searchParams.get('offset') ?? 0))),
       '/cost/spend/groups/count': () =>
@@ -168,6 +205,7 @@ describe('spend-console', () => {
           limit: 20,
         }),
     };
+    forgetPriceGapTargets();
     fetchStub = sinon.stub(window, 'fetch');
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -285,7 +323,7 @@ describe('spend-console', () => {
       'sl-dialog[label="Review"]'
     )!;
     expect(dialog.hasAttribute('open')).to.be.true;
-    const fix = [...dialog.querySelectorAll('a')].find(
+    const fix = (await fixLinks(dialog)).find(
       (a) => a.textContent === 'Fix price'
     )!;
     const url = new URL(fix.href);

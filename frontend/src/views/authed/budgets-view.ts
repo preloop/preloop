@@ -48,6 +48,7 @@ import { statusBadge } from '../../utils/status-badge';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import '../../components/price-gap-fix';
 
 interface Receipt {
   kind: string;
@@ -879,7 +880,19 @@ export class BudgetsView extends LitElement {
             </details>`
           : nothing
       }
-      ${row.gaps.map((alias) => html`<p>Limit could not be checked for ${alias}. <a href=${'/console/models?search=' + encodeURIComponent(alias)}>Fix price</a></p>`)}
+      ${row.gaps.map(
+        // The server resolves the exact record this person may price, or why
+        // there is none: never a model search by alias.
+        (alias) =>
+          html`<p>
+            Limit could not be checked for ${alias}.
+            <price-gap-fix
+              explain
+              .alias=${alias}
+              .back=${location.pathname + location.search}
+            ></price-gap-fix>
+          </p>`
+      )}
       <p>
         ${row.hard_limit_usd === null ? 'This budget only warns.' : 'Only new priced calls projected above the limit are refused.'}
         Other limits still apply.

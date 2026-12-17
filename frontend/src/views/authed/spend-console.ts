@@ -26,6 +26,7 @@ import { validFilterDate } from '../../utils/list-filter-url';
 import { currentConsoleSession } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import { consoleHref } from '../../console-route-aliases';
+import '../../components/price-gap-fix';
 import { replaceListFilters } from '../../utils/list-filter-url';
 import {
   type GroupQuery,
@@ -1705,7 +1706,10 @@ export class SpendConsole extends LitElement {
                         >${gap.model_alias} · ${gap.requests.toLocaleString()}
                         requests with no rate</span
                       >
-                      <a href=${fixPriceHref(gap, back)}>Fix price</a>
+                      <price-gap-fix
+                        .alias=${gap.model_alias}
+                        .back=${back}
+                      ></price-gap-fix>
                     </li>`
                 )}
               </ul>

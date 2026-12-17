@@ -3,8 +3,15 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
-import { createModelPriceOverride, deleteModelPriceOverride } from '../api';
-import { currentConsoleSession } from '../console-session';
+import {
+  extractErrorMessage,
+  fetchWithAuth,
+  isTokenRefresh,
+  tokenSubject,
+} from '../api';
+import { REST_API_PREFIX } from '../api-path';
+import type { ModelPriceOverride, ModelPriceOverrideCreate } from '../types';
+import { currentConsoleSession, type ConsoleSession } from '../console-session';
 import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
 import {
   listPriceGaps,
@@ -38,6 +45,46 @@ interface Draft {
 }
 
 const EMPTY: Draft = { input: '', output: '', cached: '', request: '' };
+
+/** Who the dialog was opened for: the signed-in person and the shell scope. */
+interface Scope {
+  subject: string | null;
+  session: ConsoleSession | null;
+}
+
+function currentScope(): Scope {
+  return {
+    subject: tokenSubject(localStorage.getItem('accessToken')),
+    session: currentConsoleSession(),
+  };
+}
+
+function sameScope(a: Scope, b: Scope): boolean {
+  return a.subject === b.subject && a.session === b.session;
+}
+
+/**
+ * A write whose reply arrived after its dialog session ended. It is never
+ * bound into a later session; it is only reported again when the same gap is
+ * reopened in the same scope, so the person learns what happened.
+ */
+interface LateOutcome {
+  gapId: string;
+  scope: Scope;
+  kind: 'saved' | 'save_unknown' | 'apply_unknown';
+}
+
+/** The sentence for a write that finished after its dialog closed. */
+function lateText(kind: LateOutcome['kind']): string {
+  switch (kind) {
+    case 'saved':
+      return `A historical price for these requests was saved after the dialog closed. Past estimates are unchanged until you apply it. Check ${OVERRIDES_PLACE} before saving again.`;
+    case 'save_unknown':
+      return `It is not known whether the historical price was saved before the dialog closed. Check ${OVERRIDES_PLACE} before saving again.`;
+    default:
+      return 'It is not known whether past estimates changed before the dialog closed. Check Spend before applying again.';
+  }
+}
 
 /** Why the exact past period cannot be priced here, in one sentence. */
 export function unavailableText(reason: PriceGapHistorical['reason']): string {
@@ -104,7 +151,86 @@ export class PriceGapRepair extends LitElement {
   /** The override saved for the review, removed unless it is applied. */
   private overrideId: string | null = null;
   private returnFocus: HTMLElement | null = null;
+  /**
+   * The dialog session. Every await re-checks it (see `stale`): it moves when
+   * the dialog starts to hide, is removed from the page, is bound to another
+   * gap, or the signed-in person or account changes.
+   */
   private epoch = 0;
+  /** The person and scope the current session was opened for. */
+  private scope: Scope | null = null;
+  /** The gap the current session was opened for. */
+  private openedFor = '';
+  /** A write that finished after its session ended (see LateOutcome). */
+  private late: LateOutcome | null = null;
+  /** Shown once in the reopened session of the same gap and scope. */
+  @state() private lateNotice = '';
+
+  private readonly onAuthChange = (event: Event): void => {
+    if (!isTokenRefresh(event)) this.abandon(true);
+  };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener('auth-change', this.onAuthChange);
+  }
+
+  disconnectedCallback(): void {
+    window.removeEventListener('auth-change', this.onAuthChange);
+    this.abandon(true);
+    super.disconnectedCallback();
+  }
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    // Rebinding an open dialog to another gap ends its session.
+    if (changed.has('gapId') && this.isOpen && this.gapId !== this.openedFor)
+      this.abandon(true);
+  }
+
+  /**
+   * End the current session: no later reply may write, preview or change
+   * what is shown. With `drop`, the dialog also stops rendering at once.
+   */
+  private abandon(drop: boolean): void {
+    this.epoch++;
+    if (drop && this.isOpen) {
+      this.isOpen = false;
+      this.dispatchEvent(
+        new CustomEvent('price-gap-repair-close', {
+          bubbles: true,
+          composed: true,
+          detail: { saved: Boolean(this.savedId) || this.saveUncertain },
+        })
+      );
+    }
+  }
+
+  /** The session `epoch` ended or its person, scope or page changed. */
+  private stale(epoch: number): boolean {
+    if (epoch !== this.epoch) return true;
+    if (
+      !this.isConnected ||
+      !this.scope ||
+      !sameScope(this.scope, currentScope())
+    ) {
+      this.abandon(true);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Remember a write whose reply came after its session ended, for the gap
+   * and scope it was sent for (captured before the request, never read back
+   * from the dialog, which may since be open for another gap).
+   */
+  private recordLate(
+    kind: LateOutcome['kind'],
+    gapId: string,
+    scope: Scope | null
+  ): void {
+    if (scope && gapId) this.late = { gapId, scope, kind };
+  }
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -163,14 +289,23 @@ export class PriceGapRepair extends LitElement {
     this.isOpen = true;
     this.reset();
     const epoch = ++this.epoch;
+    this.scope = currentScope();
+    this.openedFor = this.gapId;
+    // A late write is reported only for the same gap, person and scope.
+    const late = this.late;
+    this.late = null;
+    this.lateNotice =
+      late && late.gapId === this.gapId && sameScope(late.scope, this.scope)
+        ? lateText(late.kind)
+        : '';
     this.step = 'loading';
     try {
       const gaps = await listPriceGaps({ includeDismissed: true });
-      if (epoch !== this.epoch) return;
+      if (this.stale(epoch)) return;
       this.gap = gaps.find((gap) => gap.id === this.gapId) ?? null;
       this.step = this.gap?.historical.available ? 'form' : 'unavailable';
     } catch {
-      if (epoch !== this.epoch) return;
+      if (this.stale(epoch)) return;
       this.error = 'Could not load this price gap. Retry.';
       this.step = 'failed';
     }
@@ -212,15 +347,32 @@ export class PriceGapRepair extends LitElement {
     };
   }
 
-  private async removeOverride(): Promise<void> {
-    const id = this.overrideId;
-    this.overrideId = null;
-    if (!id) return;
-    try {
-      await deleteModelPriceOverride(id);
-    } catch {
-      this.error =
-        'The draft price could not be removed. Remove it under Spend > Prices.';
+  /**
+   * Re-read the server's offer and check it still names the same model,
+   * provider, alias and period. Reads only.
+   */
+  private async freshOffer(
+    epoch: number
+  ): Promise<PriceGapHistorical | 'changed'> {
+    const shown = this.offer;
+    const gapId = this.openedFor;
+    const gaps = await listPriceGaps({ includeDismissed: true });
+    // A reply for an ended session must not rebind the shown gap.
+    if (this.stale(epoch)) return 'changed';
+    const gap = gaps.find((g) => g.id === gapId) ?? null;
+    const now = gap?.historical;
+    if (
+      !shown ||
+      !gap ||
+      !now?.available ||
+      now.ai_model_id !== shown.ai_model_id ||
+      now.provider !== shown.provider ||
+      now.model_alias !== shown.model_alias ||
+      now.start !== shown.start ||
+      now.end !== shown.end
+    ) {
+      this.gap = gap;
+      return 'changed';
     }
   }
 
@@ -228,7 +380,8 @@ export class PriceGapRepair extends LitElement {
   private async review(): Promise<void> {
     const offer = this.offer;
     const rates = this.rates();
-    if (!offer || typeof rates === 'string') {
+    if (this.step !== 'form' || this.stale(this.epoch)) return;
+    if (!this.offer || typeof rates === 'string') {
       this.error = typeof rates === 'string' ? rates : '';
       return;
     }
@@ -236,8 +389,51 @@ export class PriceGapRepair extends LitElement {
     this.step = 'reviewing';
     this.error = '';
     try {
-      await this.removeOverride();
-      const saved = await createModelPriceOverride({
+      const offer = await this.freshOffer(epoch);
+      if (this.stale(epoch)) return;
+      if (offer === 'changed') {
+        this.step = this.gap?.historical.available ? 'form' : 'unavailable';
+        this.error = 'This price gap changed. Check the model and dates again.';
+        return;
+      }
+      this.step = 'confirm';
+    } catch {
+      if (this.stale(epoch)) return;
+      this.error = 'Could not check this price gap. Nothing was saved.';
+      this.step = 'form';
+    }
+  }
+
+  /** The one write that stores the price, after its own confirmation. */
+  private async save(): Promise<void> {
+    const rates = this.rates();
+    // One save per confirmation: a second click while saving does nothing.
+    if (this.step !== 'confirm' || this.stale(this.epoch)) return;
+    if (!this.offer || typeof rates === 'string' || this.savedId) return;
+    const epoch = this.epoch;
+    const scope = this.scope;
+    const gapId = this.openedFor;
+    this.step = 'saving';
+    this.error = '';
+    let offer: PriceGapHistorical | 'changed';
+    try {
+      offer = await this.freshOffer(epoch);
+    } catch {
+      if (this.stale(epoch)) return;
+      this.error = 'Could not check this price gap. Nothing was saved.';
+      this.step = 'confirm';
+      return;
+    }
+    // Closed, removed, rebound or signed out while checking: no write.
+    if (this.stale(epoch)) return;
+    if (offer === 'changed' || offer.ai_model_id === null) {
+      this.step = this.gap?.historical.available ? 'form' : 'unavailable';
+      this.error = 'This price gap changed. Nothing was saved.';
+      return;
+    }
+    let saved: ModelPriceOverride;
+    try {
+      saved = await saveOverride({
         ai_model_id: offer.ai_model_id,
         provider_name: offer.provider,
         model_alias: offer.model_alias,
@@ -254,20 +450,52 @@ export class PriceGapRepair extends LitElement {
         is_active: true,
         notes: 'Historical price for unpriced requests',
       });
-      this.overrideId = saved.id;
-      if (epoch !== this.epoch) return void this.removeOverride();
+    } catch (error) {
+      // A refusal with a reason was not saved; anything else may have been.
+      const refused = error instanceof SaveRefused;
+      if (epoch !== this.epoch || this.stale(epoch)) {
+        // Never bound into a later session; reported if the gap reopens.
+        if (!refused) this.recordLate('save_unknown', gapId, scope);
+        return;
+      }
+      this.saveUncertain = !refused;
+      this.error = refused
+        ? `Not saved. ${(error as Error).message}`
+        : `It is not known whether the price was saved. Check ${OVERRIDES_PLACE} before saving again.`;
+      this.step = refused ? 'confirm' : 'saved';
+      return;
+    }
+    if (epoch !== this.epoch || this.stale(epoch)) {
+      // Saved after the session ended: no preview, no state of a later
+      // session touched; the saved rate is reported if the gap reopens.
+      this.recordLate('saved', gapId, scope);
+      return;
+    }
+    this.savedId = saved.id;
+    // The saved rate stands on its own; a failed preview does not undo it.
+    await this.previewPast();
+  }
+
+  /** The server's dry run over the exact window; reads only. */
+  private async previewPast(): Promise<void> {
+    const offer = this.offer;
+    if (!offer || !this.savedId || this.step === 'previewing') return;
+    if (this.stale(this.epoch)) return;
+    const epoch = this.epoch;
+    this.step = 'previewing';
+    this.error = '';
+    try {
       const preview = await repricePastUsage({
         start_date: offer.start,
         end_date: offer.end,
         only_unpriced: true,
         dry_run: true,
       });
-      if (epoch !== this.epoch) return void this.removeOverride();
+      if (this.stale(epoch)) return;
       this.preview = preview;
       this.step = 'review';
-    } catch (error) {
-      await this.removeOverride();
-      if (epoch !== this.epoch) return;
+    } catch {
+      if (this.stale(epoch)) return;
       this.error =
         error instanceof Error && error.message
           ? error.message
@@ -280,8 +508,12 @@ export class PriceGapRepair extends LitElement {
   private async apply(): Promise<void> {
     const offer = this.offer;
     const token = this.preview?.preview_token;
-    if (!offer || !token) return;
+    // One apply per preview token: a second click while applying does nothing.
+    if (!offer || !token || this.step !== 'review') return;
+    if (this.stale(this.epoch)) return;
     const epoch = this.epoch;
+    const scope = this.scope;
+    const gapId = this.openedFor;
     this.step = 'applying';
     this.error = '';
     try {
@@ -292,18 +524,26 @@ export class PriceGapRepair extends LitElement {
         dry_run: false,
         preview_token: token,
       });
-      if (epoch !== this.epoch) return;
-      this.overrideId = null;
+      // The estimates changed in the scope they were applied to: refresh
+      // its reads, whether or not this dialog is still open for it.
+      if (scope && sameScope(scope, currentScope())) {
+        scope.session?.cache?.invalidate(
+          'console.inbox',
+          'console.inbox.count',
+          'console.home.inbox'
+        );
+        window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+      }
+      if (this.stale(epoch)) return;
       this.result = result;
       this.step = 'done';
-      currentConsoleSession()?.cache?.invalidate(
-        'console.inbox',
-        'console.inbox.count',
-        'console.home.inbox'
-      );
-      window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
     } catch (error) {
-      if (epoch !== this.epoch) return;
+      if (this.stale(epoch)) {
+        if (!(error instanceof SpendReadError && error.status < 500))
+          this.recordLate('apply_unknown', gapId, scope);
+        return;
+      }
+      this.preview = null;
       if (error instanceof SpendReadError && error.status === 409) {
         // The rates or dates moved: keep the draft and ask for a new review.
         this.preview = null;
@@ -319,10 +559,9 @@ export class PriceGapRepair extends LitElement {
     }
   }
 
-  /** Back to the rates: the reviewed draft is removed before a new review. */
-  private async change(): Promise<void> {
-    await this.removeOverride();
-    this.preview = null;
+  /** Back to the rates before anything is saved. */
+  private change(): void {
+    if (this.savedId || this.step !== 'confirm') return;
     this.step = 'form';
   }
 
@@ -330,9 +569,16 @@ export class PriceGapRepair extends LitElement {
     if (this.dialog) this.dialog.open = false;
   }
 
-  private async afterHide(event: Event): Promise<void> {
+  /** The dialog starts to hide: from now on no reply may write or show. */
+  private onHide(event: Event): void {
     if (event.target !== event.currentTarget) return;
     this.epoch++;
+  }
+
+  private afterHide(event: Event): void {
+    if (event.target !== event.currentTarget) return;
+    this.epoch++;
+    if (!this.isOpen) return;
     this.isOpen = false;
     // Cancel discards the draft: an unapplied price never stays behind.
     if (this.step !== 'done') await this.removeOverride();
@@ -396,15 +642,31 @@ export class PriceGapRepair extends LitElement {
       case 'failed':
         return html`<p role="alert">${this.error}</p>`;
       case 'unavailable':
-        return html`<p>
-          ${this.gap ? unavailableText(this.gap.historical.reason) : 'This price gap is no longer open.'}
-        </p>`;
+        return html`${
+            this.lateNotice
+              ? html`<p role="status" data-testid="late-outcome">
+                  ${this.lateNotice}
+                </p>`
+              : nothing
+          }
+          <p>
+            ${this.gap ? unavailableText(this.gap.historical.reason) : 'This price gap is no longer open.'}
+          </p>`;
       default:
         break;
     }
     if (!offer) return nothing;
     const data = this.result ?? this.preview;
-    return html`<p>
+    const editing = this.step === 'form' || this.step === 'checking';
+    const saved = Boolean(this.savedId);
+    return html`${
+        this.lateNotice
+          ? html`<p role="status" data-testid="late-outcome">
+              ${this.lateNotice}
+            </p>`
+          : nothing
+      }
+      <p>
         Price only these past requests. Later requests for this model are not
         priced by this.
       </p>
@@ -489,6 +751,7 @@ export class PriceGapRepair extends LitElement {
       @sl-request-close=${(e: Event) => {
         if (busy) e.preventDefault();
       }}
+      @sl-hide=${(e: Event) => this.onHide(e)}
       @sl-after-hide=${(e: Event) => void this.afterHide(e)}
     >
       ${this.renderBody()}

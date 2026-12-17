@@ -27,6 +27,7 @@ import { LOCATION_CHANGED } from '../../router';
 import { confirmDialog } from '../../components/confirm-dialog';
 import '../../components/inbox-access';
 import '../../components/inbox-notice';
+import '../../components/price-gap-dismissed';
 import type { NoticeDismissDetail } from '../../components/inbox-notice';
 import '../../components/inbox-summary';
 import { resetInboxStats } from '../../components/inbox-summary';
@@ -2499,11 +2500,18 @@ export class InboxView extends LitElement {
       }
       ${this.notice ? html`<div role="alert">${this.notice}</div>` : nothing}
       ${this.renderDismissed()}
-      <p class="classic">
-        Statistics, delivery checks and bulk decisions are on the
-        <a href=${classic}>full list</a>.
-      </p>
+      ${
+        this.filters.state === 'waiting'
+          ? html`<price-gap-dismissed
+              .permissions=${this.permissions}
+            ></price-gap-dismissed>`
+          : nothing
+      }
       ${this.renderList()}
+      <spend-outlier-settings-dialog
+        ?open=${this.spendAlerts}
+        @spend-outlier-settings-hide=${() => (this.spendAlerts = false)}
+      ></spend-outlier-settings-dialog>
       ${
         this.accessLaunch
           ? html`<access-request-dialog
