@@ -91,6 +91,7 @@ import '../../components/mcp-connection-setup';
 import type { McpConnectionSetup } from '../../components/mcp-connection-setup';
 import type { UserProfile } from '../../api';
 import { hasPermission } from '../../permissions';
+import { canConfigureTool } from '../../utils/rule-authority';
 import { pageTitle } from '../../utils/page-title';
 import '../../components/tools-page-header';
 import '../../components/connected-mcp-clients';
@@ -2722,6 +2723,7 @@ export class ToolsView extends LitElement {
   }
 
   private async _handleDeleteRule(e: CustomEvent) {
+    const session = this.directorySession;
     if (e.detail.tool && this._isSharedTool(e.detail.tool)) return;
     const { rule, tool } = e.detail as {
       rule: AccessRuleSummary;
@@ -2738,7 +2740,7 @@ export class ToolsView extends LitElement {
       confirmLabel: 'Delete rule',
       variant: 'danger',
     });
-    if (!confirmed) {
+    if (!confirmed || (session && !this.canChangeTool(session))) {
       return;
     }
 
@@ -3062,6 +3064,14 @@ export class ToolsView extends LitElement {
 
   // ─── Import / Export ─────────────────────────────────
 
+  private canChangeTool(session?: ConsoleSession): boolean {
+    return (
+      !!session?.enabled &&
+      this.policyScopeCurrent(session) &&
+      canConfigureTool(session.permissions)
+    );
+  }
+
   private policyScopeCurrent(session?: ConsoleSession): boolean {
     return (
       !session ||
@@ -3102,12 +3112,13 @@ export class ToolsView extends LitElement {
 
   private _triggerImport(): void {
     const session = this.directorySession;
+    if (session && !this.canChangeTool(session)) return;
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.yaml,.yml';
     input.onchange = async () => {
       const file = input.files?.[0];
-      if (!file || !this.policyScopeCurrent(session)) return;
+      if (!file || (session && !this.canChangeTool(session))) return;
       await this._importFile(file);
     };
     input.click();
@@ -3129,7 +3140,7 @@ export class ToolsView extends LitElement {
       confirmLabel: 'Apply file',
       variant: 'danger',
     });
-    if (!this.policyScopeCurrent(session)) return;
+    if (session && !this.canChangeTool(session)) return;
     if (!confirmed) {
       showToast('Nothing was imported.', 'neutral', {
         label: 'Preview on Policies',
@@ -5003,6 +5014,158 @@ export class ToolsView extends LitElement {
   }
 
   render() {
+    const url = new URL(
+      this.directorySession ? this.directoryAddress : location.href
+    );
+    const panel =
+      url.searchParams.has('connect') && !url.searchParams.has('setup')
+        ? 'mcp'
+        : consolePanel(url.pathname, url.searchParams);
+    const sets = panel === 'tool-sets';
+    if (this.resolving) return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    if (this.disposed)
+      return html`<p role="alert">
+        Access changed. Return to <a href="/console">Home</a> to refresh your
+        access.
+      </p>`;
+    if (this.directorySession && panel === 'clients') {
+      const session = this.directorySession;
+      const can = (permission: string): boolean =>
+        this.policyScopeCurrent(session) &&
+        hasPermission(session.permissions, permission);
+      return html`<connections-view
+          .session=${this.directorySession}
+          .address=${this.directoryAddress}
+        >
+          <sl-dropdown slot="more" placement="bottom-end" hoist>
+            <sl-button slot="trigger" size="small" caret>More</sl-button>
+            <sl-menu
+              @sl-select=${(event: CustomEvent) => {
+                const action = event.detail.item.value;
+                if (action === 'setup') Router.go('/console/tools?setup=mcp');
+                if (action === 'connect')
+                  Router.go('/console/tools?dialog=connect');
+                if (action === 'import' && can('manage_policies'))
+                  this._triggerImport();
+                if (action === 'export' && can('view_policies'))
+                  void this._exportPolicies();
+              }}
+            >
+              <sl-menu-item value="setup">Connection setup</sl-menu-item>
+              ${hasPermission(this.directorySession.permissions, 'create_mcp_servers') ? html`<sl-menu-item value="connect">Connect a server</sl-menu-item>` : nothing}
+              ${can('manage_policies') ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
+              ${can('view_policies') ? html`<sl-menu-item value="export" ?disabled=${this.isExporting}>Export</sl-menu-item>` : nothing}
+            </sl-menu>
+          </sl-dropdown>
+        </connections-view>
+        ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+    }
+    if (this.directorySession) {
+      if (toolsSetup(url.searchParams, url.pathname) === 'mcp')
+        return html`<connection-setup-page
+            .session=${this.directorySession}
+            .address=${this.directoryAddress}
+          ></connection-setup-page>
+          ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+      if ((!panel || panel === 'mcp') && builtinTools(url.searchParams))
+        return html`<builtin-tools
+            .session=${this.directorySession}
+            .address=${this.directoryAddress}
+          ></builtin-tools>
+          ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+      if (panel === 'native' || panel === 'workflows')
+        return html`<rule-directory
+            .session=${this.directorySession}
+            .address=${this.directoryAddress}
+            .kind=${panel}
+            .exporting=${this.isExporting}
+            @tools-action=${(event: CustomEvent<string>) => {
+              if (event.detail === 'import') this._triggerImport();
+              if (event.detail === 'export') void this._exportPolicies();
+            }}
+          ></rule-directory>
+          ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+    }
+    if (this.directorySession)
+      return html` ${
+        sets
+          ? html`<tool-sets-panel
+              .session=${this.directorySession}
+              .address=${this.directoryAddress}
+            ></tool-sets-panel>`
+          : html`<server-inventory
+              .address=${this.directoryAddress}
+              .session=${this.directorySession}
+              @tools-action=${(e: CustomEvent<string>) => {
+                if (e.detail === 'agent') void this.connectAgent();
+                else if (e.detail === 'import') this._triggerImport();
+                else void this._exportPolicies();
+              }}
+              @toggle-enabled=${async (e: CustomEvent) => {
+                const session = this.directorySession;
+                if (!this.canChangeTool(session)) return;
+                const verb = e.detail.isEnabled ? 'Enable' : 'Disable';
+                if (
+                  (await confirmDialog({
+                    title: verb + ' ' + e.detail.tool.name + '?',
+                    message: e.detail.isEnabled
+                      ? 'Calls can resume subject to existing rules.'
+                      : 'Calls to this tool will stop.',
+                    confirmLabel: verb,
+                    variant: e.detail.isEnabled ? 'primary' : 'danger',
+                  })) &&
+                  this.canChangeTool(session)
+                )
+                  await this._handleToggleEnabled(e);
+                await this.loadData();
+              }}
+              @delete-rule=${(e: CustomEvent) => {
+                if (this.canChangeTool(this.directorySession))
+                  void this._handleDeleteRule(e);
+              }}
+              @reorder-rules=${async (e: CustomEvent) => {
+                if (!this.canChangeTool(this.directorySession)) {
+                  e.detail.reject(new Error('You cannot change rules here.'));
+                  return;
+                }
+                await this._handleReorderRules(e);
+                await this.loadData();
+              }}
+              @tool-updated=${() => this.loadData()}
+            >
+              ${this.connectionRead ? html`<p slot="connection-status" role="status">Checking your tool sets…</p>` : nothing}
+              ${
+                this.connectionError
+                  ? html`<p slot="connection-status" role="alert">
+                      ${this.connectionError}
+                      <sl-button size="small" @click=${this.connectAgent}
+                        >Retry</sl-button
+                      >
+                    </p>`
+                  : nothing
+              }
+            </server-inventory>`
+      }
+      ${
+        this.connectionAccess
+          ? html`<mcp-setup-dialog
+              open
+              .clientSession=${this.directorySession}
+              .clientAccess=${this.connectionAccess}
+              .servers=${this.connectionServers}
+              @member-connections-changed=${() => {
+                this.renderRoot
+                  .querySelector<ServerInventory>('server-inventory')
+                  ?.refresh();
+                void this.connectAgent();
+              }}
+              .inheritedSlug=${this.connectionAccess.assignments[0]?.slug ?? ''}
+              .assignedSets=${this.connectionAccess.assignments.map((set) => set.name)}
+              @close=${this.resetConnection}
+            ></mcp-setup-dialog>`
+          : nothing
+      }
+      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
     const retry = this.setupError
       ? html`<p role="alert">
           ${this.setupError}

@@ -1,3 +1,4 @@
+import { canReviewToolRule } from '../utils/rule-authority';
 import { css, html, nothing } from 'lit';
 import { consolePanel, toolsSetup } from '../console-route-aliases';
 import { pressConsoleLink } from '../console-transition';
@@ -703,7 +704,7 @@ export function rulesRoute(
           </div>
           <div class="actions" inert aria-hidden="true">
             <sl-button size="small" disabled caret>More</sl-button>
-            ${key === 'tools-seen' || hasPermission(permissions, list ? 'manage_tools' : 'manage_policies') ? html`<sl-button size="small" disabled variant="primary">${action}</sl-button>` : nothing}
+            ${key === 'tools-seen' || (list ? canReviewToolRule(permissions) : hasPermission(permissions, 'manage_policies')) ? html`<sl-button size="small" disabled variant="primary">${action}</sl-button>` : nothing}
           </div>
         </header>
         ${rulesTabs(active, permissions)}
@@ -852,7 +853,7 @@ export function toolsRoute(
           columns: can('view_audit_logs')
             ? [...toolColumns.slice(0, 3), { label: 'Recent call' }]
             : toolColumns,
-          action: can('manage_tools') && 'Write a rule',
+          action: canReviewToolRule(permissions) && 'Write a rule',
         }
       : {
           heading: uncovered

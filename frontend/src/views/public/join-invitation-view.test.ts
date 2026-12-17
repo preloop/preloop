@@ -56,17 +56,13 @@ describe('Joining with an existing account', () => {
     return view.shadowRoot!;
   }
   function renewOn(path: string): sinon.SinonStub {
-    localStorage.setItem(
-      'accessToken',
-      memberToken(1, member.id, member.account_id)
-    );
+    localStorage.setItem('accessToken', 'current');
     localStorage.setItem('refreshToken', 'original');
-    requests.withArgs('/api/v1/auth/refresh').callsFake(async () =>
-      Response.json({
-        access_token: memberToken(2, member.id, member.account_id),
-        refresh_token: 'next',
-      })
-    );
+    requests
+      .withArgs('/api/v1/auth/refresh')
+      .callsFake(async () =>
+        Response.json({ access_token: 'renewed', refresh_token: 'next' })
+      );
     const call = requests.withArgs('/api/v1/' + path);
     call.onFirstCall().resolves(new Response(null, { status: 401 }));
     return call;
@@ -301,6 +297,28 @@ describe('Joining with an existing account', () => {
     expect(!!root.querySelector('sl-button')).to.equal(false);
     expect(requests.callCount).to.equal(3);
     expect(sessionStorage.getItem('pendingInvitation')).to.equal(null);
+  });
+
+  it('does not apply a held switch after storage changes but before its event arrives', async () => {
+    localStorage.setItem('accessToken', 'current');
+    let reply!: (result: Response) => void;
+    const switches = requests.withArgs('/api/v1/auth/switch-account');
+    switches.returns(new Promise<Response>((resolve) => (reply = resolve)));
+    const root = await mount();
+    const view = root.host as JoinInvitationView;
+    const joining = view['accept']();
+    await waitUntil(() => switches.calledOnce);
+    localStorage.setItem('accessToken', 'replacement');
+    localStorage.setItem('refreshToken', 'replacement-pair');
+    reply(Response.json({ access_token: 'late', refresh_token: 'late-pair' }));
+    await joining;
+    await view.updateComplete;
+    expect(localStorage.getItem('accessToken')).to.equal('replacement');
+    expect(localStorage.getItem('refreshToken')).to.equal('replacement-pair');
+    expect(sessionStorage.getItem('pendingInvitation')).to.be.null;
+    expect(navigate.called).to.equal(false);
+    expect(!!root.querySelector('sl-button')).to.equal(false);
+    expect(switches.callCount).to.equal(1);
   });
 
   it('does not apply a late switch after the page is gone', async () => {

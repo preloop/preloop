@@ -1,3 +1,5 @@
+import { canReviewToolRule } from '../../utils/rule-authority';
+import { forgetAgentSnapshots } from './agent-spend';
 import '../../components/builtin-agent-settings';
 import '../../components/agent-page-activity';
 import { takeAgentPageReturn } from '../../components/agent-page-activity';
@@ -6817,7 +6819,7 @@ export class AgentDetailView extends LitElement {
                               ? html`<a href="/console/tools/native"
                                     >Native tools</a
                                   >.
-                                  ${this.agentId && currentConsoleSession()?.enabled && hasPermission(currentConsoleSession()?.permissions, 'manage_tools') ? html`<a href=${'/console/rules/edit?agent_id=' + encodeURIComponent(this.agentId) + '&back=' + encodeURIComponent(location.pathname + location.search)}>Write a rule for this agent</a>` : nothing}`
+                                  ${this.agentId && this.pagePermission('manage_own_agents') && canReviewToolRule(currentConsoleSession()?.permissions) ? html`<a href=${'/console/rules/edit?agent_id=' + encodeURIComponent(this.agentId) + '&back=' + encodeURIComponent(location.pathname + location.search)}>Write a rule for this agent</a>` : nothing}`
                               : html`<a href="/console/tools">Tools</a>.`
                           }
                         </div>

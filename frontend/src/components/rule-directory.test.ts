@@ -76,6 +76,7 @@ describe('Reviewed console rules', () => {
   let native: unknown;
   let denied: boolean;
   let canSave = true;
+  let canPropose = true;
   let hold = false;
   let release: () => void;
   let gate: Promise<void>;
@@ -107,7 +108,7 @@ describe('Reviewed console rules', () => {
     denied = false;
     writes = [];
     fail = empty = hold = false;
-    canSave = true;
+    canSave = canPropose = true;
     gate = new Promise<void>((resolve) => {
       release = resolve;
     });
@@ -158,6 +159,7 @@ describe('Reviewed console rules', () => {
           workflow_id: flow.id,
           outcome: 'declined',
           can_save: canSave,
+          can_propose: canPropose,
         });
       if (path === '/case/expired')
         return Response.json(
@@ -197,6 +199,8 @@ describe('Reviewed console rules', () => {
         );
       }
       if (path === '/apply') {
+        if (denied)
+          return Response.json({ detail: 'Access changed.' }, { status: 403 });
         if (hold) await gate;
         return Response.json({ ids: ['new'] });
       }
@@ -206,6 +210,8 @@ describe('Reviewed console rules', () => {
         });
       if (path === '/detail') return Response.json({ tool, rules: [] });
       if (path === '/routing') return Response.json({ ...flow, required: 1 });
+      if (path === '/native' && denied)
+        return Response.json({ detail: 'Access changed.' }, { status: 403 });
       if (path === '/native')
         return Response.json({
           warnings: [],
@@ -534,15 +540,144 @@ describe('Reviewed console rules', () => {
     expect(root.textContent).to.contain('Create workflow');
     expect(writes).to.be.empty;
   });
+  for (const lost of ['manage_tools', 'manage_policies', 'view_approvals'])
+    it('keeps Rules readable without ' + lost, async () => {
+      session.permissions = session.permissions!.filter((p) => p !== lost);
+      history.replaceState(null, '', '/console/rules?dialog=write');
+      const root = await mount();
+      const list = root.querySelector<ToolDirectoryList>(
+        'tool-directory-list'
+      )!;
+      await waitUntil(() => list.rows.length > 0);
+      expect(!!root.querySelector('write-rule')).to.be.false;
+      expect(!!root.querySelector('header [variant=primary]')).to.be.false;
+      expect(list.shadowRoot!.querySelector('a[href="/console/rules?tool=0"]'))
+        .to.exist;
+      expect(list.shadowRoot!.querySelector('a[href*="rules/edit"]')).not.to
+        .exist;
+      expect(writes).to.be.empty;
+    });
+
+  it('keeps workflow editing but withholds rebinding from tools-only managers', async () => {
+    session.permissions = [
+      'manage_tools',
+      'view_approvals',
+      'manage_approval_workflows',
+    ];
+    const root = await mount('workflows');
+    const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
+    await waitUntil(() => !!list.shadowRoot!.querySelector('.action button'));
+    list
+      .shadowRoot!.querySelector<HTMLButtonElement>('.action button')!
+      .click();
+    await list.updateComplete;
+    expect(list.shadowRoot!.textContent).to.contain('Edit workflow');
+    expect(list.shadowRoot!.textContent).not.to.contain('Delete');
+    expect(root.textContent).to.contain('Create workflow');
+    expect(writes).to.be.empty;
+  });
+
+  it('withholds direct native actions but keeps export and reads', async () => {
+    session.permissions = [
+      'manage_tools',
+      'view_approvals',
+      'view_tools',
+      'view_policies',
+    ];
+    const list = await nativeDetails();
+    const root = list.host.getRootNode() as ShadowRoot;
+    expect(root.textContent).not.to.contain('Apply shell preset');
+    expect(root.textContent).not.to.contain('Import configuration');
+    expect(root.textContent).to.contain('Export configuration');
+    expect(list.querySelector('sl-switch')).to.be.null;
+    expect(list.textContent).not.to.contain('Write a rule');
+    expect(list.textContent).to.contain('All rules');
+    expect(writes).to.be.empty;
+  });
+
+  it('discards the save action after an account veto without submitting a suggestion', async () => {
+    const root = await editor();
+    button(root, 'Continue').click();
+    await waitUntil(() => !!root.querySelector('rule-picker'));
+    button(root, 'Review rule').click();
+    await waitUntil(() => !!root.querySelector('rule-matches'));
+    denied = true;
+    button(root, 'Save rule').click();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('Access changed.');
+    expect(root.textContent).not.to.contain('Review rule');
+    expect(root.textContent).not.to.contain('Save rule');
+    expect(writes.map((r) => r.path)).to.eql(['/review', '/review', '/apply']);
+  });
+
+  it('uses the current session even after the case allowed a save', async () => {
+    const root = await editor();
+    button(root, 'Continue').click();
+    await waitUntil(() => !!root.querySelector('rule-picker'));
+    button(root, 'Review rule').click();
+    await waitUntil(() => !!root.querySelector('rule-matches'));
+    const stale = button(root, 'Save rule');
+    session.permissions = ['manage_tools', 'view_approvals'];
+    const node = root.host as WriteRule;
+    node.requestUpdate();
+    await node.updateComplete;
+    stale.click();
+    expect(root.textContent).not.to.contain('Save rule');
+    expect(root.textContent).not.to.contain('Propose rule');
+    expect(root.textContent).to.contain('cannot save');
+    expect(writes.some((request) => request.path === '/apply')).to.equal(false);
+  });
+
+  it('retains the suggestion review action without direct authority', async () => {
+    session.permissions = ['manage_tools', 'view_approvals'];
+    canSave = false;
+    const root = await editor('one&proposal=suggestion');
+    expect(root.textContent).not.to.contain('Propose rule');
+    expect(root.textContent).to.contain('Review rule proposal');
+    button(root, 'Mark proposal reviewed').click();
+    await waitUntil(() => writes.length === 1);
+    expect(writes[0].path).to.equal('/proposal/suggestion/close');
+    expect(writes[0].body).to.eql({});
+  });
+
   it('limits a routed approver to an argument-free proposal', async () => {
+    session.permissions = [
+      'manage_tools',
+      'view_approvals',
+      'decide_approvals',
+    ];
     canSave = false;
     const root = await editor();
     expect(root.querySelector('rule-picker')).to.equal(null);
+    expect(root.textContent).to.contain('Propose a rule from this call');
+    expect(root.textContent).not.to.contain('Step 1 of 4');
     button(root, 'Propose rule').click();
     await waitUntil(() => !!root.querySelector('[role=status]'));
     expect(writes).to.deep.equal([{ path: '/case/one/proposal', body: {} }]);
     expect(root.textContent).to.contain('Withdraw pending proposal');
   });
+  it('honors a case veto on both actions despite a stale session', async () => {
+    session.permissions = [...session.permissions!, 'decide_approvals'];
+    canSave = canPropose = false;
+    const root = await editor();
+    expect(root.textContent).to.contain('cannot save');
+    expect(root.textContent).not.to.contain('Propose rule');
+    expect(root.querySelector('[variant=primary]')).to.be.null;
+    expect(writes).to.be.empty;
+  });
+
+  it('withholds direct overrides on a bookmarked agent without agent management', async () => {
+    const node = await fixture<WriteRule>(
+      html`<write-rule
+        .session=${session}
+        .address=${location.origin + '/console/rules/edit?agent_id=agent'}
+      ></write-rule>`
+    );
+    expect(node.shadowRoot!.textContent).to.contain('cannot save');
+    expect(node.shadowRoot!.textContent).not.to.contain('Review rule');
+    expect(writes).to.be.empty;
+  });
+
   it('handles an expired case without opening a blank draft', async () => {
     const root = await editor('expired');
     expect(root.textContent).to.contain('expired');
@@ -726,6 +861,27 @@ describe('Reviewed console rules', () => {
     session.permissions = ['view_tools'];
     const list = await nativeDetails();
     expect(list.querySelector('sl-switch')).to.equal(null);
+  });
+
+  it('retires the reviewed shell preset on a veto without hiding policy defaults', async () => {
+    const root = await mount('native');
+    await waitUntil(() => root.textContent?.includes('1 override') === true);
+    const menu = Array.from(root.querySelectorAll('sl-menu-item')).find(
+      (item) => item.textContent?.trim() === 'Apply shell preset'
+    )!;
+    menu.click();
+    await waitUntil(() => !!root.querySelector('sl-dialog'));
+    button(root, 'Review').click();
+    await waitUntil(
+      () => root.textContent?.includes('4 agents inherit') === true
+    );
+    denied = true;
+    button(root, 'Apply shell preset').click();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('Access changed.');
+    expect(root.textContent).not.to.contain('Apply shell preset');
+    expect(root.textContent).to.contain('Change default');
+    expect(writes.map((r) => r.path)).to.eql(['/native', '/native']);
   });
 
   it('reviews inherited native settings before applying', async () => {

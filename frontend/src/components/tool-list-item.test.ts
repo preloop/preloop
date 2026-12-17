@@ -127,7 +127,11 @@ describe('ToolListItem – justification settings', () => {
       scope: 'account',
       accessRevision: '1',
     });
-    setConsoleSession({ enabled: true, permissions: ['manage_tools'], cache });
+    setConsoleSession({
+      enabled: true,
+      permissions: ['manage_tools', 'manage_policies'],
+      cache,
+    });
     const el = await createItem({ config_id: 'configured' });
     const updated = sinon.spy();
     el.addEventListener('tool-updated', updated);

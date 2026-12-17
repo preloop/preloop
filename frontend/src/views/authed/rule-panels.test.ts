@@ -786,6 +786,18 @@ describe('Rules panels in the personal console', () => {
     await panel.updateComplete;
     expect(root.querySelector('main')).to.equal(null);
   });
+  it('keeps route decisions separate from permission to write a tool rule', async () => {
+    session.permissions = ['view_policies', 'view_approvals', 'manage_tools'];
+    const panel = await mount(path + '?tab=tools-seen&item=route-0');
+    const list = panel.shadowRoot!.querySelector<ToolDirectoryList>(
+      'tool-directory-list'
+    )!;
+    await waitUntil(() => !!list.shadowRoot?.querySelector('.details'));
+    expect(list.shadowRoot!.querySelector('a[href*="rules/edit"]')).not.to
+      .exist;
+    expect(writes).to.be.empty;
+  });
+
   it('opens the linked route, confirms its revision and recovers from a refused write', async () => {
     const panel = await mount(path + '?tab=tools-seen&item=route-0');
     const root = panel.shadowRoot!;

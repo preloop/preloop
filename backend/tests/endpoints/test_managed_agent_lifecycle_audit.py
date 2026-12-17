@@ -12,10 +12,8 @@ from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from preloop.api.endpoints import account as endpoints
-from preloop.schemas.gateway_usage import (
-    ManagedAgentSummary,
-    ManagedAgentUpdateRequest,
-)
+from preloop.models import models
+from preloop.schemas.gateway_usage import ManagedAgentUpdateRequest
 
 
 @pytest.mark.asyncio
@@ -180,17 +178,13 @@ async def test_removal_audit_failure_does_not_commit_deletion(
 )
 async def test_lifecycle_change_persists_actor_and_previous_state(
     monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+    test_user: models.User,
     action: str,
     previous: str,
     next_state: str,
-    may_view_cost: bool,
 ) -> None:
-    """The audit record distinguishes offboarding, suspension and reenrollment.
-
-    The detail summary is a real ``ManagedAgentSummary`` so the response is
-    rebuilt and validated as in production. The account event never carries
-    spend, and the response withholds it from a reader without ``view_cost``.
-    """
+    """The audit record distinguishes offboarding, suspension and reenrollment."""
     agent = SimpleNamespace(
         id=uuid4(),
         display_name="Example Agent",

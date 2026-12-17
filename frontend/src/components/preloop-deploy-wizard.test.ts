@@ -16,6 +16,39 @@ import type { PreloopDeployWizard } from './preloop-deploy-wizard';
 
 const memberProfile = { id: 'member-a', account_id: 'workspace' };
 
+function enter(root: ShadowRoot, selector: string, value: string): void {
+  const field = root.querySelector<HTMLInputElement>(selector)!;
+  expect(field, selector).to.exist;
+  field.value = value;
+  field.dispatchEvent(
+    new Event(field.localName === 'sl-select' ? 'sl-change' : 'sl-input')
+  );
+}
+
+function primary(el: PreloopDeployWizard): SlButton {
+  return el.shadowRoot!.querySelector<SlButton>(
+    '.wizard-actions sl-button[variant="primary"]'
+  )!;
+}
+
+async function continueToModels(el: PreloopDeployWizard): Promise<void> {
+  // The name form renders before the profile and assignment checks settle.
+  await waitUntil(() => primary(el)?.disabled === false, 'Continue enabled');
+  expect(primary(el).textContent?.trim()).to.equal('Continue');
+  primary(el).click();
+  await el.updateComplete;
+  expect(primary(el).textContent?.trim()).to.equal(
+    'Register agent & mint credential'
+  );
+}
+
+function expectNoWrites(fetchStub: sinon.SinonStub): void {
+  const methods = fetchStub
+    .getCalls()
+    .map((call) => call.args[1]?.method ?? 'GET');
+  expect(methods.filter((method) => method !== 'GET')).to.be.empty;
+}
+
 describe('PreloopDeployWizard custom agent path', () => {
   function stubProfile(admin = false): void {
     fetchStub
@@ -479,7 +512,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     stubChoices().callsFake(async (url: string) => {
       if (url.endsWith('/tool-sets/callers'))
         return Response.json([
-          { kind: 'users', id: 'member-1', name: 'Member' },
+          { kind: 'users', id: 'member-1', name: 'Review operator' },
         ]);
       if (url.endsWith('/tool-sets'))
         return Response.json([
@@ -500,10 +533,22 @@ describe('PreloopDeployWizard custom agent path', () => {
     await waitUntil(() => !!root.querySelector('[value="member-1"]'));
     enter(root, '[label="Owner"]', 'member-1');
     enter(root, '[label="Tool set"]', 'set-1');
-    await waitUntil(() => !(el as any).catalogueLoading);
-    (el as any).customDisplayName = 'Support agent';
-    await (el as any).handleCustomRegister();
-    await el.updateComplete;
+    enter(root, '[name="display_name"]', 'Support agent');
+    await continueToModels(el);
+    const review = root.querySelector('.wizard-summary')!.textContent!;
+    for (const label of [
+      'About to register',
+      'Support agent',
+      'Review operator',
+      'Support (support)',
+      'MCP tools and models',
+      'shown once',
+    ]) {
+      expect(review).to.include(label);
+    }
+    expectNoWrites(fetchStub);
+    primary(el).click();
+    await waitUntil(() => !!root.querySelector('[data-key]'));
 
     // Verify POST /agents body.
     const registerCall = fetchStub
@@ -748,9 +793,8 @@ describe('PreloopDeployWizard custom agent path', () => {
     const el = await createWizard();
     await enterCustom(el);
     (el as any).aiModels = models;
-    (el as any).customDisplayName = 'Support agent';
-    (el as any).handleCustomContinueToModels();
-    await el.updateComplete;
+    enter(el.shadowRoot!, '[name="display_name"]', 'Support agent');
+    await continueToModels(el);
     return el;
   }
 
@@ -1827,9 +1871,9 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
           headers: { 'Content-Type': 'application/json' },
         })
     );
-    fetchStub
+    profileRead = fetchStub
       .withArgs(sinon.match(/\/auth\/users\/me$/))
-      .callsFake(async () => Response.json(memberProfile));
+      .callsFake(async () => Response.json(member));
   });
 
   afterEach(() => {

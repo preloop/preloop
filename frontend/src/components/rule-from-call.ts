@@ -5,6 +5,7 @@ export interface RuleSource {
   tool: Tool;
   outcome: string;
   can_save: boolean;
+  can_propose?: boolean;
   agent_id?: string;
   rule_id?: string;
   workflow_id?: string;
@@ -31,11 +32,16 @@ export function originalCase(id: string, source: RuleSource): unknown {
             Start with this tool${source.agent_id ? ' and agent' : ''}. Choose
             the fields to compare. Private values have been left out.
           </p>`
-        : html`<p>
-            Propose a hold on future calls to this tool. An account admin will
-            review the scope and choose a workflow. No arguments are sent.
-          </p>`
+        : source.can_propose
+          ? html`<p>
+              Propose a hold on future calls to this tool. An account admin will
+              review the scope and choose a workflow. No arguments are sent.
+            </p>`
+          : html`<p>
+              You cannot save a rule here. An account admin can review your
+              access.
+            </p>`
     }
-    ${source.rule_id ? html`<small>The original decision recorded a rule. Check its current order before saving.</small>` : nothing}
+    ${source.can_save && source.rule_id ? html`<small>The original decision recorded a rule. Check its current order before saving.</small>` : nothing}
   </div>`;
 }
