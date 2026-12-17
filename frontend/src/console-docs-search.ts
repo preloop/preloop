@@ -50,6 +50,9 @@ const INTENT = new Set([
  * query before tokenizing, so "code review" also finds "pull request review".
  */
 const PHRASES: readonly (readonly [RegExp, string])[] = [
+  [/^connection setup$/gu, 'mcp client'],
+  [/^your connections$/gu, 'upstream account provider sign-in'],
+  [/^what you can call$/gu, 'tool sets'],
   [/\bset(?:ting)?[ -]?up\b/gu, 'setup'],
   [/\bsign[ -]?in\b|\blog[ -]?in\b/gu, 'login'],
   [

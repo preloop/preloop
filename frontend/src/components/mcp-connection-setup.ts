@@ -15,6 +15,7 @@ import { hasPermission } from '../permissions';
 import {
   toolSetRequest,
   ToolSetRequestError,
+  type MemberAccess,
   type ToolSet,
 } from '../services/tool-sets';
 import { auditHref } from '../utils/audit-link';
@@ -37,6 +38,7 @@ export class McpConnectionSetup extends LitElement {
   @property({ type: Boolean }) inventoryReady = false;
   @property({ type: Boolean }) loading = false;
   @property() assignedSlug = '';
+  @property({ attribute: false }) assignments: MemberAccess['assignments'] = [];
   @property() toolSetsHref = '';
   @property() assignmentBlocker = '';
   @property() serverId = '';
@@ -123,6 +125,16 @@ export class McpConnectionSetup extends LitElement {
     a {
       color: var(--sl-color-primary-700);
     }
+    .limits {
+      overflow-wrap: anywhere;
+    }
+    :host([data-console-setup]) :is(select, a) {
+      min-height: var(--target);
+    }
+    :host([data-console-setup]) a {
+      display: inline-flex;
+      align-items: center;
+    }
     dt {
       font-weight: 600;
     }
@@ -131,6 +143,15 @@ export class McpConnectionSetup extends LitElement {
       margin-block-end: var(--sl-spacing-x-small);
     }
   `;
+
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has('serverId')) {
+      this.slug = '';
+      this.personalServerId = '';
+      this.clients = null;
+      this.clientError = false;
+    }
+  }
 
   protected updated(changed: PropertyValues<this>): void {
     if (changed.has('user')) {
@@ -271,7 +292,6 @@ export class McpConnectionSetup extends LitElement {
                   <select
                     .value=${this.serverId}
                     @change=${(event: Event) => {
-                      this.slug = '';
                       this.send(
                         'setup-select-server',
                         (event.target as HTMLSelectElement).value
@@ -405,6 +425,19 @@ export class McpConnectionSetup extends LitElement {
     return html`
       <li>
         <h3>Limit tool access</h3>
+        ${
+          this.assignments.length
+            ? html`<div class="limits">
+                <strong>Your tool sets</strong>
+                ${this.assignments.map((set) => html`<div>${set.name} · ${set.source === 'team' ? 'Team ' + set.label : 'Direct assignment'}${set.enabled ? '' : ' · Disabled'}</div>`)}
+                <p>
+                  Every assigned set must allow the call. Choosing an endpoint
+                  can only narrow access. Account rules and upstream permissions
+                  still apply.
+                </p>
+              </div>`
+            : nothing
+        }
         <p role="status">
           ${
             tools.length
@@ -422,10 +455,16 @@ export class McpConnectionSetup extends LitElement {
           this.setStatus === 'ready'
             ? html`<p>
                   In Tool sets, select individual tools when creating the set.
-                  Choose <strong>Read-only</strong> or set
-                  <strong>Require approval</strong> on tools that can make
-                  changes. Approval requires a working approval workflow. Assign
-                  the set to the caller to restrict access across endpoints.
+                  ${
+                    this.toolSetsHref
+                      ? html`Choose <strong>Strict read-only</strong> or
+                          <strong>Writes need approval</strong>.`
+                      : html`Choose <strong>Read-only</strong> or set
+                          <strong>Require approval</strong> on tools that can
+                          make changes.`
+                  }
+                  Approval requires a working approval workflow. Assign the set
+                  to the caller to restrict access across endpoints.
                 </p>
                 <a
                   href=${this.toolSetsHref || '#mcp-setup-tool-sets'}
@@ -450,7 +489,7 @@ export class McpConnectionSetup extends LitElement {
                     ${sets.map((set) => html`<option value=${set.slug} .selected=${set.slug === this.slug}>${set.name}</option>`)}
                   </select>
                 </label>
-                ${sets.length ? nothing : html`<p>No enabled set with individual tools for this service. Refresh setup status after saving changes.</p>`}`
+                ${sets.length ? nothing : html`<p>No enabled set with individual tools for this service. ${this.toolSetsHref ? html`After saving, select <strong>Continue connection setup</strong>.` : 'Refresh setup status after saving changes.'}</p>`}`
             : html`<p role="status">
                 ${
                   this.assignmentBlocker ||
@@ -472,7 +511,8 @@ export class McpConnectionSetup extends LitElement {
     server: MCPServer | undefined,
     member: MemberConnection | undefined,
     set: ToolSet | undefined,
-    toolCount: number
+    discovered: number,
+    eligible: number
   ): string {
     if (this.assignmentBlocker) return this.assignmentBlocker;
     if (!this.inventoryReady) return 'Service inventory is unavailable.';
@@ -488,8 +528,10 @@ export class McpConnectionSetup extends LitElement {
       member?.state !== 'connected'
     )
       return 'Authorize your own provider sign-in first.';
-    if (!toolCount)
+    if (!discovered)
       return 'Enable or discover at least one tool for this service.';
+    if (!eligible)
+      return 'No tools from this service are confirmed in all your assigned sets. Check What you can call or ask an account admin.';
     if (this.setStatus === 'loading') return 'Checking tool set access…';
     if (this.setStatus === 'error')
       return 'Refresh setup status to check tool set access again.';
@@ -624,7 +666,10 @@ export class McpConnectionSetup extends LitElement {
   render() {
     const server = this.servers.find((row) => row.id === this.serverId);
     const tools = server ? this.availableTools(server.id) : [];
-    const sets = this.scopedSets(this.serverId, tools);
+    const eligible = this.assignments.length
+      ? tools.filter((tool) => tool.in_tool_sets === true)
+      : tools;
+    const sets = this.scopedSets(this.serverId, eligible);
     const set = sets.find((row) => row.slug === this.slug);
     const member =
       server?.connection_mode === 'per_member'
@@ -648,7 +693,7 @@ export class McpConnectionSetup extends LitElement {
             ? html`<ol>
                 ${this.renderService(server, member)}
                 ${this.renderScope(tools, sets)}
-                ${this.renderClient(set, this.clientBlocker(server, member, set, tools.length))}
+                ${this.renderClient(set, this.clientBlocker(server, member, set, tools.length, eligible.length))}
                 ${this.renderVerification()}
               </ol>`
             : html`<p role="status">
@@ -674,5 +719,11 @@ export class McpConnectionSetup extends LitElement {
           : nothing
       }
     `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'mcp-connection-setup': McpConnectionSetup;
   }
 }

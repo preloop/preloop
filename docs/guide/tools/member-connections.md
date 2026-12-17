@@ -1,6 +1,11 @@
 # Connect your own upstream account
 
-Open **Tools → Your connections**. Choose **Connect** beside the server
+In the New UI, open **Agents → Connections → My provider sign-ins**.
+In Classic, open **Tools → Your connections**.
+
+## Personal provider sign-in
+
+Choose **Connect** beside the server
 you want to use. For provider sign-in, finish authorization in the browser
 where you started. For API key or bearer authentication, enter your own
 provider credential.
@@ -12,7 +17,7 @@ determine which operations succeed.
 
 Use **Reconnect** after revocation or expiry. **Disconnect** removes your
 grant and its machine assignments. If an administrator asks to use your
-connection for a named agent or key, review its name in **Your connections**
+connection for a named agent or key, review its name beside the server
 and choose **Allow connection** to consent.
 
 ## Why a call was refused
@@ -29,7 +34,7 @@ A refused call returns a `code` that names the one thing to fix:
 | `upstream_consent_required` | An agent or key is assigned to a member's connection that the member has not approved. | That member chooses **Allow connection**. |
 | `upstream_member_unavailable` | The selected grant belongs to someone who is no longer an active member. | An administrator reassigns the agent or key. |
 
-Your personal sign-in authorizes only you, through the browser or the
-interactive MCP client key created for you. It never authorizes another
-member, a scoped API key you own or an agent. Preloop never falls back to an
+Your personal sign-in authorizes you through the browser or an interactive
+MCP client key. Another member, an ordinary integration key or an agent
+cannot inherit that sign-in. Preloop never falls back to an
 administrator's or the discovery credential for a per-member server.
