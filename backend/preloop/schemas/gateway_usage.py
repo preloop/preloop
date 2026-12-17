@@ -706,7 +706,20 @@ class ManagedAgentSummary(BaseModel):
     #: aggregate instead of cost alone.
     token_usage: GatewayTokenUsage = Field(default_factory=GatewayTokenUsage)
     estimated_cost: Optional[float] = Field(
-        0.0, description="Null when cost_withheld: the reader may not see cost."
+        None,
+        description=(
+            "Spend of the priced requests. Null when cost_withheld (the reader "
+            "may not see cost), when usage was not read, or when every request "
+            "with tokens is unpriced: unknown, not zero. 0 is a real zero."
+        ),
+    )
+    cost_unpriced_requests: Optional[int] = Field(
+        None,
+        description=(
+            "Requests with tokens and no resolved price. With a non-null "
+            "estimated_cost above 0 the figure is partial: it leaves these out. "
+            "Null when coverage was not counted or cost is withheld."
+        ),
     )
     cost_withheld: bool = Field(
         False,
@@ -817,12 +830,14 @@ class ManagedAgentUsageAggregate(BaseModel):
     successful_requests: int = 0
     failed_requests: int = 0
     token_usage: GatewayTokenUsage
-    estimated_cost: float | None = Field(
-        None, description="Priced subtotal. Null when no price could be established."
-    )
-    unpriced_requests: int | None = Field(
-        None,
-        description="Requests with tokens omitted from the price. Null when coverage is unchecked.",
+    estimated_cost: float = 0.0
+    unpriced_requests: Optional[int] = Field(
+        0,
+        description=(
+            "Requests with tokens and no resolved price, left out of "
+            "estimated_cost. When every request is unpriced the cost is unknown. "
+            "Null while stored counters have not checked price coverage yet."
+        ),
     )
     latest_model_alias: Optional[str] = None
     latest_provider_name: Optional[str] = None

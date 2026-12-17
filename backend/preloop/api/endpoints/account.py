@@ -1,5 +1,6 @@
 """Account-related endpoints."""
 
+import re
 import asyncio
 import logging
 import threading
@@ -1021,10 +1022,36 @@ def _mark_cost_withheld(summary: dict) -> dict:
         The same dict, with no cost figure and ``cost_withheld`` set.
     """
     summary["estimated_cost"] = None
+    summary["cost_unpriced_requests"] = None
     summary["subscription_usage"] = None
     summary["subscription_usage_computed"] = False
     summary["cost_withheld"] = True
     return summary
+
+
+#: Spend keys an account event never carries. Every subscriber of the topic
+#: gets the same payload whatever its own view_cost, so cost is left to each
+#: reader's own scoped read of the agent. Matching by name also drops spend
+#: fields added to the summary later.
+_AGENT_EVENT_COST_KEY = re.compile(
+    r"cost|spend|price|pricing|subscription|billing|budget|credit", re.IGNORECASE
+)
+
+
+def _agent_event_payload(summary: dict) -> dict:
+    """Return an agent summary for an account event, without any spend.
+
+    Args:
+        summary: Managed-agent summary dict.
+
+    Returns:
+        A copy without keys that name cost, price or subscription spend.
+    """
+    return {
+        key: value
+        for key, value in summary.items()
+        if not _AGENT_EVENT_COST_KEY.search(key)
+    }
 
 
 def _withhold_restricted_agent_cost(
@@ -1191,12 +1218,20 @@ def _build_managed_agent_detail_response(
                 successful_requests=aggregate["successful_requests"],
                 failed_requests=aggregate["failed_requests"],
                 token_usage=GatewayTokenUsage.from_row(aggregate),
-                estimated_cost=aggregate["estimated_cost"],
-                unpriced_requests=aggregate.get("unpriced_requests"),
-                latest_model_alias=aggregate["latest_model_alias"],
-                latest_provider_name=aggregate["latest_provider_name"],
-                last_request_at=aggregate["last_request_at"],
-                subscription_usage=aggregate.get("subscription_usage"),
+                estimated_cost=aggregate["estimated_cost"] if aggregate else 0.0,
+                unpriced_requests=aggregate.get("unpriced_requests", 0)
+                if aggregate
+                else 0,
+                latest_model_alias=aggregate["latest_model_alias"]
+                if aggregate
+                else None,
+                latest_provider_name=(
+                    aggregate["latest_provider_name"] if aggregate else None
+                ),
+                last_request_at=aggregate["last_request_at"] if aggregate else None,
+                subscription_usage=(
+                    aggregate.get("subscription_usage") if aggregate else None
+                ),
             )
             if aggregate is not None
             else None
@@ -4086,8 +4121,8 @@ async def update_account_managed_agent(
                 if updated.lifecycle_state == "active"
                 else f"managed_agent_{updated.lifecycle_state}"
             ),
-            payload=agent_summary.model_dump(mode="json"),
-            runtime_session_id=agent_summary.runtime_session_id,
+            payload=_agent_event_payload(detail.agent.model_dump(mode="json")),
+            runtime_session_id=detail.agent.runtime_session_id,
         )
     )
     emit_account_event(
@@ -5736,7 +5771,7 @@ def _end_runtime_session(
                     account_id=str(account.id),
                     topic=ACCOUNT_TOPIC_MANAGED_AGENTS,
                     event_type="managed_agent_updated",
-                    payload=managed_agent_summary,
+                    payload=_agent_event_payload(managed_agent_summary),
                     runtime_session_id=summary.id,
                     flow_id=summary.flow_id,
                     execution_id=summary.flow_execution_id,

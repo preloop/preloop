@@ -82,7 +82,12 @@ async function waitForAgents(el: AgentsView): Promise<void> {
   await el.updateComplete;
 }
 
-function makeRow(overrides: Partial<AgentListRow>): AgentListRow {
+function makeRow(
+  overrides: Partial<Omit<AgentListRow, 'spend'>> & {
+    spend?: number | AgentListRow['spend'];
+  }
+): AgentListRow {
+  const { spend = 0, ...rest } = overrides;
   return {
     id: 'row',
     isFlow: false,
@@ -101,11 +106,10 @@ function makeRow(overrides: Partial<AgentListRow>): AgentListRow {
     modelGated: false,
     requests: 0,
     tokenUsage: null,
-    spend: 0,
-    spendWithheld: false,
     lastSeen: null,
     source: {} as AgentListRow['source'],
-    ...overrides,
+    ...rest,
+    spend: typeof spend === 'number' ? { kind: 'amount', value: spend } : spend,
   };
 }
 
@@ -114,6 +118,7 @@ describe('AgentsView', () => {
   let fetchStub: sinon.SinonStub;
   let agentItems: Array<Record<string, unknown>>;
   let flowItems: Array<Record<string, unknown>>;
+  let profilePermissions: string[] | null;
   let defaultFetch: (input: RequestInfo | URL) => Promise<Response>;
 
   it('shows a hostname alongside a default name but keeps a custom name alone', async () => {
@@ -242,6 +247,7 @@ describe('AgentsView', () => {
 
     agentItems = [makeAgent('agent-1', 'Claude Code Workspace', 'claude_code')];
     flowItems = [];
+    profilePermissions = null;
 
     fetchStub = sinon.stub(window, 'fetch');
     defaultFetch = async (input: RequestInfo | URL) => {
@@ -313,6 +319,18 @@ describe('AgentsView', () => {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           }
+        );
+      }
+
+      if (url.startsWith('/api/v1/auth/users/me')) {
+        // The view reads view_cost from the profile when no console session
+        // exists; null permissions are an account without RBAC.
+        return new Response(
+          JSON.stringify({
+            id: 'agent-user',
+            account_id: 'agent-account',
+            permissions: profilePermissions,
+          })
         );
       }
 
@@ -1689,6 +1707,35 @@ describe('AgentsView', () => {
       (tr) => (tr.textContent || '').includes('Withheld')
     );
     expect(names).to.deep.equal([false, true]);
+  });
+
+  it('hides supplied spend from a profile without view_cost, list and narrow cards', async () => {
+    profilePermissions = ['view_agents'];
+    agentItems = [
+      {
+        ...makeAgent('paid', 'Paid agent', 'claude_code'),
+        estimated_cost: 0.42,
+      },
+      { ...makeAgent('zero', 'Zero agent', 'claude_code'), estimated_cost: 0 },
+    ];
+    const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    await waitForAgents(el);
+    const shown = (): string =>
+      [
+        el.shadowRoot!.textContent,
+        ...Array.from(el.shadowRoot!.querySelectorAll('*')).flatMap((node) =>
+          Array.from(node.attributes).map((attr) => attr.value)
+        ),
+      ].join(' ');
+    await waitUntil(() => shown().includes('Cost not shown to you'));
+    expect(shown()).not.to.match(/0\.42|\$/);
+    (el as unknown as { narrowViewport: boolean }).narrowViewport = true;
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('.cards')).to.exist;
+    expect(shown()).not.to.match(/0\.42|\$/);
+    expect(el.shadowRoot!.querySelector('[data-testid="card-spend"]')).to.equal(
+      null
+    );
   });
 
   it('shows a relative last seen with the absolute time on hover', async () => {
