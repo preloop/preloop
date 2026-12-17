@@ -963,6 +963,11 @@ export class AIModelDetailView extends LitElement {
   private unsubscribePreferences?: () => void;
   private historyVersion = 0;
   private resetDetail(): void {
+    // A price fetch or save still pending belongs to the detail being left.
+    // Moving the context on drops its reply, even if the same model returns.
+    this.priceContext++;
+    this.priceEditSession++;
+    this.pricingFetching = this.pricingSaving = false;
     this.releaseFirstRate?.();
     ++this.loadGeneration;
     this.controller?.abort();
@@ -2540,6 +2545,13 @@ export class AIModelDetailView extends LitElement {
   private priceEditSession = 0;
 
   /**
+   * Counts detail contexts. Every reset (route change, frame reset,
+   * disconnect) moves it on, so a pending save cannot report, navigate or
+   * clear a newer pending state in a detail it no longer belongs to.
+   */
+  private priceContext = 0;
+
+  /**
    * Close the current price form without writing anything. While a save is in
    * flight the write may already be accepted, so the form stays until it
    * settles rather than suggesting the change was taken back.
@@ -2725,6 +2737,9 @@ export class AIModelDetailView extends LitElement {
       value === null ? null : value / PER_1K_TO_PER_1M;
 
     const id = this.modelId;
+    const context = this.priceContext;
+    const left = () =>
+      context !== this.priceContext || this.modelId !== id || !this.isConnected;
     this.pricingSaving = true;
     this.pricingError = null;
     try {
@@ -2753,7 +2768,14 @@ export class AIModelDetailView extends LitElement {
         await createModelPriceOverride(payload);
       }
       this.invalidate();
-      if (this.modelId !== id || !this.isConnected || this.denied) return;
+      if (left()) {
+        // The write was accepted for a detail since left. If the same model
+        // is open again, show the price now in force; report nothing else.
+        if (this.modelId === id && this.isConnected && !this.denied)
+          void this.loadPricing();
+        return;
+      }
+      if (this.denied) return;
       this.historyVersion++;
       if (this.redesigned) replaceListFilters({ pricing: null });
       const hadFocus = this.priceFormHasFocus();
@@ -2774,13 +2796,15 @@ export class AIModelDetailView extends LitElement {
       this.repriceNotice = null;
       this.repriceError = null;
       await this.loadPricing();
+      if (left() || this.denied) return;
       const handoff = this.spendHandoff(this.repriceSince, modelAlias);
       if (handoff) Router.go(handoff);
     } catch (error) {
+      if (left()) return;
       this.pricingError =
         error instanceof Error ? error.message : 'Failed to save the price.';
     } finally {
-      this.pricingSaving = false;
+      if (context === this.priceContext) this.pricingSaving = false;
     }
   }
 
