@@ -200,10 +200,56 @@ def _policy_to_response(db: Session, policy: Any) -> BudgetPolicyResponse:
     return _policies_to_response(db, [policy])[0]
 
 
-def _validate_thresholds(
+def _validate_classic_policy(
+    db: Session,
+    account_id: uuid.UUID,
+    data: dict[str, Any],
+    previous: models.BudgetPolicy | None = None,
+) -> None:
+    """Keep Classic's inclusive limits and independently saved alert switches."""
+    soft, hard = data["soft_limit_usd"], data["hard_limit_usd"]
+    if previous is None and soft is None and hard is None:
+        raise HTTPException(422, "Set a warning, a limit or both.")
+    # Older API clients could store an inverted pair. Permit unrelated edits
+    # without rewriting either amount, but check new amounts against both.
+    unchanged = previous is not None and (soft, hard) == (
+        previous.soft_limit_usd,
+        previous.hard_limit_usd,
+    )
+    if not unchanged and soft is not None and hard is not None and soft > hard:
+        raise HTTPException(422, "The soft limit must be at or below the hard limit.")
+
+    # Classic permits switches without destinations. Recheck explicit routes
+    # when edited or reactivated, without blocking retirement on a stale route.
+    destinations = (
+        "notification_user_ids",
+        "notification_team_ids",
+        "notification_emails",
+    )
+    if not any(data[key] for key in destinations):
+        return
+    if previous is not None:
+        route_changed = any(
+            data[key] != getattr(previous, key)
+            for key in (*destinations, "notify_on_soft", "notify_on_hard")
+        )
+        # A zero soft amount is silent in the legacy sender. A zero hard
+        # amount still blocks priced calls and can trigger a refusal alert.
+        starts_warning = data["notify_on_soft"] and soft and not previous.soft_limit_usd
+        starts_refusal = (
+            data["notify_on_hard"]
+            and hard is not None
+            and previous.hard_limit_usd is None
+        )
+        if not (route_changed or starts_warning or starts_refusal):
+            return
+    _validate_delivery(db, account_id, data)
+
+
+def _validate_reviewed_policy(
     db: Session, account_id: uuid.UUID, data: dict[str, Any]
 ) -> None:
-    """Check the complete value, including fields omitted from a partial edit."""
+    """Require positive early warnings and matching thresholds for routed alerts."""
     soft, hard = data.get("soft_limit_usd"), data.get("hard_limit_usd")
     if soft is None and hard is None:
         raise HTTPException(422, "Set a warning, a limit or both.")
@@ -213,6 +259,13 @@ def _validate_thresholds(
         raise HTTPException(422, "Choose a warning amount.")
     if data.get("notify_on_hard") and hard is None:
         raise HTTPException(422, "Choose a limit for refusal alerts.")
+    _validate_delivery(db, account_id, data)
+
+
+def _validate_delivery(
+    db: Session, account_id: uuid.UUID, data: dict[str, Any]
+) -> None:
+    """Check addresses and require a reachable destination for routed alerts."""
     for address in data.get("notification_emails") or []:
         try:
             validate_email(address, check_deliverability=False)
@@ -257,9 +310,8 @@ def create_budget_policy(
 ) -> Any:
     """Create a new budget policy."""
     ensure_permission_in_oss(db, current_user, "manage_budgets")
-    authorize_budget_configuration(
-        db, str(current_user.account_id), policy_in.model_dump()
-    )
+    fields = policy_in.model_dump()
+    authorize_budget_configuration(db, str(current_user.account_id), fields)
     subject_type = (
         "account" if policy_in.subject_type == "global" else policy_in.subject_type
     )
@@ -278,12 +330,10 @@ def create_budget_policy(
             subject_id_uuid,
             policy_in.model_alias,
         )
-        validate_budget_recipients(
-            db, account_id=current_user.account_id, data=policy_in.model_dump()
-        )
+        validate_budget_recipients(db, account_id=current_user.account_id, data=fields)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    _validate_thresholds(db, current_user.account_id, policy_in.model_dump())
+    _validate_classic_policy(db, current_user.account_id, fields)
     crud_account.lock_for_update(db, account_id=current_user.account_id)
     # Check for existing policy
     existing = crud_budget_policy.get_policies_for_subject(
@@ -447,6 +497,8 @@ def update_budget_policy(
 ) -> Any:
     """Update a budget policy."""
     ensure_permission_in_oss(db, current_user, "manage_budgets")
+    # Serialize with review confirmation before choosing the stored delivery mode.
+    crud_account.lock_for_update(db, account_id=current_user.account_id)
     policy = crud_budget_policy.get(
         db, id=policy_id, account_id=str(current_user.account_id)
     )
@@ -484,14 +536,15 @@ def update_budget_policy(
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     merged = _policy_response_fields(policy).model_dump() | update_data
-    # The classic API also permits clearing the last threshold to retire it.
-    if (
+    if not policy.reviewed_delivery:
+        _validate_classic_policy(db, current_user.account_id, merged, policy)
+    elif (
         merged["soft_limit_usd"] is not None
         or merged["hard_limit_usd"] is not None
         or merged["notify_on_soft"]
         or merged["notify_on_hard"]
     ):
-        _validate_thresholds(db, current_user.account_id, merged)
+        _validate_reviewed_policy(db, current_user.account_id, merged)
     policy = crud_budget_policy.update(
         db, db_obj=policy, obj_in=update_data, commit=False
     )
@@ -810,7 +863,7 @@ def review_budget(
         validate_budget_recipients(db, account_id=account_id, data=fields)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    _validate_thresholds(db, account_id, fields)
+    _validate_reviewed_policy(db, account_id, fields)
     if (
         draft.hard_limit_usd
         and draft.soft_limit_usd is None
