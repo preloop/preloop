@@ -1722,6 +1722,9 @@ export class ConsoleShell extends LitElement {
     if (this._scopeReset) {
       this._scopeReset = false;
       if (localStorage.getItem('accessToken') && !this._profileDenied) {
+        // The reload reads access from scratch, like an identity change, so
+        // the new scope's revision must not start a second, racing recheck.
+        this._accessRevision = '';
         this._retryProfile();
         return;
       }

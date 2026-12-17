@@ -104,7 +104,7 @@ function consoleApi(url: string, init?: RequestInit): Response | null {
   if (url.endsWith('/api/v1/console/navigation')) {
     return json({
       scope,
-      permission_revision: 'p1',
+      permission_revision: scope === 'synthetic-scope' ? 'p1' : 'p2',
       children: {
         home: ['briefing'],
         inbox: ['attention', 'approvals'],
@@ -1546,8 +1546,11 @@ describe('console frame in the shell', () => {
         nav(el)?.shadowRoot?.querySelector('aside.static [data-entry]'),
       'navigation restored'
     );
-    // The profile was read again, not carried over from the old scope.
-    expect(reads()).to.be.greaterThan(before);
+    await waitUntil(() => el.canRenderChildren(), 'access reloaded');
+    // The profile was read again, once, not carried over from the old scope.
+    await new Promise((r) => setTimeout(r, 200));
+    expect(reads() - before).to.equal(1);
+    expect(el.canRenderChildren()).to.be.true;
     expect(currentConsoleSession()?.cache.scope.scope).to.equal(
       'synthetic-scope-2'
     );
