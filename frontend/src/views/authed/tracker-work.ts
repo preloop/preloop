@@ -45,6 +45,7 @@ import { consoleSessionReady, isHistoryTraversal } from '../../console-session';
 import { readStatus, type ConsoleReadCache } from '../../console-read-cache';
 import { Router } from '../../router';
 import { pageTitle } from '../../utils/page-title';
+import { plural } from '../../utils/briefing-format';
 import {
   authorizationStatus,
   hookLabel,
@@ -3139,16 +3140,17 @@ export class TrackerWork extends LitElement {
                   ${row.auth_type?.replace(/_/g, ' ') || 'Sign-in unknown'}
                 </p>
                 <p>
-                  ${row.projects} projects · ${connectionStatus(row)} ·
-                  ${time(row.last_validation)}
+                  ${plural(row.projects || 0, 'project')} ·
+                  ${connectionStatus(row)} · ${time(row.last_validation)}
                 </p>
                 <p>
                   ${row.delivered_at ? html`Last event ${time(row.delivered_at)}` : 'No hook receipt yet. A successful read does not prove delivery or posting rights.'}
                 </p>
                 <h2>Scope</h2>
                 <p>
-                  ${row.scope?.organization_include || 0} organizations ·
-                  ${row.scope?.project_include ? row.scope.project_include + ' selected projects' : row.scope?.organization_include ? 'Includes future projects' : 'No repositories selected'}
+                  ${plural(row.scope?.organization_include || 0, 'organization')}
+                  ·
+                  ${row.scope?.project_include ? plural(row.scope.project_include, 'selected project') : row.scope?.organization_include ? 'Includes future projects' : 'No repositories selected'}
                   · ${row.scope?.project_exclude || 0} excluded
                 </p>
                 ${row.tracker_type === 'azure_devops' && can('edit_trackers') ? html`<azure-devops-webhook-panel .trackerId=${row.id}></azure-devops-webhook-panel>` : nothing}

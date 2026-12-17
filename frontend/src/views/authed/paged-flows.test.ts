@@ -103,6 +103,41 @@ describe('Flows shared list behind the personal switch', () => {
     invalidateApiCaches();
   });
 
+  it('names the browser tab Flows and keeps it through grouping, filters and failures', async () => {
+    history.replaceState(null, '', '/console/flows');
+    document.title = 'Inbox';
+    const view = await mount(cache);
+    await waitUntil(() => !!list(view));
+    await nextFrame();
+    expect(document.title).to.match(/^Flows\b/);
+    const internals = view as unknown as {
+      setGrouping(value: string): void;
+      filters: Record<string, unknown>;
+    };
+    internals.setGrouping('state');
+    await view.updateComplete;
+    await nextFrame();
+    expect(document.title).to.match(/^Flows\b/);
+    internals.setGrouping('');
+    internals.filters = { ...internals.filters, search: 'review' };
+    await view.updateComplete;
+    expect(document.title).to.match(/^Flows\b/);
+    // Away and back: another page names the tab, a late Flows render does not
+    // take it back, and returning to Flows names it again.
+    view.remove();
+    history.replaceState(null, '', '/console/inbox');
+    document.title = 'Inbox';
+    view.requestUpdate();
+    await nextFrame();
+    expect(document.title).to.equal('Inbox');
+    history.replaceState(null, '', '/console/flows');
+    page = async () => response({}, 503);
+    const failed = await mount(cache);
+    await nextFrame();
+    await failed.updateComplete;
+    expect(document.title).to.match(/^Flows\b/);
+  });
+
   it('retires usage sorting and columns on a cost permission change', async () => {
     setConsoleSession({
       enabled: true,
