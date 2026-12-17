@@ -4,7 +4,13 @@ import type { LitElement } from 'lit';
 import { setViewport } from '@web/test-runner-commands';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import { invalidateApiCaches } from '../api';
-import type { InboxRow } from '../console-inbox-item';
+import {
+  readInboxCounts,
+  resetInboxCountForTest,
+  type InboxRow,
+} from '../console-inbox-item';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import type { InboxNeedsYou } from './inbox-needs-you';
 import { needsYouLabel } from './inbox-needs-you';
 import type { InboxAccess } from './inbox-access';
@@ -98,7 +104,6 @@ describe('inbox-access', () => {
 describe('inbox-needs-you on Home', () => {
   let waiting: number;
   let delay: Promise<void> | undefined;
-  let countDelay: Promise<void> | undefined;
   let items: InboxRow[];
 
   const approval = (i: number): InboxRow => ({
@@ -119,21 +124,43 @@ describe('inbox-needs-you on Home', () => {
 
   beforeEach(() => {
     delay = undefined;
-    countDelay = undefined;
     localStorage.setItem('accessToken', 'test-only');
     sinon.stub(window, 'fetch').callsFake(async (input) => {
       const url = String(input);
-      await (url.includes('/console/inbox/count') ? countDelay : delay);
+      if (!url.includes('/console/inbox/count')) await delay;
       if (url.includes('/console/inbox/count'))
         return json({ waiting, decided: 0, mine: 0, by_kind: {} });
       return json({ items, next_cursor: null });
     });
   });
   afterEach(() => {
+    setConsoleSession(null);
+    resetInboxCountForTest();
     sinon.restore();
     localStorage.clear();
     invalidateApiCaches();
   });
+
+  /**
+   * The shell already holds the routed count: the only time a count shapes
+   * the placeholder, because it does so before the first paint. A count that
+   * lands later leaves the placeholder alone until the rows arrive.
+   */
+  const knownCount = async () => {
+    resetInboxCountForTest();
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    await readInboxCounts({});
+  };
 
   const mount = async () => {
     const el = await fixture<InboxNeedsYou>(
@@ -148,13 +175,12 @@ describe('inbox-needs-you on Home', () => {
     [1440, 1080, 100],
     [820, 760, 130],
   ] as const)
-    it(`keeps the height of three compact decisions as they replace loading rows at ${viewport}`, async () => {
+    it(`keeps the height of three compact decisions as they replace rows shaped by a held count at ${viewport}`, async () => {
       await setViewport({ width: viewport, height: 900 });
       await loadShoelaceTokens();
       waiting = 3;
       items = [approval(1), approval(2), approval(3)];
-      const count = Promise.withResolvers<void>();
-      countDelay = count.promise;
+      await knownCount();
       let finish!: () => void;
       delay = new Promise<void>((resolve) => {
         finish = resolve;
@@ -162,11 +188,6 @@ describe('inbox-needs-you on Home', () => {
       const el = await fixture<InboxNeedsYou>(
         html`<inbox-needs-you style=${`width: ${width}px`}></inbox-needs-you>`
       );
-      expect(el.hasAttribute('data-estimating')).to.equal(true);
-      expect(
-        el.shadowRoot!.querySelectorAll('[data-skeleton-row]')
-      ).to.have.length(3);
-      count.resolve();
       await waitUntil(
         () =>
           el.shadowRoot!.querySelectorAll('article.decision[data-skeleton-row]')
@@ -312,7 +333,7 @@ describe('inbox-needs-you on Home', () => {
     [820, 760, 180],
     [390, 358, 325],
   ] as const)
-    it(`reserves the compact notice height once counts arrive ahead of the rows at ${viewport}`, async () => {
+    it(`reserves the compact notice height from a count the shell holds at ${viewport}`, async () => {
       await setViewport({ width: viewport, height: 900 });
       await loadShoelaceTokens();
       let finish!: () => void;
@@ -339,6 +360,7 @@ describe('inbox-needs-you on Home', () => {
           next_cursor: null,
         });
       });
+      await knownCount();
       const el = await fixture<InboxNeedsYou>(
         html`<inbox-needs-you style=${`width: ${width}px`}></inbox-needs-you>`
       );
