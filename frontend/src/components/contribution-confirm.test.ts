@@ -425,6 +425,34 @@ describe('Private contribution review and verified receipts', () => {
       expect(session.disposed).to.be.false;
       expect(el.shadowRoot!.textContent).not.to.contain(row.title);
     });
+    it('forgets a warm receipt refused after unmount, so the next mount shows no cached title', async () => {
+      const el = await result();
+      expect(find(el, 'h3').textContent).to.equal(row.title);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      (window.fetch as sinon.SinonStub).callsFake(async () => {
+        await gate;
+        return response({}, 403);
+      });
+      el.revision = 'two';
+      await el.updateComplete;
+      el.remove();
+      release();
+      await new Promise((r) => setTimeout(r, 20));
+      (window.fetch as sinon.SinonStub).callsFake(
+        () => new Promise<Response>(() => undefined)
+      );
+      const again = await fixture<ContributionResult>(
+        html`<contribution-result
+          request=${proposal}
+          conversation=${conversation}
+          revision="three"
+        ></contribution-result>`
+      );
+      await again.updateComplete;
+      expect(again.shadowRoot!.textContent).not.to.contain(row.title);
+      expect(session.disposed).to.be.false;
+    });
   });
   it('shows only verified destinations and installation state, with no Undo', async () => {
     row = {

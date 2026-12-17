@@ -9,7 +9,7 @@ import {
 } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { currentConsoleSession } from '../console-session';
-import { readStatus } from '../console-read-cache';
+import { readStatus, SectionRefused } from '../console-read-cache';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { sessionCaseHref } from '../utils/session-window';
 import { statusBadge } from '../utils/status-badge';
@@ -66,8 +66,10 @@ export const RECEIPT_PRIVATE =
  * A 403 or 404 on this optional read refuses the receipt, not the session that
  * hosts it. Carry the status under another key so the shared cache keeps the
  * session (it disposes on any 401 or 403). A 401 passes through unchanged.
+ * As a SectionRefused the cache also forgets its saved receipt, even when the
+ * refusal lands after this element has unmounted.
  */
-class ReceiptRefused extends Error {
+class ReceiptRefused extends SectionRefused {
   constructor(readonly refused: 403 | 404) {
     super('Contribution receipt refused');
   }

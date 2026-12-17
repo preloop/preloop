@@ -24,6 +24,7 @@ import {
 import { repriceFacts, repriceStyles } from '../../components/reprice-usage';
 import { validFilterDate } from '../../utils/list-filter-url';
 import { currentConsoleSession } from '../../console-session';
+import { hasPermission } from '../../permissions';
 import { consoleHref } from '../../console-route-aliases';
 import { replaceListFilters } from '../../utils/list-filter-url';
 import {
@@ -789,6 +790,14 @@ export class SpendConsole extends LitElement {
     this.reads.abort();
     this.reads = new AbortController();
     this.denied = false;
+    // The shell already refuses Spend for a known profile without view_cost
+    // and keeps this view hidden. Reading anyway would only collect 403s that
+    // dispose the whole scope, so settle on the denial without a request.
+    const session = currentConsoleSession();
+    if (session && !hasPermission(session.permissions, 'view_cost')) {
+      this.denied = true;
+      return;
+    }
     this.loadSeries();
     this.loadAttention();
     this.loadGroups();
