@@ -340,7 +340,9 @@ async def test_blocked_persister_does_not_stall_other_nats_subscriptions(
         payload = json.dumps(
             {"execution_id": "execution", "account_id": "account", "type": message_type}
         ).encode()
-        subject = sub.subject.replace("*", "example")
+        subject = sub.subject.replace(
+            "*", "execution" if sub.subject.startswith("flow-") else "account"
+        )
         frame = f"MSG {subject} {sub._id} {len(payload)}\r\n".encode()
         await client._ps.parse(frame + payload + b"\r\n")
 

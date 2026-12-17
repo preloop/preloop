@@ -27,6 +27,7 @@ from preloop.services.account_realtime import (
     PRESENCE_PERSON_SUBJECTS,
 )
 from preloop.services.execution_visibility import without_event_usage
+from preloop.services.realtime_visibility import log_visible
 
 from preloop.sync.tasks import notify_admins
 
@@ -762,6 +763,8 @@ class WebSocketManager:
         # Skip logging for high-frequency message types when no one is listening
         # to avoid log spam that can crash the pod
         msg_type = data.get("type", "unknown")
+        if msg_type == "agent_log_line" and not await log_visible(data, account_id):
+            return
         high_freq_types = {
             "agent_log_line",
             "token_usage_update",
@@ -920,20 +923,16 @@ async def nats_consumer(manager: "WebSocketManager"):
         try:
             data = json.loads(msg.data.decode())
 
-            # Extract account_id for filtering
             account_id = data.get("account_id")
-
-            # Broadcast to WebSocket clients with account filtering
-            # Only clients with matching account_id will receive the message
+            if msg.subject.startswith("flow-updates."):
+                if (
+                    not account_id
+                    or msg.subject != f"flow-updates.{data.get('execution_id')}"
+                ):
+                    return
             if account_id:
                 await manager.broadcast_json(data, account_id=str(account_id))
-            else:
-                # If no account_id in message, log warning but still broadcast
-                # (for backward compatibility during migration)
-                logger.warning(
-                    f"Flow update message missing account_id: {data.get('type')} "
-                    f"for execution {data.get('execution_id')}"
-                )
+            elif msg.subject == "admin.activity":
                 await manager.broadcast_json(data)
 
         except json.JSONDecodeError:
