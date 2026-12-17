@@ -170,7 +170,12 @@ describe('Inbox, the routed queue', () => {
         root(view).querySelector('price-gap-dismissed')?.shadowRoot
           ?.textContent ?? '';
       await waitUntil(() => mine().includes('Dismissed for you (1)'));
-      expect(mine()).to.contain('example/hidden');
+      // Collapsed it holds only the count; rows are read when opened.
+      expect(mine()).not.to.contain('example/hidden');
+      root(view)
+        .querySelector('price-gap-dismissed')!
+        .shadowRoot!.querySelector('details')!.open = true;
+      await waitUntil(() => mine().includes('example/hidden'));
       expect(root(view).querySelector('details.dismissed')).to.equal(null);
       const decided = await mount('/console/inbox', '?state=decided');
       await ready(decided);

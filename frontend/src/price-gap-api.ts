@@ -120,3 +120,59 @@ export async function restorePriceGap(id: string): Promise<void> {
   if (!response.ok && response.status !== 404)
     await failure(response, 'Could not restore this notice.');
 }
+
+/** At most this many aliases per targeted read, and rows per personal page. */
+export const PRICE_GAP_PAGE = 50;
+
+/** One reply of a targeted or paged read. */
+export interface PriceGapPage {
+  items: PriceGap[];
+  /** Rows matching the read; for `dismissedOnly` the person's whole total. */
+  total: number;
+  /**
+   * The reply answers for everything asked: an alias absent from it has no
+   * open gap. False only for the bounded top page of a large account; an
+   * older server that does not say is treated as not complete.
+   */
+  complete: boolean;
+}
+
+/**
+ * Read exact aliases (up to {@link PRICE_GAP_PAGE}) wherever they rank, or one
+ * page of this person's own dismissed gaps with its total. Never the whole
+ * account: large accounts have more gaps than one reply holds.
+ */
+export async function readPriceGaps(
+  options: {
+    aliases?: string[];
+    dismissedOnly?: boolean;
+    includeDismissed?: boolean;
+    offset?: number;
+    limit?: number;
+    signal?: AbortSignal;
+  } = {}
+): Promise<PriceGapPage> {
+  const params = new URLSearchParams();
+  for (const alias of options.aliases ?? []) params.append('alias', alias);
+  if (options.dismissedOnly) params.set('dismissed', 'only');
+  if (options.includeDismissed) params.set('include_dismissed', 'true');
+  if (options.offset) params.set('offset', String(options.offset));
+  if (options.limit !== undefined) params.set('limit', String(options.limit));
+  const query = params.toString();
+  const response = await fetchWithAuth(BASE + (query ? `?${query}` : ''), {
+    signal: options.signal,
+  });
+  if (!response.ok) await failure(response, 'Could not load price gaps.');
+  const body = (await response.json().catch(() => null)) as {
+    items?: unknown;
+    total?: unknown;
+    complete?: unknown;
+  } | null;
+  if (!Array.isArray(body?.items))
+    throw new PriceGapError('Could not read price gaps.', 0);
+  return {
+    items: body.items as PriceGap[],
+    total: typeof body.total === 'number' ? body.total : body.items.length,
+    complete: body.complete === true,
+  };
+}

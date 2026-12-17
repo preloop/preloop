@@ -442,6 +442,20 @@ describe('price-gap-repair', () => {
     return { created, reprices };
   }
 
+  it('reads its one gap by exact alias, so a gap beyond 500 still opens', async () => {
+    happy();
+    const element = await open();
+    expect(body(element)).to.contain('example-provider');
+    const reads = fetchStub
+      .getCalls()
+      .map((call) => new URL(String(call.args[0]), location.href))
+      .filter((url) => url.pathname === '/api/v1/console/price-gaps');
+    expect(reads.length).to.be.greaterThan(0);
+    // Never the bounded whole list: only this gap's own alias.
+    for (const url of reads)
+      expect(url.searchParams.getAll('alias')).to.deep.equal([ALIAS]);
+  });
+
   it('reviews locally, saves only on its own confirmation, then applies by token', async () => {
     const { created, reprices } = happy();
     const element = await open();

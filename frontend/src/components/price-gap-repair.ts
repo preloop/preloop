@@ -14,7 +14,7 @@ import type { ModelPriceOverride, ModelPriceOverrideCreate } from '../types';
 import { currentConsoleSession, type ConsoleSession } from '../console-session';
 import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
 import {
-  listPriceGaps,
+  readPriceGaps,
   type PriceGap,
   type PriceGapHistorical,
 } from '../price-gap-api';
@@ -75,6 +75,20 @@ interface Draft {
   output: string;
   cached: string;
   request: string;
+}
+
+/**
+ * Read the one gap this dialog is for, by its exact alias: a gap ranked
+ * beyond the account's first page of gaps is still found. Returns the
+ * reply's rows (none when it is no longer open).
+ */
+async function readGap(gapId: string): Promise<PriceGap[]> {
+  if (!gapId.startsWith('price:')) return [];
+  const page = await readPriceGaps({
+    aliases: [gapId.slice('price:'.length)],
+    includeDismissed: true,
+  });
+  return page.items;
 }
 
 const EMPTY: Draft = { input: '', output: '', cached: '', request: '' };
@@ -341,7 +355,7 @@ export class PriceGapRepair extends LitElement {
         : '';
     this.step = 'loading';
     try {
-      const gaps = await listPriceGaps({ includeDismissed: true });
+      const gaps = await readGap(this.gapId);
       if (this.stale(epoch)) return;
       this.gap = gaps.find((gap) => gap.id === this.gapId) ?? null;
       this.step = this.gap?.historical.available ? 'form' : 'unavailable';
@@ -399,7 +413,7 @@ export class PriceGapRepair extends LitElement {
   ): Promise<PriceGapHistorical | 'changed'> {
     const shown = this.offer;
     const gapId = this.openedFor;
-    const gaps = await listPriceGaps({ includeDismissed: true });
+    const gaps = await readGap(gapId);
     // A reply for an ended session must not rebind the shown gap.
     if (this.stale(epoch)) return 'changed';
     const gap = gaps.find((g) => g.id === gapId) ?? null;

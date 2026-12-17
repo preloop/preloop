@@ -1026,9 +1026,15 @@ def _limit_entries(
 
 
 def price_gap_entries(
-    db: Session, user: models.User, access: InboxAccess
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    aliases: list[str] | None = None,
 ) -> list[InboxEntry]:
     """Aliases with unpriced past requests this person has not dismissed.
+
+    ``aliases`` reads only those exact aliases, wherever they rank among the
+    account's gaps (see :func:`_linked_price_gap`).
 
     A missing rate survives a period change and cannot be snoozed. A
     zero-priced request already has a rate and never enters this list. The
@@ -1052,6 +1058,7 @@ def price_gap_entries(
             account_id=user.account_id,
             readable=seen.readable,
             editable=seen.editable,
+            aliases=aliases,
         ),
     )
     return [
@@ -1255,8 +1262,32 @@ def _grouped(
             for entry in notice_entries(db, user, access, now, coverage)
             if kind is None or entry.kind == kind
         )
+    if kind in (None, "limits"):
+        entries.extend(_linked_price_gap(db, user, access, search, entries))
     entries = _without_dismissed(db, user, entries, now)
     return [entry for entry in entries if _matches(entry, search)]
+
+
+def _linked_price_gap(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    search: str | None,
+    entries: list[InboxEntry],
+) -> list[InboxEntry]:
+    """The one price notice a search names by its exact item id.
+
+    The Inbox lists the account's top price gaps only. A link to one gap
+    ranked beyond that bound searches for its item id; this reads that one
+    alias so the link reaches its notice instead of an empty Inbox. The same
+    access and personal dismissal rules apply as for every price notice.
+    """
+    needle = (search or "").strip()
+    if not needle.startswith("price:") or len(needle) <= len("price:"):
+        return []
+    if any(entry.id == needle for entry in entries):
+        return []
+    return price_gap_entries(db, user, access, aliases=[needle[len("price:") :]])
 
 
 # --------------------------------------------------------------------------
