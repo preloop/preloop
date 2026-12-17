@@ -1,3 +1,4 @@
+import { currentConsoleSession } from '../console-session';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -69,40 +70,78 @@ export class ExecutionRecordsCard extends LitElement {
     `,
   ];
 
+  private generation = 0;
+  private request?: AbortController;
+  private unbindScope?: () => void;
+  private expired = false;
+
   connectedCallback(): void {
     super.connectedCallback();
-    void this.load();
+    this.expired = false;
+    this.unbindScope = currentConsoleSession()?.cache.onDispose(() => {
+      this.expired = true;
+      this.reset();
+    });
+    if (this.hasUpdated) void this.load();
   }
 
-  updated(changed: Map<string, unknown>): void {
-    const runChanged =
-      changed.has('runStatus') && changed.get('runStatus') !== undefined;
-    if ((changed.has('executionId') || runChanged) && this.executionId) {
+  disconnectedCallback(): void {
+    this.unbindScope?.();
+    this.reset();
+    super.disconnectedCallback();
+  }
+
+  private reset(): void {
+    this.generation++;
+    this.request?.abort();
+    this.evidence = this.error = this.downloadNote = null;
+    this.downloading = false;
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('executionId') || changed.has('runStatus')) {
+      this.reset();
       void this.load();
     }
   }
 
   private async load(): Promise<void> {
-    if (!this.executionId) {
-      return;
-    }
+    const id = this.executionId;
+    if (!id || !this.isConnected || this.expired) return;
+    const generation = ++this.generation;
     try {
-      this.evidence = await getEvidenceStatus(this.executionId);
+      this.request = new AbortController();
+      const status = await getEvidenceStatus(id, this.request.signal);
+      if (generation !== this.generation || id !== this.executionId) return;
+      this.evidence = status;
       this.error = null;
     } catch (err) {
+      if (generation !== this.generation || id !== this.executionId) return;
       this.error =
         err instanceof Error ? err.message : 'Could not load records';
     }
   }
 
   private async download(): Promise<void> {
-    if (this.downloading || !this.executionId) {
+    const id = this.executionId;
+    const generation = this.generation;
+    const current = () =>
+      generation === this.generation && id === this.executionId;
+    if (
+      !this.isConnected ||
+      this.expired ||
+      this.downloading ||
+      !id ||
+      this.evidence?.execution_id !== id ||
+      this.evidence.status !== 'available'
+    ) {
       return;
     }
     this.downloading = true;
     this.downloadNote = null;
     try {
-      const file: BinaryDownload = await downloadEvidence(this.executionId);
+      const file: BinaryDownload = await downloadEvidence(id);
+      if (!current()) return;
       downloadBlob(file.blob, file.filename);
       const state =
         file.headers.evidenceIntegrityState ||
@@ -112,10 +151,11 @@ export class ExecutionRecordsCard extends LitElement {
         file.headers.evidenceSha256 || 'not reported'
       }. ${evidenceVerifyCommand(file.filename, file.headers.signingKeyId)}`;
     } catch (err) {
+      if (!current()) return;
       this.downloadNote =
         err instanceof Error ? err.message : 'Could not download the pack';
     } finally {
-      this.downloading = false;
+      if (current()) this.downloading = false;
     }
   }
 

@@ -105,4 +105,28 @@ describe('Execution routing receipt', () => {
       .to.include('two-request')
       .and.not.include('one-request');
   });
+
+  it('discards the previous read when the same run reconnects', async () => {
+    const fetch = sinon.stub(window, 'fetch');
+    let complete!: (response: Response) => void;
+    fetch
+      .onFirstCall()
+      .returns(new Promise<Response>((resolve) => (complete = resolve)));
+    fetch.onSecondCall().resolves(page('one', true));
+    const element = await fixture<ExecutionRoutingReceipt>(
+      html`<execution-routing-receipt
+        executionId="one"
+      ></execution-routing-receipt>`
+    );
+    const root = element.shadowRoot!;
+    root.querySelector('summary')!.click();
+    await waitUntil(() => fetch.calledOnce);
+    const parent = element.parentElement!;
+    element.remove();
+    parent.append(element);
+    await waitUntil(() => root.textContent!.includes('one-request'));
+    complete(page('one'));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(root.textContent).not.to.include('Example Cloud');
+  });
 });

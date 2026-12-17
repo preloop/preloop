@@ -216,6 +216,27 @@ describe('Run investigation', () => {
     root.querySelector('summary')!.click();
     await waitUntil(() => root.textContent!.includes('Small model'));
     expect(api.callsTo(path + '/session-1')).to.have.length(1);
+    panel.hideCost = true;
+    await panel.updateComplete;
+    expect(root.textContent).not.to.include('Small model');
+    panel.hideCost = false;
+    await panel.updateComplete;
+    expect(panel['spend'].size).to.equal(0);
+  });
+
+  it('honors a run-level cost refusal while keeping session links', async () => {
+    api = mockApi({ routes: [{ path, body: { items: [row] } }] });
+    const panel = await fixture<RunInvestigation>(
+      html`<run-investigation
+        executionId="run-1"
+        .hideCost=${true}
+      ></run-investigation>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('article a'));
+    expect(root.textContent).not.to.contain('Spend');
+    expect(root.textContent).not.to.contain('$0.25');
+    expect(api.callsTo(path + '/session-1')).to.be.empty;
   });
 
   it('denies session reads without permission', async () => {

@@ -72,17 +72,23 @@ def mask_execution_usage(
     if isinstance(item, RunGroupMember):
         item.estimated_cost_usd = None
     else:
+        item.cost_withheld = True
         item.estimated_cost = None
         item.total_tokens = None
-        if isinstance(item, schemas.FlowExecutionListResponse):
-            item.cost_is_partial = False
-        else:
+        item.cost_is_partial = False
+        if isinstance(item, schemas.FlowExecutionResponse):
+            item.result = _without_metering(item.result)
             _mask_delegation_usage(item)
 
 
 _METERING_FIELDS = frozenset(
     {
+        "api_equivalent_cost",
         "budget",
+        "budget_used",
+        "cost_details",
+        "has_pricing",
+        "pricing_available",
         "estimated_cost",
         "estimated_cost_usd",
         "cost",
@@ -134,7 +140,7 @@ def without_event_usage(event: dict[str, Any]) -> dict[str, Any]:
     kind = event.get("type")
     if kind in ("token_usage_update", "budget_update", "budget_health_updated"):
         return {**event, "payload": {}}
-    if kind == "model_gateway_call":
+    if kind in ("model_gateway_call", "status_update"):
         return {**event, "payload": _without_metering(event.get("payload"))}
     if kind == "milestone":
         payload = event.get("payload")

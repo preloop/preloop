@@ -62645,6 +62645,16 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         cost_priced_at:
           anyOf:
           - type: string
@@ -62783,11 +62793,6 @@ components:
           - type: 'null'
           title: Estimated Cost
           default: 0.0
-        cost_is_partial:
-          type: boolean
-          title: Cost Is Partial
-          description: The estimated subtotal excludes unpriced requests.
-          default: false
         created_at:
           type: string
           format: date-time
@@ -62955,15 +62960,13 @@ components:
           - type: integer
           - type: 'null'
           title: Total Tokens
-          description: Null without view_cost.
-          default: 0
+          description: Omitted when usage is withheld.
         total_estimated_cost:
           anyOf:
           - type: number
           - type: 'null'
           title: Total Estimated Cost
-          description: Null without view_cost.
-          default: 0.0
+          description: Reported subtotal. Omitted when withheld or wholly unknown.
         total_tool_calls:
           type: integer
           title: Total Tool Calls
@@ -75075,6 +75078,16 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         cost_priced_at:
           anyOf:
           - type: string
@@ -75213,11 +75226,6 @@ components:
           - type: 'null'
           title: Estimated Cost
           default: 0.0
-        cost_is_partial:
-          type: boolean
-          title: Cost Is Partial
-          description: The estimated subtotal excludes unpriced requests.
-          default: false
         created_at:
           type: string
           format: date-time
@@ -78711,6 +78719,16 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         cost_priced_at:
           anyOf:
           - type: string
@@ -78849,11 +78867,6 @@ components:
           - type: 'null'
           title: Estimated Cost
           default: 0.0
-        cost_is_partial:
-          type: boolean
-          title: Cost Is Partial
-          description: The estimated subtotal excludes unpriced requests.
-          default: false
         created_at:
           type: string
           format: date-time
@@ -79012,6 +79025,16 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         cost_priced_at:
           anyOf:
           - type: string
@@ -98973,6 +98996,16 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         cost_priced_at:
           anyOf:
           - type: string

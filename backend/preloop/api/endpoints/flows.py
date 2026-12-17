@@ -2806,11 +2806,12 @@ def _execution_rollup(
         cost_visible: Whether the rollup may include usage.
 
     Returns:
-        Aggregate fields with hidden totals represented by null.
+        Status counts and reported subtotals. Empty subtrees have zero cost.
     """
     by_status: Dict[str, int] = {}
     for row in rows:
         by_status[row.status] = by_status.get(row.status, 0) + 1
+    amounts = [row.estimated_cost for row in rows if row.estimated_cost is not None]
     return schemas.BatchRollup(
         total=len(rows),
         by_status=by_status,
@@ -2819,10 +2820,8 @@ def _execution_rollup(
         total_tokens=sum(row.total_tokens or 0 for row in rows)
         if cost_visible
         else None,
-        total_estimated_cost=round(
-            sum(float(row.estimated_cost or 0) for row in rows), 4
-        )
-        if cost_visible
+        total_estimated_cost=round(sum(amounts, 0.0), 4)
+        if cost_visible and (not rows or amounts)
         else None,
     )
 

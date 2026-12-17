@@ -22,6 +22,7 @@ const pageSize = 10;
 @customElement('run-investigation')
 export class RunInvestigation extends LitElement {
   @property() executionId = '';
+  @property({ type: Boolean }) hideCost = false;
   @property({ attribute: false }) session?: RuntimeSessionSummary;
   @state() private permissions: UserPermissions = [];
   @state() private rows: RuntimeSessionSummary[] = [];
@@ -109,6 +110,7 @@ export class RunInvestigation extends LitElement {
   `;
 
   protected willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has('hideCost') && this.hideCost) this.spend = new Map();
     if (
       changed.has('executionId') ||
       (changed.has('session') &&
@@ -153,7 +155,10 @@ export class RunInvestigation extends LitElement {
     try {
       const profile = await getUserProfile();
       if (generation !== this.generation || !profile) return;
-      this.permissions = profile.permissions;
+      this.permissions =
+        profile.permissions === null || Array.isArray(profile.permissions)
+          ? profile.permissions
+          : [];
       if (!hasPermission(this.permissions, 'view_runtime_sessions')) return;
       if (this.session) {
         const params = new URLSearchParams(location.search);
@@ -270,6 +275,7 @@ export class RunInvestigation extends LitElement {
   private async loadSpend(id: string): Promise<void> {
     const spend = this.spend;
     if (
+      this.hideCost ||
       spend.has(id) ||
       !hasPermission(this.permissions, 'view_cost') ||
       !/^[a-zA-Z0-9_-]+$/.test(id)
@@ -278,6 +284,7 @@ export class RunInvestigation extends LitElement {
     spend.set(id, null);
     try {
       const detail = await getAccountRuntimeSessionDetail(id);
+      if (!this.isConnected || this.hideCost || spend !== this.spend) return;
       // The row already passed the scoped list query. Spend belongs to the session.
       if (detail.session.id !== id) throw new Error('Session mismatch');
       spend.set(id, detail.usage_by_model);
@@ -379,7 +386,7 @@ export class RunInvestigation extends LitElement {
         >Artifacts${count ? ' (' + count + ')' : ''}</a
       >
       ${
-        hasPermission(this.permissions, 'view_cost')
+        !this.hideCost && hasPermission(this.permissions, 'view_cost')
           ? html`<details
               @toggle=${(event: Event) => {
                 if ((event.currentTarget as HTMLDetailsElement).open) {

@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -9,11 +10,15 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
-from fastapi import WebSocketDisconnect
+from fastapi import FastAPI, WebSocketDisconnect
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from preloop.models import models
+from preloop.api.auth.permissions import has_permission
+from preloop.api.endpoints import flows
+from preloop.models import crud, models, schemas
+from preloop.plugins import account_hooks
+from preloop.utils import permissions
 from preloop.models.crud import crud_flow_execution
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.plugins.account_hooks import AuthorizationContext, Decision
@@ -96,8 +101,8 @@ def test_execution_groups_and_rollups(
     for result, cost, tokens in ((batch, 0.75, 30), (tree, 0.5, 15)):
         rollup = result["rollup"]
         assert rollup["total_tool_calls"] == 2
-        assert rollup["total_tokens"] == (tokens if visible else None)
-        assert rollup["total_estimated_cost"] == (cost if visible else None)
+        assert rollup.get("total_tokens") == (tokens if visible else None)
+        assert rollup.get("total_estimated_cost") == (cost if visible else None)
     for row in [tree["execution"], *tree["executions"], *batch["executions"]]:
         assert row["total_tokens"] == (15 if visible else None)
         expected = 0.25 if row["id"] == str(root.id) else 0.5
@@ -264,6 +269,11 @@ def _gateway_event() -> dict[str, Any]:
         "type": "model_gateway_call",
         "payload": {
             "model_alias": "example",
+            "pricing_available": True,
+            "has_pricing": True,
+            "budget_used": 0.25,
+            "cost_details": {"amount": 0.25},
+            "api_equivalent_cost": 0.25,
             "total_tokens": 15,
             "prompt_tokens": 10,
             "completion_tokens": 5,
@@ -303,6 +313,13 @@ def test_run_events_hide_metering_without_changing_evidence(
                     payload["tool_activity"]
                     == _gateway_event()["payload"]["tool_activity"]
                 )
+            assert {
+                "pricing_available",
+                "has_pricing",
+                "budget_used",
+                "cost_details",
+                "api_equivalent_cost",
+            }.isdisjoint(payload)
             assert not any("tokens" in key for key in payload)
             assert "estimated_cost" not in payload and "budget" not in payload
         detail = f"{path}/gateway-events/{event.id}"
@@ -407,3 +424,422 @@ async def test_execution_socket_projects_usage_once_on_connect(
     for event in updates:
         assert ("estimated_cost" in event["payload"]) is visible
         assert ("total_tokens" in event["payload"]) is visible
+
+
+def _run(**fields: object) -> schemas.FlowExecutionCreate:
+    """Supply only persisted fields relevant to the projection being checked."""
+    return schemas.FlowExecutionCreate.model_validate({"status": "SUCCEEDED", **fields})
+
+
+def _reader(db: Session, user: models.User) -> TestClient:
+    """Exercise the real response validators without starting app services."""
+    app = FastAPI()
+    app.include_router(flows.router)
+    app.dependency_overrides[flows.get_db] = lambda: db
+    app.dependency_overrides[flows.get_current_actor] = lambda: user
+    app.dependency_overrides[flows.get_current_active_user] = lambda: user
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("access", ["viewer", "denied", "owner", "oss"])
+def test_execution_cost_projection(
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    access: str,
+) -> None:
+    """Keep usage and lineage, independently checking role and account policy."""
+    # Use the real role resolver and seeded grants with the OSS route wrappers.
+    if access != "oss":
+        monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    user, other = test_user, test_viewer_user
+    if access in {"viewer", "oss"}:
+        user, other = other, user
+    assert has_permission(user, "view_flows", db_session)
+    assert has_permission(user, "view_cost", db_session) == (access != "viewer")
+    if access == "denied":
+        monkeypatch.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda context, action, resource: account_hooks.Decision(
+                "deny" if action == "view_cost" else "allow"
+            ),
+        )
+    flow = _create_flow(db_session, user)
+    foreign = crud.crud_flow_execution.create(
+        db_session,
+        _run(flow_id=_create_flow(db_session, other).id),
+    )
+    batch = uuid4()
+    root = crud.crud_flow_execution.create(
+        db_session,
+        _run(
+            flow_id=flow.id,
+            batch_id=batch,
+            estimated_cost=0.42,
+            tool_calls_count=2,
+            trigger_event_details={
+                "_stop_coverage": {
+                    "own_cost_usd": 0.42,
+                    "tree_cost_usd": 0.85,
+                    "children": [{"status": "STOPPED", "cost_usd": 0.43}],
+                },
+                "_children": {},
+                "_children_prompt": "Child spend $0.43",
+                "payload": {
+                    "children": {
+                        "task": {
+                            "metadata": {
+                                "preloop.ai/cost": 0.43,
+                                "preloop.ai/tokens": 5,
+                            }
+                        }
+                    }
+                },
+            },
+            resolved_input_prompt="Review. Child spend $0.43",
+        ),
+    )
+    child = crud.crud_flow_execution.create(
+        db_session,
+        _run(
+            flow_id=flow.id,
+            batch_id=batch,
+            parent_execution_id=root.id,
+            root_execution_id=root.id,
+            trigger_event_details={"_resume": {"resume_root": str(root.id)}},
+            estimated_cost=0.43,
+        ),
+    )
+    _gateway_row(db_session, user, root.id, 0.42, flow.id)
+    _gateway_row(db_session, user, child.id, 0.43, flow.id)
+    event = crud.crud_flow_execution_log.append_log(
+        db_session,
+        str(root.id),
+        {
+            "type": "model_gateway_call",
+            "payload": {
+                "total_tokens": 15,
+                "estimated_cost": 0.42,
+                "budget": {"limit_usd": 10},
+                "response": {"usage": {"cost": 0.42, "total_tokens": 15}},
+                "request": {"tools": [{"name": "cost"}]},
+            },
+        },
+        commit=False,
+    )
+    db_session.flush()
+    visible = access in {"owner", "oss"}
+    prefix = "/flows/executions"
+    path = f"{prefix}/{root.id}"
+    with _reader(db_session, user) as client:
+        for suffix in ("", "/metrics", "/tree", "/gateway-events", "/logs"):
+            assert client.get(f"{prefix}/{foreign.id}{suffix}").status_code == 404
+        page = client.get(prefix)
+        assert page.headers["X-Total-Count"] == "2"
+        rows = {item["id"]: item for item in page.json()}
+        assert set(rows) == {str(root.id), str(child.id)}
+        assert rows[str(child.id)]["resume_of"] == str(root.id)
+        detail = client.get(path).json()
+        for row in (detail, rows[str(root.id)]):
+            assert row["tool_calls_count"] == 2
+            if visible:
+                assert row["token_usage"]["total_tokens"] == row["total_tokens"] == 15
+                assert row["resume_totals"]["total_tokens"] == 30
+                assert row["resume_totals"]["estimated_cost"] == 0.85
+            else:
+                assert row["token_usage"] is row["total_tokens"] is None
+                assert row["resume_totals"] is None
+            assert row.get("cost_withheld", False) == (not visible)
+            assert row["estimated_cost"] == (0.42 if visible else None)
+            if not visible:
+                assert row["cost_priced_at"] is None
+        details = detail["trigger_event_details"]
+        assert details["_stop_coverage"]["children"][0]["status"] == "STOPPED"
+        metadata = details["payload"]["children"]["task"]["metadata"]
+        assert metadata.get("preloop.ai/tokens") == (5 if visible else None)
+        assert ("preloop.ai/cost" in metadata) == visible
+        assert ("0.43" in detail["resolved_input_prompt"]) == visible
+        assert ("tree_cost_usd" in details["_stop_coverage"]) == visible
+        response = client.get(f"{path}/metrics")
+        if visible:
+            assert response.status_code == 200
+            metrics = response.json()
+            assert metrics["token_usage"]["total_tokens"] == 15
+            assert metrics["api_requests"] == 1
+            assert metrics["estimated_cost"] == 0.42
+        else:
+            assert response.status_code == 403
+            assert set(response.json()) == {"detail"}
+        tree = client.get(f"{path}/tree").json()
+        matrix = client.get(f"/flows/batches/{batch}/executions").json()
+        assert tree["execution"]["estimated_cost"] == (0.42 if visible else None)
+        for group, total in ((tree, 0.43), (matrix, 0.85)):
+            assert group["rollup"]["completed"] == len(group["executions"]) > 0
+            if visible:
+                assert group["rollup"]["total_estimated_cost"] == total
+            else:
+                # The older validator accepts an absent optional number, not null.
+                assert "total_estimated_cost" not in group["rollup"]
+                assert "total_tokens" not in group["rollup"]
+                assert all(row["estimated_cost"] is None for row in group["executions"])
+        for surface in (
+            "logs",
+            "gateway-events",
+            "gateway-events?metadata_only=true",
+            f"gateway-events/{event.id}",
+        ):
+            body = client.get(f"{path}/{surface}").json()
+            payload = (body["logs"][0] if "logs" in body else body)["payload"]
+            assert payload.get("total_tokens") == (15 if visible else None)
+            assert ("estimated_cost" in payload) == visible
+            assert ("budget" in payload) == visible
+            if "response" in payload:
+                assert payload["response"].get("usage") == (
+                    {"total_tokens": 15, "cost": 0.42} if visible else None
+                )
+                assert payload["request"]["tools"] == [{"name": "cost"}]
+    # The projected response must never change the session's stored objects.
+    assert root.estimated_cost is not None
+    assert root.trigger_event_details["_stop_coverage"]["own_cost_usd"] == 0.42
+    assert event.metadata_["estimated_cost"] == 0.42
+
+
+def test_metrics_without_price_and_after_policy_change(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Distinguish unknown prices from a refusal and keep non-USD limits."""
+    from preloop.services import flow_execution_limits as limits
+    from preloop.services.execution_metrics import ExecutionMetricsService
+
+    flow = _create_flow(db_session, test_user)
+    run = crud.crud_flow_execution.create(db_session, _run(flow_id=flow.id))
+    _gateway_row(db_session, test_user, run.id, None, flow.id)
+    monkeypatch.setattr(
+        limits,
+        "describe_execution_limits",
+        lambda db, execution: (
+            limits.ExecutionLimits(
+                max_usd=5,
+                max_turns=10,
+                sources={"max_usd": "flow", "max_turns": "flow"},
+            ),
+            limits.ExecutionUsage(
+                total_tokens=15, turns=1, api_equivalent_cost_usd=0.25
+            ),
+        ),
+    )
+    path = f"/flows/executions/{run.id}"
+    with _reader(db_session, test_user) as client:
+        for response in [client.get(path), client.get(f"{path}/metrics")]:
+            assert response.json()["estimated_cost"] is None
+            assert not response.json().get("cost_withheld")
+        metrics = client.get(f"{path}/metrics").json()
+        assert metrics["limits"]["max_turns"] == 10
+        assert metrics["limit_sources"]["max_turns"] == "flow"
+        assert metrics["limit_status"]["turns"] == 1
+        assert metrics["limit_status"]["total_tokens"] == 15
+        with patch.object(
+            ExecutionMetricsService,
+            "get_execution_metrics",
+            side_effect=ValueError("unavailable"),
+        ):
+            fallback = client.get(f"{path}/metrics").json()
+            assert fallback["estimated_cost"] is None
+            assert fallback["limit_status"]["estimated_cost_usd"] is None
+            assert not fallback["has_pricing"]
+        monkeypatch.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda context, action, resource: account_hooks.Decision(
+                "deny" if action == "view_cost" else "allow"
+            ),
+        )
+        assert client.get(path).json()["cost_withheld"] is True
+        with patch.object(ExecutionMetricsService, "get_execution_metrics") as read:
+            restricted = client.get(f"{path}/metrics")
+            assert restricted.status_code == 403
+            assert set(restricted.json()) == {"detail"}
+            read.assert_not_called()
+
+
+def test_stored_execution_messages_keep_nonmonetary_fields() -> None:
+    """Project metering envelopes and the controller's stop summary only."""
+    from preloop.services.execution_visibility import without_event_usage
+
+    event = {
+        "type": "token_usage_update",
+        "seq": 5,
+        "payload": {
+            "total_tokens": 35,
+            "estimated_cost": 1,
+            "pricing_available": True,
+            "token_usage": {"cost": 1, "output_tokens": 5},
+        },
+    }
+    assert without_event_usage(event) == {
+        "type": "token_usage_update",
+        "seq": 5,
+        "payload": {},
+    }
+    event = {
+        "type": "milestone",
+        "payload": {
+            "milestone": "tree_stopped",
+            "message": "One stopped; tree cost $1.00",
+            "_stop_coverage": {"children": [{"cost_usd": 1, "outcome": "stopped"}]},
+        },
+    }
+    projected = without_event_usage(event)
+    assert projected["payload"]["message"] == "One stopped"
+    assert projected["payload"]["_stop_coverage"]["children"] == [
+        {"outcome": "stopped"}
+    ]
+
+
+def test_unknown_rollup_is_distinct_from_measured_zero(
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """Do not manufacture a zero for a group without any measured amounts."""
+    flow = _create_flow(db_session, test_user)
+    parent = crud.crud_flow_execution.create(db_session, _run(flow_id=flow.id))
+    batch = uuid4()
+    child = crud.crud_flow_execution.create(
+        db_session,
+        _run(
+            flow_id=flow.id,
+            batch_id=batch,
+            parent_execution_id=parent.id,
+            root_execution_id=parent.id,
+        ),
+    )
+    paths = (
+        f"/flows/executions/{parent.id}/tree",
+        f"/flows/batches/{batch}/executions",
+    )
+    with _reader(db_session, test_user) as client:
+        for amount in (None, 0.0):
+            crud.crud_flow_execution.update(
+                db_session, child, {"estimated_cost": amount}
+            )
+            for path in paths:
+                group = client.get(path).json()
+                assert group["executions"][0]["estimated_cost"] == amount
+                if amount is None:
+                    assert "total_estimated_cost" not in group["rollup"]
+                else:
+                    assert group["rollup"]["total_estimated_cost"] == amount
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("amount", "nested_only"), [(0.5, False), (0.0, True)])
+async def test_stored_status_preserves_progress_without_usage(
+    client: TestClient,
+    runs: tuple[models.FlowExecution, ...],
+    db_session: Session,
+    amount: float,
+    nested_only: bool,
+) -> None:
+    """Stored results and queued status updates share a reader boundary."""
+    from asyncio import Queue
+
+    from preloop.services import websocket_manager
+    from preloop.services.execution_visibility import without_event_usage
+
+    root, child = runs
+    fleet = {"flow_name": "Example", "retry_of_execution_id": str(root.id)}
+    content = {
+        "summary": "Finished",
+        "tool_calls": [{"arguments": {"cost": "low", "max_tokens": 40}}],
+    }
+    result = {
+        **content,
+        "usage": {"cost": amount, "input_tokens": 10},
+        "response": {"text": "OK", "cost_details": {"amount": amount}},
+        "pricing_available": True,
+        "stream_events": [{"data": {"output_tokens": 5, "cost_usd": amount}}],
+    }
+    public = {**content, "response": {"text": "OK"}, "stream_events": [{"data": {}}]}
+    crud.crud_flow_execution.update(db_session, child, {"result": result})
+    queue: Queue[tuple[str, dict[str, Any]]] = Queue()
+    progress = {"status": "SUCCEEDED", "tool_calls_count": 2, "fleet_context": fleet}
+    event: dict[str, Any] = {
+        "execution_id": str(child.id),
+        "flow_id": str(child.flow_id),
+        "type": "status_update",
+        "seq": 7,
+        "payload": {**progress, "result": result},
+    }
+    if not nested_only:
+        event["payload"].update(
+            estimated_cost=amount,
+            total_tokens=15,
+            token_usage={"input_tokens": 10},
+            cost_priced_at="2026-03-10T00:00:00Z",
+        )
+    source = deepcopy(event)
+    with patch.object(websocket_manager, "get_log_queue", return_value=queue):
+        assert await websocket_manager.persist_flow_update(event)
+    entry = queue.get_nowait()
+    crud.crud_flow_execution_log.append_logs(db_session, [entry])
+    base = "/api/v1/flows"
+    path = f"{base}/executions/{child.id}"
+    with patch.object(work_selection, "holds_permission", return_value=False):
+        detail = client.get(path).json()
+        assert detail["cost_withheld"] and detail["total_tokens"] is None
+        assert detail["resume_of"] == str(root.id)
+        assert detail["result"] == public
+        page = client.get(f"{base}/executions", params={"flow_id": str(child.flow_id)})
+        tree = client.get(f"{base}/executions/{root.id}/tree").json()
+        batch = client.get(f"{base}/batches/{root.batch_id}/executions").json()
+        for rows in (page.json(), tree["executions"], batch["executions"]):
+            row = next(item for item in rows if item["id"] == str(child.id))
+            assert row["cost_withheld"] and "result" not in row
+        log = client.get(f"{path}/logs").json()["logs"][0]
+        assert log["type"] == "status_update"
+        assert log["execution_id"] == str(child.id)
+        assert log["log_id"] == entry[1]["_persistence_id"]
+        expected = {**progress, "result": public}
+        assert log["payload"] == {**expected, "message": None}
+        assert without_event_usage(event) == {**source, "payload": expected}
+    assert event == source
+    authorized = client.get(path).json()
+    assert authorized["estimated_cost"] == 0.5
+    assert authorized["result"] == source["payload"]["result"]
+    original = client.get(f"{path}/logs").json()["logs"][0]["payload"]
+    assert original == {**source["payload"], "message": None}
+
+
+@pytest.mark.parametrize(
+    ("amounts", "expected", "partial"),
+    [([0.0], 0.0, False), ([None], None, False), ([0.25, None], 0.25, True)],
+)
+def test_price_coverage_across_views(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    amounts: list[float | None],
+    expected: float | None,
+    partial: bool,
+) -> None:
+    """Distinguish a measured zero, wholly unpriced usage and a subtotal."""
+    flow = _create_flow(db_session, test_user)
+    run = crud.crud_flow_execution.create(db_session, _run(flow_id=flow.id))
+    for amount in amounts:
+        _gateway_row(db_session, test_user, run.id, amount, flow.id)
+    prefix = "/api/v1/flows/executions"
+    for visible in (True, False):
+        with patch.object(work_selection, "holds_permission", return_value=visible):
+            page = client.get(prefix, params={"flow_id": str(flow.id)})
+            detail = client.get(f"{prefix}/{run.id}")
+            assert page.status_code == detail.status_code == 200
+            assert page.headers["X-Total-Count"] == "1"
+            for row in (detail.json(), page.json()[0]):
+                assert row["id"] == str(run.id)
+                assert row["estimated_cost"] == (expected if visible else None)
+                assert row["cost_is_partial"] == (visible and partial)
+                assert row.get("cost_withheld", False) != visible

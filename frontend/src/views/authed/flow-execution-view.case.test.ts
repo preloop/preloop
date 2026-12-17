@@ -489,6 +489,7 @@ describe('FlowExecutionView in the new console', () => {
       /not metered|Open Spend|\$0\.00/i
     );
     expect(text(frame.shadowRoot)).to.contain('Calls');
+    expect(text(frame.shadowRoot)).to.contain('4 tool calls');
   });
 
   it('drops the old cost and reloads a still-visible run after revocation', async () => {
@@ -523,6 +524,69 @@ describe('FlowExecutionView in the new console', () => {
     expect(
       fetchStub.getCalls().some((c) => String(c.args[0]).endsWith('/metrics'))
     ).to.equal(false);
+  });
+
+  for (const denial of ['row', 'metrics', 'case']) {
+    it(
+      'hides usage across a priced case after denial by ' + denial,
+      async () => {
+        stubFetch(
+          execution({
+            cost_withheld: denial === 'row',
+            result: { summary: 'Done', response: { usage: { cost: 0 } } },
+          }),
+          runCase(denial === 'case' ? { cost: null } : {}),
+          undefined,
+          ['view_flows', 'view_cost'],
+          (url) =>
+            denial === 'metrics' && url.endsWith('/metrics')
+              ? Promise.resolve(json({}, 403))
+              : null
+        );
+        const { view, frame } = await mount();
+        await waitUntil(
+          () => !view.shadowRoot!.querySelector('[data-testid="strip-cost"]')
+        );
+        await frame.updateComplete;
+        expect(text(frame.shadowRoot) + text(view.shadowRoot)).not.to.match(
+          /Open Spend|40,100|\$0\.04|not metered/i
+        );
+        expect(text(frame.shadowRoot)).to.include('Calls');
+        expect(view['execution']?.result).to.deep.equal({
+          summary: 'Done',
+          response: {},
+        });
+        if (denial === 'row')
+          expect(
+            fetchStub
+              .getCalls()
+              .some((c) => String(c.args[0]).endsWith('/metrics'))
+          ).to.be.false;
+      }
+    );
+  }
+
+  it('rejects a case response carrying a stale live status', async () => {
+    stubFetch(execution(), runCase({ status: 'RUNNING', can_stop: true }));
+    const { view, frame } = await mount();
+    expect(frame.error).to.equal('Case details could not load.');
+    expect(text(view.shadowRoot)).not.to.include('Fix and run again');
+    expect(text(frame.shadowRoot)).to.include('Approval evidence unavailable');
+  });
+
+  it('requires a receipt as well as a verified flag before claiming a review', async () => {
+    stubFetch(
+      execution({ status: 'SUCCEEDED', error_message: null }),
+      runCase({
+        status: 'SUCCEEDED',
+        publication_verified: true,
+        publications: [],
+      })
+    );
+    const { view, frame } = await mount();
+    expect(frame.heading).not.to.include('posted');
+    expect(text(frame.shadowRoot)).to.include('Review delivery unconfirmed');
+    expect(text(view.shadowRoot)).not.to.include('Open review');
   });
 
   it('keeps visible activity in place while the gateway read is pending', async () => {
@@ -758,6 +822,44 @@ describe('FlowExecutionView in the new console', () => {
     expect(new URL(location.href).searchParams.get('tab')).to.equal(
       'transcript'
     );
+  });
+
+  it('keeps Stop out of the menu when the selected case denies it', async () => {
+    stubFetch(
+      execution({ status: 'RUNNING', end_time: null }),
+      runCase({ status: 'RUNNING', can_stop: false, can_retry: false })
+    );
+    const { view } = await mount();
+    const menu = view.shadowRoot!.querySelector(
+      '.case-more resource-actions'
+    ) as HTMLElement & { actions: { id: string }[] };
+    expect(menu.actions.map((a) => a.id)).not.to.include('cancel');
+    expect(
+      text(view.shadowRoot!.querySelector('[slot=actions]'))
+    ).not.to.include('Stop');
+  });
+
+  it('discards a held retry when live status changes before confirmation', async () => {
+    stubFetch(execution(), runCase());
+    const { view } = await mount();
+    const pending = view.retryExecution();
+    const dialog = document.querySelector('confirm-dialog')!;
+    await waitUntil(
+      () => !!dialog.shadowRoot?.querySelector('sl-dialog[open]')
+    );
+    view['handleWebSocketMessage']({
+      type: 'status_update',
+      execution_id: 'exec-1',
+      payload: { status: 'RUNNING' },
+    });
+    await view.updateComplete;
+    dialog
+      .shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid=confirm-dialog-confirm]'
+      )
+      ?.click();
+    await pending;
+    expect(retries).to.equal(0);
   });
 
   it('offers Stop while running and says when nothing has reported yet', async () => {
@@ -1088,10 +1190,14 @@ describe('FlowExecutionView in the new console', () => {
       stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
       const { view } = await mountRecovery();
       recoverButton(view).click();
-      await dialog();
+      const host = await dialog();
+      const oldConfirm = host.shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid="confirm-dialog-confirm"]'
+      )!;
       view.executionId = 'exec-other';
-      await answer(true);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await waitUntil(() => !host.shadowRoot!.querySelector('sl-dialog[open]'));
+      oldConfirm.click();
+      await view.updateComplete;
       expect(recoveries).to.equal(0);
       expect(opened).to.deep.equal([]);
     });
