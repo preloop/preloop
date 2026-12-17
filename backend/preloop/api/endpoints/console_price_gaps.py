@@ -64,6 +64,10 @@ def _project(gap: price_gap.PriceGap, rights: dict[str, bool]) -> dict[str, Any]
         "first_at": gap.first_at.isoformat(),
         "last_at": gap.last_at.isoformat(),
         "providers": gap.providers,
+        # Requests that name no model id or no provider: a single id or
+        # provider beside them does not speak for them.
+        "unattributed_requests": gap.unattributed_requests,
+        "unknown_provider_requests": gap.unknown_provider_requests,
         "cause": gap.cause,
         "ai_model_id": gap.ai_model_id,
         "model_name": gap.model_name,

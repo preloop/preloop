@@ -21,6 +21,7 @@ import { consoleDialogStyles } from '../../styles/console-dialog';
 import { fetchWithAuth } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
 import { consoleHref } from '../../console-route-aliases';
+import '../../components/price-gap-fix';
 import { currentConsoleSession } from '../../console-session';
 import { replaceListFilters } from '../../utils/list-filter-url';
 import {
@@ -34,12 +35,7 @@ import {
   getTrafficCoverage,
   listGatewayRequests,
 } from '../../spend-api';
-import {
-  PAGE_SIZE,
-  fixPriceHref,
-  rangeLabel,
-  usageChip,
-} from './spend-console';
+import { PAGE_SIZE, rangeLabel, usageChip } from './spend-console';
 
 const RANGES = [
   { value: '24h', label: '24 hours', hours: 24 },
@@ -792,28 +788,20 @@ export class GatewayConsole extends LitElement {
       (row.runtime_principal_type === 'user' ? 'Personal' : '—');
     const chip = resultChip(row);
     const back = location.pathname + location.search;
+    // A request's own model id is not proof the person may open or price
+    // that record; the server resolves the exact target or explains why.
     const fix =
       row.unpriced && row.model_alias
-        ? fixPriceHref(
-            {
-              model_alias: row.model_alias,
-              ai_model_id: row.ai_model_id,
-              requests: 1,
-              first_at: null,
-              last_at: null,
-              fix_href: row.ai_model_id
-                ? `/console/models/${row.ai_model_id}?pricing=edit`
-                : '/console/models?search=' +
-                  encodeURIComponent(row.model_alias),
-            },
-            back
-          )
+        ? html`<price-gap-fix
+            .alias=${row.model_alias}
+            .back=${back}
+          ></price-gap-fix>`
         : null;
     const cost =
       row.status_code === 429
         ? html`<span class="muted">No charge</span>`
         : fix
-          ? html`<a href=${fix}>Fix price</a>`
+          ? fix
           : row.estimated_cost === null
             ? html`<span class="muted">—</span>`
             : html`${formatUsd(row.estimated_cost)}
@@ -830,8 +818,7 @@ export class GatewayConsole extends LitElement {
             : name.label
         }
         <span class="narrow-line"
-          >${model} · ${fix ? html`<a href=${fix}>Fix price</a>` : cost} ·
-          ${relative(row.timestamp)}</span
+          >${model} · ${fix ?? cost} · ${relative(row.timestamp)}</span
         >
         <details class="rate-details">
           <summary>Key and rate</summary>
@@ -976,9 +963,11 @@ export class GatewayConsole extends LitElement {
         ${(c?.price_gaps ?? []).slice(0, 3).map(
           (gap) =>
             html`<li>
-              <a href=${fixPriceHref(gap, location.pathname + location.search)}
-                >Fix price · ${gap.model_alias}</a
-              >
+              <price-gap-fix
+                named
+                .alias=${gap.model_alias}
+                .back=${location.pathname + location.search}
+              ></price-gap-fix>
             </li>`
         )}
         ${

@@ -9,6 +9,41 @@ import {
   resultChip,
 } from './gateway-console';
 import type { TrafficRequest } from '../../spend-api';
+import { forgetPriceGapTargets } from '../../components/price-gap-fix';
+
+/** A server price gap for `alias`, as GET /console/price-gaps lists it. */
+function serverGap(
+  alias: string,
+  editor: string | null,
+  cause = 'unknown_price'
+) {
+  return {
+    id: `price:${alias}`,
+    model_alias: alias,
+    requests: 1,
+    first_at: '2026-12-15T00:00:00+00:00',
+    last_at: '2026-12-15T01:00:00+00:00',
+    providers: ['example-provider'],
+    cause,
+    ai_model_id: editor,
+    model_name: null,
+    current_alias: alias,
+    fingerprint: 'f'.repeat(64),
+    editor: { available: editor !== null, ai_model_id: editor },
+    historical: { available: false, reason: 'use_editor' },
+    dismissed: false,
+  };
+}
+
+/** The links a price-gap-fix resolved to, once the server answered. */
+async function fixLinks(root: ParentNode): Promise<HTMLAnchorElement[]> {
+  const fixes = [...root.querySelectorAll('price-gap-fix')];
+  await waitUntil(
+    () => fixes.every((f) => !f.shadowRoot?.querySelector('[aria-busy]')),
+    'price targets resolve'
+  );
+  return fixes.flatMap((f) => [...f.shadowRoot!.querySelectorAll('a')]);
+}
 
 function row(patch: Partial<TrafficRequest> = {}): TrafficRequest {
   return {
@@ -113,9 +148,17 @@ describe('gateway-console', () => {
         rate_source: null,
       }),
     ];
+    forgetPriceGapTargets();
     fetchStub = sinon.stub(window, 'fetch');
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/price-gaps'))
+        return json({
+          items: [
+            serverGap('needs-rate', 'model-2'),
+            serverGap('example-model', null, 'id_absent'),
+          ],
+        });
       if (url.pathname.endsWith('/gateway-usage/coverage'))
         return json(COVERAGE);
       if (url.pathname.endsWith('/gateway-usage/export'))
@@ -218,7 +261,7 @@ describe('gateway-console', () => {
   it('puts Fix price beside a missing rate and no charge on a rate limit', async () => {
     const element = await mount();
     const rows = element.shadowRoot!.querySelectorAll('tbody tr');
-    const fix = rows[2].querySelector<HTMLAnchorElement>('td.col-cost a')!;
+    const [fix] = await fixLinks(rows[2].querySelector('td.col-cost')!);
     expect(fix.textContent).to.equal('Fix price');
     const url = new URL(fix.href);
     expect(url.pathname).to.equal('/console/models/model-2');
@@ -281,9 +324,10 @@ describe('gateway-console', () => {
     const element = await mount();
     await waitUntil(() => text(element).includes('Check missing prices'));
     const side = element.shadowRoot!.querySelector('aside')!;
-    const labels = [...side.querySelectorAll('a')].map((a) =>
-      a.textContent!.trim()
-    );
+    const labels = [
+      ...side.querySelectorAll('a'),
+      ...(await fixLinks(side)),
+    ].map((a) => a.textContent!.trim());
     expect(labels).to.include('Fix price · needs-rate');
     expect(labels).to.include('Apply to past usage');
     expect(labels).to.include('Spend');

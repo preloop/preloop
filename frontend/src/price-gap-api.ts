@@ -77,8 +77,13 @@ export async function listPriceGaps(
     signal: options.signal,
   });
   if (!response.ok) await failure(response, 'Could not load price gaps.');
-  const body = (await response.json()) as { items: PriceGap[] };
-  return body.items;
+  const body = (await response.json().catch(() => null)) as {
+    items?: unknown;
+  } | null;
+  // An unexpected reply is not an empty list: the caller reports it unknown.
+  if (!Array.isArray(body?.items))
+    throw new PriceGapError('Could not read price gaps.', 0);
+  return body.items as PriceGap[];
 }
 
 /**
