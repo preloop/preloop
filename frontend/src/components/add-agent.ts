@@ -11,7 +11,8 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
-import { getTools, getUserProfile } from '../api';
+import { keyed } from 'lit/directives/keyed.js';
+import { ApiError, getTools, getUserProfile } from '../api';
 import type { ConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { toolSetRequest, type Caller } from '../services/tool-sets';
@@ -34,6 +35,8 @@ import { confirmDialog } from './confirm-dialog';
 import { auditHref } from '../utils/audit-link';
 import type { AccessSample } from './what-this-allows';
 import './what-this-allows';
+import type { TestDraft } from './effective-access-preview';
+import './effective-access-preview';
 
 const STEPS = ['Identity', 'Tools', 'Review', 'Verify'] as const;
 const EXPIRY_DAYS = [7, 30, 90, 365];
@@ -449,6 +452,35 @@ export class AddAgent extends LitElement {
         this.reviewing = false;
     }
   }
+
+  /**
+   * Test a call against the reviewed draft. Preview only: the server
+   * predicts the call and nothing runs or is saved. A reply for another
+   * revision means the review went stale, so the review is read again.
+   */
+  private testCall: TestDraft = async (call, signal) => {
+    const reviewed = this.review;
+    if (!reviewed || this.phase !== 'editing') throw new Error('stale');
+    let reply: AgentAccessReview;
+    try {
+      reply = await previewAgentAccess(this.selection(), signal, call);
+    } catch (error) {
+      if ((error as Error).name === 'AbortError') throw error;
+      throw new ApiError(
+        'Preview failed.',
+        error instanceof AgentAccessError ? error.status : 0
+      );
+    }
+    if (reply.revision !== reviewed.revision || this.review !== reviewed) {
+      if (this.review === reviewed) void this.loadReview();
+      throw new Error('stale');
+    }
+    const row = reply.samples.find((sample) => sample.reason === 'custom');
+    if (!row) throw new Error('missing');
+    // Only the prediction: the shared tester labels a before side "Now /
+    // After recovery", which does not describe a new agent.
+    return { preview: { ...row.preview, scope: 'proposed' } };
+  };
 
   private async next(): Promise<void> {
     this.error = '';
@@ -1072,6 +1104,18 @@ export class AddAgent extends LitElement {
         .allowCustom=${false}
         .samples=${reviewSamples(review, this.tools)}
       ></what-this-allows>
+      ${
+        this.phase === 'editing'
+          ? keyed(
+              review.revision,
+              html`<effective-access-preview
+                collapsed
+                data-custom-call
+                .testDraft=${this.testCall}
+              ></effective-access-preview>`
+            )
+          : nothing
+      }
       ${
         review.can_create
           ? nothing

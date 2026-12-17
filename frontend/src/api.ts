@@ -3167,11 +3167,13 @@ export async function updateAccountAgent(
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    throw new Error(
+    // Same message as before; the status lets a reviewed save spot a conflict.
+    throw new ApiError(
       extractErrorMessage(
         await response.json().catch(() => ({})),
         'Failed to update managed agent'
-      )
+      ),
+      response.status
     );
   }
   return response.json();
