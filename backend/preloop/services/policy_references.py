@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import yaml
 from sqlalchemy.orm import Session
 
+from preloop.services.tool_access_intent import ToolAccess, classify_tool
 from preloop.models.crud import crud_mcp_server, crud_mcp_tool
 from preloop.services.mcp_catalog import (
     CatalogAmount,
@@ -67,6 +68,11 @@ class InventoryTool:
     annotations: Optional[Dict[str, Any]] = None
     inspection_setting: str | None = None
     sql_setting: Any = None
+
+    @property
+    def access(self) -> ToolAccess:
+        """Classify the operation independently of the server prefix."""
+        return classify_tool(self.upstream_name, self.annotations)
 
 
 @dataclass
@@ -279,6 +285,7 @@ def render_inventory_block(
         for tool in tools:
             description = tool.description[:DESCRIPTION_LIMIT].replace("\n", " ")
             lines.append(f"\n### tool `{tool.name}`")
+            lines.append(f"Access class: {tool.access.kind}")
             if description:
                 lines.append(f"Description: {description}")
             schema = json.dumps(_compact_schema(tool.input_schema), sort_keys=True)
@@ -297,6 +304,8 @@ def render_inventory_block(
         "\n\n--- MCP TOOLS THIS ACCOUNT HAS ---\n"
         "These are the only MCP servers, tools and arguments that exist. A "
         "tool entry or condition that names anything else is rejected.\n"
+        "Use the access class for read/write requests. Never infer read-only "
+        "access for an unknown tool or use name patterns for these classes.\n"
         + "\n".join(lines)
         + "\n--- END MCP TOOLS ---\n"
     )

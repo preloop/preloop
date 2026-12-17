@@ -774,6 +774,12 @@ def get_destructive_shell_preset(
     return DESTRUCTIVE_SHELL_PRESET
 
 
+def _ensure_rule_write(db: Session, current_user: User) -> None:
+    """Mirror the RBAC overlay when core performs the permission checks."""
+    ensure_permission_in_oss(db, current_user, "manage_tools")
+    ensure_permission_in_oss(db, current_user, "manage_policies")
+
+
 @router.post("/tools/presets/destructive-shell", response_model=NativeShellPresetResult)
 @require_permission("manage_tools")
 def apply_destructive_shell_preset(
@@ -782,7 +788,7 @@ def apply_destructive_shell_preset(
     db: Session = Depends(get_db_session),
 ) -> NativeShellPresetResult:
     """Install the catalog's destructive shell rule set."""
-    ensure_permission_in_oss(db, current_user, "manage_tools")
+    _ensure_rule_write(db, current_user)
     try:
         counts = install_destructive_shell_rules(
             db,
@@ -1227,9 +1233,7 @@ async def create_tool_configuration(
     Raises:
         HTTPException: If a reference is invalid or creation fails.
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     if (
         config_data.tool_source == "builtin"
         and config_data.tool_name in MANAGEMENT_NAMES
@@ -1384,9 +1388,7 @@ async def update_tool_configuration(
     Raises:
         HTTPException: If configuration not found or update fails
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id)
     )
@@ -1485,9 +1487,7 @@ async def update_tool_approval_condition(
     Raises:
         HTTPException: If configuration not found or update fails
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id)
     )
@@ -1582,9 +1582,7 @@ async def delete_tool_configuration(
     Raises:
         HTTPException: If configuration not found or deletion fails
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id)
     )
@@ -2414,9 +2412,7 @@ async def create_or_update_tool_approval_condition(
     Raises:
         HTTPException: If tool configuration not found or creation fails
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     # Verify tool configuration exists and belongs to account
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id)
@@ -2531,9 +2527,7 @@ async def delete_tool_approval_condition(
     Raises:
         HTTPException: If tool configuration not found or no rules found
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     # Verify tool configuration exists and belongs to account
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id)
@@ -2787,7 +2781,7 @@ def reorder_access_rules(
     db: Session = Depends(get_db_session),
 ) -> None:
     """Reorder a tool's access rules together or report a stale ladder."""
-    ensure_permission_in_oss(db, current_user, "manage_tools")
+    _ensure_rule_write(db, current_user)
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id), for_update=True
     )
@@ -2873,9 +2867,7 @@ async def create_access_rule(
     db: Session = Depends(get_db_session),
 ) -> AccessRuleResponse:
     """Create a new access rule for a tool configuration."""
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     # Serialize rule creation requests for the same configuration.
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id), for_update=True
@@ -3002,9 +2994,7 @@ async def update_access_rule(
     db: Session = Depends(get_db_session),
 ) -> AccessRuleResponse:
     """Update an access rule."""
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     account_id = str(account.id)
     rule = crud_tool_access_rule.get(db, id=rule_id, account_id=account_id)
     config = (
@@ -3128,9 +3118,7 @@ async def delete_access_rule(
     db: Session = Depends(get_db_session),
 ) -> None:
     """Delete an access rule."""
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
-    )
+    await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     rule = crud_tool_access_rule.get(db, id=rule_id, account_id=str(account.id))
 
     if not rule:

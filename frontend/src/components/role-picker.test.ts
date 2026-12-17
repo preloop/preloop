@@ -59,14 +59,14 @@ describe('Role choices', () => {
       'Use tools',
       'Approve or decline requests',
       'Create servers',
-      'Change tool rules',
+      'Manage tools',
       'View costs',
       'Custom export',
     ]) {
       expect(list('.can')).to.include(action);
     }
     for (const action of [
-      'Edit servers',
+      'Edit any server',
       'Manage tool sets',
       'Change policies',
       'Manage billing',

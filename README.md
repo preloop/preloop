@@ -32,6 +32,7 @@ Apache 2.0. Self-host it with Docker Compose or Helm, or start on [Preloop Cloud
 - **See every agent.** One command finds the agents already on a machine and routes them through Preloop. Each session becomes one timeline of tool calls, model calls, policy decisions, approvals and spend.
 - **Know what they cost, and cap it.** An OpenAI-, Anthropic- and Gemini-compatible gateway attributes every model call to an agent, session, API key or flow. Budgets warn at a soft limit and stop at a hard one.
 - **Choose which tools an agent sees.** Group servers and individual tools under a named MCP endpoint. Add read-only or per-tool rules and assign the tool set to a member, team, agent, key or signed-in client. [Tool sets](docs/guide/tools/tool-sets.md) · [Search tools on demand](docs/guide/tools/external-mcp.md#discovery-mode-for-agents)
+- **Choose the upstream identity.** Give an agent or API key a restricted connection for each MCP server, or request a member’s consent to use theirs. [Upstream connections](docs/guide/tools/upstream-connection-modes.md)
 - **Set what agents may do.** Allow, deny or hold any tool call. Rules are YAML with CEL conditions that read the arguments, not only the tool name. They cover MCP tools and, for agents with hooks, built-in tools such as `Bash` and `Edit`.
 - **Decide from wherever you are.** A held call reaches you on your phone, watch, Slack, Mattermost, Teams, email, a webhook or the CLI, with its arguments and the rule that stopped it.
 - **Put agents to work.** Flows start an agent when an issue, pull request, webhook, schedule or CI job fires. The work comes back as a pull request you review, and every step is governed and on the same timeline.
@@ -180,7 +181,7 @@ Governance itself is open source: the firewall, the gateway, every model provide
 |---|:---:|:---:|
 | Firewall, gateway, flows, runners, approvals, budgets, audit trail | Yes | Yes |
 | Several users, invitations and teams on one account | Yes | Yes |
-| Roles, RBAC/ABAC and resource access rules | No | Yes |
+| Custom roles, RBAC/ABAC and resource access rules | No | Yes |
 | Single sign-on (OIDC, SAML) with IdP group mapping | No | Yes |
 | Budgets per user or team; multi-approver routing, quorum and escalations | No | Yes |
 | Subaccounts, pooled billing, governance reviews, advanced reporting | No | Yes |

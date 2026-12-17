@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Custom MCP servers with read-only hints now offer **Reads run, writes need
+  approval** after discovery and under **Write rules for multiple tools**.
+  Review both lists before applying. Tools without a hint require approval.
 - Streamed replies from runner-routed local models no longer pay a full
   runner round trip per SSE line. The runner keeps up to 32 frames in flight,
   the server batches them to the gateway and blank separators are dropped:

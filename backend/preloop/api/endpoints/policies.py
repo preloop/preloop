@@ -2000,6 +2000,15 @@ class PolicyExampleCheck(BaseModel):
     ok: bool = Field(..., description="True when outcome equals expected")
 
 
+class PolicyToolMatch(BaseModel):
+    """One tool targeted by a generated rule in the current inventory."""
+
+    server: str
+    tool: str
+    action: str
+    write_warning: str | None = None
+
+
 class GeneratePolicyResponse(BaseModel):
     """Response from a policy generation endpoint."""
 
@@ -2007,6 +2016,7 @@ class GeneratePolicyResponse(BaseModel):
     warnings: List[str] = Field(
         default_factory=list, description="Non-fatal warnings from validation"
     )
+    tool_matches: list[PolicyToolMatch] = Field(default_factory=list)
     changes: List[PolicyToolChange] = Field(
         default_factory=list,
         description="MCP tools the proposal adds or edits, in plain words",
@@ -2233,6 +2243,7 @@ async def generate_policy_from_audit(
             "yaml": yaml_output,
             "warnings": warnings,
             "changes": service.describe(yaml_output, inventory, current),
+            "tool_matches": service.tool_matches(yaml_output, inventory, current, ""),
         }
     except PolicyReferenceError as exc:
         raise HTTPException(

@@ -196,6 +196,7 @@ def test_create_mcp_server_success(client: TestClient, db_session, test_user):
     assert response_json["url"] == "http://localhost:8080/mcp"
     server_id = response_json["id"]
     listing = client.get("/api/v1/mcp-servers").json()
+    assert listing[0]["owner_user_id"] == str(test_user.id)
     assert listing[0]["added_by"] == test_user.full_name
     assert client.get(f"/api/v1/mcp-servers/{server_id}").json()["added_by"] == (
         test_user.full_name
@@ -1656,6 +1657,81 @@ def test_oauth_saves_working_transport_after_callback(
     assert saved["connection_state"] == "connected"
     assert saved["url"] == url[:-1]
     mock_tool_scan.assert_awaited_once()
+
+
+@pytest.mark.parametrize("authorized", [True, False])
+def test_machine_oauth_callback_requires_account_confirmation(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    synthetic_oauth: list[httpx.Request],
+    authorized: bool,
+) -> None:
+    """Browser-bound OAuth returns to the key, inactive until admin confirmation."""
+    from urllib.parse import parse_qs, urlsplit
+    from preloop.models import crud
+
+    server = crud.crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "name": "Reports",
+            "url": "https://ext.example/mcp",
+            "account_id": test_user.account_id,
+            "auth_type": "oauth",
+            "connection_mode": "per_member",
+            "status": "active",
+        },
+    )
+    key, _ = crud.crud_api_key.issue(
+        db_session,
+        obj_in={
+            "name": "Worker",
+            "account_id": test_user.account_id,
+            "user_id": test_user.id,
+            "scopes": ["mcp:read"],
+        },
+    )
+    path = f"/api/v1/upstream-connections/{server.id}/assignments/key/{key.id}"
+    assert client.put(path, json={"mode": "service"}).status_code == 204
+    ticket = client.post(path + "/authorize-token")
+    assert ticket.status_code == 200
+    start = client.get(
+        f"/api/v1/mcp-servers/{server.id}/oauth/authorize",
+        params={"code": ticket.json()["authorize_token"]},
+        follow_redirects=False,
+    )
+    assert start.status_code == 302
+    assert client.get(path).json()["state"] == "connecting"
+    state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
+    params = {
+        "state": state,
+        **({"code": "machine"} if authorized else {"error": "access_denied"}),
+    }
+    callback = "/api/v1/mcp-servers/oauth/callback"
+    result = client.get(callback, params=params, follow_redirects=False)
+    metadata = client.get(path).json()
+    assert "access_token" not in metadata
+    if authorized:
+        assert result.status_code == 302
+        assert result.headers["location"].endswith(
+            f"/console/settings/api-keys/{key.id}?assign={server.id}"
+        )
+        assert metadata["state"] == "confirmation_required"
+        assert (
+            client.post(
+                path + "/confirm",
+                json={"authorization_id": metadata["authorization_id"]},
+            ).status_code
+            == 204
+        )
+        assert client.get(path).json()["state"] == "connected"
+    else:
+        assert result.status_code == 400
+        assert metadata["state"] == "reconnect_required"
+        assert not any(r.url.path == "/token" for r in synthetic_oauth)
+    assert (
+        client.get(callback, params=params, follow_redirects=False).status_code == 400
+    )
 
 
 def test_service_callback_retries_only_the_assigned_grant(

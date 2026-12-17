@@ -20,6 +20,22 @@ describe('AuditView', () => {
     view._userMap.set('reader', { username: 'Reader' });
     for (const [identity, label] of [
       [{ mode: 'member', user_id: 'reader' }, 'Reader'],
+      [{ source: 'member', owner_id: 'reader' }, 'Member · Reader'],
+      [
+        {
+          source: 'assigned_member',
+          owner_id: 'reader',
+          assignment_id: 'assignment',
+        },
+        'Assigned member · Reader · assignment assignme',
+      ],
+      [{ source: 'agent_owned', owner_id: 'worker' }, 'Agent · worker'],
+      [{ source: 'key_owned', owner_id: 'worker' }, 'API key · worker'],
+      [{ source: 'shared', owner_id: 'reports' }, 'Shared · reports'],
+      [
+        { source: 'none', state: 'consent_required' },
+        'None · consent required',
+      ],
       [{ mode: 'service', connection_id: '123456789' }, 'Service 12345678'],
       [
         { mode: 'per_member', state: 'assignment_required' },

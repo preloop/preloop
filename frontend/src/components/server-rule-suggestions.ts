@@ -1,3 +1,4 @@
+import { toolMatchStyles, toolMatchPreview } from './tool-match-preview';
 import './code-rule-presets';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -89,6 +90,7 @@ export class ServerRuleSuggestions extends LitElement {
   private _request: AbortController | null = null;
 
   static styles = css`
+    ${toolMatchStyles}
     :host {
       display: block;
     }
@@ -666,7 +668,7 @@ export class ServerRuleSuggestions extends LitElement {
         ${
           data.tool_class
             ? this._renderCoverage(data)
-            : renderRules(this._rules)
+            : html`${toolMatchPreview(this._ticked().map((rule) => ({ ...rule, server: data.server_label })))}${renderRules(this._rules)}`
         }
         ${
           data.origin === 'catalog' && data.message
