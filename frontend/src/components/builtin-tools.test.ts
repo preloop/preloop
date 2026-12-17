@@ -168,6 +168,111 @@ describe('Console Preloop tools', () => {
     }
   });
 
+  it('sorts each header both ways through mounted clicks', async () => {
+    const list = () => host().querySelector('console-windowed-list')!;
+    const header = (label: string): HTMLButtonElement =>
+      Array.from(
+        list().shadowRoot!.querySelectorAll<HTMLButtonElement>(
+          'button[part=sort]'
+        )
+      ).find((b) => b.textContent!.trim() === label)!;
+    const ariaSort = (label: string): string | null =>
+      header(label).closest('th')!.getAttribute('aria-sort');
+    const click = async (label: string): Promise<void> => {
+      header(label).click();
+      await waitUntil(() => !!list());
+      await (list() as unknown as { updateComplete: Promise<unknown> })
+        .updateComplete;
+    };
+    const sortParam = () => new URL(location.href).searchParams.get('mcp_sort');
+    await start('?mcp_server=preloop&mcp_q=&mcp_status=');
+    await waitUntil(() => host() && names().length === 4);
+    const labels = Array.from(
+      list().shadowRoot!.querySelectorAll('button[part=sort]')
+    ).map((b) => b.textContent!.trim());
+    const cases: [string, string, string[], string[]][] = [];
+    // Rules: ties (no rules) stay by name in both directions.
+    const rulesAsc = ['estimate', 'get_issue', 'update_issue', 'search'];
+    const rulesDesc = ['search', 'estimate', 'get_issue', 'update_issue'];
+    const nameAsc = ['estimate', 'get_issue', 'search', 'update_issue'];
+    for (const label of labels) {
+      await click(label);
+      if (ariaSort(label) !== 'ascending') await click(label);
+      const key = sortParam()!;
+      expect(key.startsWith('-'), label).to.equal(false);
+      expect(ariaSort(label)).to.equal('ascending');
+      const asc = names();
+      await click(label);
+      expect(sortParam(), label).to.equal('-' + key);
+      expect(ariaSort(label)).to.equal('descending');
+      const desc = names();
+      cases.push([label, key, asc, desc]);
+      await click(label);
+      expect(sortParam(), label).to.equal(key);
+      expect(names(), label).to.deep.equal(asc);
+    }
+    const byKey = Object.fromEntries(cases.map((c) => [c[1], c]));
+    expect(Object.keys(byKey).sort()).to.deep.equal(['name', 'rules', 'state']);
+    expect(byKey.name[2]).to.deep.equal(nameAsc);
+    expect(byKey.name[3]).to.deep.equal([...nameAsc].reverse());
+    expect(byKey.rules[2]).to.deep.equal(rulesAsc);
+    expect(byKey.rules[3]).to.deep.equal(rulesDesc);
+    expect(byKey.state[3]).to.not.deep.equal(byKey.state[2]);
+    // Other query keys survive sorting.
+    expect(new URL(location.href).searchParams.get('mcp_server')).to.equal(
+      'preloop'
+    );
+  });
+
+  it('opens a descending sort from the URL and after Back', async () => {
+    await start('?mcp_server=preloop&mcp_sort=-rules');
+    await waitUntil(() => host() && names().length === 4);
+    expect(names()).to.deep.equal([
+      'search',
+      'estimate',
+      'get_issue',
+      'update_issue',
+    ]);
+    view.remove();
+    history.pushState(
+      null,
+      '',
+      '/console/tools?mcp_server=preloop&mcp_sort=-name'
+    );
+    history.pushState(null, '', '/console/tools?mcp_server=preloop');
+    const back = new Promise((r) =>
+      addEventListener('popstate', r, { once: true })
+    );
+    history.back();
+    await back;
+    view = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => host() && names().length === 4);
+    expect(names()).to.deep.equal([
+      'update_issue',
+      'search',
+      'get_issue',
+      'estimate',
+    ]);
+  });
+
+  it('sorts prefixed unknown and inherited keys by name ascending', async () => {
+    const byName = ['estimate', 'get_issue', 'search', 'update_issue'];
+    for (const sort of [
+      '-__proto__',
+      '-constructor',
+      '-toString',
+      '--rules',
+      '-',
+      '-n%20ame',
+      '- rules',
+    ]) {
+      await start('?mcp_server=preloop&mcp_sort=' + encodeURIComponent(sort));
+      await waitUntil(() => host() && names().length === 4);
+      expect(names(), sort).to.deep.equal(byName);
+      view.remove();
+    }
+  });
+
   it('shows an error with retry and no access separately', async () => {
     status = 503;
     await start('?mcp_server=preloop');
