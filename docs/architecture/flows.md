@@ -1022,10 +1022,13 @@ is not offered: the gateway routes that alias to the own model first, so the
 agent would never book the built-in. Built-in requests pass the gateway's hosted
 allowance reservation as well as the per-person daily reservation. Admission does
 not read the account allowance: the metering service offers no such read, and the
-gateway's metered reservation decides each request (402 when the allowance cannot
-cover it, 429 while it is held by calls in progress). Eligibility reports
-`model_source` (`built_in` or `own`) so the panel can say before a send whether a
-turn draws on the account allowance or on the account's own provider.
+gateway's metered reservation decides each request (402 when neither the allowance
+nor any prepaid credit can cover it, 429 while it is held by calls in progress).
+Eligibility reports `model_source` (`built_in` or `own`) so the panel can say
+before a send whether a turn uses the built-in model or the account's own
+provider. The panel names the account allowance only after the hosted catalog
+returns a known balance for that model; a deployment default alone is not proof
+of a metered balance.
 
 Each turn binds the authenticated owner, thread, worker attempt and permitted
 effects before retrieval. The broker keeps the owner's encrypted session outside

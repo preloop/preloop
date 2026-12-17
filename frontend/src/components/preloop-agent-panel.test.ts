@@ -308,11 +308,46 @@ describe('Preloop agent panel', () => {
       expect(catalogReads()).to.have.length(0);
     });
 
+    it('a late failed catalog read never clears a newer verified answer', async () => {
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      let fail: (() => void) | undefined;
+      let reads = 0;
+      const spent = hostedRoute(0);
+      route = (call) => {
+        if (!call.url.endsWith('/account/hosted-models')) return spent(call);
+        reads += 1;
+        if (reads > 1) return spent(call);
+        return new Promise<Response>((resolve) => {
+          fail = () => resolve(json({ detail: 'Synthetic.' }, 500));
+        });
+      };
+      const el = await opened();
+      await waitUntil(() => !!fail, 'first catalog read held');
+      // Close, a new session's caches, and open again: a fresh, newer read.
+      el.close();
+      invalidateApiCaches();
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      await el.show();
+      await waitUntil(
+        () =>
+          q(el, '[data-testid="agent-payer"]')?.textContent?.includes(
+            'used up'
+          ),
+        'newer answer'
+      );
+      fail!();
+      await new Promise((r) => setTimeout(r, 30));
+      await el.updateComplete;
+      expect(
+        q(el, '[data-testid="agent-payer"]')?.textContent ?? ''
+      ).to.contain('used up');
+    });
+
     it('keeps the words and hides gateway detail when a send is refused', async () => {
       state = access({ model_source: 'built_in', model_id: 'm1' });
       for (const [status, text] of [
-        [402, 'allowance cannot cover this turn'],
-        [429, 'Too many requests'],
+        [402, 'any prepaid credit cannot cover this turn'],
+        [429, 'held for now'],
       ] as const) {
         route = (call) =>
           call.url.endsWith(`/flows/${FLOW}/conversations`)
@@ -1355,6 +1390,26 @@ describe('who pays for a turn', () => {
       'in progress'
     );
     expect(payerCopy(access({ model_source: null }), 'open')).to.equal(null);
+  });
+
+  it('claims an allowance only from a verified catalog and leaves room for prepaid credit', () => {
+    // A deployment default alone does not prove a metered allowance.
+    const unverified = payerCopy(
+      access({ model_source: 'built_in' }),
+      'unknown'
+    )!;
+    expect(unverified).to.contain('built-in model');
+    expect(unverified).not.to.match(/allowance|paid|billed|credit/i);
+    // After the allowance, prepaid credit may still pay: never promise refusal.
+    const spent = payerCopy(access({ model_source: 'built_in' }), 'spent')!;
+    expect(spent).to.contain('prepaid credit');
+    expect(spent).not.to.contain('so Send may be refused');
+    // A built-in model shadowed by an own alias is routed elsewhere.
+    const shadowed = catalog(0, 0);
+    (
+      shadowed.models[0] as { own_alias_shadowing?: boolean }
+    ).own_alias_shadowing = true;
+    expect(allowanceHint(shadowed, 'm1')).to.equal('unknown');
   });
 });
 
