@@ -79,6 +79,7 @@ import {
   type SessionHint,
   type SessionMode,
 } from '../../utils/session-window';
+import { serverTranscriptionAllowed } from '../../utils/speech-capture';
 import { sessionDocumentTitle, sessionTitle } from '../../utils/session-title';
 import { pageTitle } from '../../utils/page-title';
 import { formatRelativeTime } from '../../utils/date';
@@ -1230,7 +1231,7 @@ export class SessionCaseView extends LitElement {
                 person=${scope.effectivePerson}
                 ?can-audit=${hasPermission(session.permissions, 'view_audit_logs')}
               ></preloop-agent-activity>
-              ${!reason ? html`<agent-dictation scope=${JSON.stringify([scope, thread.id])}></agent-dictation>` : nothing}`
+              ${!reason ? html`<agent-dictation scope=${JSON.stringify([scope, thread.id])} ?serverTranscription=${serverTranscriptionAllowed()}></agent-dictation>` : nothing}`
           : nothing
       }
       ${

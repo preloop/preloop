@@ -1570,6 +1570,7 @@ describe('session-case-view', () => {
     const el = await mountAt(THREAD, [
       'view_runtime_sessions',
       'execute_flows',
+      'view_ai_models',
     ]);
     try {
       await waitUntil(() => shadow(el, 'talk-composer'), 'no hosted composer');
@@ -1596,6 +1597,15 @@ describe('session-case-view', () => {
         ).person
       ).to.equal('operator');
       expect(shadow(el, 'agent-dictation')).to.exist;
+      // The person may use the account's speech model: the opt-in server
+      // path is offered in hosted dictation too.
+      expect(
+        (
+          shadow(el, 'agent-dictation') as HTMLElement & {
+            serverTranscription: boolean;
+          }
+        ).serverTranscription
+      ).to.equal(true);
       expect(
         (shadow(el, 'talk-composer') as HTMLElement & { dictate: unknown })
           .dictate

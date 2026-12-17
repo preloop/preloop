@@ -5608,8 +5608,10 @@ export async function transcribeAudio(
   );
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to transcribe audio')
+    // The status tells the person what to do (no model, no access, too long).
+    throw Object.assign(
+      new Error(extractErrorMessage(errorData, 'Failed to transcribe audio')),
+      { status: response.status }
     );
   }
   return response.json();

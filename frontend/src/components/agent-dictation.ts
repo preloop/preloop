@@ -25,6 +25,7 @@ import {
   speechRecognition,
   type CaptureSnapshot,
   type SpeechFailure,
+  serverFailureMessage,
 } from '../utils/speech-capture';
 
 export { speechRecognition } from '../utils/speech-capture';
@@ -68,6 +69,8 @@ export class AgentDictation extends LitElement {
   });
   private readonly recording = new AudioRecording();
   private generation = 0;
+  /** Waiting for the microphone permission of a chosen recording. */
+  private recordingStarting = false;
   private clock: number | null = null;
   private resolve: ((text: string | null) => void) | null = null;
   private readonly onHidden = (): void => {
@@ -218,6 +221,7 @@ export class AgentDictation extends LitElement {
     this.capture.abort();
     this.recording.cancel();
     this.stopClock();
+    this.recordingStarting = false;
     this.transcript = this.interim = this.serverError = '';
     this.failure = null;
   }
@@ -255,10 +259,15 @@ export class AgentDictation extends LitElement {
     this.capture.stop();
   }
 
-  /** The page was hidden or left: keep what was heard, drop any recording. */
+  /**
+   * The page was hidden or left: keep what was heard, drop a recording or a
+   * pending microphone request. A recording the person already sent with
+   * Stop keeps transcribing; its words wait for review.
+   */
   private leave(): void {
     if (this.step === 'listening' || this.step === 'starting') this.stop();
-    if (this.step === 'recording' || this.step === 'transcribing') {
+    if (this.step === 'recording' || this.recordingStarting) {
+      this.recordingStarting = false;
       this.generation++;
       this.recording.cancel();
       this.stopClock();
@@ -277,6 +286,7 @@ export class AgentDictation extends LitElement {
   private async record(): Promise<void> {
     const generation = ++this.generation;
     this.serverError = '';
+    this.recordingStarting = true;
     this.recording.onDeviceLost = () => {
       if (generation !== this.generation) return;
       this.generation++;
@@ -289,6 +299,7 @@ export class AgentDictation extends LitElement {
       await this.recording.start();
     } catch (error) {
       if (generation !== this.generation) return;
+      this.recordingStarting = false;
       this.serverError = FAILURE_COPY[mediaFailure(error)].message;
       return;
     }
@@ -296,6 +307,7 @@ export class AgentDictation extends LitElement {
       this.recording.cancel();
       return;
     }
+    this.recordingStarting = false;
     this.step = 'recording';
     this.seconds = 0;
     this.clock = window.setInterval(() => this.seconds++, 1000);
@@ -327,10 +339,7 @@ export class AgentDictation extends LitElement {
       this.step = 'review';
     } catch (error) {
       if (generation !== this.generation) return;
-      const detail = error instanceof Error ? error.message : '';
-      this.serverError = `Preloop could not transcribe the recording${
-        detail ? `: ${detail}` : ''
-      }. Try again, or type instead.`;
+      this.serverError = serverFailureMessage(error);
       this.step = 'server-explain';
     }
   }
@@ -433,13 +442,13 @@ export class AgentDictation extends LitElement {
         return html`<p><b>Record for Preloop to transcribe</b></p>
           <p>
             Preloop records your voice in this browser. When you press Stop it
-            sends the recording once to the account's speech model and puts the
-            words here for you to edit.
+            sends the recording once to the account's speech model (the one
+            configured in Models) and puts the words here for you to edit.
           </p>
           <p class="meta">
-            Press Stop as soon as you finish speaking. The recording goes only
-            to the speech model, and nothing reaches the agent until you press
-            Send.
+            Press Stop as soon as you finish speaking. The model's provider
+            handles the audio under this account's settings, and nothing reaches
+            the agent until you press Send.
           </p>
           ${
             this.serverError
@@ -459,10 +468,13 @@ export class AgentDictation extends LitElement {
         </p>`;
       default:
         return html`<p><b>Before you speak</b></p>
-          <p>Your browser may send audio to its provider for transcription.</p>
+          <p>
+            Your browser turns your speech into text. Depending on the browser,
+            it may send the audio to its own speech service to do that.
+          </p>
           <p class="meta">
             Review and edit the words here. Nothing goes to the Preloop agent
-            until you press Send. Preloop stores no audio.
+            until you press Send.
           </p>
           ${this.typeInstead()}`;
     }

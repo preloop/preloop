@@ -1,4 +1,5 @@
 import { pageTitle } from '../../utils/page-title';
+import { serverTranscriptionAllowed } from '../../utils/speech-capture';
 import { consoleSessionReady } from '../../console-session';
 import { replaceRoute } from '../../utils/runtime-session-route';
 import { talkAliasTarget } from '../../utils/session-window';
@@ -307,6 +308,7 @@ export class AgentTalkView extends LitElement {
       ></preloop-agent-activity>
       <agent-dictation
         scope=${JSON.stringify([currentConsoleSession()?.cache.scope, thread.id])}
+        ?serverTranscription=${serverTranscriptionAllowed()}
       ></agent-dictation>`;
   }
 
