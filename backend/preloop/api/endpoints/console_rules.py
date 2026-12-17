@@ -173,8 +173,15 @@ def rule_directory(
     sort: str = "name",
     cursor: str | None = None,
     limit: int = Query(50, ge=1, le=50),
+    states: str = Query("", max_length=256),
+    sources: str = Query("", max_length=4096),
 ) -> dict[str, Any]:
-    """Page the destination, native catalog or tool selector without private data."""
+    """Page the destination, native catalog or tool selector without private data.
+
+    ``states`` and ``sources`` are comma-separated alternatives kept from
+    multi-select bookmarks: a row matches any listed value of one filter and
+    must match every filter.
+    """
     user = current_user
     account = account_for(db, user)
     items: list[dict[str, Any]] = []
@@ -253,27 +260,32 @@ def rule_directory(
             )
     total = len(items)
 
+    wanted_states = [v for v in states.split(",") if v] or [state] * bool(state)
+    wanted_sources = [v for v in sources.split(",") if v] or [source] * bool(source)
+
+    def state_matches(item: dict[str, Any], state: str) -> bool:
+        return bool(
+            state == item.get("state")
+            or state == "With rules"
+            and item.get("rule_id")
+            or state == "Allowed"
+            and item.get("enabled") is True
+            or state == "Blocked"
+            and item.get("enabled") is False
+        )
+
+    def source_matches(item: dict[str, Any], source: str) -> bool:
+        return (
+            source in (item.get("source"), item["id"].partition("/")[0])
+            or source
+            in [str(a).lower().replace(" ", "-") for a in item.get("adapters", [])]
+            or (source == "seen" and not item.get("adapters") and kind == "native")
+        )
+
     def matches(item: dict[str, Any]) -> bool:
-        if (
-            state
-            and state != item.get("state")
-            and not (
-                state == "With rules"
-                and item.get("rule_id")
-                or state == "Allowed"
-                and item.get("enabled") is True
-                or state == "Blocked"
-                and item.get("enabled") is False
-            )
-        ):
+        if wanted_states and not any(state_matches(item, v) for v in wanted_states):
             return False
-        if (
-            source
-            and source not in (item.get("source"), item["id"].partition("/")[0])
-            and source
-            not in [str(a).lower().replace(" ", "-") for a in item.get("adapters", [])]
-            and not (source == "seen" and not item.get("adapters") and kind == "native")
-        ):
+        if wanted_sources and not any(source_matches(item, v) for v in wanted_sources):
             return False
         if (
             scope
@@ -304,7 +316,9 @@ def rule_directory(
             cursor=cursor,
             sort=sort,
             limit=limit,
-            revision=digest(user.id, kind, q, state, source, scope, items),
+            revision=digest(
+                user.id, kind, q, states or state, sources or source, scope, items
+            ),
         )
     except ValueError as exc:
         raise HTTPException(409, "Refresh to see the current list.") from exc

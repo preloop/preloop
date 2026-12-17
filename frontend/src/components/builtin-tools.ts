@@ -6,7 +6,8 @@ import { hasPermission } from '../permissions';
 import { pageTitle } from '../utils/page-title';
 import { confirmDialog } from './confirm-dialog';
 import { type ConsoleRow } from './console-windowed-list';
-import { builtinColumns } from './tools-route';
+import { anyOf, builtinColumns } from './tools-route';
+import { anyOfLine, withoutValue } from './any-of-filters';
 import {
   DirectoryError,
   filter,
@@ -36,6 +37,14 @@ export interface BuiltinTool {
 
 
 const summary = '/tools/summary';
+const labels: Record<string, string> = {
+  enabled: 'Enabled',
+  disabled: 'Disabled',
+  unavailable: 'Unavailable',
+  no_rules: 'No rule',
+  with_rules: 'With rules',
+  require_approval: 'Asks for approval',
+};
 
 const state_ = (t: BuiltinTool): string =>
   !t.is_supported ? 'Unavailable' : t.is_enabled ? 'Enabled' : 'Disabled';
@@ -132,20 +141,27 @@ export class BuiltinTools extends LitElement {
   private visible(): BuiltinTool[] {
     const f = this.filters;
     const q = f.q.toLowerCase();
+    const statuses = [...new Set(this.params.getAll('mcp_status'))].filter(
+      Boolean
+    );
+    const rules = [...new Set(this.params.getAll('mcp_rule'))].filter(Boolean);
     const rows = (this.tools || []).filter(
       (t) =>
         (!q ||
           t.name.toLowerCase().includes(q) ||
           t.description.toLowerCase().includes(q)) &&
-        (!f.status || state_(t).toLowerCase() === f.status) &&
-        (!f.rule ||
-          (f.rule === 'no_rules'
-            ? ruleState(t) === 'No rule'
-            : f.rule === 'with_rules'
-              ? ruleCount(t) > 0
-              : f.rule === 'require_approval'
-                ? !!t.approval_workflow_id
-                : true))
+        // Repeated values of old bookmarks match any of them.
+        (!statuses.length || statuses.includes(state_(t).toLowerCase())) &&
+        (!rules.length ||
+          rules.some((rule) =>
+            rule === 'no_rules'
+              ? ruleState(t) === 'No rule'
+              : rule === 'with_rules'
+                ? ruleCount(t) > 0
+                : rule === 'require_approval'
+                  ? !!t.approval_workflow_id
+                  : true
+          ))
     );
     const key: Record<string, (t: BuiltinTool) => string | number> = {
       name: (t) => t.name,
@@ -246,6 +262,7 @@ export class BuiltinTools extends LitElement {
       (t) => ruleState(t) === 'No rule'
     ).length;
     const filtered = !!(f.q || f.status || f.rule);
+    const many = anyOf(this.params, ['mcp_status', 'mcp_rule']);
     return html`<div class="page">
       <div class="links"><a href="/console/tools">← Tools</a></div>
       <header>
@@ -269,7 +286,7 @@ export class BuiltinTools extends LitElement {
         ></sl-input>
         ${filter(
           'All states',
-          f.status,
+          many.mcp_status ? '' : f.status,
           [
             ['enabled', 'Enabled'],
             ['disabled', 'Disabled'],
@@ -279,7 +296,7 @@ export class BuiltinTools extends LitElement {
         )}
         ${filter(
           'All rules',
-          f.rule,
+          many.mcp_rule ? '' : f.rule,
           [
             ['no_rules', 'No rule'],
             ['with_rules', 'With rules'],
@@ -305,6 +322,27 @@ export class BuiltinTools extends LitElement {
           >${this.tools ? (filtered ? rows.length + ' of ' + total : total) + (total === 1 ? ' tool' : ' tools') : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
         >
       </div>
+      ${anyOfLine(
+        Object.entries(many).map(([key, values]) => ({
+          key,
+          label: key === 'mcp_status' ? 'State' : 'Rule state',
+          values: values.map((value) => ({
+            value,
+            label: labels[value] || value,
+          })),
+        })),
+        (key, value) => {
+          const url = withoutValue(new URL(location.href), key, value);
+          history.replaceState(history.state, '', url);
+          this.address = url.href;
+          void this.updateComplete.then(() =>
+            (
+              this.renderRoot.querySelector<HTMLElement>('[data-any-of]') ??
+              this.renderRoot.querySelector<HTMLElement>('sl-input')
+            )?.focus()
+          );
+        }
+      )}
       ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
       ${
         this.failed

@@ -6,53 +6,98 @@ import type { ConsoleColumn } from './console-windowed-list';
 import type { ConsoleRouteShape } from './console-route-skeleton';
 import { connectionsRoute } from '../views/authed/agent-routes';
 
-/** Keep old editors and multi-select bookmarks on the host's original panels. */
+/** Only the old advanced editor keeps the host's original panels. */
 export function useToolsDirectory(
   path: string,
   params: URLSearchParams
 ): boolean {
   const panel = consolePanel(path, params);
-  const complexFilters = [
-    'mcp_server',
-    'mcp_rule',
-    'mcp_status',
-    'mcp_workflow',
-    'native_rule',
-    'native_agent',
-  ].some((key) => params.getAll(key).length > 1);
   return (
-    !complexFilters &&
     (!panel ||
       panel === 'mcp' ||
       panel === 'tool-sets' ||
       panel === 'workflows' ||
       panel === 'native' ||
       panel === 'clients') &&
-    !['access', 'mcp'].includes(params.get('setup') || '') &&
     params.get('editor') !== 'advanced'
   );
 }
 
+/** The line under the Connection setup heading, shared with its skeleton. */
+export const setupState =
+  'Connect an app to the gateway with the tools you may call.';
+
+/** Old Tools bookmarks open setup on the server or tool set directory. */
+export function toolsSetup(params: URLSearchParams): '' | 'mcp' | 'access' {
+  const setup = params.get('setup');
+  return setup === 'mcp' || setup === 'access' ? setup : '';
+}
+
+/** Repeated filter keys of old bookmarks and the list the API takes for each. */
+export const anyOfKeys: Readonly<Record<string, string>> = {
+  mcp_server: 'servers',
+  mcp_rule: 'coverages',
+  mcp_status: 'statuses',
+  mcp_workflow: 'workflows',
+  native_rule: 'states',
+  native_agent: 'sources',
+};
+
+/**
+ * Values of one repeated key match any of them; different keys all apply.
+ * Only keys with two or more distinct values are returned.
+ */
+export function anyOf(
+  params: URLSearchParams,
+  keys: string[] = Object.keys(anyOfKeys)
+): Record<string, string[]> {
+  const found: Record<string, string[]> = {};
+  for (const key of keys) {
+    const values = [...new Set(params.getAll(key).filter(Boolean))];
+    if (values.length > 1) found[key] = values;
+  }
+  return found;
+}
+
 /** Built-in Preloop tools have their own list; the editor keeps the full page. */
 export function builtinTools(params: URLSearchParams): boolean {
-  return params.get('mcp_server') === 'preloop' && !params.get('server');
+  const servers = params.getAll('mcp_server').filter(Boolean);
+  return (
+    servers.length > 0 &&
+    servers.every((value) => value === 'preloop') &&
+    !params.get('server')
+  );
 }
 
 export function inventoryFilters(
   params: URLSearchParams,
   hash: string
 ): Record<string, string> {
+  const many = anyOf(params, [
+    'mcp_server',
+    'mcp_rule',
+    'mcp_status',
+    'mcp_workflow',
+  ]);
+  const one = (key: string): string => (many[key] ? '' : params.get(key) || '');
+  const lists: Record<string, string> = {};
+  for (const [key, values] of Object.entries(many)) {
+    // Built-in tools are not server routes; the page links to their list.
+    const sent = values.filter((v) => key !== 'mcp_server' || v !== 'preloop');
+    lists[anyOfKeys[key]] = sent.join(',');
+  }
   return {
     query:
       params.get('mcp_q') ||
       new URLSearchParams(hash.slice(1)).get('tool') ||
       '',
-    status: params.get('mcp_status') || '',
+    status: one('mcp_status'),
     state: params.get('state') || '',
     mode: params.get('mode') || '',
-    coverage: params.get('mcp_rule') || '',
+    coverage: one('mcp_rule'),
     hint: params.get('hint') || '',
-    workflow: params.get('mcp_workflow') || '',
+    workflow: one('mcp_workflow'),
+    ...lists,
   };
 }
 
@@ -669,10 +714,33 @@ export function toolsRoute(
   hash = ''
 ): ConsoleRouteShape | undefined {
   if (!useToolsDirectory(path, params)) return;
-  const panel = consolePanel(path, params);
-  if (panel === 'clients') return connectionsRoute;
+  const setup = toolsSetup(params);
+  const panel = setup === 'access' ? 'tool-sets' : consolePanel(path, params);
+  if (panel === 'clients' && !setup) return connectionsRoute;
   const can = (permission: string): boolean =>
     hasPermission(permissions, permission);
+  if (setup === 'mcp')
+    return can('view_tools')
+      ? {
+          heading: 'Connection setup',
+          pending: {
+            styles: [toolsLayout, placeholderStyles],
+            content: html`<div class="page">
+              <div class="links"><a href="/console/tools">← Tools</a></div>
+              <header>
+                <div>
+                  <h1 tabindex="-1">Connection setup</h1>
+                  <div class="state">${setupState}</div>
+                </div>
+              </header>
+              ${tabs('Servers')}
+              <div data-skeleton-facts>
+                ${Array.from({ length: 5 }, () => html`<span class="reserve" data-skeleton-row></span>`)}
+              </div>
+            </div>`,
+          },
+        }
+      : undefined;
   const native = panel === 'native';
   const workflows = panel === 'workflows';
   const sets = panel === 'tool-sets';
@@ -717,7 +785,12 @@ export function toolsRoute(
   const detail = params.has('connect')
     ? 'connections'
     : params.get('section') || 'tools';
-  const tools = inventory && (!!server || params.get('scope') === 'all');
+  const tools =
+    inventory &&
+    (!!server ||
+      params.get('scope') === 'all' ||
+      Object.keys(anyOf(params, Object.keys(anyOfKeys).slice(0, 4))).length >
+        0);
   const servers = inventory && !tools;
   const uncovered = tools && params.get('mcp_rule') === 'no_rules';
   const fixed = native
