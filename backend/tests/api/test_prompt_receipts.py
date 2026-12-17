@@ -54,6 +54,42 @@ def _lookup(client: TestClient, url: str, body: dict[str, Any]) -> Any:
     )
 
 
+def test_prompt_admission_checks_enrollment_per_agent(
+    prompt_data: dict[str, Any],  # noqa: F811
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    channel: Any,
+) -> None:
+    """A terminal-only agent and a verified offline agent can share an account."""
+    pane_url = f"/api/v1/agents/{prompt_data['agent'].id}/control"
+    interrupt = {**_body(prompt_data["session"].id), "interrupt": True}
+    blocked = client.post(pane_url + "/prompts", json=interrupt)
+    assert blocked.status_code == 409
+    assert "plugin configured" in blocked.json()["detail"]
+    missing = _lookup(client, pane_url, interrupt)
+    assert missing.status_code == 200 and missing.json() is None
+    assert not herdr_commands.pending_messages(db_session, prompt_data["runner"])
+    channel[0].assert_not_awaited()
+
+    agent, _ = _setup_controllable_agent(
+        client, db_session, test_user, session_source_id="verified-offline"
+    )
+    mode = client.get(f"/api/v1/runtime-sessions/{agent.runtime_session_id}/control")
+    assert mode.status_code == 200
+    assert mode.json()["reason_code"] == "control_offline"
+    url = f"/api/v1/agents/{agent.id}/control"
+    body = _body(agent.runtime_session_id)
+    first = client.post(url + "/prompts", json=body)
+    assert first.status_code == 202, first.text
+    assert first.json()["receipt"]["state"] == "queued"
+    retry = client.post(url + "/prompts", json=body)
+    assert retry.status_code == 202
+    assert retry.json()["command_id"] == first.json()["command_id"]
+    assert retry.json()["deduplicated"]
+    channel[0].assert_awaited_once()
+
+
 @pytest.mark.parametrize("transport", ["herdr", "hooks"])
 def test_alternate_transport_retry(
     client: TestClient,

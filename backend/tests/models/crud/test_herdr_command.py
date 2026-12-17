@@ -8,8 +8,12 @@ import pytest
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import crud_agent_control_command
-from preloop.models.crud import herdr_command
+from preloop.models.crud import (
+    crud_agent_control_command,
+    crud_managed_agent,
+    crud_managed_agent_enrollment,
+    herdr_command,
+)
 from preloop.services import herdr_commands
 from preloop.services.agent_control_dispatch import resolve_session_control_mode
 from preloop.services.herdr_inventory import record_herdr_inventory
@@ -20,8 +24,8 @@ from tests.models.crud.test_terminal_location import terminal_data  # noqa: F401
 def prompt_data(
     db_session: Session,
     terminal_data: dict[str, Any],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
 ) -> dict[str, Any]:
+    """Provide an idle pane whose agent has no control plugin enrollment."""
     data = terminal_data
     runner = data["runner"]
     runner.status = "online"
@@ -30,20 +34,32 @@ def prompt_data(
     data["report"]["agents"][0]["state"] = "idle"
     record_herdr_inventory(db_session, runner, data["report"])
     session = data["rows"][0]
-    agent = (
-        db_session.query(models.ManagedAgent)
-        .filter(
-            models.ManagedAgent.account_id == runner.account_id,
-            models.ManagedAgent.session_source_id == session.runtime_principal_id,
-        )
-        .one()
+    # A patch on the shared verifier can outlive this fixture when the endpoint
+    # first imports it here. Let each agent's enrollment determine its access.
+    agent = crud_managed_agent.get_by_source(
+        db_session,
+        account_id=str(runner.account_id),
+        session_source_type=session.runtime_principal_type,
+        session_source_id=session.runtime_principal_id,
     )
-    monkeypatch.setattr(
-        "preloop.services.agent_control_dispatch.agent_has_control_config",
-        lambda *args, **kwargs: False,
-    )
+    assert agent is not None
     data.update(session=session, agent=agent)
     return data
+
+
+def _enroll_sidecar(db: Session, data: dict[str, Any]) -> None:
+    """Verify control for just the managed agent attached to the test pane."""
+    agent = data["agent"]
+    crud_managed_agent_enrollment.create_for_agent(
+        db,
+        account_id=agent.account_id,
+        agent_id=agent.id,
+        created_by_user_id=data["runner"].registered_by_user_id,
+        enrollment_type="runtime_plugin_control",
+        adapter_key=agent.agent_kind,
+        validation_result={"control_channel_configured": True},
+        commit=False,
+    )
 
 
 def _dispatch(db: Session, data: dict[str, Any]) -> Any:
@@ -285,17 +301,14 @@ async def test_existing_prompt_endpoint_uses_same_consent_and_history(
 
 
 def test_sidecar_resume_precedes_herdr(
-    db_session: Session, prompt_data: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    db_session: Session, prompt_data: dict[str, Any]
 ) -> None:
     data = prompt_data
     data["agent"].runtime_session_id = data["session"].id
     data["agent"].control_last_heartbeat_at = datetime.now(UTC)
     data["session"].control_owned = True
     data["session"].start_directory = "/tmp/example"
-    monkeypatch.setattr(
-        "preloop.services.agent_control_dispatch.agent_has_control_config",
-        lambda *args, **kwargs: True,
-    )
+    _enroll_sidecar(db_session, data)
     decision = resolve_session_control_mode(
         db_session, account_id=str(data["runner"].account_id), session=data["session"]
     )
@@ -728,11 +741,7 @@ def test_control_response_accepts_native_resume_refusal_reasons(
         session.start_directory = None
         agent.runtime_session_id = session.id
         agent.control_last_heartbeat_at = datetime.now(UTC)
-        monkeypatch.setattr(
-            agent_control_dispatch,
-            "agent_has_control_config",
-            lambda *args, **kwargs: True,
-        )
+        _enroll_sidecar(db_session, data)
     else:
         session.ended_at = datetime.now(UTC).replace(tzinfo=None)
         monkeypatch.setattr(
