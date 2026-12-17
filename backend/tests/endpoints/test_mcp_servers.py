@@ -649,16 +649,23 @@ def synthetic_oauth(monkeypatch, request):
         path = request.url.path
         if document_client and path.endswith("/oauth/client.json"):
             return httpx.Response(200, json=mcp_servers.mcp_oauth_client_metadata())
+        if path == "/mcp/":
+            return httpx.Response(
+                301, headers={"location": "https://other.example.com"}
+            )
         if path == "/mcp":
             if document_client and request.url.query != b"split_writes=true":
                 return httpx.Response(404)
             return httpx.Response(
                 401,
                 headers={
-                    "WWW-Authenticate": 'Bearer resource_metadata="https://ext.example/metadata"'
+                    "WWW-Authenticate": (
+                        'Bearer resource_metadata="https://ext.example'
+                        '/.well-known/oauth-protected-resource/mcp"'
+                    )
                 },
             )
-        if path == "/metadata":
+        if path == "/.well-known/oauth-protected-resource/mcp":
             return httpx.Response(
                 200, json={"resource": resource, "authorization_servers": [issuer]}
             )
@@ -1326,3 +1333,34 @@ def test_discovery_redirect_only_carries_a_fixed_reason(
         "stage": ["discovery"],
         "reason": ["dns"],
     }
+
+
+def test_oauth_saves_working_transport_after_callback(
+    client: TestClient, synthetic_oauth: list, mock_tool_scan: AsyncMock
+) -> None:
+    """A working slash retry must reach subsequent tool calls after consent."""
+    from urllib.parse import parse_qs, urlsplit
+
+    url = "https://ext.example/mcp/"
+    created = client.post(
+        "/api/v1/mcp-servers",
+        json={"name": "Example", "url": url, "auth_type": "oauth"},
+    ).json()
+    base = f"/api/v1/mcp-servers/{created['id']}"
+    ticket = client.post(base + "/oauth/authorize-token").json()["authorize_token"]
+    consent = client.get(
+        base + "/oauth/authorize", params={"code": ticket}, follow_redirects=False
+    )
+    params = parse_qs(urlsplit(consent.headers["location"]).query)
+    assert params["resource"] == [url[:-1]]
+    assert client.get(base).json()["url"] == url
+    callback = client.get(
+        "/api/v1/mcp-servers/oauth/callback",
+        params={"code": "fixture", "state": params["state"][0]},
+        follow_redirects=False,
+    )
+    assert callback.headers["location"].endswith("setup_mcp=success")
+    saved = client.get(base).json()
+    assert saved["connection_state"] == "connected"
+    assert saved["url"] == url[:-1]
+    mock_tool_scan.assert_awaited_once()
