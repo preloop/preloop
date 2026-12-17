@@ -1,4 +1,9 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import {
+  ASK_EVENT,
+  askPreloopAgent,
+  takePendingAsk,
+} from '../../components/agent-ask';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
 
@@ -146,6 +151,29 @@ describe('ConsoleShell', () => {
       expect(document.title).to.equal('Console · Preloop');
     } finally {
       document.title = previous;
+    }
+  });
+
+  it('drops an Ask still waiting for the panel when the identity changes', async () => {
+    const el = await fixture<ConsoleShell>(
+      html`<console-shell></console-shell>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('console-header'));
+    // No panel has mounted yet: the Ask waits in the pending slot.
+    const hold = (e: Event) => e.stopImmediatePropagation();
+    window.addEventListener(ASK_EVENT, hold, { capture: true });
+    try {
+      askPreloopAgent({ text: 'Earlier words', fresh: true, scope: 'a:p' });
+      window.dispatchEvent(
+        new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+      );
+      // A token refresh keeps the same person: the Ask still waits.
+      expect(takePendingAsk('a:p')?.text).to.equal('Earlier words');
+      askPreloopAgent({ text: 'Earlier words', fresh: true, scope: 'a:p' });
+      window.dispatchEvent(new Event('auth-change'));
+      expect(takePendingAsk('a:p')).to.equal(null);
+    } finally {
+      window.removeEventListener(ASK_EVENT, hold, { capture: true });
     }
   });
 

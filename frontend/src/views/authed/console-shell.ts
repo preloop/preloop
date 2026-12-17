@@ -117,6 +117,7 @@ import {
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
 import { pageTitle } from '../../utils/page-title';
+import { clearPendingAsk } from '../../components/agent-ask';
 
 /** Nav items that require at least one of the listed permissions when RBAC is on. */
 const NAV_PERMISSIONS: Record<string, string[]> = {
@@ -910,6 +911,8 @@ export class ConsoleShell extends LitElement {
     document.title = pageTitle('Console');
     this._identityVersion++;
     this._cancelPermissionCheck();
+    // Words asked under the previous identity never reach a later panel.
+    clearPendingAsk();
     this._scopeReset = false;
     this._accessRevision = '';
     this._findTarget = undefined;
@@ -1780,6 +1783,7 @@ export class ConsoleShell extends LitElement {
       // Another tab can change the scope without an identity change. The
       // reset lands first; the next valid scope reloads access from scratch.
       this._scopeReset = true;
+      clearPendingAsk();
       this._profile = null;
       setConsoleSession(null);
       this._permissions = [];
