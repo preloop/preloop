@@ -459,6 +459,102 @@ describe('spend-console', () => {
     );
   });
 
+  describe('denied inside a console session', () => {
+    let cache: ConsoleReadCache;
+    const denied = (): Response =>
+      json({ detail: 'Permission denied: view_cost required' }, 403);
+    const spendReads = (): number =>
+      fetchStub
+        .getCalls()
+        .filter((c) =>
+          new URL(String(c.args[0]), location.origin).pathname.includes(
+            '/cost/spend/'
+          )
+        ).length;
+    const later = (ms: number, reply: () => Response) => () =>
+      new Promise<Response>((resolve) =>
+        setTimeout(() => resolve(reply()), ms)
+      );
+
+    beforeEach(() => {
+      cache = new ConsoleReadCache({
+        person: 'self',
+        effectivePerson: 'self',
+        scope: 'scope',
+        accessRevision: '1',
+        account: 'account',
+      });
+      setConsoleSession({ enabled: true, permissions: null, cache });
+    });
+
+    afterEach(() => setConsoleSession(null));
+
+    async function settled(element: SpendConsole): Promise<void> {
+      await waitUntil(
+        () => text(element).includes('An admin can grant the required access.'),
+        'denied state'
+      );
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await element.updateComplete;
+    }
+
+    function expectDenied(element: SpendConsole): void {
+      const root = element.shadowRoot!;
+      expect(root.querySelectorAll('[role="alert"]').length).to.equal(1);
+      expect(root.querySelector('tr.group')).to.equal(null);
+      expect(root.querySelector('[aria-busy="true"]')).to.equal(null);
+      expect(root.querySelector('.strip')).to.equal(null);
+      const back = root.querySelector('[role="alert"] sl-button');
+      expect(back!.getAttribute('href')).to.equal('/console');
+    }
+
+    it('settles on one denied state when every read is refused', async () => {
+      for (const path of [
+        '/cost/spend/series',
+        '/cost/spend/attention',
+        '/cost/spend/groups',
+        '/cost/spend/groups/count',
+      ])
+        routes[path] = denied;
+      const element = await fixture<SpendConsole>(
+        html`<spend-console></spend-console>`
+      );
+      await settled(element);
+      expectDenied(element);
+      expect(spendReads()).to.equal(4);
+      expect(cache.disposed).to.be.true;
+    });
+
+    it('settles on the denied state when one read is refused before the rest answer', async () => {
+      routes['/cost/spend/groups'] = denied;
+      routes['/cost/spend/series'] = later(60, () => json(series()));
+      routes['/cost/spend/attention'] = later(60, () => json(ATTENTION));
+      const element = await fixture<SpendConsole>(
+        html`<spend-console></spend-console>`
+      );
+      await settled(element);
+      expectDenied(element);
+      expect(text(element)).not.to.include('Spend over time');
+    });
+
+    it('clears warm rows when access is lost on a refresh', async () => {
+      const element = await mount();
+      element.remove();
+      routes['/cost/spend/groups'] = later(40, denied);
+      const again = await fixture<SpendConsole>(
+        html`<spend-console></spend-console>`
+      );
+      expect(again.shadowRoot!.querySelectorAll('tr.group').length).to.be.above(
+        0
+      );
+      await settled(again);
+      expectDenied(again);
+      const reads = spendReads();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(spendReads()).to.equal(reads);
+    });
+  });
+
   it('shows the empty state with Open Models', async () => {
     routes['/cost/spend/groups'] = () =>
       json({ ...groups(0), has_more: false });
