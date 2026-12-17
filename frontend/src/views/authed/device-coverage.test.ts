@@ -474,6 +474,53 @@ describe('Devices coverage (new console)', () => {
     expect(text(root)).to.contain('Gaps close only after a new report.');
   });
 
+  it('opens Ask owners from a cold address only after the first page arrives', async () => {
+    // A cold cache and a slow first page: the dialog must not freeze empty.
+    history.replaceState(null, '', '/console/devices?dialog=ask-owners');
+    api = mockApi({
+      routes: [
+        ...routes(),
+        {
+          path: /\/evidence$/,
+          body: (call: RecordedCall) => ({
+            fingerprint: call.path.split('/')[5],
+            gaps: ['missing'],
+            token: 'a'.repeat(64),
+            recipients: [{ id: 'owner-1', name: 'Jane Doe', role: 'Owner' }],
+            assignments: [],
+          }),
+        },
+      ],
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const mocked = window.fetch;
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes('/discovery-progress') && !url.includes('count=true'))
+        await gate;
+      return mocked(input, init);
+    };
+    try {
+      const el = await fixture<DeviceCoverage>(
+        html`<device-coverage></device-coverage>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.querySelector('dialog')?.open, 'dialog opens');
+      expect(text(root)).to.contain('Loading machines in this view');
+      expect(text(root)).not.to.contain('No machine in this view has a gap');
+      release();
+      await waitUntil(
+        () => text(root).includes('Jane Doe · Owner'),
+        'rows arrive'
+      );
+      expect(text(root)).not.to.contain('Loading machines in this view');
+    } finally {
+      release();
+      window.fetch = mocked;
+    }
+  });
+
   it('keeps both old links on the same components', () => {
     const devices = CONSOLE_ROUTE_ALIASES.find((a) => a.path === 'devices')!;
     const device = CONSOLE_ROUTE_ALIASES.find(

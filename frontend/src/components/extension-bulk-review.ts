@@ -449,7 +449,10 @@ export class ExtensionBulkReview extends LitElement {
         invalidateVersionConstraints();
         this.dispatchEvent(
           new CustomEvent('decisions-saved', {
-            detail: results.filter((r) => r.status === 'saved'),
+            // The request key lets a host read the receipt bound to this save.
+            detail: results
+              .filter((r) => r.status === 'saved')
+              .map((r) => ({ ...r, key: this.ids.get(route(r)) })),
           })
         );
       }

@@ -1,0 +1,718 @@
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession, type ConsoleSession } from '../console-session';
+import { Router } from '../router';
+import {
+  mockApi,
+  signInForTest,
+  type MockApi,
+  type MockRoute,
+  type RecordedCall,
+} from '../test-helpers/capability-api';
+import type { ProgressCounts } from '../discovery-progress-api';
+import { verifySentence, type OnboardAgents } from './onboard-agents';
+import './onboard-agents';
+
+const fp = (n: number): string => n.toString(16).padStart(64, '0');
+const progress = '/api/v1/agents/discovery-progress';
+const setup = '/api/v1/agents/discovery-setup';
+const directory = '/api/v1/agents/discovery-extensions/directory';
+const AGENT = '00000000-0000-4000-8000-000000000001';
+const ENROLLMENT = '00000000-0000-4000-8000-000000000002';
+const CREDENTIAL = '00000000-0000-4000-8000-000000000003';
+const INSTALLATION = '00000000-0000-4000-8000-000000000004';
+const KEY = '00000000-0000-4000-8000-000000000005';
+const pending = `/api/v1/agents/${AGENT}/enrollments/${ENROLLMENT}/setup`;
+const TOKEN = 'synthetic-once-only-value';
+
+/** The issue's example: 30 expected, 29 fresh, 28 current, one locked, one missing. */
+const COUNTS: ProgressCounts = {
+  total: 31,
+  reporting: 30,
+  expected: 30,
+  matched: 29,
+  missing: 1,
+  missing_device: fp(4),
+  unmatched: 1,
+  current: 28,
+  locked: 1,
+  failed: 1,
+  channels: { organization: 15, cli: 14, managed_settings: 1 },
+  discovered: 3,
+  governed: 37,
+  agents: 40,
+  not_governed: 4,
+  roster_source: 'roster_import',
+  unlinked: 2,
+  window_start: '2026-12-16T00:00:00Z',
+  window_end: '2026-12-17T00:00:00Z',
+  revision: 7,
+  roster_unavailable: false,
+};
+
+function setupBody(call: RecordedCall) {
+  const q = new URLSearchParams(call.search);
+  const source = q.get('source');
+  const destination = q.get('destination');
+  return {
+    source,
+    destination,
+    inventory: true,
+    automatic_reporting: {},
+    manual_fallback: destination === 'read_only',
+    managed_handoff: destination === 'locked',
+    changes_routing: false,
+    changes_telemetry: false,
+    collect_content: false,
+    can_report: true,
+    issues_key: false,
+    ...(source === 'cli'
+      ? { command: 'preloop agents discover --report --no-extension-content' }
+      : source === 'mdm'
+        ? { handoff: 'device_management' }
+        : {
+            connections: '/api/v1/account/claude-org-connections',
+            ...(q.get('connection_id')
+              ? {
+                  organization: {
+                    id: q.get('connection_id'),
+                    enabled: true,
+                    discovery_enabled: true,
+                    max_devices: 50,
+                    bootstrap_mode: 'signed',
+                    allow_device_opt_out: true,
+                    decision_max_age_seconds: 3600,
+                    hook_fail_mode: 'open',
+                    block_sections: [],
+                    telemetry_tool_details: false,
+                  },
+                }
+              : {}),
+          }),
+  };
+}
+
+function preview(destination: string, credential: string | null = null) {
+  return {
+    agent_id: AGENT,
+    enrollment_id: ENROLLMENT,
+    agent_kind: 'claude_code',
+    expires_at: '2026-12-20T00:00:00Z',
+    destination,
+    can_issue: ['manual', 'writable'].includes(destination),
+    next_action:
+      destination === 'read_only'
+        ? 'manual'
+        : destination === 'locked'
+          ? 'managed_settings'
+          : destination === 'unknown'
+            ? 'check_destination'
+            : 'review',
+    credential_id: credential,
+    scopes: ['gateway'],
+    tool_set_id: null,
+    instructions: `/api/v1/agents/${AGENT}/manual-setup`,
+    status: 'pending_local_config',
+    preview: 'a'.repeat(64),
+  };
+}
+
+describe('Onboard agents (new console)', () => {
+  let session: ConsoleSession, api: MockApi | undefined, go: sinon.SinonStub;
+  let original: string;
+  beforeEach(() => {
+    signInForTest();
+    original = location.href;
+    session = {
+      enabled: true,
+      permissions: ['view_agents', 'manage_agents', 'manage_own_agents'],
+      cache: new ConsoleReadCache({
+        person: 'self',
+        effectivePerson: 'self',
+        account: 'account',
+        scope: 'account',
+        accessRevision: '1',
+      }),
+    };
+    setConsoleSession(session);
+    go = sinon.stub(Router, 'go').returns(true);
+  });
+  afterEach(() => {
+    api?.restore();
+    api = undefined;
+    session.cache.dispose();
+    setConsoleSession(null);
+    history.replaceState(null, '', original);
+    sinon.restore();
+  });
+
+  function routes(
+    extra: MockRoute[] = [],
+    counts: Partial<ProgressCounts> = {}
+  ) {
+    return [
+      ...extra,
+      {
+        path: progress,
+        body: (call: RecordedCall) => {
+          const q = new URLSearchParams(call.search);
+          if (q.get('installation_id'))
+            return { ...COUNTS, decision_receipt: null };
+          return { ...COUNTS, ...counts };
+        },
+      },
+      { path: setup, body: setupBody },
+      {
+        path: '/api/v1/account/claude-org-connections',
+        body: [{ id: 'org-1', name: 'Example organization', enabled: true }],
+      },
+      {
+        path: directory,
+        body: {
+          items: [
+            {
+              agent_kind: 'claude_code',
+              extension_kind: 'skill',
+              extension_id: 'support-lookup',
+              name: 'Support lookup',
+              devices: 6,
+            },
+          ],
+          next_cursor: null,
+        },
+      },
+    ];
+  }
+
+  async function mount(address: string): Promise<ShadowRoot> {
+    const el = await fixture<OnboardAgents>(
+      html`<onboard-agents
+        .session=${session}
+        .address=${address}
+      ></onboard-agents>`
+    );
+    await el.updateComplete;
+    return el.shadowRoot!;
+  }
+  const text = (root: ShadowRoot): string =>
+    (root.textContent ?? '').replace(/\s+/g, ' ');
+  const button = (root: ShadowRoot, label: string) =>
+    [...root.querySelectorAll<HTMLElement>('sl-button')].find(
+      (b) => b.textContent?.trim() === label
+    );
+  const lastGo = (): URL =>
+    new URL(go.lastCall.args[0] as string, location.origin);
+
+  it('starts on Source with the rail, three sources and no preselection', async () => {
+    api = mockApi({ routes: routes() });
+    const root = await mount('/console/agents?dialog=onboard');
+    expect(text(root)).to.contain('Step 1 of 4 · Source');
+    expect(text(root)).to.contain('See and govern the agents we already run');
+    expect(
+      [...root.querySelectorAll('.rail li')].map((l) => l.textContent?.trim())
+    ).to.deep.equal([
+      'Discover agents and devices',
+      'Review loaded items',
+      'Make the first decision',
+    ]);
+    const radios =
+      root.querySelectorAll<HTMLInputElement>('input[name=source]');
+    expect(radios).to.have.length(3);
+    expect([...radios].some((r) => r.checked)).to.equal(false);
+    expect(button(root, 'Continue')?.hasAttribute('disabled')).to.equal(true);
+    // Nothing is read or written before a source is chosen.
+    expect(api.callsTo(setup)).to.have.length(0);
+    radios[1].click();
+    expect(lastGo().searchParams.get('source')).to.equal('cli');
+    expect(lastGo().searchParams.get('dialog')).to.equal('onboard');
+    expect(root.querySelector('a[href="/console/agents?onboard=govern"]')).to
+      .exist;
+  });
+
+  it('keeps the list filters in the address while moving through steps', async () => {
+    api = mockApi({ routes: routes() });
+    const root = await mount(
+      '/console/agents?kind=custom&owner=me&dialog=onboard'
+    );
+    root.querySelectorAll<HTMLInputElement>('input[name=source]')[0].click();
+    const url = lastGo();
+    expect(url.searchParams.get('kind')).to.equal('custom');
+    expect(url.searchParams.get('owner')).to.equal('me');
+  });
+
+  it('CLI: shows the command, says a copy is not a report, and offers paste for read-only settings', async () => {
+    api = mockApi({ routes: routes() });
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=cli&step=2'
+    );
+    await waitUntil(() => text(root).includes('preloop agents discover'));
+    const read = api.callsTo(setup)[0];
+    expect(new URLSearchParams(read.search).get('source')).to.equal('cli');
+    expect(text(root)).to.contain('A copied command is not a report');
+    expect(text(root)).to.contain('Extension text');
+    expect(text(root)).to.contain('40 expected agents · 30 machines');
+    expect(text(root)).to.contain('Expected machines from a roster import');
+    expect(root.querySelector('details')).to.equal(null);
+    const select = root.querySelector('select')!;
+    select.value = 'read_only';
+    select.dispatchEvent(new Event('change'));
+    await waitUntil(() => !!root.querySelector('details'));
+    expect(text(root)).to.contain('Cannot write settings? Paste this.');
+    expect(
+      new URLSearchParams(api.callsTo(setup).at(-1)!.search).get('destination')
+    ).to.equal('read_only');
+    expect(button(root, 'I will paste them')).to.exist;
+    select.value = 'locked';
+    select.dispatchEvent(new Event('change'));
+    await waitUntil(() =>
+      text(root).includes('Machine policy locks these settings')
+    );
+    expect(
+      root.querySelector(
+        'a[href="/console/settings/account/claude-organization"]'
+      )
+    ).to.exist;
+  });
+
+  it('refuses to issue a key until writable or manual, issues once and keeps the key out of history and cache', async () => {
+    api = mockApi({
+      routes: routes([
+        {
+          path: `/api/v1/agents/${AGENT}/manual-setup`,
+          body: {
+            agent_id: AGENT,
+            agent_kind: 'claude_code',
+            display_name: 'Workstation agent',
+            pending: {
+              enrollment_id: ENROLLMENT,
+              status: 'pending_local_config',
+              created_at: '2026-12-16T00:00:00Z',
+              expires_at: '2026-12-20T00:00:00Z',
+            },
+            instructions: {
+              files: [
+                {
+                  path: '~/.claude/settings.json',
+                  format: 'json',
+                  exists: true,
+                  merge: { env: { PRELOOP_KEY: '<AGENT_KEY>' } },
+                },
+              ],
+            },
+            resume_command: 'preloop agents onboard --resume',
+          },
+        },
+        {
+          path: pending,
+          method: 'GET',
+          body: (call: RecordedCall) =>
+            preview(
+              new URLSearchParams(call.search).get('destination') || 'unknown',
+              api!.callsTo(pending, 'POST').length ? CREDENTIAL : null
+            ),
+        },
+        {
+          path: pending,
+          method: 'POST',
+          status: 201,
+          body: { credential_id: CREDENTIAL, token: TOKEN },
+        },
+      ]),
+    });
+    const root = await mount(
+      `/console/agents?dialog=onboard&source=cli&step=2&agent=${AGENT}`
+    );
+    await waitUntil(() => !!button(root, 'Issue key'));
+    expect(button(root, 'Issue key')!.hasAttribute('disabled')).to.equal(true);
+    expect(text(root)).to.contain('<AGENT_KEY>');
+    const select = root.querySelector('select')!;
+    select.value = 'writable';
+    select.dispatchEvent(new Event('change'));
+    await waitUntil(() => !button(root, 'Issue key')?.hasAttribute('disabled'));
+    const issue = button(root, 'Issue key')!;
+    issue.click();
+    issue.click();
+    await waitUntil(() => text(root).includes(TOKEN));
+    const posts = api.callsTo(pending, 'POST');
+    expect(posts).to.have.length(1);
+    expect(posts[0].body).to.deep.equal({
+      action: 'issue',
+      destination: 'writable',
+      preview: 'a'.repeat(64),
+      credential_id: null,
+    });
+    expect(text(root)).to.contain('It is shown once');
+    // The secret never reaches the address, history or the shared cache.
+    for (const call of go.getCalls())
+      expect(String(call.args[0])).not.to.contain(TOKEN);
+    expect(location.href).not.to.contain(TOKEN);
+    expect(JSON.stringify(history.state ?? null)).not.to.contain(TOKEN);
+    expect(
+      JSON.stringify([
+        ...(
+          (session.cache as unknown as { entries: Map<string, unknown> })
+            .entries ?? new Map()
+        ).values(),
+      ])
+    ).not.to.contain(TOKEN);
+    await waitUntil(() => !!button(root, 'Replace key'));
+  });
+
+  it('rereads the preview after a lost or duplicate reply and revokes before replacing', async () => {
+    let posts = 0;
+    api = mockApi({
+      routes: routes([
+        {
+          path: `/api/v1/agents/${AGENT}/manual-setup`,
+          body: {
+            agent_id: AGENT,
+            agent_kind: 'claude_code',
+            display_name: 'Workstation agent',
+            pending: {
+              enrollment_id: ENROLLMENT,
+              status: 'pending_local_config',
+              created_at: '2026-12-16T00:00:00Z',
+              expires_at: '2026-12-20T00:00:00Z',
+            },
+            instructions: { files: [] },
+            resume_command: 'preloop agents onboard --resume',
+          },
+        },
+        {
+          path: pending,
+          method: 'GET',
+          body: (call: RecordedCall) =>
+            preview(
+              new URLSearchParams(call.search).get('destination') || 'unknown',
+              CREDENTIAL
+            ),
+        },
+        {
+          path: pending,
+          method: 'POST',
+          status: 409,
+          body: () => {
+            posts++;
+            return { detail: 'Check this pending setup again.' };
+          },
+        },
+      ]),
+    });
+    const root = await mount(
+      `/console/agents?dialog=onboard&source=cli&step=2&agent=${AGENT}`
+    );
+    await waitUntil(() => text(root).includes('Not shown again'));
+    const select = root.querySelector('select')!;
+    select.value = 'manual';
+    select.dispatchEvent(new Event('change'));
+    await waitUntil(
+      () => !button(root, 'Replace key')?.hasAttribute('disabled')
+    );
+    const reads = api.callsTo(pending, 'GET').length;
+    button(root, 'Replace key')!.click();
+    await waitUntil(() => text(root).includes('This setup changed'));
+    expect(posts).to.equal(1);
+    expect(api.callsTo(pending, 'POST')[0].body).to.deep.include({
+      action: 'replace',
+      credential_id: CREDENTIAL,
+    });
+    // A conflict never retries the write; it reads the preview again.
+    await waitUntil(() => api!.callsTo(pending, 'GET').length > reads);
+    expect(api.callsTo(pending, 'POST')).to.have.length(1);
+    expect(text(root)).not.to.contain('shown once');
+  });
+
+  it('organization: needs an admin, shows separate consequences and says a copied block is not evidence', async () => {
+    api = mockApi({ routes: routes() });
+    let root = await mount(
+      '/console/agents?dialog=onboard&source=organization&step=2&connection=org-1'
+    );
+    await waitUntil(() => text(root).includes('Telemetry details'));
+    expect(text(root)).to.contain('Discovery');
+    expect(text(root)).to.contain('Enrollment limit');
+    expect(text(root)).to.contain('A copied block is not evidence');
+    expect(text(root)).to.contain('Model routing');
+    expect(
+      new URLSearchParams(api.callsTo(setup)[0].search).get('connection_id')
+    ).to.equal('org-1');
+    api.restore();
+    api = mockApi({
+      routes: routes([
+        {
+          path: setup,
+          status: 403,
+          body: { detail: 'Account administrator required.' },
+        },
+      ]),
+    });
+    root = await mount(
+      '/console/agents?dialog=onboard&source=organization&step=2'
+    );
+    await waitUntil(() =>
+      text(root).includes('An account admin manages the Claude organization')
+    );
+    // Partial: the other sources stay open and the scope survives.
+    expect(session.cache.disposed).to.equal(false);
+    expect(button(root, 'Retry')).to.exist;
+  });
+
+  it('MDM: hands settings to the device administrator without installing anything', async () => {
+    api = mockApi({ routes: routes() });
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=mdm&step=2'
+    );
+    await waitUntil(() => text(root).includes('device administrator'));
+    expect(text(root)).to.contain('Preloop does not install software');
+    expect(
+      new URLSearchParams(api.callsTo(setup)[0].search).get('source')
+    ).to.equal('mdm');
+  });
+
+  it('Start discovery fixes the rollout start and drops cached device coverage', async () => {
+    api = mockApi({ routes: routes() });
+    const spy = sinon.spy(session.cache, 'invalidate');
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=cli&step=3'
+    );
+    expect(text(root)).to.contain('Model routing stays unchanged');
+    expect(text(root)).to.contain('This step grants no tool access');
+    await waitUntil(() => !!button(root, 'Start discovery'));
+    button(root, 'Start discovery')!.click();
+    const url = lastGo();
+    expect(url.searchParams.get('step')).to.equal('4');
+    expect(Date.parse(url.searchParams.get('since')!)).to.be.closeTo(
+      Date.now(),
+      5000
+    );
+    const dropped = spy.getCalls().flatMap((c) => c.args);
+    expect(dropped).to.include.members([
+      'devices.progress',
+      'devices.account',
+      'device.summary',
+    ]);
+  });
+
+  it('Verify compares 30 expected with 29 reports, links the missing machine and keeps settings separate', async () => {
+    api = mockApi({ routes: routes() });
+    const since = '2026-12-16T10:00:00Z';
+    const root = await mount(
+      `/console/agents?dialog=onboard&source=cli&step=4&since=${since}`
+    );
+    await waitUntil(() => text(root).includes('29 of 30 machines reported.'));
+    const read = api
+      .callsTo(progress)
+      .find((c) => c.search.includes('count=true'))!;
+    expect(new URLSearchParams(read.search).get('since')).to.equal(since);
+    expect(text(root)).to.contain('1 expected machine not reporting');
+    expect(
+      root.querySelector(`a[href="/console/devices/${fp(4)}?tab=evidence"]`)
+    ).to.exist;
+    expect(text(root)).to.contain('1 machine with locked settings');
+    expect(text(root)).to.contain('2 fleet records without a fingerprint');
+    expect(text(root)).to.contain(
+      '28 machines have current settings. Reports and settings checks are separate.'
+    );
+    expect(
+      root.querySelector(
+        `a[href="/console/devices?since=${encodeURIComponent(since)}"]`
+      )
+    ).to.exist;
+    expect(root.querySelector('.rail li.done')?.textContent?.trim()).to.equal(
+      'Discover agents and devices'
+    );
+  });
+
+  it('copied settings leave setup waiting and a missing roster says the total is unknown', async () => {
+    expect(verifySentence({ ...COUNTS, reporting: 0, matched: 0 })).to.equal(
+      'No machine has reported yet. Setup stays waiting.'
+    );
+    expect(
+      verifySentence({ ...COUNTS, expected: null, reporting: 29 })
+    ).to.equal('29 machines reported. Expected total unknown.');
+    api = mockApi({
+      routes: routes(
+        [{ path: directory, body: { items: [], next_cursor: null } }],
+        {
+          reporting: 0,
+          matched: null,
+          expected: null,
+          missing: null,
+          missing_device: null,
+          locked: 0,
+          unlinked: 0,
+          roster_source: null,
+        }
+      ),
+    });
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=organization&step=4&since=2026-12-16T10:00:00Z'
+    );
+    await waitUntil(() => text(root).includes('Setup stays waiting'));
+    expect(text(root)).to.contain('Loaded items appear after the first report');
+    expect(root.querySelector('.rail li.done')).to.equal(null);
+  });
+
+  it('rail: reviews a loaded item, binds the request key and links the first receipt', async () => {
+    api = mockApi({
+      routes: routes([
+        {
+          path: directory,
+          body: (call: RecordedCall) =>
+            new URLSearchParams(call.search).get('view') === 'installations'
+              ? { items: [{ id: INSTALLATION }], next_cursor: null }
+              : {
+                  items: [
+                    {
+                      agent_kind: 'claude_code',
+                      extension_kind: 'skill',
+                      extension_id: 'support-lookup',
+                      name: 'Support lookup',
+                      devices: 6,
+                    },
+                  ],
+                  next_cursor: null,
+                },
+        },
+      ]),
+    });
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=cli&step=4&since=2026-12-16T10:00:00Z'
+    );
+    await waitUntil(() => !!button(root, 'Review'));
+    expect(text(root)).to.contain('Support lookup');
+    button(root, 'Review')!.click();
+    await waitUntil(() => !!root.querySelector('extension-bulk-review'));
+    const review = root.querySelector('extension-bulk-review')!;
+    expect(
+      (review as unknown as { selection: unknown[] }).selection
+    ).to.deep.equal([
+      {
+        agent_kind: 'claude_code',
+        extension_kind: 'skill',
+        extension_id: 'support-lookup',
+      },
+    ]);
+    review.dispatchEvent(
+      new CustomEvent('decisions-saved', {
+        detail: [
+          {
+            agent_kind: 'claude_code',
+            extension_kind: 'skill',
+            extension_id: 'support-lookup',
+            status: 'saved',
+            key: KEY,
+          },
+        ],
+      })
+    );
+    await waitUntil(() =>
+      go.getCalls().some((c) => String(c.args[0]).includes('decision='))
+    );
+    const url = new URL(
+      String(
+        go.getCalls().find((c) => String(c.args[0]).includes('decision='))!
+          .args[0]
+      ),
+      location.origin
+    );
+    expect(url.searchParams.get('installation')).to.equal(INSTALLATION);
+    expect(url.searchParams.get('decision')).to.equal(KEY);
+  });
+
+  it('rail: a matching receipt completes the first decision; null waits; foreign is refused', async () => {
+    const receipt = {
+      id: 'evt-1',
+      agent_kind: 'claude_code',
+      extension_kind: 'skill',
+      extension_id: 'support-lookup',
+      revision: 4,
+      decision: 'approved',
+      at: '2026-12-16T11:00:00Z',
+      version: '1.2.0',
+      content_scope: 'exact',
+      content_hash: 'sha256:' + 'b'.repeat(60) + 'b41a',
+      href: '/console/agents/extensions/claude_code/skill/support-lookup?tab=history',
+    };
+    let answer: unknown = receipt;
+    api = mockApi({
+      routes: routes([
+        {
+          path: progress,
+          body: (call: RecordedCall) => {
+            const q = new URLSearchParams(call.search);
+            if (q.get('installation_id')) {
+              return { ...COUNTS, decision_receipt: answer };
+            }
+            return COUNTS;
+          },
+        },
+      ]),
+    });
+    const address = `/console/agents?dialog=onboard&source=cli&step=4&since=2026-12-16T10:00:00Z&installation=${INSTALLATION}&decision=${KEY}`;
+    let root = await mount(address);
+    await waitUntil(() => text(root).includes('First decision complete'));
+    const read = api
+      .callsTo(progress)
+      .find((c) => c.search.includes('installation_id'))!;
+    const q = new URLSearchParams(read.search);
+    expect(q.get('decision_key')).to.equal(KEY);
+    expect(q.get('installation_id')).to.equal(INSTALLATION);
+    expect(q.get('count')).to.equal('true');
+    expect(
+      root.querySelector(`a[href="${receipt.href}"]`)?.textContent
+    ).to.contain('View receipt');
+    expect(text(root)).to.contain('SHA-256 …b41a');
+    expect(text(root)).to.contain('Delivery and use are checked separately');
+    expect(root.querySelectorAll('.rail li.done')).to.have.length(3);
+    answer = null;
+    root = await mount(address);
+    await waitUntil(() => text(root).includes('Waiting for its receipt'));
+    expect(text(root)).not.to.contain('First decision complete');
+    api.restore();
+    api = mockApi({
+      routes: routes([
+        {
+          path: progress,
+          status: 404,
+          body: { detail: 'Installation not found.' },
+        },
+      ]),
+    });
+    root = await mount(address);
+    await waitUntil(() => text(root).includes('outside the current scope'));
+    expect(session.cache.disposed).to.equal(false);
+  });
+
+  it('No access: without setup permission nothing is read', async () => {
+    session.permissions = ['view_agents'];
+    api = mockApi({ routes: routes() });
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=cli&step=2'
+    );
+    await nextFrame();
+    expect(text(root)).to.contain('You cannot start discovery here');
+    expect(api.calls.filter((c) => c.path.startsWith('/api'))).to.deep.equal(
+      []
+    );
+    expect(button(root, 'Close')).to.exist;
+  });
+
+  it('a refused count leaves the dialog usable and the scope alive', async () => {
+    api = mockApi({
+      routes: routes([
+        {
+          path: progress,
+          status: 403,
+          body: { detail: 'Discovery is unavailable.' },
+        },
+      ]),
+    });
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=cli&step=2'
+    );
+    await waitUntil(() => text(root).includes('preloop agents discover'));
+    expect(session.cache.disposed).to.equal(false);
+    expect(text(root)).not.to.contain('You cannot start discovery here');
+  });
+});

@@ -26,6 +26,8 @@ import {
   AgentCollection,
   agentsPath,
   summaryPath,
+  optionalSection,
+  SectionRefused,
   statusChip,
   when,
 } from './agent-collection';
@@ -108,6 +110,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
   @property() pending = '';
   @state() private summary?: Summary;
   @state() private summaryFailed = false;
+  @state() private summaryRefused = false;
   @state() private selecting = false;
   @state() private selected = new Set<string>();
   @state() private busy = new Set<string>();
@@ -117,6 +120,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
     this.summaryTicket++;
     this.selected = new Set();
     this.selecting = this.filtersOpen = this.summaryFailed = false;
+    this.summaryRefused = false;
     this.busy = new Set();
     this.summary = undefined;
   }
@@ -131,20 +135,26 @@ export class AgentInventory extends AgentCollection<AgentRow> {
     if (!this.live || !this.can('manage_agents')) return;
     const ticket = ++this.summaryTicket;
     this.summaryFailed = false;
-    const read = this.session.cache.read({ resource: summaryPath }, (signal) =>
-      request<Summary>(summaryPath, { signal })
+    this.summaryRefused = false;
+    const read = this.session.cache.read(
+      { resource: summaryPath },
+      optionalSection((signal) => request<Summary>(summaryPath, { signal }))
     );
     if (read.hit) this.summary = read.hit.value;
     try {
       const data = await read.refresh;
       if (this.live && ticket === this.summaryTicket) this.summary = data;
-    } catch {
-      if (this.live && ticket === this.summaryTicket) this.summaryFailed = true;
+    } catch (error) {
+      if (!this.live || ticket !== this.summaryTicket) return;
+      // Refused waiting work leaves the list and its permitted actions.
+      if (error instanceof SectionRefused) this.summaryRefused = true;
+      else this.summaryFailed = true;
     }
   }
   private review(): unknown {
     const s = this.summary,
       total = this.directory?.totals?.total;
+    if (this.summaryRefused) return nothing;
     if (this.summaryFailed)
       return html`<p role="alert">
         Could not check waiting decisions.
