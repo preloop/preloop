@@ -1,0 +1,1040 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { sendKeys, setViewport } from '@web/test-runner-commands';
+import sinon from 'sinon';
+import type { LitElement } from 'lit';
+import { invalidateUserProfileCache } from '../api';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession, type ConsoleSession } from '../console-session';
+import {
+  mockApi,
+  type MockApi,
+  type RecordedCall,
+} from '../test-helpers/capability-api';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../utils/console-preferences';
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
+import type { ConnectAgent } from '../views/authed/connect-agent';
+import { addActionsFor } from './console-launchers';
+import { navigationTree } from './console-navigation';
+import './add-agent';
+import './connection-setup-page';
+import { mcpSetupCommand } from './mcp-setup-dialog';
+import './tool-sets-panel';
+import '../views/authed/connect-agent';
+
+const docs = {
+  id: 'selection',
+  name: 'Documents',
+  slug: 'docs',
+  enabled: true,
+  include_builtins: false,
+  members: [{ mcp_server_id: 'service', tool_name: 'list_items' }],
+  assigned: 0,
+  whole: 0,
+  selected: 1,
+};
+const selected = 'sl-select[label="Tool set"]';
+const registration = '.wizard-actions [variant="primary"]';
+
+function edit(root: ShadowRoot, selector: string, value: string): void {
+  const field = root.querySelector<HTMLInputElement>(selector)!;
+  field.value = value;
+  field.dispatchEvent(
+    new Event(
+      field.localName === 'sl-select'
+        ? 'sl-change'
+        : field.localName === 'select'
+          ? 'change'
+          : 'sl-input'
+    )
+  );
+}
+
+async function custom(root: ShadowRoot): Promise<ShadowRoot> {
+  edit(root, 'sl-select[label="Agent"]', 'custom');
+  await waitUntil(() => root.querySelector('preloop-deploy-wizard'));
+  return root.querySelector('preloop-deploy-wizard')!.shadowRoot!;
+}
+
+describe('Managed setup across console entry points', () => {
+  let clipboard: sinon.SinonStub;
+  let api: MockApi, session: ConsoleSession;
+  let permissions: string[], account: string, available: boolean;
+  const path = '/api/v1/agents/connections';
+  const page = ({ search }: RecordedCall): unknown =>
+    search.includes('count=true')
+      ? { total: 1, matched: 1, can_manage: true }
+      : { items: [docs], nextCursor: null };
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test');
+    invalidateUserProfileCache();
+    available = true;
+    docs.enabled = true;
+    clipboard = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    account = 'account';
+    permissions = ['manage_own_agents', 'manage_account', 'view_tools'];
+    session = {
+      enabled: true,
+      permissions,
+      cache: new ConsoleReadCache({
+        person: 'self',
+        effectivePerson: 'self',
+        account,
+        scope: 'own',
+        accessRevision: '1',
+      }),
+    };
+    setConsoleSession(session);
+    setNewConsoleForTest(true);
+    api = mockApi({
+      routes: [
+        {
+          path: '/api/v1/auth/users/me',
+          body: () => ({ id: 'self', account_id: account, permissions }),
+        },
+        {
+          path: '/api/v1/account/details',
+          body: { organization_name: 'Workspace' },
+        },
+        { path: '/api/v1/ai-models', body: [] },
+        {
+          path: '/api/v1/tool-sets/mine',
+          body: { can_manage: true, assignments: [] },
+        },
+        { path: '/api/v1/tool-sets/directory', body: page },
+        { path: '/api/v1/tool-sets', body: () => (available ? [docs] : []) },
+        {
+          path: '/api/v1/tool-sets/callers',
+          body: [{ id: 'owner', name: 'Team member', kind: 'users' }],
+        },
+        {
+          path: '/api/v1/mcp-servers',
+          body: [{ id: 'service', name: 'Service', status: 'active' }],
+        },
+        {
+          path: '/api/v1/tools/summary',
+          body: [
+            { source: 'builtin', name: 'list_projects' },
+            {
+              source: 'mcp',
+              source_id: 'service',
+              is_enabled: true,
+              name: 'list_items',
+              upstream_name: 'list_items',
+            },
+          ],
+        },
+        { path: '/api/v1/tools', body: [] },
+        { path: '/api/v1/upstream-connections', body: [] },
+        {
+          path,
+          body: ({ search }: RecordedCall) => ({
+            items: search.includes('kind=key')
+              ? [{ id: 'key:binding', name: 'Existing', subject: 'Agent' }]
+              : [],
+            nextCursor: null,
+            total: 1,
+            matched: 1,
+          }),
+        },
+        {
+          path: path + '/setup',
+          body: ({ search }: RecordedCall) => ({
+            member: 'self',
+            bound: search.includes('connection=') ? docs.id : null,
+            sets: [docs],
+            can_preview: search.includes('selection='),
+            servers: [],
+            slug:
+              available &&
+              (search.includes('selection=') || search.includes('connection='))
+                ? docs.slug
+                : null,
+          }),
+        },
+      ],
+    });
+  });
+  afterEach(async () => {
+    const writes = api.calls.filter((c) => c.method !== 'GET');
+    api.restore();
+    clipboard.restore();
+    setConsoleSession(null);
+    resetConsolePreferencesForTest();
+    invalidateUserProfileCache();
+    localStorage.removeItem('accessToken');
+    await setViewport({ width: 1280, height: 900 });
+    expect(writes.map((c) => c.path)).to.deep.equal([]);
+  });
+
+  async function dialog(slug = ''): Promise<ShadowRoot> {
+    const host = await fixture(
+      html`<mcp-setup-dialog open .setSlug=${slug}></mcp-setup-dialog>`
+    );
+    return host.shadowRoot!;
+  }
+
+  async function toggle(root: ShadowRoot, enabled = true): Promise<void> {
+    const control = root.querySelector<HTMLInputElement>('sl-switch')!;
+    expect(control.checked).to.equal(!enabled);
+    control.focus();
+    await sendKeys({ press: 'Space' });
+    await waitUntil(() => control.checked === enabled);
+  }
+
+  async function copied(root: ShadowRoot, label: string): Promise<string> {
+    const control = root.querySelector<HTMLInputElement>(
+      'sl-copy-button[copy-label="' + label + '"]'
+    )!;
+    const index = clipboard.callCount;
+    control.shadowRoot!.querySelector('button')!.click();
+    await waitUntil(() => clipboard.callCount === index + 1);
+    expect(clipboard.lastCall.args[0]).to.equal(control.value);
+    return control.value;
+  }
+
+  async function connect(): Promise<ShadowRoot> {
+    const host = await fixture<ConnectAgent>(
+      html`<connect-agent .session=${session}></connect-agent>`
+    );
+    await waitUntil(() => host.shadowRoot?.querySelector('sl-switch'));
+    return host.shadowRoot!;
+  }
+
+  async function advance(root: ShadowRoot, step: number): Promise<void> {
+    root.querySelector<HTMLElement>('footer [variant="primary"]')!.click();
+    await waitUntil(() =>
+      root.querySelector('.steps')?.textContent?.includes('Step ' + step)
+    );
+  }
+
+  const baseUrl = location.origin + '/mcp/v1';
+  const scoped = baseUrl + '/sets/docs';
+  const clients = [
+    'other',
+    'claude-code',
+    'codex-cli',
+    'cursor',
+    'gemini-cli',
+    'vscode',
+    'claude-connector',
+  ];
+  function checkCommand(client: string, command: string, url: string): void {
+    expect(command).not.to.match(/Bearer|Authorization|API_KEY/i);
+    if (client === 'cursor') {
+      const encoded = command.match(/config=([^']+)/)![1];
+      expect(JSON.parse(atob(decodeURIComponent(encoded)))).to.deep.equal({
+        url,
+      });
+    } else if (client === 'vscode') {
+      expect(JSON.parse(command.match(/\{.*\}/)![0])).to.deep.equal({
+        name: 'preloop',
+        type: 'http',
+        url,
+      });
+    } else if (client === 'other' || client === 'claude-connector') {
+      expect(command).to.equal(url);
+    } else {
+      expect(command).to.include(url);
+      if (client === 'codex-cli')
+        expect(command).to.include('codex mcp login preloop');
+      if (client === 'claude-code')
+        expect(command).to.include('--scope project');
+    }
+  }
+
+  it('uses the reviewed personal URL in every copied setup, including encoded installs', async () => {
+    const root = await connect();
+    await toggle(root);
+    for (const client of clients) {
+      edit(root, 'select:has(option[value="cursor"])', client);
+      await advance(root, 2);
+      await advance(root, 3);
+      expect(root.querySelector('code')?.textContent).to.equal(
+        baseUrl + '/discovery'
+      );
+      await advance(root, 4);
+      const url = await copied(root, 'Copy endpoint');
+      expect(url).to.equal(baseUrl + '/discovery');
+      expect(root.querySelector('code')?.textContent).to.equal(url);
+      const code = root.querySelector('pre')?.textContent;
+      if (code) expect(await copied(root, 'Copy setup command')).to.equal(code);
+      checkCommand(client, code || url, url);
+      expect(root.textContent)
+        .to.include('search_tools')
+        .and.include('call_tool');
+      for (let i = 3; i > 0; i--) {
+        root.querySelector<HTMLElement>('footer sl-button')!.click();
+        await waitUntil(() =>
+          root.querySelector('.steps')?.textContent?.includes('Step ' + i)
+        );
+      }
+    }
+    await toggle(root, false);
+    await advance(root, 2);
+    await advance(root, 3);
+    await advance(root, 4);
+    expect(await copied(root, 'Copy endpoint')).to.equal(baseUrl);
+  });
+
+  it('keeps an existing binding scoped, never starts registration, and refuses a missing set', async () => {
+    const root = await connect();
+    await toggle(root);
+    edit(root, 'select', 'key');
+    await waitUntil(() => root.querySelector('option[value="key:binding"]'));
+    edit(root, 'select:has(option[value="key:binding"])', 'key:binding');
+    await waitUntil(() => root.querySelector('sl-switch'));
+    expect(
+      root.querySelector('select:has(option[value="selection"])')
+    ).to.have.property('disabled', true);
+    expect(root.querySelector('[data-managed]')).to.be.null;
+    await toggle(root);
+    await advance(root, 2);
+    await advance(root, 3);
+    await advance(root, 4);
+    expect(await copied(root, 'Copy endpoint')).to.equal(scoped + '/discovery');
+    expect(root.querySelector('pre')).to.be.null;
+    available = false;
+    root.querySelector<HTMLElement>('footer [variant=primary]')!.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.querySelector('sl-copy-button')).to.be.null;
+    available = true;
+    root.querySelector<HTMLElement>('[role=alert] sl-button')!.click();
+    await waitUntil(() => root.querySelector('sl-copy-button,sl-switch'));
+    expect(root.querySelector('sl-copy-button')).to.be.null;
+    expect(root.querySelector('sl-switch')).to.have.property('checked', false);
+  });
+
+  it('discards the previous account’s setup immediately on disposal', async () => {
+    const root = await connect();
+    await toggle(root);
+    session.cache.dispose();
+    await waitUntil(() => !root.querySelector('sl-dialog'));
+  });
+
+  it('resets the URL when the assignment or managed owner changes', async () => {
+    const root = await connect();
+    await toggle(root);
+    edit(root, 'select:has(option[value="selection"])', docs.id);
+    await waitUntil(
+      () => root.querySelector<HTMLInputElement>('sl-switch')?.checked === false
+    );
+    await toggle(root);
+    root.querySelector<HTMLElement>('[data-managed]')!.click();
+    const wizard = () =>
+      root.querySelector('preloop-deploy-wizard')?.shadowRoot;
+    await waitUntil(
+      () =>
+        wizard()?.querySelector<HTMLInputElement>(selected)?.value === docs.id
+    );
+    expect(wizard()!.querySelector('section.notice')!.textContent).to.include(
+      scoped + '/discovery'
+    );
+    edit(wizard()!, '[label=Owner]', 'owner');
+    await waitUntil(
+      () =>
+        !wizard()!
+          .querySelector('section.notice')
+          ?.textContent?.includes('/discovery')
+    );
+    expect(wizard()!.querySelector('section.notice')!.textContent).to.include(
+      scoped
+    );
+  });
+
+  it('keeps the expanded tool set URL, tooltip, clipboard and wizard together until collapse', async () => {
+    const panel = await fixture(
+      html`<tool-sets-panel .session=${session}></tool-sets-panel>`
+    );
+    const host =
+      panel.shadowRoot!.querySelector('tool-set-directory')!.shadowRoot!;
+    const list = () => host.querySelector('tool-directory-list')?.shadowRoot;
+    await waitUntil(() => list()?.querySelector('.action button'));
+    const expand = (): void =>
+      list()!.querySelector<HTMLElement>('.action button')!.click();
+    expand();
+    await waitUntil(() => list()?.querySelector('sl-switch'));
+    const root = list()!;
+    expect(root.querySelector('sl-copy-button')).to.have.property(
+      'value',
+      scoped
+    );
+    await toggle(root);
+    const url = scoped + '/discovery';
+    await waitUntil(() => root.querySelector('code')?.textContent === url);
+    expect(root.querySelector('span[title="' + url + '"]')).to.exist;
+    expect(await copied(root, 'Copy endpoint')).to.equal(url);
+    [...root.querySelectorAll('sl-button')]
+      .find((b) => b.textContent?.includes('Connect an agent'))!
+      .click();
+    await waitUntil(() => host.querySelector('mcp-setup-dialog'));
+    const dialog = host.querySelector('mcp-setup-dialog')!;
+    expect(await copied(dialog.shadowRoot!, 'Copy discovery URL')).to.equal(
+      url
+    );
+    const wizard = await custom(dialog.shadowRoot!);
+    await waitUntil(() =>
+      wizard.querySelector('section.notice')?.textContent?.includes(url)
+    );
+    dialog.dispatchEvent(new Event('close'));
+    await waitUntil(() => !host.querySelector('mcp-setup-dialog'));
+    expand();
+    await waitUntil(() => !root.querySelector('sl-switch'));
+    expand();
+    await waitUntil(() => root.querySelector('sl-switch'));
+    expect(await copied(root, 'Copy endpoint')).to.equal(scoped);
+  });
+
+  it('preserves the reviewed Add receipt path and drops the option on a changed binding', async () => {
+    permissions.push('manage_tools');
+    const host = await fixture(
+      html`<add-agent .session=${session}></add-agent>`
+    );
+    const receipt = {
+      operation_id: 'operation',
+      credential_id: 'binding',
+      state: 'verified',
+      endpoint: '/mcp/v1/sets/docs',
+    };
+    Object.assign(host, { step: 3, receipt });
+    const root = host.shadowRoot!;
+    await waitUntil(() => root.querySelector('[data-endpoint]'));
+    expect(root.querySelector('[data-endpoint]')?.textContent).to.equal(scoped);
+    await toggle(root);
+    root.querySelector<HTMLElement>('[data-copy=endpoint]')!.click();
+    expect(clipboard.lastCall.args[0]).to.equal(scoped + '/discovery');
+    Object.assign(host, {
+      receipt: { ...receipt, credential_id: 'replacement' },
+    });
+    await waitUntil(
+      () => root.querySelector('[data-endpoint]')?.textContent === scoped
+    );
+    Object.assign(host, { receipt: { ...receipt, state: 'changed' } });
+    await waitUntil(() => !root.querySelector('sl-switch'));
+    expect(root.querySelector('[data-copy=endpoint]')).to.be.null;
+  });
+
+  async function guided(): Promise<ShadowRoot> {
+    permissions.push('view_mcp_servers');
+    const page = await fixture(
+      html`<connection-setup-page
+        .session=${session}
+        address="/console/tools?setup=mcp&setup_service=service"
+      ></connection-setup-page>`
+    );
+    const host = () => page.shadowRoot!.querySelector('mcp-connection-setup');
+    await waitUntil(() => host()?.shadowRoot?.querySelector('ol'));
+    return host()!.shadowRoot!;
+  }
+
+  it('carries the scoped URL through guided setup, all copy controls and the managed handoff', async () => {
+    const root = await guided();
+    const select = 'select:has(option[value="docs"])';
+    await waitUntil(() => root.querySelector(select));
+    expect(root.querySelector('sl-switch')).to.be.null;
+    edit(root, select, 'docs');
+    await waitUntil(() => root.querySelector('sl-switch'));
+    await toggle(root);
+    const url = scoped + '/discovery';
+    for (const id of clients) {
+      edit(root, 'select:has(option[value=cursor])', id);
+      await (root.host as LitElement).updateComplete;
+      expect(root.querySelector('pre')?.textContent).to.equal(url);
+      const code = root.querySelector<HTMLInputElement>(
+        '[copy-label="Copy client configuration"]'
+      )!.value;
+      checkCommand(id, code, url);
+      if (code !== url)
+        expect(
+          root.querySelector('[copy-label="Copy endpoint"]')
+        ).to.have.property('value', url);
+      expect(root.textContent)
+        .to.include('search_tools')
+        .and.include('call_tool');
+    }
+    expect(await copied(root, 'Copy client configuration')).to.equal(url);
+    root.querySelector<HTMLElement>('[data-managed]')!.click();
+    const wizard = () =>
+      root.querySelector('preloop-deploy-wizard')?.shadowRoot;
+    await waitUntil(() =>
+      wizard()?.querySelector('section.notice')?.textContent?.includes(url)
+    );
+    wizard()!.querySelector<HTMLElement>('.wizard-back')!.click();
+    await waitUntil(() => !wizard());
+    edit(root, select, '');
+    await waitUntil(() => !root.querySelector('sl-switch'));
+    expect(root.querySelector('sl-copy-button')).to.be.null;
+    edit(root, select, 'docs');
+    await waitUntil(() => root.querySelector('sl-switch'));
+    expect(root.querySelector('sl-switch')).to.have.property('checked', false);
+    Object.assign(root.host, { inventoryReady: false });
+    await waitUntil(() => !root.querySelector('sl-switch'));
+    expect(root.querySelector('sl-copy-button')).to.be.null;
+  });
+
+  it('keeps member setup under every assigned limit and blocks lost access before a new account renders', async () => {
+    permissions.splice(0, 2);
+    api.stub
+      .withArgs('/api/v1/tool-sets')
+      .callsFake(async () => Response.json({}, { status: 403 }));
+    api.stub.withArgs('/api/v1/tool-sets/mine').callsFake(async () =>
+      Response.json({
+        can_manage: false,
+        assignments: [{ ...docs, source: 'team', label: 'Team' }],
+      })
+    );
+    const root = await guided();
+    await waitUntil(() => root.querySelector('sl-switch'));
+    await toggle(root);
+    expect(await copied(root, 'Copy client configuration')).to.equal(
+      scoped + '/discovery'
+    );
+    expect(root.querySelector('[data-managed]')).to.be.null;
+    Object.assign(root.host, {
+      memberAccess: {
+        can_manage: false,
+        assignments: [{ ...docs, enabled: false }],
+      },
+    });
+    await waitUntil(() => !root.querySelector('sl-switch'));
+    expect(root.querySelector('sl-copy-button')).to.be.null;
+    Object.assign(root.host, { memberAccess: null });
+    await waitUntil(() => root.textContent?.includes('access is unavailable'));
+    expect(root.querySelector('sl-copy-button')).to.be.null;
+    session.cache.dispose();
+    await waitUntil(() => !root.host.isConnected || !root.querySelector('ol'));
+  });
+
+  it('keeps upstream discovery and personal provider sign-in ahead of client discovery', async () => {
+    api.stub.withArgs('/api/v1/mcp-servers').callsFake(async () =>
+      Response.json([
+        {
+          id: 'service',
+          name: 'Service',
+          status: 'active',
+          connection_mode: 'per_member',
+          auth_type: 'oauth',
+          connection_state: 'connected',
+        },
+      ])
+    );
+    const root = await guided();
+    await waitUntil(() => root.querySelector('option[value=docs]'));
+    edit(root, 'select:has(option[value=docs])', 'docs');
+    await waitUntil(() =>
+      root.textContent?.includes('Authorize your own provider sign-in first')
+    );
+    expect(root.querySelector('sl-copy-button,sl-switch,[data-managed]')).to.be
+      .null;
+  });
+
+  it('keeps Classic guided client setup on the original scoped configuration', async () => {
+    session.enabled = false;
+    setNewConsoleForTest(false);
+    const root = await guided();
+    await waitUntil(() => root.querySelector('option[value=docs]'));
+    edit(root, 'select:has(option[value=docs])', 'docs');
+    await waitUntil(() => root.querySelector('sl-copy-button'));
+    expect(root.querySelector('sl-switch,[data-managed]')).to.be.null;
+    expect(await copied(root, 'Copy client configuration')).to.equal(scoped);
+  });
+
+  it('matches Find phrases only on the eligible existing action', () => {
+    const find = (): readonly string[] => {
+      const access = {
+        can: (wanted: string[]) => wanted.some((p) => permissions.includes(p)),
+        feature: () => false,
+        capability: () => false,
+        fleetAllowed: false,
+        superuser: false,
+        ciSetup: false,
+      };
+      const action = addActionsFor(access, navigationTree(access), []).find(
+        (row) => row.id === 'agent.connect'
+      )!;
+      expect(action.href).to.equal(
+        '/console/agents/connections?dialog=connect'
+      );
+      return action.phrases;
+    };
+    expect(find())
+      .to.include('tool discovery')
+      .and.include('set up a managed agent');
+    permissions.splice(0, 1);
+    expect(find()).not.to.include('register an agent');
+  });
+
+  it('refuses another member’s setup without exposing their endpoint', async () => {
+    api.stub.withArgs(sinon.match(/connections\/setup/)).callsFake(async () =>
+      Response.json({
+        member: 'other',
+        sets: [],
+        bound: null,
+        slug: null,
+        servers: [],
+      })
+    );
+    const host = await fixture(
+      html`<connect-agent .session=${session}></connect-agent>`
+    );
+    await waitUntil(() => host.shadowRoot?.querySelector('[role=alert]'));
+    expect(
+      host.shadowRoot!.querySelector('sl-switch,[data-managed],sl-copy-button')
+    ).to.be.null;
+    expect(
+      host.shadowRoot!.querySelector('footer [variant=primary]')
+    ).to.have.property('disabled', true);
+  });
+
+  it('allows self-only setup without reading the server catalogue or assigning a set', async () => {
+    permissions.splice(1, 1);
+    const root = await custom(await dialog());
+    await waitUntil(() => root.querySelector('[name=usage]'));
+    expect(root.querySelector('[label=Owner],[data-create-set]')).to.be.null;
+    expect(root.querySelector('section.notice')?.textContent).to.include(
+      'No direct tool set'
+    );
+    expect(api.callsTo(/tool-sets|mcp-servers|tools\/summary/)).to.be.empty;
+  });
+
+  it('retries optional inline catalogue reads with the draft and scope intact', async () => {
+    const root = await custom(await dialog());
+    await waitUntil(() => root.querySelector('[data-create-set]'));
+    edit(root, '[name=display_name]', 'Reader');
+    const create = root.querySelector<HTMLElement>('[data-create-set]')!;
+    const servers = api.stub.withArgs('/api/v1/mcp-servers');
+    servers.onFirstCall().resolves(Response.json({}, { status: 403 }));
+    servers.onSecondCall().resolves(Response.json([]));
+    create.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.querySelector('tool-sets-panel')).to.be.null;
+    create.click();
+    await waitUntil(() => root.querySelector('tool-sets-panel'));
+    root
+      .querySelector('tool-sets-panel')!
+      .dispatchEvent(new Event('tool-set-cancel'));
+    await waitUntil(() => !root.querySelector('tool-sets-panel'));
+    expect(root.querySelector('[name=display_name]')).to.have.property(
+      'value',
+      'Reader'
+    );
+    expect(root.querySelector(selected)).to.have.property('value', '');
+  });
+
+  it('reviews an unknown tool count before acknowledgement without loading server details', async () => {
+    api.stub
+      .withArgs('/api/v1/tools/summary')
+      .callsFake(async () => Response.json({}, { status: 403 }));
+    const root = await custom(await dialog('docs'));
+    await waitUntil(() => root.querySelector('[data-empty-set]'));
+    expect(api.callsTo('/api/v1/mcp-servers')).to.be.empty;
+    const review = root.querySelector('section.notice')!;
+    const ack = root.querySelector<HTMLInputElement>('[data-empty-set]')!;
+    expect(
+      review.compareDocumentPosition(ack) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.ok;
+    expect(review.textContent).to.include('Documents').and.include(scoped);
+    expect(ack.textContent).to.include('unavailable');
+    edit(root, '[name=display_name]', 'Reader');
+    await (root.host as LitElement).updateComplete;
+    expect(root.querySelector(registration)).to.have.property('disabled', true);
+    ack.checked = true;
+    ack.dispatchEvent(new Event('sl-change'));
+    await waitUntil(
+      () => !root.querySelector<HTMLButtonElement>(registration)?.disabled
+    );
+    edit(root, selected, '');
+    await waitUntil(() => !root.querySelector('[data-empty-set]'));
+    edit(root, selected, docs.id);
+    await waitUntil(() => root.querySelector('[data-empty-set]'));
+    expect(root.querySelector('[data-empty-set]')).to.have.property(
+      'checked',
+      false
+    );
+  });
+
+  it('waits for the issued binding’s successful use through failed checks, search and unrelated activity', async () => {
+    permissions.push('view_agents');
+    const root = await custom(await dialog());
+    await waitUntil(() => root.querySelector('sl-option[value=owner]'));
+    const host = root.host as LitElement & {
+      startFirstDataPolling(id: string): void;
+      cancelFirstDataPolling(): void;
+    };
+    const agent = 'example-agent';
+    const checks = api.stub.withArgs(
+      '/api/v1/agents/' + agent + '/credentials'
+    );
+    checks.onFirstCall().resolves(Response.json({}, { status: 403 }));
+    const used = '2026-01-01T10:00:00Z';
+    // Search and refusal leave the managed credential's last use unchanged.
+    checks
+      .onSecondCall()
+      .resolves(
+        Response.json([{ id: 'issued' }, { id: 'other', last_used_at: used }])
+      );
+    checks
+      .onThirdCall()
+      .resolves(Response.json([{ id: 'issued', last_used_at: used }]));
+    Object.assign(host, {
+      customAgentId: agent,
+      customCredentialId: 'issued',
+      customSubStep: 'result',
+      customCredentialToken: '[hidden]',
+      discovery: true,
+    });
+    await host.updateComplete;
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    const check = async (): Promise<void> => {
+      await clock.tickAsync(2500);
+      await new Promise(requestAnimationFrame);
+    };
+    try {
+      host.startFirstDataPolling(agent);
+      await check();
+      expect(checks.callCount).to.equal(1);
+      expect(root.querySelector('.check-status')?.textContent).to.include(
+        'Could not check the connection'
+      );
+      expect(root.querySelector('[data-key]')).to.exist;
+      await check();
+      expect(root.textContent).not.to.include('Agent credential used');
+      expect(root.querySelector('[data-key]')).to.exist;
+      await check();
+      expect(root.textContent).to.include('Agent credential used');
+      expect(root.querySelector('[data-key]')).to.be.null;
+      expect(checks.callCount).to.equal(3);
+    } finally {
+      host.cancelFirstDataPolling();
+      clock.restore();
+    }
+  });
+
+  it('uses the confirmed saved scope only and withholds disabled row setup', async () => {
+    docs.enabled = false;
+    const host = await fixture(
+      html`<tool-set-directory .session=${session}></tool-set-directory>`
+    );
+    const root = host.shadowRoot!;
+    const list = () => root.querySelector('tool-directory-list')?.shadowRoot;
+    await waitUntil(() => list()?.querySelector('.action button'));
+    list()!.querySelector<HTMLElement>('.action button')!.click();
+    await waitUntil(() => list()?.querySelector('.details sl-button'));
+    expect(list()!.querySelector('sl-switch,sl-copy-button')).to.be.null;
+    const connect = [...list()!.querySelectorAll('sl-button')].find((b) =>
+      b.textContent?.includes('Connect an agent')
+    )!;
+    connect.click();
+    await (host as LitElement).updateComplete;
+    expect(root.querySelector('mcp-setup-dialog')).to.be.null;
+    Object.assign(host, {
+      stage: 'saved',
+      draft: { ...docs, slug: 'old' },
+      selected: { ...docs, enabled: true },
+    });
+    await waitUntil(() => root.querySelector('sl-switch'));
+    await toggle(root);
+    expect(await copied(root, 'Copy endpoint')).to.equal(scoped + '/discovery');
+    session.cache.dispose();
+    await waitUntil(() => !root.querySelector('sl-switch'));
+  });
+
+  it('limits the managed receipt to the chosen usage and copies only its scoped address', async () => {
+    const root = await custom(await dialog('docs'));
+    await waitUntil(
+      () => root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+    );
+    // Render an inert receipt without registering, polling or issuing a key.
+    Object.assign(root.host, {
+      customSubStep: 'result',
+      customCredentialToken: '[hidden]',
+    });
+    await waitUntil(() => root.querySelector('sl-switch'));
+    expect(root.querySelector('.command-code')?.textContent).to.equal(scoped);
+    expect(root.querySelector('.command-snippet')).to.be.null;
+    await toggle(root);
+    const url = scoped + '/discovery';
+    expect(root.querySelector('.command-code')?.textContent).to.equal(url);
+    const copy = root.querySelector('sl-copy-button:not([data-key])')!;
+    copy.shadowRoot!.querySelector('button')!.click();
+    await waitUntil(() => clipboard.calledOnce);
+    expect(clipboard.lastCall.args[0]).to.equal(url);
+    expect(root.textContent)
+      .to.include('search_tools')
+      .and.include('call_tool');
+    Object.assign(root.host, { customUsage: 'both' });
+    await waitUntil(() => root.querySelector('.command-snippet'));
+    expect(root.querySelector('sl-switch')).to.have.property('checked', false);
+    await toggle(root);
+    expect(root.textContent)
+      .to.include('search_tools')
+      .and.include('call_tool');
+    Object.assign(root.host, { customUsage: 'models' });
+    await waitUntil(() => !root.querySelector('sl-switch'));
+    expect(root.textContent)
+      .not.to.include('/mcp/v1')
+      .and.not.to.include('Authorization header');
+    expect(root.querySelector('.command-snippet')).to.exist;
+    expect(root.textContent).not.to.include('Searching alone');
+  });
+
+  it('uses the requested discovery endpoint in supported key command strings', () => {
+    for (const url of [baseUrl + '/discovery', scoped + '/discovery']) {
+      for (const client of [
+        'Cursor',
+        'Claude Code',
+        'Codex CLI',
+        'Gemini CLI',
+        'VS Code',
+      ] as const) {
+        const command = mcpSetupCommand(
+          client,
+          '[hidden]',
+          location.origin,
+          url
+        );
+        if (client === 'Cursor') {
+          const config = atob(
+            decodeURIComponent(command.match(/config=([^']+)/)![1])
+          );
+          expect(JSON.parse(config).url).to.equal(url);
+        } else if (client === 'VS Code') {
+          expect(JSON.parse(command.match(/\{.*\}/)![0]).url).to.equal(url);
+        } else expect(command).to.include(url);
+        if (client === 'Codex CLI')
+          expect(command).to.include('--bearer-token-env-var PRELOOP_MCP_KEY');
+      }
+    }
+  });
+
+  it('keeps Classic custom setup and Back separate from personal client commands', async () => {
+    session.enabled = false;
+    setNewConsoleForTest(false);
+    const root = await dialog('docs');
+    const wizard = await custom(root);
+    await waitUntil(
+      () => wizard.querySelector<HTMLInputElement>(selected)?.value === docs.id
+    );
+    expect(wizard.querySelector('[name="usage"]')).to.have.property(
+      'value',
+      'mcp'
+    );
+    expect(wizard.textContent).to.include('Step 1 of 2');
+    expect(wizard.textContent).not.to.include('What this allows');
+    wizard.querySelector<HTMLElement>('.wizard-back')!.click();
+    await waitUntil(() => !root.querySelector('preloop-deploy-wizard'));
+    expect(root.querySelector('pre')!.textContent).to.include(
+      '/mcp/v1/sets/docs'
+    );
+  });
+
+  it('reviews the exact set and owner from New Tools and only the active usage', async () => {
+    const panel = await fixture(
+      html`<tool-sets-panel .session=${session}></tool-sets-panel>`
+    );
+    const directory =
+      panel.shadowRoot!.querySelector('tool-set-directory')!.shadowRoot!;
+    const list = (): ShadowRoot | null | undefined =>
+      directory.querySelector('tool-directory-list')?.shadowRoot;
+    await waitUntil(() => list()?.querySelector('.action button'));
+    list()!.querySelector<HTMLElement>('.action button')!.click();
+    await waitUntil(() => list()?.querySelector('.details sl-button'));
+    [...list()!.querySelectorAll('sl-button')]
+      .find((b) => b.textContent?.includes('Connect an agent'))!
+      .click();
+    await waitUntil(() => directory.querySelector('mcp-setup-dialog'));
+    const root = await custom(
+      directory.querySelector('mcp-setup-dialog')!.shadowRoot!
+    );
+    await waitUntil(
+      () => root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+    );
+    edit(root, '[label="Owner"]', 'owner');
+    edit(root, '[name="display_name"]', 'Reader');
+    await waitUntil(
+      () => !root.querySelector<HTMLButtonElement>(registration)?.disabled
+    );
+    const notice = (): string =>
+      root.querySelector('section.notice')?.textContent ?? '';
+    expect(notice())
+      .to.include('What this allows')
+      .and.include('Documents')
+      .and.include('Team member');
+    edit(root, '[name="usage"]', 'models');
+    await waitUntil(() => !root.querySelector(selected));
+    root.querySelector<HTMLElement>(registration)!.click();
+    await waitUntil(() => root.querySelector('.wizard-summary'));
+    expect(notice())
+      .to.include('What this allows')
+      .and.not.include('Documents');
+    root.querySelector<HTMLElement>('.wizard-back')!.click();
+    await waitUntil(() => root.querySelector('[name="usage"]'));
+    edit(root, '[name="usage"]', 'both');
+    await waitUntil(() => root.querySelector(selected));
+    root.querySelector<HTMLElement>(registration)!.click();
+    await waitUntil(() => root.querySelector('.wizard-summary'));
+    expect(notice()).to.include('Documents');
+  });
+
+  for (const reason of [
+    'denied permission',
+    'changed identity',
+    'missing set',
+    'disabled set',
+  ]) {
+    it(
+      'blocks registration for ' +
+        reason +
+        ' without falling back to account access',
+      async () => {
+        if (reason === 'denied permission') permissions.splice(0, 1);
+        if (reason === 'changed identity') account = 'elsewhere';
+        if (reason === 'disabled set') docs.enabled = false;
+        if (reason === 'missing set') available = false;
+        const root = await custom(await dialog('docs'));
+        await waitUntil(
+          () =>
+            root.querySelector('[role=alert]') ||
+            root.querySelector('sl-option[value="owner"]')
+        );
+        expect(root.querySelector('[role=alert]')).to.exist;
+        expect(root.querySelector(registration)).to.be.null;
+        expect(root.querySelector('[data-create-set]')).to.be.null;
+        if (!reason.endsWith('set'))
+          expect(api.callsTo('/api/v1/tool-sets')).to.be.empty;
+      }
+    );
+  }
+
+  it('keeps personal and managed setup distinct and returns to the selected app and set', async () => {
+    const host = await fixture<ConnectAgent>(
+      html`<connect-agent .session=${session}></connect-agent>`
+    );
+    const root = host.shadowRoot!;
+    await waitUntil(() => root.querySelector('option[value="selection"]'));
+    edit(root, 'select:has(option[value="cursor"])', 'cursor');
+    edit(root, 'select:has(option[value="selection"])', docs.id);
+    await host.updateComplete;
+    await waitUntil(
+      () =>
+        api.callsTo(path + '/setup').length === 2 &&
+        !!root.querySelector('[data-managed]') &&
+        !root.querySelector('sl-skeleton')
+    );
+    const action = root.querySelector<HTMLElement>('[data-managed]');
+    expect(action).to.exist;
+    action!.click();
+    await waitUntil(
+      () =>
+        root
+          .querySelector('preloop-deploy-wizard')
+          ?.shadowRoot?.querySelector<HTMLInputElement>(selected)?.value ===
+        docs.id
+    );
+    const wizard = root.querySelector('preloop-deploy-wizard')!.shadowRoot!;
+    expect(root.querySelector('footer')).to.be.null;
+    expect(wizard.querySelector('[name="usage"]')).to.have.property(
+      'value',
+      'mcp'
+    );
+    wizard.querySelector<HTMLElement>('.wizard-back')!.click();
+    await waitUntil(() => root.querySelector('[data-managed]'));
+    expect(
+      root.querySelector('select:has(option[value="cursor"])')
+    ).to.have.property('value', 'cursor');
+    expect(
+      root.querySelector('select:has(option[value="selection"])')
+    ).to.have.property('value', docs.id);
+    edit(root, 'select', 'key');
+    await waitUntil(
+      () => root.querySelector('option[value="cursor"]') === null
+    );
+    expect(root.querySelector('[data-managed]')).to.be.null;
+  });
+
+  it('offers no managed identity or existing key without agent permission', async () => {
+    permissions.splice(0, 1);
+    const host = await fixture<ConnectAgent>(
+      html`<connect-agent .session=${session}></connect-agent>`
+    );
+    const root = host.shadowRoot!;
+    await waitUntil(() => root.querySelector('option[value="selection"]'));
+    expect(root.querySelector('[data-managed], option[value="key"]')).to.be
+      .null;
+  });
+
+  it('keeps an inline set in one wizard, preserves the draft on cancel and forgets it on scope loss', async () => {
+    const root = await custom(await dialog());
+    await waitUntil(() => root.querySelector('sl-option[value="owner"]'));
+    edit(root, '[name="display_name"]', 'Reader');
+    edit(root, '[label="Owner"]', 'owner');
+    const open = async (): Promise<ShadowRoot> => {
+      root.querySelector<HTMLElement>('[data-create-set]')!.click();
+      await waitUntil(() =>
+        root.querySelector('tool-sets-panel')?.shadowRoot?.querySelector('form')
+      );
+      expect(root.querySelectorAll('tool-sets-panel')).to.have.length(1);
+      return root.querySelector('tool-sets-panel')!.shadowRoot!;
+    };
+    const editor = await open();
+    expect(editor.querySelector('tool-set-directory')).to.be.null;
+    editor.querySelector<HTMLElement>('footer sl-button:last-child')!.click();
+    await waitUntil(() => !root.querySelector('tool-sets-panel'));
+    expect(root.querySelector('[name="display_name"]')).to.have.property(
+      'value',
+      'Reader'
+    );
+    await open();
+    const panel = root.querySelector('tool-sets-panel')!;
+    panel.dispatchEvent(
+      new CustomEvent('tool-set-created', {
+        detail: {
+          ...docs,
+          id: 'empty',
+          slug: 'empty',
+          name: 'Empty',
+          members: [],
+          include_builtins: false,
+        },
+      })
+    );
+    await waitUntil(() => root.querySelector('[data-empty-set]'));
+    expect(root.querySelector(selected)).to.have.property('value', 'empty');
+    expect(root.querySelector('[label="Owner"]')).to.have.property(
+      'value',
+      'owner'
+    );
+    expect(root.querySelector(registration)).to.have.property('disabled', true);
+    expect(root.querySelector('section.notice')?.textContent).to.include(
+      'Empty'
+    );
+    session.cache.dispose();
+    await waitUntil(() => !root.querySelector('[name="display_name"]'));
+    expect(root.querySelector(registration)).to.be.null;
+  });
+
+  it('reaches the inline editor by keyboard without horizontal overflow', async () => {
+    await loadShoelaceTokens();
+    const root = await custom(await dialog('docs'));
+    await waitUntil(() => root.querySelector('sl-option[value="owner"]'));
+    for (const width of [390, 820, 1280, 1440]) {
+      await setViewport({ width, height: width === 390 ? 844 : 900 });
+      const form = root.querySelector<HTMLElement>('.wizard-shell')!;
+      expect(form.scrollWidth).to.be.at.most(form.clientWidth + 1);
+    }
+    const create = root.querySelector<HTMLElement>('[data-create-set]')!;
+    create.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() =>
+      root.querySelector('tool-sets-panel')?.shadowRoot?.querySelector('form')
+    );
+    await sendKeys({ press: 'Escape' });
+    await waitUntil(() => !root.querySelector('tool-sets-panel'));
+    expect(root.querySelector('[name="usage"]')).to.exist;
+  });
+});

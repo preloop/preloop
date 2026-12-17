@@ -4,6 +4,8 @@ import { parseUTCDate } from '../../utils/date';
 import { REST_API_PREFIX } from '../../api-path';
 import type { ConsoleSession } from '../../console-session';
 import { hasPermission } from '../../permissions';
+import { focusFormTitle } from '../../services/console-form';
+import { discoveryToggle, mcpEndpoint } from '../../components/mcp-discovery';
 import {
   Directory,
   request,
@@ -59,6 +61,8 @@ export class ConnectAgent extends LitElement {
   @property({ attribute: false }) session!: ConsoleSession;
   @state() private step = 0;
   @state() private options?: Setup;
+  @state() private managed = false;
+  @state() private discovery = false;
   @state() private kind: 'app' | 'key' = 'app';
   @state() private selected = '';
   @state() private endpoint = '';
@@ -105,6 +109,7 @@ export class ConnectAgent extends LitElement {
         padding-left: var(--sl-spacing-medium);
       }
       pre {
+        margin: 0;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
         max-width: 100%;
@@ -123,10 +128,27 @@ export class ConnectAgent extends LitElement {
       }
     `,
   ];
-  protected firstUpdated(): void {
-    this.choose('app');
+  private release?: () => void;
+  private managedFocus?: AbortController;
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (!changed.has('session')) return;
+    this.managedFocus?.abort();
+    this.release?.();
+    this.release = this.session.cache.onDispose(() => {
+      this.discovery = this.managed = false;
+      this.requestUpdate();
+    });
+    this.step = 0;
+    this.options = this.baseline = undefined;
+    this.managed = this.verified = this.confirmed = false;
+    this.app = 'other';
+    if (this.live) this.choose('app');
   }
   disconnectedCallback(): void {
+    this.managedFocus?.abort();
+    this.release?.();
+    this.managed = this.discovery = false;
     this.generation++;
     this.life.abort();
     this.choices?.pager.disconnect();
@@ -142,6 +164,7 @@ export class ConnectAgent extends LitElement {
     );
   }
   private choose(kind: 'app' | 'key'): void {
+    this.discovery = false;
     this.kind = kind;
     this.selected = this.endpoint = '';
     this.provider = 0;
@@ -167,6 +190,13 @@ export class ConnectAgent extends LitElement {
       );
       if (ticket !== this.generation || !this.live) return;
       const reviewed = this.checks.slice(0, this.provider);
+      if (this.options && !this.sameAccess(options, this.options))
+        this.discovery = false;
+      if (
+        options.member !== this.session.cache.scope.effectivePerson ||
+        ((this.endpoint || options.bound) && !options.slug)
+      )
+        throw new Error('Connection unavailable');
       this.options = options;
       // Consenting to one service may coincide with a change to a previous one.
       if (
@@ -181,7 +211,10 @@ export class ConnectAgent extends LitElement {
       return options;
     } catch {
       if (ticket === this.generation && this.live) {
-        this.options = undefined;
+        this.discovery = false;
+        this.step = this.provider = 0;
+        this.verified = this.confirmed = false;
+        this.baseline = this.options = undefined;
         this.error =
           'Could not load available connections. Check the binding and your access.';
       }
@@ -189,14 +222,22 @@ export class ConnectAgent extends LitElement {
       if (ticket === this.generation) this.busy = false;
     }
   }
-  private get url(): string {
+  private sameAccess(a: Setup, b: Setup): boolean {
     return (
-      location.origin +
-      '/mcp/v1' +
-      (this.options?.slug
-        ? '/sets/' + encodeURIComponent(this.options.slug)
-        : '')
+      a.slug === b.slug &&
+      a.bound === b.bound &&
+      a.member === b.member &&
+      a.agent_id === b.agent_id &&
+      JSON.stringify(a.servers) === JSON.stringify(b.servers)
     );
+  }
+  private get url(): string {
+    return mcpEndpoint(this.options?.slug ?? '', this.discovery);
+  }
+  private mode(): unknown {
+    return this.session.enabled
+      ? discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))
+      : nothing;
   }
   private get selectedRow(): Connection | undefined {
     return this.choices?.pager.rows.find((c) => c.id === this.selected);
@@ -223,6 +264,7 @@ export class ConnectAgent extends LitElement {
     return this.checks[this.provider];
   }
   private close = (): void => {
+    this.discovery = this.managed = false;
     this.dispatchEvent(new Event('setup-close'));
   };
   private async oauth(s: Service): Promise<void> {
@@ -314,14 +356,7 @@ export class ConnectAgent extends LitElement {
       const old = this.options!;
       const fresh = await this.read();
       if (!fresh) return;
-      if (
-        fresh.slug !== old.slug ||
-        fresh.bound !== old.bound ||
-        fresh.member !== old.member ||
-        fresh.agent_id !== old.agent_id ||
-        JSON.stringify(fresh.servers) !== JSON.stringify(old.servers) ||
-        !fresh.servers.every(serviceReady)
-      ) {
+      if (!this.sameAccess(fresh, old) || !fresh.servers.every(serviceReady)) {
         this.error =
           'A provider or access limit changed. Review sign-in again.';
         this.provider = 0;
@@ -348,14 +383,8 @@ export class ConnectAgent extends LitElement {
     const result = await this.read();
     if (!result) return;
     const baseline = this.baseline;
-    if (
-      !baseline ||
-      result.slug !== baseline.slug ||
-      result.bound !== baseline.bound ||
-      result.agent_id !== baseline.agent_id ||
-      result.member !== baseline.member ||
-      JSON.stringify(result.servers) !== JSON.stringify(baseline.servers)
-    ) {
+    if (!baseline || !this.sameAccess(result, baseline)) {
+      this.discovery = false;
       this.provider = 0;
       this.confirmed = false;
       this.step = 1;
@@ -390,6 +419,7 @@ export class ConnectAgent extends LitElement {
             this.selected = input(e);
             this.error = '';
             if (this.step === 0) {
+              this.discovery = false;
               this.endpoint = '';
               void this.read();
             }
@@ -405,6 +435,49 @@ export class ConnectAgent extends LitElement {
       ${pager?.pageFailed ? html`<p role="alert">Could not load connections. <sl-button size="small" @click=${() => pager.retry()}>Retry</sl-button></p>` : nothing}
       ${this.kind === 'key' && pager?.ready && !pager.rows.length ? html`<a href="/console/agents?dialog=add">Add an agent</a>` : nothing}`;
   }
+  /** Existing registrations and keys keep their own identity and limits. */
+  private get canRegister(): boolean {
+    const setup = this.options;
+    return (
+      this.session.enabled &&
+      hasPermission(this.session.permissions, 'manage_own_agents') &&
+      this.step === 0 &&
+      this.kind === 'app' &&
+      !this.selected &&
+      this.ready &&
+      !!setup &&
+      !setup.bound &&
+      !setup.agent_id &&
+      (!setup.slug || setup.can_preview)
+    );
+  }
+
+  private async openManaged(): Promise<void> {
+    const setup = this.options;
+    try {
+      await import('../../components/preloop-deploy-wizard');
+    } catch {
+      this.error = 'Could not load managed agent setup. Try again.';
+      return;
+    }
+    if (!this.live || !this.canRegister || setup !== this.options) return;
+    this.managed = true;
+    this.managedFocus = new AbortController();
+    await focusFormTitle(this, this.managedFocus.signal);
+  }
+
+  private async returnToConnection(): Promise<void> {
+    this.managedFocus?.abort();
+    this.managed = false;
+    await this.updateComplete;
+    const button =
+      this.renderRoot.querySelector<HTMLElementTagNameMap['sl-button']>(
+        '[data-managed]'
+      );
+    await button?.updateComplete;
+    if (button?.isConnected) button.focus();
+  }
+
   private connection(options?: Setup): unknown {
     return html`<p>
         Connect for tools only. Your model traffic stays where it is.
@@ -438,6 +511,7 @@ export class ConnectAgent extends LitElement {
                 >Tool set<select
                   ?disabled=${!!options.bound || this.busy}
                   @change=${(e: Event) => {
+                    this.discovery = false;
                     this.endpoint = input(e);
                     void this.read();
                   }}
@@ -449,6 +523,17 @@ export class ConnectAgent extends LitElement {
                 >Other limits still apply. The selected endpoint cannot expand
                 them.</small
               >`
+          : nothing
+      }
+      ${this.ready ? this.mode() : nothing}
+      ${
+        this.canRegister
+          ? html`<div class="line">
+              <span>Need a separate identity and key?</span>
+              <sl-button size="small" data-managed @click=${this.openManaged}
+                >Set up a managed agent</sl-button
+              >
+            </div>`
           : nothing
       }`;
   }
@@ -495,6 +580,7 @@ export class ConnectAgent extends LitElement {
         ${this.kind === 'key' ? 'the existing agent binding' : 'your Preloop membership'}
         under shared rules. Model traffic stays where it is.
       </p>
+      ${this.mode()}
       <code>${this.url}</code>
       ${options.servers.map((s) => html`<span>${s.name} · ${s.assignment || s.provider_identity || (s.mode === 'per_member' ? 'Your sign-in' : 'Shared connection')}</span>`)}
       ${
@@ -536,14 +622,25 @@ export class ConnectAgent extends LitElement {
       </div>
       ${
         config
-          ? html`<pre>${config.code}</pre>
-              <small>${config.instructions}</small>`
+          ? html`${
+                config.code !== this.url
+                  ? html`<div class="line">
+                      <pre>${config.code}</pre>
+                      <sl-copy-button
+                        .value=${config.code}
+                        copy-label="Copy setup command"
+                      ></sl-copy-button>
+                    </div>`
+                  : nothing
+              } <small>${config.instructions}</small>`
           : nothing
       }
+      ${this.discovery ? html`<small>Use <code>search_tools</code> to find available tools and <code>call_tool</code> to request one. Check the result in your app. Activity alone does not confirm success.</small>` : nothing}
       ${
         this.verified
           ? html`<p role="status">
-              New use recorded ${when(options.last_use)}.
+              New use recorded ${when(options.last_use)}. Check the result in
+              your app.
             </p>`
           : html` <p>
                 Waiting for the first attributed call. No call is sent
@@ -554,13 +651,31 @@ export class ConnectAgent extends LitElement {
   }
   render(): unknown {
     if (!this.live) return nothing;
-    const o = this.options;
     return html`<sl-dialog
       open
-      label="Connect an agent"
-      @sl-request-close=${this.close}
+      label=${this.managed ? 'Set up a managed agent' : 'Connect an agent'}
+      @sl-request-close=${(event: Event) => {
+        if (event.target === event.currentTarget) this.close();
+      }}
     >
-      <div class="fields">
+      ${
+        this.managed && this.canRegister
+          ? html`<preloop-deploy-wizard
+              .initialPath=${'custom'}
+              .initialUsage=${'mcp'}
+              .discovery=${this.discovery}
+              .initialSetSlug=${this.options?.slug ?? ''}
+              @deploy-cancel=${this.returnToConnection}
+              @deploy-wizard-done=${this.close}
+            ></preloop-deploy-wizard>`
+          : this.renderPersonalSetup()
+      }
+    </sl-dialog>`;
+  }
+
+  private renderPersonalSetup(): unknown {
+    const o = this.options;
+    return html`<div class="fields">
         <small class="steps" role="status"
           >Step ${this.step + 1} of 4 · ${steps[this.step]}</small
         >
@@ -592,7 +707,6 @@ export class ConnectAgent extends LitElement {
           @click=${this.next}
           >${this.step === 3 ? (this.verified ? 'Done' : 'Check connection') : this.step === 2 ? 'Connect an agent' : 'Continue'}</sl-button
         >
-      </footer>
-    </sl-dialog>`;
+      </footer>`;
   }
 }

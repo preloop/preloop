@@ -7,6 +7,8 @@ import { html, css, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { pageTitle } from '../utils/page-title';
 import { keyed } from 'lit/directives/keyed.js';
+import { ref } from 'lit/directives/ref.js';
+import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
 import { type ConsoleSession } from '../console-session';
 import {
   assignmentBlocker,
@@ -34,6 +36,7 @@ import { confirmDialog } from './confirm-dialog';
 import { type AllowsState } from './what-this-allows';
 import './what-this-allows';
 import './effective-access-preview';
+import type { MCPSetupDialog } from './mcp-setup-dialog';
 import './mcp-setup-dialog';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 
@@ -92,8 +95,6 @@ function assignHref(setId: string, caller?: Assignment): string {
   params.set('set', caller?.tool_set_id === setId ? 'clear' : setId);
   return '/console/people/access?' + params;
 }
-const endpoint = (slug: string): string =>
-  location.origin + '/mcp/v1/sets/' + encodeURIComponent(slug);
 const value = (e: Event): string => (e.target as HTMLInputElement).value;
 const checked = (e: Event): boolean => (e.target as HTMLInputElement).checked;
 const slug = (name: string): string =>
@@ -163,6 +164,14 @@ export class ToolSetDirectory extends LitElement {
   @state() private message = '';
   @state() private mode: Mode = 'read';
   @state() private clientSlug = '';
+  @state() private discoveryFor?: SetSummary;
+  @state() private savedDiscovery = false;
+  private forgetSession?: () => void;
+
+  /** Details disappear on collapse and when a virtualized row leaves the list. */
+  private readonly watchEndpoint = (element?: Element): void => {
+    if (!element) this.discoveryFor = undefined;
+  };
   @state() private builtin: { name: string; read_hint: boolean }[] = [];
   @state() private source = 'tools';
   @state() private confirmFuture = false;
@@ -211,7 +220,31 @@ export class ToolSetDirectory extends LitElement {
       }
     `,
   ];
-  protected willUpdate(changed: PropertyValues<this>): void {
+  private clearEndpoint(): void {
+    this.clientSlug = '';
+    this.discoveryFor = undefined;
+    this.savedDiscovery = false;
+  }
+
+  protected willUpdate(changed: PropertyValues): void {
+    if (changed.has('session')) {
+      this.forgetSession?.();
+      this.forgetSession = this.session.cache.onDispose(() => {
+        this.clearEndpoint();
+        this.requestUpdate();
+      });
+    }
+    if (changed.get('clientSlug') && !this.clientSlug)
+      this.discoveryFor = undefined;
+    if (
+      this.clientSlug &&
+      !this.list?.pager.rows.some(
+        (row) => row.enabled && row.slug === this.clientSlug
+      )
+    ) {
+      this.clearEndpoint();
+      this.message = 'Choose an enabled tool set to connect an agent.';
+    }
     if (!changed.has('session') && !changed.has('address')) return;
     const params = new URL(this.address || location.href, location.href)
       .searchParams;
@@ -315,11 +348,19 @@ export class ToolSetDirectory extends LitElement {
       this.requested = '';
       void this.open(id === 'create' ? '' : id, 'edit');
     }
+    // Seed the newly mounted dialog once. Its own controls take over on open.
+    if (this.clientSlug && this.discoveryFor?.slug === this.clientSlug) {
+      const dialog =
+        this.renderRoot.querySelector<MCPSetupDialog>('mcp-setup-dialog');
+      if (dialog && !dialog.hasUpdated) dialog.initialDiscovery = true;
+    }
   }
   disconnectedCallback(): void {
     this.accessRead?.abort();
     this.lifetime.abort();
     this.requestId++;
+    this.forgetSession?.();
+    this.clearEndpoint();
     this.list?.pager.disconnect();
     this.release();
     super.disconnectedCallback();
@@ -332,6 +373,7 @@ export class ToolSetDirectory extends LitElement {
     this.choices = undefined;
   }
   private load(): void {
+    this.clearEndpoint();
     this.list?.pager.disconnect();
     this.list = new Directory(this, this.session, selections, {
       query: this.search,
@@ -351,6 +393,7 @@ export class ToolSetDirectory extends LitElement {
     this.requestUpdate();
   }
   private close(): void {
+    this.savedDiscovery = false;
     this.requestId++;
     this.projectionId++;
     this.release();
@@ -379,6 +422,7 @@ export class ToolSetDirectory extends LitElement {
   }
   private async open(id: string, stage: Stage): Promise<void> {
     if (this.busy || this.session.cache.disposed) return;
+    this.discoveryFor = undefined;
     const generation = ++this.requestId;
     this.opener =
       (this.renderRoot.querySelector('tool-directory-list')?.shadowRoot
@@ -547,6 +591,7 @@ export class ToolSetDirectory extends LitElement {
       this.invalidate();
       if (id !== this.requestId) return;
       this.projection = undefined;
+      this.selected = undefined;
       this.go('saved');
       const verified = await request<Selection>(
         '/tool-sets/selection/' + result.id,
@@ -678,7 +723,42 @@ export class ToolSetDirectory extends LitElement {
       if (generation === this.requestId) this.busy = false;
     }
   }
+  private endpoint(
+    slug: string,
+    discovery: boolean,
+    change: (enabled: boolean) => void
+  ): unknown {
+    const url = mcpEndpoint(slug, discovery);
+    return html`${discoveryToggle(discovery, change)}
+      <div class="line">
+        <code>${url}</code>
+        <sl-copy-button
+          .value=${url}
+          copy-label="Copy endpoint"
+        ></sl-copy-button>
+      </div>`;
+  }
+
+  private savedEndpoint(): unknown {
+    const row = this.selected;
+    if (!row)
+      return this.busy
+        ? html`<p role="status">Checking the saved tool set…</p>`
+        : nothing;
+    return html`<p>${row.name} · ${row.enabled ? 'Active' : 'Disabled'}</p>
+      ${
+        row.enabled && row.slug
+          ? html` ${this.endpoint(row.slug, this.savedDiscovery, (enabled) => (this.savedDiscovery = enabled))}
+              <a href=${assignHref(row.id)}>Assign</a>`
+          : nothing
+      }
+      ${this.preview()}`;
+  }
+
   private row(row: SetSummary): ConsoleRow {
+    const active = row.enabled && !!row.slug;
+    const discovery = active && this.discoveryFor === row;
+    const url = mcpEndpoint(row.slug, discovery);
     const open = (): void => {
       void this.open(row.id, 'edit');
     };
@@ -698,7 +778,7 @@ export class ToolSetDirectory extends LitElement {
         scope(row),
         html`${row.assigned}
         ${row.enabled ? html`<a class="assign" href=${assignHref(row.id)}>Assign</a>` : nothing}`,
-        html`<span title=${endpoint(row.slug)}>${row.slug}</span>`,
+        html`<span title=${active ? url : nothing}>${row.slug}</span>`,
       ],
       actions: html`<section>
         <sl-button size="small" @click=${open}>Edit selection</sl-button>
@@ -711,10 +791,6 @@ export class ToolSetDirectory extends LitElement {
           @click=${() => (this.clientSlug = row.slug)}
           >Connect an agent</sl-button
         >
-        <sl-copy-button
-          value=${endpoint(row.slug)}
-          copy-label="Copy endpoint"
-        ></sl-copy-button>
         <sl-button size="small" @click=${() => this.open(row.id, 'review')}
           >${row.enabled ? 'Disable' : 'Enable'}</sl-button
         >
@@ -727,9 +803,24 @@ export class ToolSetDirectory extends LitElement {
           @click=${() => this.deleteSet(row)}
           >Delete</sl-button
         >
-        <small class="full"
-          >${row.assigned ? 'Remove assignments before deleting. ' : ''}${row.whole ? 'Whole servers include future tools. ' : ''}${endpoint(row.slug)}</small
-        >
+        ${
+          row.assigned || row.whole
+            ? html`<small class="full">
+                ${row.assigned ? 'Remove assignments before deleting. ' : ''}
+                ${row.whole ? 'Whole servers include future tools.' : ''}
+              </small>`
+            : nothing
+        }
+        ${
+          active
+            ? html`<div class="full" ${ref(this.watchEndpoint)}>
+                ${this.endpoint(row.slug, discovery, (enabled) => (this.discoveryFor = enabled ? row : undefined))}
+              </div>`
+            : html`<small class="full"
+                >A valid, enabled tool set is required to connect an
+                agent.</small
+              >`
+        }
       </section>`,
     };
   }
@@ -1016,7 +1107,7 @@ export class ToolSetDirectory extends LitElement {
               }}
           /></label>`
       )}
-      <small>${endpoint(this.draft.slug)}</small>
+      ${this.draft.slug ? html`<small>${mcpEndpoint(this.draft.slug, false)}</small>` : nothing}
       ${this.selected && this.draft.slug !== this.selected.slug ? html`<p>The old endpoint will stop working. Update existing clients.</p>` : nothing}
       ${!this.draft.members.length && !this.draft.include_builtins ? html`<p>No tools. Assigned callers will be refused on every endpoint.</p>` : nothing}`;
   }
@@ -1301,12 +1392,7 @@ export class ToolSetDirectory extends LitElement {
                               this caller on every endpoint.
                             </p>
                             ${this.preview()}`
-                        : html`<p>
-                              ${this.selected?.name} ·
-                              ${this.selected?.enabled ? 'Active' : 'Disabled'}
-                            </p>
-                            <code>${endpoint(this.draft.slug)}</code
-                            >${this.selected?.enabled ? html`<a href=${assignHref(this.selected.id)}>Assign</a>` : nothing}${this.preview()}`
+                        : this.savedEndpoint()
         }
       </div>
       ${this.message ? html`<p role="alert">${this.message}</p>` : nothing}
@@ -1344,6 +1430,7 @@ export class ToolSetDirectory extends LitElement {
     >`;
   }
   render(): unknown {
+    if (this.session.cache.disposed) return nothing;
     const count = this.list?.totals;
     if (
       count?.can_manage === false ||

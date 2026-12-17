@@ -113,7 +113,8 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
         return Response.json([]);
       if (path === '/auth/users/me')
         return Response.json({
-          id: 'u1',
+          id: session.cache.scope.effectivePerson,
+          account_id: session.cache.scope.account,
           username: 'jane',
           permissions: session.permissions,
         });
