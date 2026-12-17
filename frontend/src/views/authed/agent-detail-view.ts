@@ -32,6 +32,7 @@ import { talkRoutePath } from '../../utils/talk-window';
 import '../../components/effective-access-preview';
 import {
   consoleSessionReady,
+  consoleSessionResolving,
   currentConsoleSession,
 } from '../../console-session';
 import { isNewConsole } from '../../utils/console-preferences';
@@ -190,9 +191,7 @@ import {
   gatewayExample,
   setupUrl,
 } from '../../utils/agent-setup';
-import { currentConsoleSession } from '../../console-session';
-import { isNewConsole } from '../../utils/console-preferences';
-import { hasPermission } from '../../permissions';
+import { hasPermission, type UserPermissions } from '../../permissions';
 import {
   AgentAccessError,
   previewAgentOwner,
@@ -2111,13 +2110,56 @@ export class AgentDetailView extends LitElement {
   @state() private modelCostWithheld = false;
 
   /**
-   * Whether the Models tab may show spend: the live session's `view_cost` in
-   * the new console, and in both modes no withheld mark from the server.
+   * The profile's permissions, read for a classic page with no live console
+   * session; `undefined` until the profile has been read.
+   */
+  @state() private profilePermissions: UserPermissions | undefined = undefined;
+
+  /**
+   * A permission for a classic page: the live session's when one exists, the
+   * profile's otherwise, and no while either is still unknown. A server
+   * without roles (null permissions) allows everything, as before.
+   */
+  private classicPermission(name: string): boolean {
+    const session = currentConsoleSession();
+    if (session) return hasPermission(session.permissions, name);
+    if (consoleSessionResolving() || this.profilePermissions === undefined)
+      return false;
+    return hasPermission(this.profilePermissions, name);
+  }
+
+  /**
+   * Whether the Models tab may show spend: the reader's live `view_cost`
+   * (session in the new console; session or profile in the classic one), and
+   * in both modes no withheld mark from the server. A positive amount the
+   * server sent without a withheld mark is still not shown to a reader who
+   * lacks `view_cost`.
    */
   private modelCostVisible(): boolean {
     if (this.modelCostWithheld || this.agent?.cost_withheld === true)
       return false;
-    return !isNewConsole() || this.pagePermission('view_cost');
+    return isNewConsole()
+      ? this.pagePermission('view_cost')
+      : this.classicPermission('view_cost');
+  }
+
+  /**
+   * A classic page that has not read the profile yet does not know whether
+   * spend is hidden, so it says nothing either way until it does.
+   */
+  private modelCostAccessUnknown(): boolean {
+    return (
+      !isNewConsole() &&
+      !currentConsoleSession() &&
+      this.profilePermissions === undefined
+    );
+  }
+
+  /** Whether the reader may manage budgets, in either console. */
+  private budgetManager(): boolean {
+    return isNewConsole()
+      ? hasPermission(currentConsoleSession()?.permissions, 'manage_budgets')
+      : this.classicPermission('manage_budgets');
   }
 
   /** Per-model usage for the Models & spend tab, in the strip's range. */
@@ -2132,12 +2174,17 @@ export class AgentDetailView extends LitElement {
     this.usageError = null;
     const access = readAgentAccess();
     try {
-      const detail = await getAccountAgent(agentId, {
-        start_date: this.rangeStartDate(),
-        include: ['usage_by_model'],
-        lightweight: true,
-      });
-      const verified = await access;
+      // The classic page has no live session to follow, so it re-reads the
+      // (cached) profile beside the usage and judges the reply against it.
+      const classic = !isNewConsole() && !currentConsoleSession();
+      const [detail, profile] = await Promise.all([
+        getAccountAgent(agentId, {
+          start_date: this.rangeStartDate(),
+          include: ['usage_by_model'],
+          lightweight: true,
+        }),
+        classic ? getUserProfile().catch(() => null) : Promise.resolve(null),
+      ]);
       if (
         generation !== this.sectionGeneration ||
         agentId !== this.agentId ||
@@ -2146,12 +2193,12 @@ export class AgentDetailView extends LitElement {
         return;
       // A reply for a reader who lost view_cost meanwhile, or one the server
       // marked withheld, carries no figure the page may show.
+      if (classic) {
+        // An unreadable profile leaves the permissions unknown: no spend.
+        this.profilePermissions = profile ? (profile.permissions ?? null) : [];
+      }
       this.modelCostWithheld = detail.agent?.cost_withheld === true;
-      this.usageByModel =
-        this.modelCostWithheld ||
-        (isNewConsole() && !this.pagePermission('view_cost'))
-          ? []
-          : detail.usage_by_model;
+      this.usageByModel = this.modelCostVisible() ? detail.usage_by_model : [];
       this.usageError = null;
       this.loadedSections.add('usage_by_model');
     } catch (error) {
@@ -6852,7 +6899,7 @@ export class AgentDetailView extends LitElement {
                     </div>
                   </div>
                   ${
-                    this.modelCostVisible()
+                    this.modelCostVisible() || this.modelCostAccessUnknown()
                       ? nothing
                       : html`<p
                           class="meta-line"
@@ -6886,12 +6933,7 @@ export class AgentDetailView extends LitElement {
                       // a reader who may see cost or may manage budgets.
                       const budgetLimit =
                         budget.monthly_usd_limit &&
-                        (costVisible ||
-                          (isNewConsole() &&
-                            hasPermission(
-                              currentConsoleSession()?.permissions,
-                              'manage_budgets'
-                            )))
+                        (costVisible || this.budgetManager())
                           ? budget.monthly_usd_limit
                           : null;
                       return html`

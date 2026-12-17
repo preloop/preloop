@@ -43,7 +43,7 @@ import consoleStyles from '../../styles/console-styles.css?inline';
 import type { User, Team } from '../../types';
 import { budgetForecast, forecastEndLabel } from '../../utils/budget-forecast';
 import { replaceListFilters } from '../../utils/list-filter-url';
-import { formatUsdExact } from '../../utils/money';
+import { formatUsd, formatUsdExact } from '../../utils/money';
 import { statusBadge } from '../../utils/status-badge';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -870,7 +870,11 @@ export class BudgetsView extends LitElement {
         forecast
           ? html`<details>
               <summary>
-                Forecast · ${usd(forecast.amount)} est. by
+                Forecast ·
+                <span title=${formatUsdExact(forecast.amount)}
+                  >${formatUsd(forecast.amount)}</span
+                >
+                est. by
                 ${forecastEndLabel(row.period, forecast.end, forecast.endBasis)}
               </summary>
               ${usd(row.current_spend_usd)} divided by

@@ -261,6 +261,12 @@ export class PriceGapFix extends LitElement {
         cursor: pointer;
         text-decoration: underline;
       }
+      /* A named link or note carries an alias that may be one long
+         unbroken word: break it anywhere rather than overflow the line. */
+      a,
+      .muted {
+        overflow-wrap: anywhere;
+      }
       /* A short action stays on one line beside its reason; a named link
          carries a long alias and must wrap. */
       a.whole {

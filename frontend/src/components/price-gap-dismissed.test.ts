@@ -522,6 +522,22 @@ describe('price-gap-fix', () => {
     await waitUntil(() => href(fix)?.includes('/console/inbox?'));
     const link = fix.shadowRoot!.querySelector('a')!;
     expect(getComputedStyle(link).whiteSpace).to.not.equal('nowrap');
+    // ...and it breaks inside its paragraph instead of running past it.
+    expect(link.textContent).to.contain(alias);
+    expect(link.getClientRects().length).to.be.greaterThan(1);
+    for (const rect of link.getClientRects())
+      expect(rect.right).to.be.at.most(
+        root.getBoundingClientRect().right + 0.5
+      );
+    expect(root.scrollWidth).to.be.at.most(root.clientWidth + 1);
+    // Still reachable by keyboard, with a visible ring.
+    const before = document.createElement('button');
+    root.before(before);
+    before.focus();
+    await sendKeys({ press: 'Tab' });
+    expect(fix.shadowRoot!.activeElement).to.equal(link);
+    expect(link.matches(':focus-visible')).to.equal(true);
+    before.remove();
   });
 
   it('reopened, never shows an answer from another person', async () => {
