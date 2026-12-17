@@ -647,6 +647,8 @@ export class ConsoleNavigation extends LitElement {
    * survives route changes and the drawer, and is cleared on a scope change.
    */
   @state() private _groups: ReadonlySet<NavEntryId> = new Set();
+  /** Panel id of the group the person just opened, revealed after render. */
+  private _reveal?: string;
   /** Owner whose branch was last revealed, so a collapse sticks until it changes. */
   private _revealed: NavEntryId | null = null;
   private _trigger?: HTMLElement;
@@ -995,13 +997,39 @@ export class ConsoleNavigation extends LitElement {
       this._groups = next;
   }
 
-  private _toggleGroup(id: NavEntryId): void {
+  private _toggleGroup(id: NavEntryId, place: 'static' | 'vnav'): void {
     const next = new Set(this._groups);
-    if (!next.delete(id)) next.add(id);
+    const opening = !next.delete(id);
+    if (opening) next.add(id);
     this._groups = next;
+    // Only the latest opening is revealed; closing it cancels the reveal.
+    if (opening) this._reveal = `${place}-group-${id}`;
+    else if (this._reveal === `${place}-group-${id}`) this._reveal = undefined;
+  }
+
+  /**
+   * Scroll the nav list, never the page, so a group just opened is in view:
+   * the whole group when it fits, otherwise its row and first pages.
+   */
+  private _revealGroup(panelId: string): void {
+    const panel = this.renderRoot.querySelector<HTMLElement>(`#${panelId}`);
+    const row = panel?.previousElementSibling;
+    const list = panel?.closest<HTMLElement>('.navmain');
+    if (!panel || !row || !list) return;
+    const box = list.getBoundingClientRect();
+    const top = row.getBoundingClientRect().top - box.top;
+    const bottom = panel.getBoundingClientRect().bottom - box.top;
+    const view = list.clientHeight;
+    let delta = 0;
+    if (top < 0 || bottom - top > view) delta = top;
+    else if (bottom > view) delta = bottom - view;
+    if (delta) list.scrollTop += delta;
   }
 
   protected updated(changed: Map<string, unknown>): void {
+    const reveal = this._reveal;
+    this._reveal = undefined;
+    if (reveal && changed.has('_groups')) this._revealGroup(reveal);
     if (changed.has('open') && this.open) {
       void this.updateComplete.then(() => this._closeButton?.focus());
     }
@@ -1140,7 +1168,7 @@ export class ConsoleNavigation extends LitElement {
           aria-expanded=${expanded}
           aria-controls=${panel}
           aria-label="More ${entry.label} pages"
-          @click=${() => this._toggleGroup(entry.id)}
+          @click=${() => this._toggleGroup(entry.id, place)}
         >
           <sl-icon
             name=${expanded ? 'chevron-up' : 'chevron-down'}

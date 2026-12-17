@@ -51,6 +51,7 @@ let choice: boolean | null = null;
 let revision = 0;
 let revealed: string[] = [];
 let showEverything = false;
+let scope = 'synthetic-scope';
 const revealable = [
   'agents',
   'people',
@@ -70,6 +71,7 @@ function resetConsoleServer(): void {
   revision = 0;
   revealed = [];
   showEverything = false;
+  scope = 'synthetic-scope';
 }
 
 /** GET/PATCH /console/me and GET /console/navigation, or null. */
@@ -86,7 +88,7 @@ function consoleApi(url: string, init?: RequestInit): Response | null {
       revision++;
     }
     return json({
-      scope: 'synthetic-scope',
+      scope,
       revision: String(revision),
       impersonating: false,
       new_console: choice,
@@ -101,8 +103,8 @@ function consoleApi(url: string, init?: RequestInit): Response | null {
   }
   if (url.endsWith('/api/v1/console/navigation')) {
     return json({
-      scope: 'synthetic-scope',
-      permission_revision: 'p1',
+      scope,
+      permission_revision: scope === 'synthetic-scope' ? 'p1' : 'p2',
       children: {
         home: ['briefing'],
         inbox: ['attention', 'approvals'],
@@ -1404,6 +1406,154 @@ describe('console frame in the shell', () => {
     await el.updateComplete;
     await navigation.updateComplete;
     expect(root.querySelectorAll('aside.vnav .more-panel')).to.have.length(2);
+  });
+
+  /** Visible px of `el` inside the nav scroll container that holds it. */
+  function shown(el: Element): number {
+    const box = el.closest('.navmain')!.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return Math.max(
+      0,
+      Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top)
+    );
+  }
+
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
+
+  it('scrolls a newly expanded group into view inside the sidebar only', async () => {
+    await setViewport({ width: 1280, height: 560 });
+    choice = true;
+    showEverything = true;
+    window.history.replaceState({}, '', '/console');
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    const root = navigation.shadowRoot!;
+    const scroller = root.querySelector<HTMLElement>('aside.static .navmain')!;
+    expect(scroller.scrollHeight).to.be.greaterThan(scroller.clientHeight);
+    const before = window.scrollY;
+    const closed = [
+      ...root.querySelectorAll<HTMLButtonElement>('aside.static .expand'),
+    ].filter(
+      (b) =>
+        b.getAttribute('aria-expanded') === 'false' && b.closest('.navmain')
+    );
+    // Pointer: open several groups, the last one far below the fold.
+    for (const button of [closed[0]!, closed[1]!, closed.at(-1)!]) {
+      // Keyboard: focus scrolls only the chevron itself into view.
+      button.focus();
+      await sendKeys({ press: 'Enter' });
+      await navigation.updateComplete;
+      await frame();
+      const panel = root.getElementById(button.getAttribute('aria-controls')!)!;
+      // The chevron and the whole short panel are in view.
+      expect(shown(button)).to.equal(button.getBoundingClientRect().height);
+      expect(shown(panel)).to.be.closeTo(
+        panel.getBoundingClientRect().height,
+        1
+      );
+      expect(root.activeElement).to.equal(button);
+    }
+    expect(window.scrollY).to.equal(before);
+    // Groups opened earlier stay open.
+    expect(root.querySelectorAll('aside.static .more-panel')).to.have.length(3);
+    // Collapsing a group, even one out of view, does not scroll.
+    scroller.scrollTop = 0;
+    closed.at(-1)!.click();
+    await navigation.updateComplete;
+    await frame();
+    expect(scroller.scrollTop).to.equal(0);
+  });
+
+  it('keeps the chevron and the start of a tall group in view on a short screen', async () => {
+    await setViewport({ width: 820, height: 260 });
+    choice = true;
+    showEverything = true;
+    window.history.replaceState({}, '', '/console');
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-open', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    const root = navigation.shadowRoot!;
+    const scroller = root.querySelector<HTMLElement>('aside.vnav .navmain')!;
+    // A landscape phone with a large text size leaves less room than a group.
+    Object.assign(scroller.style, { flex: '0 0 80px', minHeight: '0' });
+    const chevrons = [
+      ...root.querySelectorAll<HTMLButtonElement>(
+        'aside.vnav .navmain .expand'
+      ),
+    ];
+    const people = root.querySelector<HTMLButtonElement>(
+      'aside.vnav [data-entry="audit"] + .expand'
+    )!;
+    // Rapid pointer changes in one task: the last opening wins.
+    scroller.scrollTop = 0;
+    chevrons[0]!.click();
+    chevrons.at(-1)!.click();
+    people.click();
+    await navigation.updateComplete;
+    await frame();
+    const panel = root.getElementById(people.getAttribute('aria-controls')!)!;
+    const row = people.getBoundingClientRect();
+    expect(panel.getBoundingClientRect().bottom - row.top).to.be.greaterThan(
+      scroller.clientHeight
+    );
+    expect(shown(people)).to.equal(row.height);
+    expect(shown(panel.querySelector('a')!)).to.be.greaterThan(0);
+    // Reopening the drawer keeps every group open.
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-close', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-open', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    expect(root.querySelectorAll('aside.vnav .more-panel')).to.have.length(3);
+  });
+
+  it('reloads access for a new scope from another tab instead of failing', async () => {
+    choice = true;
+    window.history.replaceState({}, '', '/console');
+    const el = await mount();
+    await waitUntil(
+      () => nav(el)?.shadowRoot?.querySelector('aside.static [data-entry]'),
+      'navigation ready'
+    );
+    const reads = () =>
+      fetchStub
+        .getCalls()
+        .filter((c) => String(c.args[0]).endsWith('/auth/users/me')).length;
+    const before = reads();
+    scope = 'synthetic-scope-2';
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'preloop.console.changed' })
+    );
+    window.history.pushState({}, '', '/console/rules');
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await waitUntil(
+      () => getConsolePreferences().scope === 'synthetic-scope-2',
+      'new scope read'
+    );
+    await waitUntil(
+      () =>
+        !el.shadowRoot!.querySelector('permission-denied') &&
+        nav(el)?.shadowRoot?.querySelector('aside.static [data-entry]'),
+      'navigation restored'
+    );
+    await waitUntil(() => el.canRenderChildren(), 'access reloaded');
+    // The profile was read again, once, not carried over from the old scope.
+    await new Promise((r) => setTimeout(r, 200));
+    expect(reads() - before).to.equal(1);
+    expect(el.canRenderChildren()).to.be.true;
+    expect(currentConsoleSession()?.cache.scope.scope).to.equal(
+      'synthetic-scope-2'
+    );
   });
 
   it('keeps Tab inside the phone drawer and sizes its logo as a target', async () => {
