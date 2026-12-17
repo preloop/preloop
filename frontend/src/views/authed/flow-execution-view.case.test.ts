@@ -112,6 +112,36 @@ function runCase(overrides: Partial<RunCase> = {}): RunCase {
   };
 }
 
+function linkedCase(): RunCase {
+  const href = '/console/approvals/request-1';
+  return runCase({
+    links: [
+      {
+        kind: 'approval',
+        id: 'request-1',
+        label: 'Approval for post_review',
+        href,
+      },
+    ],
+    evidence: [
+      {
+        called_at: '2026-12-16T11:59:42Z',
+        tool_name: 'post_review',
+        approval_id: 'request-1',
+        status: 'approved',
+        source: 'decision',
+        rule: 'matched',
+        scope: 'once',
+        wait_seconds: 20,
+        automatic: null,
+        deadline_passed: false,
+        enforcement: null,
+        outcome: 'failed',
+      },
+    ],
+  });
+}
+
 describe('executionCaseSentence', () => {
   it('says posted only with a receipt', () => {
     const run = { status: 'SUCCEEDED', trigger_subject: '#482' };
@@ -232,6 +262,202 @@ describe('FlowExecutionView in the new console', () => {
     history.replaceState(null, '', '/');
   });
 
+  it('separates a recorded match, approval and failed call, with a case link', async () => {
+    const href = '/console/approvals/request-1';
+    stubFetch(execution(), linkedCase());
+    const { frame } = await mount();
+    const root = frame.shadowRoot!;
+    const rules = root.querySelector('[data-step="rules"]');
+    const approval = root.querySelector('[data-step="approval"]');
+    expect(text(rules)).to.include('post_review');
+    expect(text(rules)).to.match(/rule matched/i);
+    expect(text(approval)).to.include('Approved once');
+    expect(text(approval)).to.include('20s');
+    expect(text(approval)).to.match(/call failed/i);
+    expect(approval!.querySelector('a')!.getAttribute('href')).to.equal(href);
+    expect(
+      root.querySelector('a[data-kind="approval"]')!.getAttribute('href')
+    ).to.equal(href);
+    expect(frame.steps.map((step) => step.id)).to.deep.equal([
+      'triggered',
+      'flow',
+      'rules',
+      'approval',
+      'calls',
+      'result',
+      'cost',
+    ]);
+  });
+
+  for (const [automatic, label] of [
+    ['unreviewed', 'Approved without review'],
+    ['timeout', 'Approved on timeout'],
+    ['ai', 'Approved by AI review'],
+  ] as const) {
+    it('labels automatic decisions as ' + label, async () => {
+      const data = linkedCase();
+      data.evidence = [{ ...data.evidence![0]!, automatic, scope: null }];
+      stubFetch(execution(), data);
+      const { frame } = await mount();
+      const approval = frame.shadowRoot!.querySelector(
+        '[data-step="approval"]'
+      );
+      expect(text(approval)).to.include(label);
+      expect(text(approval)).not.to.include('Approved once');
+    });
+  }
+
+  it('distinguishes a pending request and a native check without a receipt', async () => {
+    const data = linkedCase();
+    data.evidence = [
+      {
+        ...data.evidence![0]!,
+        source: 'request',
+        status: 'pending',
+        scope: null,
+        wait_seconds: null,
+        enforcement: 'held',
+        outcome: null,
+      },
+      {
+        ...data.evidence![0]!,
+        approval_id: 'request-2',
+        source: null,
+        rule: 'unavailable',
+        outcome: null,
+        enforcement: 'allowed',
+      },
+    ];
+    data.links.push({
+      id: 'request-2',
+      kind: 'approval',
+      label: 'Second approval',
+      href: '/console/approvals/request-2',
+    });
+    stubFetch(execution(), data);
+    const { frame } = await mount();
+    const root = frame.shadowRoot!;
+    expect(text(root)).to.include('Request snapshot');
+    expect(text(root)).to.include('Rule evidence unavailable');
+    expect(text(root)).to.include('Pending decision');
+    expect(text(root)).to.include('Call held for approval');
+    expect(text(root)).to.include('Hook allowed the call');
+    expect(text(root)).to.include('Call outcome unavailable');
+    expect(text(root)).not.to.include('Call succeeded');
+    expect(root.querySelectorAll('[data-step="approval"] a')).to.have.length(2);
+  });
+
+  for (const reason of [
+    'missing link',
+    'refused role',
+    'wrong flow',
+    'legacy response',
+  ]) {
+    it('withholds unverified approval evidence for a ' + reason, async () => {
+      const data = linkedCase();
+      if (reason === 'missing link') data.links = [];
+      if (reason === 'wrong flow') data.flow_id = 'flow-2';
+      if (reason === 'legacy response') delete data.evidence;
+      stubFetch(
+        execution(),
+        data,
+        undefined,
+        reason === 'refused role' ? ['view_flows'] : null
+      );
+      const { frame } = await mount();
+      expect(text(frame.shadowRoot)).to.include('Rule evidence unavailable');
+      expect(text(frame.shadowRoot)).to.include(
+        'Approval evidence unavailable'
+      );
+      expect(text(frame.shadowRoot)).not.to.include('post_review');
+      expect(frame.shadowRoot!.querySelector('a[href*="/approvals/"]')).not.to
+        .exist;
+    });
+  }
+
+  for (const refresh of ['empty', 'failed']) {
+    it(
+      'removes an old decision without taking focus when refresh is ' + refresh,
+      async () => {
+        const cache = new ConsoleReadCache({
+          person: 'reader',
+          effectivePerson: 'reader',
+          scope: 'account',
+          account: 'one',
+          accessRevision: '1',
+        });
+        setConsoleSession({
+          enabled: true,
+          cache,
+          permissions: ['view_flows', 'view_approvals'],
+        });
+        await cache.read(
+          { resource: 'run-case', filters: { id: 'exec-1' } },
+          async () => linkedCase()
+        ).refresh;
+        let finish!: (response: Response) => void;
+        const pending = new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
+        stubFetch(execution(), runCase(), undefined, null, (url) =>
+          url.endsWith('/cases/run/exec-1') ? pending : null
+        );
+        const { frame } = await mount();
+        expect(text(frame.shadowRoot)).to.include('Approved once');
+        const flow = frame.shadowRoot!.querySelector<HTMLElement>(
+          '[data-step="flow"] a'
+        )!;
+        flow.focus();
+        finish(
+          refresh === 'empty' ? json(runCase({ evidence: [] })) : json({}, 500)
+        );
+        await waitUntil(() =>
+          text(frame.shadowRoot).includes('Approval evidence unavailable')
+        );
+        expect(frame.shadowRoot!.activeElement).to.equal(flow);
+        expect(frame.shadowRoot!.querySelector('a[href*="/approvals/"]')).not.to
+          .exist;
+      }
+    );
+  }
+
+  it('ignores a late case response after switching executions', async () => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    stubFetch(execution(), runCase(), undefined, null, (url) => {
+      if (url.endsWith('/cases/run/exec-1')) return pending;
+      if (url.endsWith('/cases/run/exec-2'))
+        return Promise.resolve(json(runCase({ id: 'exec-2' })));
+      if (url.endsWith('/executions/exec-2'))
+        return Promise.resolve(json(execution({ id: 'exec-2' })));
+      return null;
+    });
+    const view = await fixture<FlowExecutionView>(
+      html`<flow-execution-view executionId="exec-1"></flow-execution-view>`
+    );
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((c) => String(c.args[0]).endsWith('/cases/run/exec-1'))
+    );
+    view.executionId = 'exec-2';
+    const current = () => view.shadowRoot!.querySelector('work-case')!;
+    await waitUntil(() =>
+      text(current()?.shadowRoot).includes('Approval evidence unavailable')
+    );
+    finish(json(linkedCase()));
+    await pending;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await view.updateComplete;
+    expect(text(current().shadowRoot)).to.include(
+      'Approval evidence unavailable'
+    );
+    expect(text(current().shadowRoot)).not.to.include('post_review');
+    expect(current().loading).to.be.false;
+  });
+
   it('opens the timeline and details without a recovery request or any write', async () => {
     stubFetch(execution(), runCase());
     const { view } = await mount();
@@ -331,6 +557,7 @@ describe('FlowExecutionView in the new console', () => {
       'Triggered by',
       'Flow',
       'Rules evaluated',
+      'Approval',
       'Calls',
       'Result',
       'Cost',

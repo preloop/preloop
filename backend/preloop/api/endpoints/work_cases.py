@@ -35,8 +35,13 @@ from preloop.api.auth.approval_credentials import (
 from preloop.api.endpoints.approval_requests import (
     _check_approval_permission,
     _require_approval_permission,
+    check_global_approval_permission,
 )
-from preloop.api.managed_credentials import is_managed_execution_credential
+from preloop.api.managed_credentials import (
+    is_managed_execution_credential,
+    is_runtime_key,
+)
+from preloop.models import models
 from preloop.models.crud import access_request, crud_account, crud_work_case
 from preloop.models.crud.work_case import DECISION_EVIDENCE_VERSION, RECORD_LIMIT
 from preloop.models.db.session import get_db_session
@@ -217,6 +222,23 @@ class RunPublication(BaseModel):
     at: Optional[datetime] = None
 
 
+class RunApprovalEvidence(BaseModel):
+    """A recorded gate and its call, without private rule or decision payloads."""
+
+    approval_id: str
+    tool_name: str
+    called_at: datetime
+    rule: Literal["matched", "default", "hook", "error", "unavailable"] = "unavailable"
+    source: Literal["decision", "request"] | None = None
+    status: Literal["pending", "approved", "declined", "expired", "cancelled"]
+    scope: Literal["once", "session", "always"] | None = None
+    automatic: Literal["ai", "timeout", "unreviewed"] | None = None
+    wait_seconds: int | None = None
+    deadline_passed: bool = False
+    enforcement: Literal["allowed", "denied", "held", "timed_out"] | None = None
+    outcome: Literal["succeeded", "failed", "refused", "cancelled"] | None = None
+
+
 class RunCase(BaseModel):
     """Everything the run case adds to the run read, scoped to the caller."""
 
@@ -230,6 +252,14 @@ class RunCase(BaseModel):
     started_at: Optional[datetime] = None
     ended_at: Optional[datetime] = None
     failure_category: Optional[str] = None
+    evidence: list[RunApprovalEvidence] = Field(
+        default_factory=list,
+        description=(
+            "Up to five linked calls from the latest 50 eligible tool requests. "
+            "An empty list means no verified evidence is available to this reader. "
+            "It cannot establish that no approval was required."
+        ),
+    )
     attempts: list[RunAttempt] = Field(default_factory=list)
     cost: Optional[RunCost] = Field(description="Null without view_cost.")
     publications: list[RunPublication] = Field(default_factory=list)
@@ -692,6 +722,96 @@ def read_approval_case(
     )
 
 
+def _run_approval_evidence(
+    db: Session, user: User, execution: models.FlowExecution
+) -> list[RunApprovalEvidence]:
+    """Project linked, readable tool approvals and recorded outcomes.
+
+    Args:
+        db: Database session.
+        user: Reader admitted to the run.
+        execution: The exact attempt being displayed.
+
+    Returns:
+        Recent verified calls only. Private consents confer no general approval
+        access and are excluded by the request visibility predicate.
+    """
+    if is_runtime_key(getattr(user, "_auth_api_key", None)):
+        return []
+    try:
+        check_global_approval_permission("view_approvals", current_user=user, db=db)
+    except HTTPException as error:
+        if error.status_code not in (401, 403, 404):
+            raise
+        return []
+
+    evidence: list[RunApprovalEvidence] = []
+    for row in crud_work_case.run_approvals(
+        db, account_id=user.account_id, execution=execution
+    ):
+        item = RunApprovalEvidence(
+            approval_id=str(row.id),
+            tool_name=row.tool_name,
+            called_at=row.called_at,
+            status=row.status,
+        )
+        if row.automatic and row.status == "approved":
+            item.automatic = "timeout" if row.timed_out else "unreviewed"
+        elif row.decided_by_ai and row.status in ("approved", "declined"):
+            item.automatic = "ai"
+        # Request context is the creation-time gate. It cannot replace a
+        # missing or unreadable decision snapshot on a decided request.
+        if type(row.version) is int and row.version == DECISION_EVIDENCE_VERSION:
+            source, action = row.decision_source, row.decision_action
+            item.source = "decision"
+        elif row.evidence_type in (None, "null") and row.status == "pending":
+            source, action = row.request_source, row.request_action
+            item.source = "request"
+        else:
+            source = action = None
+        if action == "require_approval":
+            if source in ("tool_access_rule", "subject_scoped_rule"):
+                item.rule = "matched"
+            elif source in ("tool_default_workflow", "unknown_tools_default"):
+                item.rule = "default"
+            elif source == "agent_permission_hook":
+                item.rule = "hook"
+            elif source == "rule_evaluation_error":
+                item.rule = "error"
+        if item.rule == "unavailable":
+            item.source = None
+        if (
+            row.status == "approved"
+            and not item.automatic
+            and row.approval_scope in ("once", "session", "always")
+        ):
+            item.scope = row.approval_scope
+        if row.status == "pending":
+            deadline = _aware(row.expires_at)
+            item.deadline_passed = deadline is not None and deadline <= datetime.now(
+                timezone.utc
+            )
+        elif row.resolved_at and row.resolved_at >= row.requested_at:
+            item.wait_seconds = int(
+                (row.resolved_at - row.requested_at).total_seconds()
+            )
+
+        # A native permission check reports enforcement, never tool success.
+        if row.native:
+            if row.call_status == "timed_out":
+                item.enforcement = "timed_out"
+            elif row.call_status == "approved" and row.decision == "allow":
+                item.enforcement = "allowed"
+            elif row.call_status == "declined" and row.decision == "deny":
+                item.enforcement = "denied"
+        elif row.call_status == "pending_approval":
+            item.enforcement = "held"
+        elif row.call_status in ("succeeded", "failed", "refused", "cancelled"):
+            item.outcome = row.call_status
+        evidence.append(item)
+    return evidence
+
+
 def _run_cost(db: Session, rows: Any) -> RunCost:
     """This attempt's metered spend from the existing metrics service."""
     execution = rows.execution
@@ -853,6 +973,16 @@ def read_run_case(
             )
         )
 
+    evidence = _run_approval_evidence(db, current_user, execution)
+    links.extend(
+        CaseLink(
+            kind="approval",
+            id=item.approval_id,
+            label=f"Approval for {item.tool_name}",
+            href=f"/console/approvals/{item.approval_id}",
+        )
+        for item in evidence
+    )
     terminal = str(execution.status).upper() in {
         "SUCCEEDED",
         "FAILED",
@@ -872,6 +1002,7 @@ def read_run_case(
         ended_at=_aware(cast(datetime | None, execution.end_time)),
         failure_category=cast(str | None, execution.failure_category),
         attempts=attempts,
+        evidence=evidence,
         cost=_run_cost(db, rows) if cost_visible else None,
         publications=publications,
         publication_verified=bool(publications),
