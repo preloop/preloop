@@ -130,6 +130,7 @@ describe('Provider sign-in in the server inventory', () => {
       if (path === '/auth/users/me')
         return Response.json({
           id: 'operator',
+          account_id: 'account',
           permissions: session.permissions,
         });
       if (path === '/tool-sets/mine')
