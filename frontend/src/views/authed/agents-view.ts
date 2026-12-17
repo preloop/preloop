@@ -488,6 +488,36 @@ export class AgentsView extends LitElement {
         :host {
           display: block;
         }
+        .mode-actions {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--sl-spacing-small);
+          align-items: center;
+        }
+        .mode-switch {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--sl-spacing-2x-small);
+        }
+        .mode-switch a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 2.75rem;
+          padding: 0 var(--sl-spacing-small);
+          border-radius: var(--sl-border-radius-medium);
+          color: var(--sl-color-neutral-700);
+          text-decoration: none;
+          font-size: var(--sl-font-size-small);
+        }
+        .mode-switch a[aria-current='page'] {
+          color: var(--sl-color-neutral-900);
+          background: var(--sl-color-neutral-100);
+          font-weight: var(--sl-font-weight-semibold);
+        }
+        .mode-switch a:focus-visible {
+          outline: var(--sl-focus-ring);
+          outline-offset: var(--sl-focus-ring-offset);
+        }
         .usage-window {
           color: var(--sl-color-neutral-600);
         }
@@ -1333,6 +1363,11 @@ export class AgentsView extends LitElement {
   private unsubscribeFrame?: () => void;
   private unsubscribeScope?: () => void;
   private classic = false;
+  /**
+   * In the new console, the optional Usage and cost, Cards and Canvas views
+   * keep the classic bodies and data but sit inside the Agents frame.
+   */
+  @state() private modeBody: '' | 'cards' | 'canvas' | 'metrics' = '';
 
   onAfterEnter(): void {
     this.routeAgents();
@@ -1387,6 +1422,12 @@ export class AgentsView extends LitElement {
     this.unsubscribeScope?.();
     this.inventorySession = undefined;
     this.adding = false;
+    this.modeBody =
+      session?.enabled &&
+      isNewConsole() &&
+      (mode === 'cards' || mode === 'canvas' || mode === 'metrics')
+        ? mode
+        : '';
     if (
       session?.enabled &&
       (mode === 'cards' || mode === 'canvas' || mode === 'metrics')
@@ -5561,6 +5602,74 @@ export class AgentsView extends LitElement {
     this.requestUpdate();
   }
 
+  /**
+   * The Agents frame over an optional view: shell tabs, one state sentence,
+   * a switch between the list and the optional views, and Add an agent.
+   *
+   * @returns The header for Usage and cost, Cards or Canvas.
+   */
+  private renderModeHeader() {
+    const views = [
+      ['', 'List'],
+      ['metrics', 'Usage and cost'],
+      ['cards', 'Cards'],
+      ['canvas', 'Canvas'],
+    ] as const;
+    const href = (view: string): string => {
+      const url = new URL(location.href);
+      if (view) url.searchParams.set('view', view);
+      else url.searchParams.delete('view');
+      return url.pathname + url.search + url.hash;
+    };
+    const permissions = currentConsoleSession()?.permissions ?? null;
+    // Cost figures follow view_cost on the server; do not promise them.
+    const cost = hasPermission(permissions, 'view_cost');
+    const sentence = {
+      metrics: cost
+        ? 'Requests, tokens and estimated cost of each agent, all time.'
+        : 'Requests and tokens of each agent, all time.',
+      cards: 'Each agent as a card with its state, model and cost.',
+      canvas: 'Agents and the flows they reach, drawn as a map.',
+    }[this.modeBody as 'metrics' | 'cards' | 'canvas'];
+    // A narrow screen paints cards for every view; say so instead of
+    // promising a table or a map that is not there.
+    const narrow =
+      this.effectiveView === 'cards' && this.modeBody !== 'cards'
+        ? ' On a narrow screen agents show as cards.'
+        : '';
+    const add = hasPermission(permissions, 'manage_own_agents');
+    return html`<view-header
+      directory
+      headerText="Agents"
+      description=${sentence + narrow}
+      width="extra-wide"
+    >
+      <div class="mode-actions" slot="main-column">
+        <nav class="mode-switch" aria-label="Agents view">
+          ${views.map(
+            ([view, label]) =>
+              html`<a
+                href=${href(view)}
+                data-mode=${view || 'list'}
+                aria-current=${this.modeBody === view ? 'page' : nothing}
+                >${label}</a
+              >`
+          )}
+        </nav>
+        ${
+          add
+            ? html`<sl-button
+                size="small"
+                variant="primary"
+                href="/console/agents?dialog=add"
+                >Add an agent</sl-button
+              >`
+            : nothing
+        }
+      </div>
+    </view-header>`;
+  }
+
   render() {
     if (
       this.resolving &&
@@ -5652,40 +5761,47 @@ export class AgentsView extends LitElement {
                 ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
               `
             : html`
-                ${currentConsoleSession()?.enabled ? html`<a href="/console/agents">Back to all agents</a>` : nothing}
                 <div class="content-bounds ${this.pageBoxClass}">
-                  <view-header
-                    headerText="Agents"
-                    description=${!this.agents || this.agents.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
-                    width="extra-wide"
-                  >
-                    <div
-                      slot="main-column"
-                      style="display: flex; gap: var(--sl-spacing-small); align-items: center;"
-                    >
-                      <sl-button
-                        variant="default"
-                        @click=${() => {
-                          this.showDeployDialog = true;
-                        }}
-                      >
-                        <sl-icon slot="prefix" name="cloud-arrow-up"></sl-icon>
-                        Deploy new agent
-                      </sl-button>
-                      <sl-button
-                        variant="primary"
-                        @click=${(e: Event) => {
-                          this.onboardingOrigin =
-                            e.currentTarget as HTMLElement;
-                          this.showOnboardingDialog = true;
-                        }}
-                      >
-                        <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-                        Onboard existing agent
-                      </sl-button>
-                    </div>
-                  </view-header>
-                  ${isNewConsole() && this.featureFlags.preloop_agent === true ? html`<sl-button variant="text" href="/console/agents/preloop_agent">Preloop agent · Built in</sl-button>` : nothing}
+                  ${
+                    this.modeBody
+                      ? this.renderModeHeader()
+                      : html`${currentConsoleSession()?.enabled ? html`<a href="/console/agents">Back to all agents</a>` : nothing}
+                          <view-header
+                            headerText="Agents"
+                            description=${!this.agents || this.agents.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
+                            width="extra-wide"
+                          >
+                            <div
+                              slot="main-column"
+                              style="display: flex; gap: var(--sl-spacing-small); align-items: center;"
+                            >
+                              <sl-button
+                                variant="default"
+                                @click=${() => {
+                                  this.showDeployDialog = true;
+                                }}
+                              >
+                                <sl-icon
+                                  slot="prefix"
+                                  name="cloud-arrow-up"
+                                ></sl-icon>
+                                Deploy new agent
+                              </sl-button>
+                              <sl-button
+                                variant="primary"
+                                @click=${(e: Event) => {
+                                  this.onboardingOrigin =
+                                    e.currentTarget as HTMLElement;
+                                  this.showOnboardingDialog = true;
+                                }}
+                              >
+                                <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                                Onboard existing agent
+                              </sl-button>
+                            </div>
+                          </view-header>
+                          ${isNewConsole() && this.featureFlags.preloop_agent === true ? html`<sl-button variant="text" href="/console/agents/preloop_agent">Preloop agent · Built in</sl-button>` : nothing}`
+                  }
 
                   <sl-dialog
                     label="Extensions"
@@ -5709,19 +5825,23 @@ export class AgentsView extends LitElement {
                     searchPlaceholder="Search name, tags:env=prod, owner:username"
                     toggleLabel="Agents view"
                     .view=${this.currentView}
-                    .views=${AGENTS_VIEW_MODES}
+                    .views=${this.modeBody ? [] : AGENTS_VIEW_MODES}
                     ?selecting=${this.selection.count > 0}
                     @search-change=${this.handleSearchChange}
                     @view-change=${this.handleViewChange}
                   >
-                    <sl-button
-                      class="extensions-entry"
-                      @click=${this.openExtensions}
-                    >
-                      <sl-icon slot="prefix" name="puzzle"></sl-icon>
-                      Extensions
-                      (${this.extensionCountUnavailable ? 'count unavailable' : (this.extensionCount ?? '…')})
-                    </sl-button>
+                    ${
+                      this.modeBody
+                        ? nothing
+                        : html`<sl-button
+                            class="extensions-entry"
+                            @click=${this.openExtensions}
+                          >
+                            <sl-icon slot="prefix" name="puzzle"></sl-icon>
+                            Extensions
+                            (${this.extensionCountUnavailable ? 'count unavailable' : (this.extensionCount ?? '…')})
+                          </sl-button>`
+                    }
                     <sl-dropdown stay-open-on-select>
                       <sl-button slot="trigger" caret variant="default">
                         Agent kinds
@@ -5830,7 +5950,7 @@ export class AgentsView extends LitElement {
                       : this.renderCardsView()
                 }
                 ${
-                  this.effectiveView === 'canvas'
+                  this.effectiveView === 'canvas' || this.modeBody
                     ? nothing
                     : html`<div class="content-bounds ${this.pageBoxClass}">
                         <discovered-agents-panel
