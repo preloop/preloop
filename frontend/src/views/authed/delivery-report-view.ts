@@ -31,7 +31,9 @@ import {
 } from '../../utils/delivery-report';
 import { isSafeSubjectUrl } from '../../utils/execution-subject';
 import { downloadBlob } from '../../utils/records-format';
-import { spendLabel } from './delivery-reports-view';
+import { formatUsd } from '../../utils/money';
+import { reportSpend, spendLabel } from './delivery-reports-view';
+import { visibleDeliveryReport } from './execution-cost';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -372,7 +374,9 @@ export class DeliveryReportView extends LitElement {
     }
     this.loading = true;
     try {
-      this.detail = await getDeliveryReport(this.reportId);
+      this.detail = visibleDeliveryReport(
+        await getDeliveryReport(this.reportId)
+      );
       if (!this.detail.rerun_projects?.includes(this.rerunProject))
         this.rerunProject = this.detail.rerun_projects?.[0] ?? '';
       this.error = null;
@@ -697,7 +701,7 @@ export class DeliveryReportView extends LitElement {
       >
       <span class="strip-item"
         ><span class="strip-label">Spend</span
-        ><span class="strip-value">${spendLabel(detail.cost_usd)}</span></span
+        ><span class="strip-value">${reportSpend(detail)}</span></span
       >
     </div>`;
   }
@@ -867,7 +871,7 @@ export class DeliveryReportView extends LitElement {
               : nothing
           }
           ${
-            typeof change.cost_usd === 'number'
+            Number.isFinite(change.cost_usd)
               ? html`<span class="meta">${spendLabel(change.cost_usd)}</span>`
               : nothing
           }
@@ -1098,8 +1102,8 @@ export class DeliveryReportView extends LitElement {
         What this run spent
         <span class="meta"
           >${
-            typeof spend.limit_usd === 'number'
-              ? `Ceiling ${spendLabel(spend.limit_usd).replace(' est.', '')} per run · `
+            Number.isFinite(spend.limit_usd)
+              ? `Ceiling ${formatUsd(spend.limit_usd)} per run · `
               : ''
           }<a href=${consoleHref(`/console/flows/executions/${detail.id}`)}
             >Open execution</a
@@ -1110,12 +1114,7 @@ export class DeliveryReportView extends LitElement {
         <tbody>
           <tr>
             <td>Cost</td>
-            <td
-              class="num"
-              title=${typeof spend.cost_usd === 'number' ? '' : 'The gateway could not price this run'}
-            >
-              ${typeof spend.cost_usd === 'number' ? spendLabel(spend.cost_usd) : 'Unknown'}
-            </td>
+            <td class="num">${reportSpend(detail)}</td>
           </tr>
           <tr>
             <td>Tokens</td>
