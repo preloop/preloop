@@ -290,8 +290,12 @@ describe('Grouped extension decisions', () => {
     await click(root, 'Back');
     expect(root.querySelector('sl-checkbox')?.checked).to.equal(true);
     await click(root, 'Review');
-    let saved = 0;
-    root.host.addEventListener('decisions-saved', () => saved++);
+    let saved = 0,
+      sentKey: unknown;
+    root.host.addEventListener('decisions-saved', (e: Event) => {
+      saved++;
+      sentKey = (e as CustomEvent<{ key?: string }[]>).detail[0]?.key;
+    });
     const save = button(root, 'Save decision');
     save.click();
     save.click();
@@ -305,6 +309,12 @@ describe('Grouped extension decisions', () => {
       expected_revision: 3,
       evidence_revision: reported.evidence_revision,
     });
+    // The saved event names the request key, so a host can read its receipt.
+    expect(sentKey)
+      .to.be.a('string')
+      .and.equal(
+        (writes[0].body as { idempotency_key: string }).idempotency_key
+      );
     expect(root.textContent).to.contain('Revision 4');
   });
   it('requires a reason for a name exception and hides pinning when there are no bytes', async () => {

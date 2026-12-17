@@ -1,12 +1,16 @@
 import { pressConsoleLink } from '../console-transition';
 import { html, nothing } from 'lit';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import { property, state, customElement } from 'lit/decorators.js';
 import { Router } from '../router';
 import {
   describeAgentPolicy,
   parseVersionList,
+  type AgentDecisionEvent,
+  type AgentReason,
   type AgentSighting,
   type AgentDecision,
+  type Verdict,
 } from '../agent-approval-api';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { isFingerprint } from '../discovery-devices-api';
@@ -14,6 +18,21 @@ import { when } from '../views/authed/agent-collection';
 import { DiscoveryRead } from './discovery-read';
 import { request, DirectoryError } from './tool-directory';
 
+/** Installations of one exact reported release, null when unreported. */
+export interface VersionImpact {
+  version: string | null;
+  installations: number;
+  devices: number;
+  verdict: Verdict;
+  reason: AgentReason;
+}
+/** One installation with its later complete observation, if any. */
+export interface TypeInstallation extends AgentSighting {
+  verification?: string | null;
+  complete_at?: string | null;
+  complete_version?: string | null;
+  follow_up?: string | null;
+}
 interface Scope {
   agent_kind: string;
   device_count: number;
@@ -21,9 +40,82 @@ interface Scope {
   releases: string[];
   evidence_revision: string;
   decision: AgentDecision | null;
-  devices: AgentSighting[];
+  impact?: VersionImpact[];
+  devices: TypeInstallation[];
   next_cursor: string | null;
+  last_event?: AgentDecisionEvent | null;
 }
+
+export type Outcome =
+  'Allowed' | 'Refused' | 'Cannot tell yet' | 'Needs a decision';
+
+/** Compare dotted releases numerically; suffixes only break exact ties. */
+export function compareVersions(a: string, b: string): number {
+  const parts = (v: string) =>
+    v
+      .replace(/^[vV]/, '')
+      .split(/[.+_-]/)
+      .map((p) => (/^\d+$/.test(p) ? Number(p) : p));
+  const x = parts(a),
+    y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const p = x[i] ?? 0,
+      q = y[i] ?? 0;
+    if (p === q) continue;
+    if (typeof p === 'number' && typeof q === 'number') return p - q;
+    return String(p) < String(q) ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * What a proposed type decision would mean for one reported release. A
+ * missing version is never guessed; the pin compares the full string,
+ * including any suffix.
+ */
+export function typeOutcome(
+  choice: string,
+  version: string | null,
+  rules: { release: string; minimum: string; excluded: string[] }
+): Outcome {
+  if (choice === 'Reset decision') return 'Needs a decision';
+  if (choice === 'Deny type') return 'Refused';
+  if (!version) return 'Cannot tell yet';
+  if (choice === 'Pin version')
+    return version === rules.release ? 'Allowed' : 'Refused';
+  if (
+    rules.excluded.some((e) =>
+      e.endsWith('.*') ? version.startsWith(e.slice(0, -1)) : e === version
+    )
+  )
+    return 'Refused';
+  if (rules.minimum && compareVersions(version, rules.minimum) < 0)
+    return 'Refused';
+  return 'Allowed';
+}
+
+const OUTCOME_VARIANT: Record<Outcome, 'success' | 'warning' | 'neutral'> = {
+  Allowed: 'success',
+  Refused: 'warning',
+  'Cannot tell yet': 'neutral',
+  'Needs a decision': 'neutral',
+};
+function chip(o: Outcome): unknown {
+  return OUTCOME_VARIANT[o] === 'success'
+    ? html`<sl-badge class="chip" pill variant="success">${o}</sl-badge>`
+    : OUTCOME_VARIANT[o] === 'warning'
+      ? html`<sl-badge class="chip" pill variant="warning">${o}</sl-badge>`
+      : html`<sl-badge class="chip" pill variant="neutral">${o}</sl-badge>`;
+}
+
+const VERIFICATION: Record<string, string> = {
+  waiting: 'Waiting for a later complete report',
+  absent: 'Later report shows it removed',
+  approved: 'Later report matches the decision',
+  not_allowed: 'Later report is outside the decision',
+  needs_decision: 'Later report needs a decision',
+  unknown: 'Later report has no version',
+};
 @customElement('discovery-type-review')
 export class DiscoveryTypeReview extends DiscoveryRead<Scope> {
   @property() address = '';
@@ -47,15 +139,30 @@ export class DiscoveryTypeReview extends DiscoveryRead<Scope> {
     path: string,
     signal: AbortSignal
   ): Promise<Scope> {
-    const [summary, rows] = await Promise.all([
+    const [summary, rows, history] = await Promise.all([
       request<Omit<Scope, 'devices' | 'next_cursor'>>(path + '&count=true', {
         signal,
       }),
       request<Pick<Scope, 'devices' | 'next_cursor'>>(path, { signal }),
+      // The actor of the current revision, kept even after they leave.
+      request<{ items: AgentDecisionEvent[] }>(
+        '/agents/agent-decisions?limit=50',
+        {
+          signal,
+        }
+      ).catch(() => ({ items: [] as AgentDecisionEvent[] })),
     ]);
     if (summary.agent_kind !== this.params.get('reviewType'))
       throw new DirectoryError('Check the reported type.', 409);
-    return { ...summary, ...rows };
+    const kind = summary.agent_kind;
+    const last_event =
+      history.items.find(
+        (e) =>
+          e.agent_kind === kind &&
+          (summary.decision?.revision == null ||
+            e.revision === summary.decision.revision)
+      ) ?? null;
+    return { ...summary, ...rows, last_event };
   }
   private async page(next: boolean): Promise<void> {
     if (this.paging || this.busy) return;
@@ -193,6 +300,90 @@ export class DiscoveryTypeReview extends DiscoveryRead<Scope> {
       this.busy = false;
     }
   }
+  private rules() {
+    return {
+      release: this.release,
+      minimum: this.minimum.trim(),
+      excluded: parseVersionList(this.excluded),
+    };
+  }
+  private actor(item: Scope): string {
+    const e = item.last_event;
+    if (!e) return 'Actor not in recent history';
+    const who =
+      e.decided_by || (e.decided_by_user_id ? 'Former member' : 'System');
+    return who + ' · ' + new Date(e.created_at).toLocaleString();
+  }
+  private impactList(item: Scope): unknown {
+    const rows = item.impact || [];
+    if (!rows.length) return nothing;
+    return html`<div aria-label="Reported versions">
+      ${rows.map(
+        (r) =>
+          html`<div class="line">
+            <div>
+              ${r.version ? 'Version ' + r.version : 'Version unknown'} ·
+              ${r.devices} machine${r.devices === 1 ? '' : 's'}
+              <small
+                >${r.installations}
+                installation${r.installations === 1 ? '' : 's'} ·
+                ${r.verdict === 'approved' ? 'Accepted today' : r.verdict === 'not_allowed' ? 'Outside policy today' : 'Needs a decision today'}</small
+              >
+            </div>
+          </div>`
+      )}
+    </div>`;
+  }
+  /** One sentence per release before saving. Type policy only. */
+  private allows(item: Scope, pin: boolean): unknown {
+    const name = agentKindLabel(item.agent_kind);
+    const rules = this.rules();
+    const consequence = pin
+      ? 'Only version ' +
+        this.release +
+        ' will count as approved, including its exact suffix. Owners must update other versions.'
+      : this.choice === 'Deny type'
+        ? 'Every installation of this type is marked outside policy.'
+        : this.choice === 'Reset decision'
+          ? 'This type returns to review.'
+          : 'Approve this type. Minimum ' +
+            (rules.minimum || 'none') +
+            ' · Exclusions ' +
+            (rules.excluded.join(', ') || 'none') +
+            '.';
+    const rows = item.impact || [];
+    return html`<div class="line">
+        <div>
+          ${name} · ${this.choice}<small
+            >${consequence} This replaces previous version
+            constraints.${this.note ? ' Reason: ' + this.note : ''}</small
+          >
+        </div>
+      </div>
+      <div class="line">
+        <div>
+          On each device<small
+            >Software stays installed. A later report confirms the actual
+            version. No process stops and no key is revoked.</small
+          >
+        </div>
+      </div>
+      <div class="line">
+        <h2>What this allows</h2>
+        <small>Type policy only</small>
+      </div>
+      ${rows.map((r) => {
+        const o = typeOutcome(this.choice, r.version, rules);
+        const where = r.devices + ' machine' + (r.devices === 1 ? '' : 's');
+        const missing = where + (r.devices === 1 ? ' has' : ' have');
+        return html`<div class="line">
+          <div>
+            ${chip(o)}
+            ${r.version ? 'Version ' + r.version + ' on ' + where + '. Tool access stays unchanged.' : missing + ' no version report.'}
+          </div>
+        </div>`;
+      })}`;
+  }
   render(): unknown {
     const item = this.item,
       pin = this.choice === 'Pin version',
@@ -227,6 +418,9 @@ export class DiscoveryTypeReview extends DiscoveryRead<Scope> {
               </p>
               ${this.params.has('reviewId') && this.step !== 4 ? html`<p>Reported release · ${versions.join(', ') || 'Unknown'}</p>` : nothing}
               <p>Current decision · ${describeAgentPolicy(item.decision)}</p>
+              ${item.decision?.revision ? html`<small>Revision ${item.decision.revision} · ${this.actor(item)}</small>` : nothing}
+              ${!item.total ? html`<p>Onboard agents to see the versions in use. ${can ? html`<a href="/console/agents?dialog=onboard">Onboard agents</a>` : nothing}</p>` : nothing}
+              ${this.step === 1 ? this.impactList(item) : nothing}
               ${this.paging ? html`<p role="alert">Loading devices…</p>` : nothing}
               ${
                 this.step === 2
@@ -272,16 +466,7 @@ export class DiscoveryTypeReview extends DiscoveryRead<Scope> {
                       </details>
                     `
                   : html`
-                      ${
-                        this.step === 3
-                          ? html`<h2>What this allows</h2>
-                              <p>
-                                ${pin ? 'Only ' + this.release + ' counts as approved, including the exact suffix' : this.choice === 'Deny type' ? 'Flag all versions as outside policy' : this.choice === 'Reset decision' ? 'Return this type to review' : 'Approve this type. Minimum ' + (this.minimum || 'none') + ' · Exclusions ' + (this.excluded || 'none')}.
-                                This replaces previous version constraints.
-                                ${this.note}
-                              </p>`
-                          : nothing
-                      }
+                      ${this.step === 3 ? this.allows(item, pin) : nothing}
                       ${item.devices.map(
                         (d) =>
                           html`<div class="line">
@@ -292,8 +477,9 @@ export class DiscoveryTypeReview extends DiscoveryRead<Scope> {
                                 ${when(d.last_seen_at)}</small
                               >
                             </div>
-                            ${this.step === 3 && pin ? html`<span>${!d.version ? 'Cannot tell yet' : d.version === this.release ? 'Allowed' : 'Outside pin'}</span>` : nothing}
-                            ${isFingerprint(d.device) ? html`<a @pointerdown=${pressConsoleLink} href=${'/console/devices/' + d.device + '?tab=evidence'}>Check evidence</a>` : nothing}
+                            ${this.step === 3 ? chip(typeOutcome(this.choice, d.version, this.rules())) : nothing}
+                            ${this.step === 4 ? html`<small>${VERIFICATION[d.verification || 'waiting'] || VERIFICATION.waiting}${d.complete_version ? ' · ' + d.complete_version : ''}</small>` : nothing}
+                            ${this.step === 4 && can && d.follow_up && !['approved', 'absent'].includes(d.verification || '') && isFingerprint(d.device) ? html`<a @pointerdown=${pressConsoleLink} href=${d.follow_up}>Ask owner to update</a>` : isFingerprint(d.device) ? html`<a @pointerdown=${pressConsoleLink} href=${'/console/devices/' + d.device + '?tab=evidence'}>Check evidence</a>` : nothing}
                           </div>`
                       )}
                       ${

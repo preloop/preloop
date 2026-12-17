@@ -505,6 +505,46 @@ describe('Agents and connections directories', () => {
       resetConsolePreferencesForTest();
     }
   });
+  it('opens guided onboarding for ?dialog=onboard and keeps ?onboard= on the classic wizard', async () => {
+    api = mockApi({
+      routes: [
+        page(agents, rows),
+        { path: summary, body: {} },
+        { path: '/api/v1/agents/discovery-progress', status: 403, body: {} },
+      ],
+    });
+    await import('./agents-view');
+    setNewConsoleForTest(true);
+    setConsoleSession({
+      ...session,
+      permissions: ['view_agents', 'manage_agents', 'manage_own_agents'],
+    });
+    try {
+      history.replaceState(
+        {},
+        '',
+        '/console/agents?kind=custom&dialog=onboard'
+      );
+      let host = await fixture(html`<agents-view></agents-view>`);
+      let root = host.shadowRoot!;
+      await waitUntil(() => root.querySelector('onboard-agents'), 'guided');
+      expect(root.querySelector('preloop-deploy-wizard')).to.equal(null);
+      expect(
+        root.querySelector('onboard-agents')!.shadowRoot!.textContent
+      ).to.contain('See and govern the agents we already run');
+      history.replaceState({}, '', '/console/agents?onboard=govern');
+      host = await fixture(html`<agents-view></agents-view>`);
+      root = host.shadowRoot!;
+      await waitUntil(
+        () => root.querySelector('preloop-deploy-wizard'),
+        'classic'
+      );
+      expect(root.querySelector('onboard-agents')).to.equal(null);
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
   it('keeps connection configuration actions behind their policy permissions', async () => {
     api = mockApi({ routes: [page(connections, [app])] });
     await import('./tools-view');
@@ -640,6 +680,35 @@ describe('Agents and connections directories', () => {
     } finally {
       setConsoleSession(null);
     }
+  });
+  it('keeps Agents usable when only the discovery summary is refused', async () => {
+    // Entitled to Agents, refused the waiting-work summary: the list, its
+    // count and the permitted More actions render, and no skeleton is left.
+    session.permissions = ['view_agents', 'manage_agents', 'manage_own_agents'];
+    api = mockApi({
+      routes: [
+        page(agents, rows.slice(0, 3), 3),
+        {
+          path: summary,
+          status: 403,
+          body: { detail: 'Discovery is unavailable.' },
+        },
+      ],
+    });
+    const root = await inventory();
+    await waitUntil(() => api.callsTo(summary).length === 1);
+    await waitUntil(() => !root.querySelector('.notice.placeholder'));
+    expect(root.querySelector('sl-skeleton')).to.equal(null);
+    expect(list(root).querySelectorAll('.name a').length).to.equal(3);
+    expect(root.querySelector('.count')?.textContent).to.contain('3');
+    const items = [...root.querySelectorAll('sl-menu-item')].map((m) =>
+      m.getAttribute('value')
+    );
+    expect(items).to.include.members(['onboard', 'deploy', 'select']);
+    // The refused section is left out; the scope and its cache survive.
+    expect(root.querySelector('.notice')).to.equal(null);
+    expect(root.querySelector('[role=alert]')).to.equal(null);
+    expect(session.cache.disposed).to.equal(false);
   });
   it('keeps waiting work independent of filters and windows forty grouped agents', async () => {
     api = mockApi({
