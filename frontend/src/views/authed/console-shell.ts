@@ -316,6 +316,11 @@ export class ConsoleShell extends LitElement {
   /** Set by a back/forward popstate until the router announces it. */
   private _historyTraversal = false;
 
+  /** The entry the content area currently shows, and each entry's offset. */
+  private _scrollKey = location.pathname + location.search + location.hash;
+  private _entryOffsets = new Map<string, number>();
+  private _stopOffsetRestore?: () => void;
+
   /** Unexpired pending approvals, published by the header for the badge. */
   @state()
   private _pendingApprovalsCount = 0;
@@ -2312,6 +2317,8 @@ export class ConsoleShell extends LitElement {
     this._windowMode = isWindowChromeRequested(window.location.search);
     this._publishMainOffset();
     markHistoryTraversal(event?.type === 'popstate');
+    // Remember where the outgoing entry was before anything moves the port.
+    if (!this._historyTraversal) this._rememberEntryOffset();
     if (event?.type === 'popstate') {
       this._historyTraversal = true;
       return;
@@ -2328,6 +2335,10 @@ export class ConsoleShell extends LitElement {
       }
       this._scrolledPath = path;
     }
+    const key = path + location.search + location.hash;
+    if (this._historyTraversal && key !== this._scrollKey)
+      this._restoreEntryOffset(this._entryOffsets.get(key));
+    this._scrollKey = key;
     this._historyTraversal = false;
     // On phones the Find trigger is in the bottom bar. Match the committed
     // target even if the same reader was reused and only sessionId changed.
@@ -2372,6 +2383,48 @@ export class ConsoleShell extends LitElement {
       void this._focusNewView();
     }
   };
+
+  private _rememberEntryOffset(): void {
+    const main = this.renderRoot?.querySelector('.main-content');
+    if (!main) return;
+    this._entryOffsets.delete(this._scrollKey);
+    this._entryOffsets.set(this._scrollKey, main.scrollTop);
+    while (this._entryOffsets.size > 50)
+      this._entryOffsets.delete(this._entryOffsets.keys().next().value!);
+  }
+
+  /**
+   * Back and Forward return an entry to the offset it was left at. Without
+   * this the port kept the previous page's offset, so a short detail reached
+   * by Forward from a long list opened clamped to its bottom. The target can
+   * need a moment to render, so retry briefly; any user movement wins.
+   * Pages that restore their own anchor (lists) set the same offset later.
+   */
+  private _restoreEntryOffset(top: number | undefined): void {
+    this._stopOffsetRestore?.();
+    const main = this.renderRoot?.querySelector<HTMLElement>('.main-content');
+    if (!main || top === undefined) return;
+    main.scrollTop = top;
+    if (Math.abs(main.scrollTop - top) <= 1) return;
+    let frame = 0;
+    const deadline = performance.now() + 1500;
+    const inputs = ['wheel', 'touchstart', 'keydown', 'pointerdown'];
+    const stop = (): void => {
+      cancelAnimationFrame(frame);
+      for (const type of inputs) main.removeEventListener(type, stop);
+      if (this._stopOffsetRestore === stop) this._stopOffsetRestore = undefined;
+    };
+    const step = (): void => {
+      main.scrollTop = top;
+      if (Math.abs(main.scrollTop - top) <= 1 || performance.now() > deadline)
+        stop();
+      else frame = requestAnimationFrame(step);
+    };
+    for (const type of inputs)
+      main.addEventListener(type, stop, { passive: true });
+    this._stopOffsetRestore = stop;
+    frame = requestAnimationFrame(step);
+  }
 
   private _handleNavClick = (e: Event) => {
     const anchor = e.currentTarget as HTMLAnchorElement;
@@ -2605,6 +2658,7 @@ export class ConsoleShell extends LitElement {
     );
     window.removeEventListener(LOCATION_CHANGED, this._handleLocationChanged);
     window.removeEventListener('popstate', this._handleLocationChanged);
+    this._stopOffsetRestore?.();
     window.removeEventListener('resize', this._onResize);
     this._phoneMap.removeEventListener('change', this._mapWidthChanged);
     this._identityVersion++;
