@@ -464,6 +464,104 @@ describe('Agents and connections directories', () => {
       resetConsolePreferencesForTest();
     }
   });
+  it('opens Usage and cost, Cards and Canvas inside the Agents frame', async () => {
+    const managed = {
+      id: 'agent-1',
+      display_name: 'Build agent',
+      agent_kind: 'claude_code',
+      lifecycle_state: 'active',
+      activity_status: 'active_now',
+      last_seen_at: '2026-09-06T10:00:00Z',
+      total_requests: 3,
+      estimated_cost: 0.42,
+    };
+    api = mockApi({
+      routes: [
+        page(agents, rows),
+        { path: summary, body: {} },
+        {
+          path: '/api/v1/agents',
+          body: { items: [managed], total: 1, limit: 50, offset: 0 },
+        },
+      ],
+    });
+    await import('./agents-view');
+    setNewConsoleForTest(true);
+    const permitted = (permissions: string[]) =>
+      setConsoleSession({ ...session, permissions });
+    try {
+      for (const mode of ['metrics', 'cards', 'canvas']) {
+        permitted(['view_agents', 'manage_own_agents']);
+        history.replaceState({}, '', `/console/agents?view=${mode}&q=build`);
+        const host = await fixture(html`<agents-view></agents-view>`);
+        const root = host.shadowRoot!;
+        await waitUntil(() => root.querySelector('.mode-switch'), mode);
+        // The new frame: directory header, no classic chrome.
+        const header = root.querySelector('view-header')!;
+        expect(header.hasAttribute('directory')).to.equal(true);
+        expect(root.querySelector('agent-inventory')).to.equal(null);
+        expect(root.querySelector('.extensions-entry')).to.equal(null);
+        expect(root.querySelector('discovered-agents-panel')).to.equal(null);
+        expect(root.textContent).not.to.contain('Back to all agents');
+        expect(root.textContent).not.to.contain('Onboard existing agent');
+        const current = root.querySelector('[aria-current="page"]')!;
+        expect(current.getAttribute('data-mode')).to.equal(mode);
+        // The list link keeps the search and drops only the view.
+        expect(
+          root.querySelector('[data-mode="list"]')!.getAttribute('href')
+        ).to.equal('/console/agents?q=build');
+        expect(root.querySelector('list-toolbar')).to.not.equal(null);
+        expect(
+          root.querySelector('sl-button[href="/console/agents?dialog=add"]')
+        ).to.not.equal(null);
+      }
+      // A narrow screen paints cards for the canvas and says so.
+      await setViewport({ width: 390, height: 844 });
+      history.replaceState({}, '', '/console/agents?view=canvas');
+      const narrow = await fixture(html`<agents-view></agents-view>`);
+      await waitUntil(() =>
+        narrow
+          .shadowRoot!.querySelector('view-header')
+          ?.getAttribute('description')
+          ?.includes('show as cards')
+      );
+      await setViewport({ width: 1280, height: 900 });
+      // Without manage_own_agents there is no Add an agent.
+      permitted(['view_agents']);
+      history.replaceState({}, '', '/console/agents?view=cards');
+      const host = await fixture(html`<agents-view></agents-view>`);
+      const root = host.shadowRoot!;
+      await waitUntil(() => root.querySelector('.mode-switch'));
+      expect(
+        root.querySelector('sl-button[href="/console/agents?dialog=add"]')
+      ).to.equal(null);
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
+  it('keeps the classic directory for these views when the new console is off', async () => {
+    api = mockApi({
+      routes: [
+        {
+          path: '/api/v1/agents',
+          body: { items: [], total: 0, limit: 50, offset: 0 },
+        },
+      ],
+    });
+    await import('./agents-view');
+    setNewConsoleForTest(false);
+    history.replaceState({}, '', '/console/agents?view=cards');
+    try {
+      const host = await fixture(html`<agents-view></agents-view>`);
+      const root = host.shadowRoot!;
+      await waitUntil(() => root.querySelector('list-toolbar'));
+      expect(root.querySelector('.mode-switch')).to.equal(null);
+      expect(root.querySelector('.extensions-entry')).to.not.equal(null);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
   it('keeps the earlier setups one step away from Add an agent', async () => {
     api = mockApi({
       routes: [page(agents, rows), { path: summary, body: {} }],
