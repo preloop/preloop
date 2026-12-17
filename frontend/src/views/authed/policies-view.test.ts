@@ -1762,6 +1762,87 @@ describe('PoliciesView', () => {
       expect(calls.uploaded).to.be.false;
     });
 
+    it('preserves a dirty YAML editor when a generated change is saved', async () => {
+      fetchStub = createYamlStub().stub;
+      const view = await fixture<any>(html`<policies-view></policies-view>`);
+      await waitUntil(() => !view._loading);
+      view._yamlDraft = 'tools: []';
+      view._yamlDirty = true;
+      await view._openGenerateDialog();
+      await view.updateComplete;
+      view.shadowRoot
+        .querySelector('policy-generate-dialog')
+        .dispatchEvent(new CustomEvent('policy-saved'));
+      await waitUntil(() => !view._loading);
+      expect(view._yamlDirty).to.be.true;
+      expect(view._yamlDraft).to.equal('tools: []');
+    });
+
+    it('returns keyboard focus to Describe a change after closing the dialog', async () => {
+      fetchStub = createYamlStub().stub;
+      const view = await fixture<any>(html`<policies-view></policies-view>`);
+      await waitUntil(() => !view._loading);
+      view._canManagePolicies = true;
+      await view.updateComplete;
+      const trigger = view.shadowRoot.querySelector('.rule-actions sl-button');
+      await trigger.updateComplete;
+      expect(trigger.disabled).to.be.false;
+      trigger.focus();
+      trigger.click();
+      const dialog = view.shadowRoot.querySelector('policy-generate-dialog');
+      await waitUntil(() => dialog.open, 'not open');
+      await waitUntil(
+        () => dialog.shadowRoot.activeElement?.localName === 'sl-textarea',
+        'missing initial focus'
+      );
+      dialog.shadowRoot.querySelector('.footer-actions sl-button').click();
+      await waitUntil(
+        () => view.shadowRoot.activeElement === trigger,
+        'missing return focus'
+      );
+      expect(dialog.open).to.be.false;
+    });
+
+    it('keeps the most recent export when two opens finish out of order', async () => {
+      fetchStub = createYamlStub().stub;
+      const view = await fixture<any>(html`<policies-view></policies-view>`);
+      await waitUntil(() => !view._loading);
+      let finish!: (result: Response) => void;
+      const read = fetchStub.withArgs(sinon.match(/\/policies\/export\?/));
+      const first = new Promise<Response>((resolve) => (finish = resolve));
+      read.onCall(read.callCount).returns(first);
+      read.resolves(new Response('tools: []'));
+      const pending = view._openGenerateDialog();
+      await view._openGenerateDialog();
+      await view.updateComplete;
+      const dialog = view.shadowRoot.querySelector('policy-generate-dialog');
+      dialog._prompt = 'New work';
+      finish(new Response('old: true'));
+      await pending;
+      await view.updateComplete;
+      expect(dialog.currentYaml).to.equal('tools: []');
+      expect(dialog._prompt).to.equal('New work');
+      expect(dialog.open).to.be.true;
+    });
+
+    it('does not open a review from a late export for another session', async () => {
+      fetchStub = createYamlStub().stub;
+      const view = await fixture<any>(html`<policies-view></policies-view>`);
+      await waitUntil(() => !view._loading);
+      let finish!: (result: Response) => void;
+      const read = fetchStub
+        .withArgs(sinon.match(/\/policies\/export\?/))
+        .returns(new Promise<Response>((resolve) => (finish = resolve)));
+      const pending = view._openGenerateDialog();
+      await waitUntil(() => read.called);
+      localStorage.setItem('accessToken', 'another-session');
+      window.dispatchEvent(new Event('auth-change'));
+      finish(new Response('tools: []'));
+      await pending;
+      expect(view._showGenerateDialog).to.be.false;
+      expect(view._currentExportYaml).not.to.equal('tools: []');
+    });
+
     it('opens Describe a change with a freshly refetched export', async () => {
       const { stub } = createYamlStub();
       fetchStub = stub;

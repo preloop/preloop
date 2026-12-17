@@ -566,6 +566,8 @@ export interface AuthFetchOptions extends RequestInit {
   passive?: boolean;
   /** A superseded operation must not be replayed after authentication. */
   isCurrent?: () => boolean;
+  /** A reviewed write must not be replayed under a refreshed session. */
+  retryAuth?: boolean;
 }
 
 /**
@@ -798,7 +800,12 @@ async function performFetchWithAuth(
   requested: AuthFetchOptions = {}
 ): Promise<Response> {
   // Keep the console's effect and lifetime guards out of the fetch options.
-  const { passive: isPassive, isCurrent, ...options } = requested;
+  const {
+    passive: isPassive,
+    isCurrent,
+    retryAuth = true,
+    ...options
+  } = requested;
   const passive = isPassive === true;
   // A response can arrive before abort while its body is still being parsed.
   const current = (): boolean =>
@@ -839,7 +846,7 @@ async function performFetchWithAuth(
   let response = overviewResponse ?? (await fetch(url, options));
 
   if (!current()) return response;
-  if (response.status === 401) {
+  if (response.status === 401 && retryAuth) {
     // Check if the 401 is actually a gateway upstream error (e.g., invalid Anthropic or OpenAI API key).
     // Gateway errors return a JSON envelope with an 'error' object rather than FastAPI's 'detail'.
     let isUpstreamGatewayError = false;
@@ -8931,8 +8938,13 @@ export function normalizePolicyRollback(
 }
 
 // Approval Workflows API
-export async function getApprovalWorkflows(): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/approval-workflows');
+export async function getApprovalWorkflows(
+  cache?: RequestCache
+): Promise<any[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/approval-workflows',
+    { cache }
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch approval workflows');
   }
@@ -11882,6 +11894,7 @@ export async function saveSuggestedRules(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
     {
       method: 'POST',
+      retryAuth: !readOnlyPreset,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         rules,

@@ -893,6 +893,126 @@ def test_read_only_preset_checks_current_hints_before_saving(
     }
 
 
+@pytest.mark.parametrize(
+    "change", ["added", "disabled", "disconnected", "deny", "lost_hint", "stale_rule"]
+)
+def test_reviewed_read_preset_rechecks_discovery(
+    client: TestClient, db_session: Session, test_user: Any, change: str
+) -> None:
+    """A changed server must not turn a reviewed preset into a partial edit."""
+    from preloop.models.crud import (
+        crud_mcp_server,
+        crud_mcp_tool,
+        crud_tool_configuration,
+    )
+    from preloop.models.schemas.tool_configuration import ToolConfigurationUpdate
+
+    tools = copy.deepcopy(BILLING_TOOLS[:2])
+    tools[1]["annotations"] = {"readOnlyHint": False}
+    server = _server(db_session, test_user, tools=tools, model=False)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    name = tools[0]["name"]
+    # Earlier clients can still save a selected subset without the preset.
+    action = "deny" if change == "deny" else "allow"
+    selected = {"rules": [{"tool": name, "action": action}]}
+    assert client.post(route, json=selected).is_success
+    [config] = crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+    [rule] = config.access_rules
+    payload: dict[str, Any] = {
+        "read_only_preset": True,
+        "rules": [{"tool": t["name"], "action": "require_approval"} for t in tools],
+        "expected_rules": {
+            name: {"id": str(rule.id), "action": action},
+            tools[1]["name"]: None,
+        },
+    }
+    if change == "added":
+        crud_mcp_tool.create(
+            db_session,
+            obj_in={
+                **BILLING_TOOLS[2],
+                "mcp_server_id": server.id,
+                "discovered_at": "2026-01-02T00:00:00Z",
+            },
+        )
+    elif change == "disabled":
+        crud_tool_configuration.update(
+            db_session,
+            db_obj=config,
+            config_in=ToolConfigurationUpdate(is_enabled=False),
+        )
+    elif change == "disconnected":
+        crud_mcp_server.update(db_session, db_obj=server, obj_in={"auth_type": "oauth"})
+    elif change == "lost_hint":
+        tool = crud_mcp_tool.get_by_server_and_name(
+            db_session, server.id, tools[1]["name"]
+        )
+        assert tool is not None
+        crud_mcp_tool.update(db_session, db_obj=tool, obj_in={"annotations": {}})
+    elif change == "stale_rule":
+        payload["expected_rules"][name]["action"] = "require_approval"
+
+    result = client.post(route, json=payload)
+    assert result.status_code == 400
+    [unchanged] = crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+    assert [r.action for r in unchanged.access_rules] == [action]
+    if change == "disabled":
+        # The corrected inventory excludes the disabled tool.
+        payload["rules"].pop(0)
+        del payload["expected_rules"][name]
+        assert client.post(route, json=payload).is_success
+
+
+def test_reviewed_read_preset_preserves_workflow_only_configuration(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """A workflow added after review is a conflict even without an access rule."""
+    from preloop.models.crud import crud_approval_workflow, crud_tool_configuration
+    from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
+
+    tools = [{**BILLING_TOOLS[2], "annotations": {"readOnlyHint": True}}]
+    server = _server(db_session, test_user, tools=tools, model=False)
+    name = tools[0]["name"]
+    account_id = str(test_user.account_id)
+    workflow = crud_approval_workflow.get_default(db_session, account_id)
+    assert workflow is not None
+    crud_tool_configuration.create(
+        db_session,
+        config_in=ToolConfigurationCreate(
+            account_id=account_id,
+            tool_source="mcp",
+            mcp_server_id=str(server.id),
+            tool_name=name,
+            upstream_name=name,
+            approval_workflow_id=workflow.id,
+        ),
+    )
+    result = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={
+            "rules": [{"tool": name, "action": "allow"}],
+            "expected_rules": {name: None},
+            "read_only_preset": True,
+        },
+    )
+    assert result.status_code == 400
+    [config] = crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+    assert config.approval_workflow_id == workflow.id
+    assert not config.access_rules
+
+
+def test_hint_check_without_reviewed_rules_keeps_selected_tools(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """The optional hint check alone retains the older selected-tool contract."""
+    server = _server(db_session, test_user, model=False)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    selected = [{"tool": BILLING_TOOLS[0]["name"], "action": "require_approval"}]
+    result = client.post(route, json={"rules": selected, "read_only_preset": True})
+    assert result.is_success, result.text
+    assert [row["tool"] for row in result.json()["results"]] == [selected[0]["tool"]]
+
+
 def test_bulk_edit_checks_reviewed_rules_and_changes_their_action_atomically(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:

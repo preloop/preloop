@@ -40,6 +40,7 @@ import {
   deleteApprovalWorkflow,
   getFeatures,
   getUserProfile,
+  invalidateUserProfileCache,
   getAIModels,
   getToolUsageStats,
   saveSuggestedRules,
@@ -253,6 +254,39 @@ function selectValue(event: Event): string {
 
 function readPresetAction(tool: ToolWithRules): 'allow' | 'require_approval' {
   return tool.read_only_hint === true ? 'allow' : 'require_approval';
+}
+
+function sameMember(a: UserProfile | null, b: UserProfile | null): boolean {
+  return (
+    !!a?.id &&
+    a.id === b?.id &&
+    a.account_id === b.account_id &&
+    a.person_id === b.person_id
+  );
+}
+
+/** Discovery uses the server connection, never a member's personal sign-in. */
+function canReviewPreset(server: MCPServer, user: UserProfile | null): boolean {
+  return (
+    !!user?.id &&
+    !user.enroll_only &&
+    canWriteToolRules(user.permissions) &&
+    (!server.account_id || user.account_id === server.account_id) &&
+    server.status === 'active' &&
+    !server.is_shared &&
+    !server.read_only &&
+    server.last_scan_at !== null &&
+    (server.auth_type !== 'oauth' || server.connection_state === 'connected')
+  );
+}
+
+function enabledPresetTool(tool: ToolWithRules): boolean {
+  return (
+    tool.source === 'mcp' &&
+    toolCountsAsEnabled(tool) &&
+    !tool.missing_tool &&
+    !tool.shadowed
+  );
 }
 
 @customElement('tools-view')
@@ -515,6 +549,11 @@ export class ToolsView extends LitElement {
   @state() private codeModeServerId: string | null = null;
   @state() private accessServer: MCPServer | null = null;
   @state() private accessSaving = false;
+  @state() private presetOnly = false;
+  @state() private presetReady = false;
+  @state() private checkingPreset = false;
+  @state() private presetSaved: SavedSuggestedRule[] | null = null;
+  @state() private showInspection = false;
   @state() private accessError = '';
   /** The server whose suggested rules are open, and how long to wait. */
   @state() private suggestRulesFor: {
@@ -555,15 +594,31 @@ export class ToolsView extends LitElement {
         border-radius: var(--sl-border-radius-medium);
         margin-block-end: var(--sl-spacing-medium);
       }
+      .preset-dialog .read-preset {
+        padding: 0;
+        margin: 0;
+        border: none;
+      }
+      .preset-dialog::part(title) {
+        overflow-wrap: anywhere;
+      }
+      .preset-dialog::part(body) {
+        padding-block-start: 0;
+      }
+      .preset-dialog .access-actions {
+        justify-content: flex-end;
+      }
       .read-preset p {
         margin-block: var(--sl-spacing-small);
         font-size: var(--sl-font-size-small);
       }
       .read-preset summary {
         cursor: pointer;
-        padding-block: var(--sl-spacing-2x-small);
+        padding-block: var(--sl-spacing-x-small);
       }
       .read-preset ul {
+        padding-inline-start: var(--sl-spacing-large);
+        line-height: var(--sl-line-height-normal);
         max-height: 10rem;
         overflow: auto;
         overflow-wrap: anywhere;
@@ -844,6 +899,7 @@ export class ToolsView extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    window.addEventListener('auth-change', this._clearPreset);
     this._readMcpSetupLocation(true);
     this._tabFrame = isNewConsole();
     this.activeTab = this._resolveInitialTab();
@@ -966,6 +1022,8 @@ export class ToolsView extends LitElement {
     super.disconnectedCallback();
     this._unsubscribeFrame?.();
     this._unsubscribeFrame = undefined;
+    window.removeEventListener('auth-change', this._clearPreset);
+    this._clearPreset();
     window.removeEventListener('popstate', this._onFilterPopState);
     window.removeEventListener('keydown', this._onSlashKey);
     this._cancelFilterSearch();
@@ -1107,6 +1165,7 @@ export class ToolsView extends LitElement {
   }
 
   private clearTools(): void {
+    this._clearPreset();
     this.lostToolSet ||= !!this.selectedToolSet || !!this.assignments.length;
     this.selectedToolSet = null;
     this.showSetupDialog = false;
@@ -1136,10 +1195,22 @@ export class ToolsView extends LitElement {
     this.editingPolicy = null;
   }
 
-  private async loadData(setRead?: Promise<ToolSet[]>): Promise<void> {
+  private _clearPreset = (): void => {
+    this.presetReady = false;
+    this.accessServer = null;
+    this.suggestRulesFor = null;
+    this.accessError = '';
+  };
+
+  private async loadData(
+    setRead?: Promise<ToolSet[]>,
+    forPreset = false
+  ): Promise<void> {
+    if (forPreset) invalidateUserProfileCache();
+    this.presetReady = false;
     const generation = ++this.toolsLoadGeneration;
     // A refresh must not join reads started before this one.
-    const cache = generation > 1 ? 'no-store' : undefined;
+    const cache = forPreset || generation > 1 ? 'no-store' : undefined;
     const choices = (
       setRead ??
       (this.selectedToolSet
@@ -1214,7 +1285,7 @@ export class ToolsView extends LitElement {
             return tools;
           }),
           getMCPServers({ cache }).catch(() => null),
-          getApprovalWorkflows().catch(() => this.approvalPolicies),
+          getApprovalWorkflows(cache).catch(() => null),
           getFeatures().catch(() => ({ features: this.features })),
           getUserProfile().catch(() => null),
           toolSetRequest<MemberAccess>('/mine', 'GET', undefined, cache).catch(
@@ -1273,6 +1344,14 @@ export class ToolsView extends LitElement {
         }
       }
       const previousSlug = this.assignments[0]?.slug;
+      if (
+        this.currentUser &&
+        (!sameMember(this.currentUser, currentUser) ||
+          currentUser?.enroll_only ||
+          !canWriteToolRules(currentUser?.permissions))
+      ) {
+        this._clearPreset();
+      }
       this.currentUser = currentUser;
       this.memberAccess = member ? access : null;
       if (
@@ -1320,8 +1399,8 @@ export class ToolsView extends LitElement {
         ...tool,
         schema: {},
       })) as ToolWithRules[];
-      this.mcpSetupInventoryReady = servers !== null;
-      this.mcpServers = (servers ?? []).filter(
+      this.mcpSetupInventoryReady = Array.isArray(servers);
+      this.mcpServers = (Array.isArray(servers) ? servers : []).filter(
         (server: MCPServer) => member || server.connection_mode !== 'per_member'
       );
       for (const server of this.mcpServers) {
@@ -1360,16 +1439,18 @@ export class ToolsView extends LitElement {
       if (member && servers?.length)
         void this._checkMcpSetup(agents, generation);
       else this.mcpSetupComplete = false;
-      this.approvalPolicies = policies;
+      if (Array.isArray(policies)) this.approvalPolicies = policies;
+      this.presetReady = Array.isArray(servers) && Array.isArray(policies);
       this._openWorkflowDeepLink();
       // AI-assisted rule authoring needs this flag. MCP setup can render
       // before model inventory resolves.
-      void getAIModels({ defaultOnly: true })
-        .then((models) => {
-          if (generation === this.toolsLoadGeneration)
-            this.hasDefaultAIModel = models.some((model) => model.is_default);
-        })
-        .catch(() => undefined);
+      if (!forPreset)
+        void getAIModels({ defaultOnly: true })
+          .then((models) => {
+            if (generation === this.toolsLoadGeneration)
+              this.hasDefaultAIModel = models.some((model) => model.is_default);
+          })
+          .catch(() => undefined);
       try {
         if (
           JSON.parse(sessionStorage.getItem('preloopExpandedTools') || '[]')
@@ -1398,7 +1479,7 @@ export class ToolsView extends LitElement {
         this.refreshing = false;
         this.toolsContextLoading = false;
       }
-      if (generation === this.toolsLoadGeneration) {
+      if (!forPreset && generation === this.toolsLoadGeneration) {
         this._offerPendingRuleSuggestions();
       }
     }
@@ -1669,6 +1750,7 @@ export class ToolsView extends LitElement {
     const server = this.mcpServers.find((s) => s.id === serverId);
     if (!server) return;
     this.accessError = '';
+    this.presetSaved = null;
     this.suggestRulesFor = { server, waitSeconds: 45, authoring: true };
   }
 
@@ -1701,10 +1783,23 @@ export class ToolsView extends LitElement {
     );
   }
 
-  private _chooseAccess(server: MCPServer) {
+  private _chooseAccess(server: MCPServer, presetOnly = false) {
     this.accessError = '';
+    this.presetOnly = presetOnly;
+    this.presetSaved = null;
     this.accessServer = server;
     this.codeModeServerId = null;
+    if (presetOnly) {
+      void this.loadData(undefined, true);
+      return;
+    }
+    // Code inspection fetches its own suggestions when mounted.
+    this.showInspection = !this.tools.some(
+      (tool) =>
+        tool.source_id === server.id &&
+        enabledPresetTool(tool) &&
+        typeof tool.read_only_hint === 'boolean'
+    );
     if (
       server.status === 'active' &&
       this._getServerTools(server.id).some((tool) => tool.free_form_code)
@@ -1766,16 +1861,119 @@ export class ToolsView extends LitElement {
         </p>`;
   }
 
+  /** The summary includes the whole catalogue even in the member's filtered view. */
+  private _presetServers(): Set<string> {
+    if (!this.presetReady) return new Set();
+    const hinted = new Set(
+      this.tools
+        .filter(
+          (tool) =>
+            enabledPresetTool(tool) && typeof tool.read_only_hint === 'boolean'
+        )
+        .map((tool) => tool.source_id)
+    );
+    return new Set(
+      this.mcpServers
+        .filter(
+          (server) =>
+            canReviewPreset(server, this.currentUser) && hinted.has(server.id)
+        )
+        .map((server) => server.id)
+    );
+  }
+
+  private _presetTools(server: MCPServer): ToolWithRules[] {
+    if (
+      !this.presetReady ||
+      !canReviewPreset(server, this.currentUser) ||
+      !this.mcpServers.includes(server)
+    )
+      return [];
+    return this.tools.filter(
+      (tool) => tool.source_id === server.id && enabledPresetTool(tool)
+    );
+  }
+
+  private _completeInventory(server: MCPServer): boolean {
+    const rows = this.tools.filter(
+      (tool) =>
+        tool.source === 'mcp' &&
+        tool.source_id === server.id &&
+        !tool.missing_tool
+    );
+    return (
+      (server.tool_count == null || server.tool_count === rows.length) &&
+      rows.every(
+        (tool) =>
+          tool.name &&
+          typeof tool.is_enabled === 'boolean' &&
+          Array.isArray(tool.access_rules)
+      ) &&
+      new Set(rows.map((tool) => tool.name)).size === rows.length
+    );
+  }
+
+  /** Compare the reviewed targets independently of API row order or table filters. */
+  private _presetSnapshot(server: MCPServer, tools: ToolWithRules[]): string {
+    return JSON.stringify([
+      this.currentUser?.account_id,
+      this.currentUser?.id,
+      server.id,
+      server.name,
+      server.url,
+      server.updated_at,
+      server.last_scan_at,
+      server.auth_type,
+      server.connection_mode,
+      server.tool_prefix,
+      this.approvalPolicies.find((policy) => policy.is_default)?.id,
+      tools
+        .map((tool) =>
+          JSON.stringify([
+            tool.name,
+            tool.upstream_name,
+            tool.read_only_hint,
+            tool.config_id,
+            tool.approval_workflow_id,
+            tool.has_approval_condition,
+            tool.access_rules,
+          ])
+        )
+        .sort(),
+    ]);
+  }
+
   /** Show the same provider-based split at discovery and on the server row. */
   private _renderReadPreset(
     server: MCPServer,
     warningAlreadyShown = false
   ): TemplateResult | typeof nothing {
-    if (server.status !== 'active' || server.is_shared || server.read_only)
+    if (this.loading || this.refreshing)
+      return html`<p role="status">Checking tool access…</p>`;
+    const current = this.mcpServers.find((row) => row.id === server.id);
+    if (
+      !this.presetReady ||
+      this.presetSaved ||
+      (current && !this._completeInventory(current))
+    ) {
+      return html`<p role="alert">
+          ${
+            this.presetSaved
+              ? 'Preset saved. Check the current rules before making another change.'
+              : 'Could not verify the tools and approval workflows.'
+          }
+        </p>
+        <sl-button @click=${() => this._reloadPreset(server)}
+          >Reload tools</sl-button
+        >`;
+    }
+    const tools = current ? this._presetTools(current) : [];
+    if (
+      !current ||
+      !tools.some((tool) => typeof tool.read_only_hint === 'boolean')
+    )
       return nothing;
-    const tools = this._enabledServerTools(server.id);
-    if (!tools.some((tool) => typeof tool.read_only_hint === 'boolean'))
-      return nothing;
+    const snapshot = this._presetSnapshot(current, tools);
     const reads = tools.filter((tool) => readPresetAction(tool) === 'allow');
     const held = tools.filter(
       (tool) => readPresetAction(tool) === 'require_approval'
@@ -1783,7 +1981,11 @@ export class ToolsView extends LitElement {
     const conflicts = tools.filter(
       (tool) =>
         !this._canSetBulkRule(tool) ||
-        tool.access_rules?.[0]?.action === 'deny' ||
+        (tool.access_rules?.length &&
+          (!tool.access_rules[0].id ||
+            !['allow', 'require_approval'].includes(
+              tool.access_rules[0].action
+            ))) ||
         (!tool.access_rules?.length && toolHasRules(tool))
     );
     const changing = tools.filter((tool) => {
@@ -1795,66 +1997,192 @@ export class ToolsView extends LitElement {
         ? html`<details>
             <summary>${label} (${rows.length})</summary>
             <ul>
-              ${rows.map((tool) => html`<li>${tool.name}</li>`)}
+              ${rows.map(
+                (tool) =>
+                  html`<li>
+                    ${tool.name}${
+                      rows === changing
+                        ? html` ·
+                          ${ruleActionLabel(tool.access_rules?.[0]?.action)} →
+                          ${ruleActionLabel(readPresetAction(tool))}`
+                        : nothing
+                    }
+                  </li>`
+              )}
             </ul>
           </details>`
         : html`<div>${label} (0)</div>`;
     return html`<section class="read-preset">
       <strong>Reads run, writes need approval</strong>
       <p>
-        Only tools the server marks read-only run without approval. Unmarked
-        tools need approval. Applies to the enabled tools shown here.
+        Only tools the server marks read-only run without approval. All others
+        need approval, including unmarked tools. Filters don’t change this list.
       </p>
       ${group('Run without approval', reads)} ${group('Need approval', held)}
       ${
         conflicts.length
           ? html`<p>Review conflicting rules before applying this preset.</p>
               ${group('Existing rules to review', conflicts)}`
-          : html` ${
-                changing.length
-                  ? group('Existing rules to replace', changing)
-                  : nothing
-              }
-              ${
-                held.length && !warningAlreadyShown
-                  ? this._approvalWarning()
-                  : nothing
-              }
-              <sl-button
+          : changing.length
+            ? group('Existing rules to replace', changing)
+            : nothing
+      }
+      ${held.length && !warningAlreadyShown ? this._approvalWarning() : nothing}
+      <div class="access-actions">
+        ${this.presetOnly && this.accessServer ? this._cancelPreset() : nothing}
+        ${
+          conflicts.length
+            ? nothing
+            : html`<sl-button
                 variant="primary"
-                ?loading=${this.accessSaving}
-                @click=${() => this._saveAccess(server, tools, 'read_only_preset')}
+                ?loading=${this.accessSaving || this.checkingPreset}
+                @click=${() => this._applyReadPreset(current, snapshot)}
                 >Apply preset</sl-button
               >`
-      }
+        }
+      </div>
     </section>`;
+  }
+
+  private _cancelPreset(): TemplateResult {
+    return html`<sl-button
+      ?disabled=${this.accessSaving}
+      @click=${this._closePreset}
+      >${this.presetSaved ? 'Close' : 'Cancel'}</sl-button
+    >`;
+  }
+
+  private async _closePreset(): Promise<void> {
+    const id = this.presetOnly && this.accessServer?.id;
+    this.accessServer = null;
+    this.suggestRulesFor = null;
+    if (!id) return;
+    await this.updateComplete;
+    this.shadowRoot
+      ?.querySelector('tools-editor-component[family=mcp]')
+      ?.shadowRoot?.querySelector<HTMLElement>(
+        `[data-server-actions="${CSS.escape(id)}"]`
+      )
+      ?.focus();
+  }
+
+  /** After a successful write, retry only the read until the rules are visible. */
+  private async _reloadPreset(server: MCPServer): Promise<void> {
+    const saved = this.presetSaved;
+    await this.loadData(undefined, true);
+    if (
+      !saved ||
+      saved !== this.presetSaved ||
+      !this.presetReady ||
+      server.id !== (this.accessServer ?? this.suggestRulesFor?.server)?.id
+    )
+      return;
+    const current = this.mcpServers.find((row) => row.id === server.id);
+    if (!current || !this._completeInventory(current)) return;
+    const byName = new Map(
+      this._presetTools(current).map((tool) => [tool.name, tool])
+    );
+    if (
+      !saved.every((result) => {
+        const tool = byName.get(result.tool);
+        return (
+          tool &&
+          this._canSetBulkRule(tool) &&
+          tool.access_rules?.[0]?.action === result.action
+        );
+      })
+    )
+      return;
+    this._reportSavedRules(saved, current);
+    await this._closePreset();
+  }
+
+  private async _applyReadPreset(
+    server: MCPServer,
+    snapshot: string
+  ): Promise<void> {
+    const target = this.accessServer ?? this.suggestRulesFor?.server;
+    if (
+      target?.id !== server.id ||
+      this.accessSaving ||
+      this.checkingPreset ||
+      !this._presetTools(server).length ||
+      this.presetSaved
+    )
+      return;
+
+    this.checkingPreset = true;
+    this.accessError = '';
+    const stillOpen = () =>
+      this.isConnected &&
+      target === (this.accessServer ?? this.suggestRulesFor?.server);
+    try {
+      const check = this.loadData(undefined, true);
+      const generation = this.toolsLoadGeneration;
+      await check;
+      if (!stillOpen() || generation !== this.toolsLoadGeneration) return;
+      const current = this.mcpServers.find((row) => row.id === server.id);
+      const tools = current ? this._presetTools(current) : [];
+      if (
+        !current ||
+        !this._completeInventory(current) ||
+        this._presetSnapshot(current, tools) !== snapshot
+      ) {
+        this.accessError =
+          'Tool access changed. Review the current split before applying.';
+        return;
+      }
+      this.accessSaving = true;
+      const results = await saveSuggestedRules(
+        server.id,
+        tools.map((tool) => ({
+          tool: tool.name,
+          action: readPresetAction(tool),
+        })),
+        this._expectedRules(tools),
+        true
+      );
+      if (!stillOpen()) return;
+      const actions = new Map(
+        results.map((result) => [result.tool, result.action])
+      );
+      if (
+        results.length !== tools.length ||
+        !tools.every(
+          (tool) => actions.get(tool.name) === readPresetAction(tool)
+        )
+      ) {
+        throw new Error('The server returned an incomplete result.');
+      }
+      this.presetSaved = results;
+      await this._reloadPreset(server);
+    } catch (error) {
+      if (!stillOpen()) return;
+      await this.loadData(undefined, true);
+      if (stillOpen()) {
+        const detail = error instanceof Error ? error.message : '';
+        this.accessError = `Preloop could not confirm the rules were saved. ${detail} Review the split before trying again.`;
+      }
+    } finally {
+      this.accessSaving = false;
+      this.checkingPreset = false;
+    }
   }
 
   private async _saveAccess(
     server: MCPServer,
     tools: ToolWithRules[],
-    action: 'allow' | 'require_approval' | 'read_only_preset'
+    action: 'allow' | 'require_approval'
   ): Promise<void> {
     if (!tools.length || this.accessSaving) return;
     this.accessSaving = true;
     this.accessError = '';
     try {
-      const preset = action === 'read_only_preset';
-      const results = await saveSuggestedRules(
+      await saveSuggestedRules(
         server.id,
-        tools.map((tool) => ({
-          tool: tool.name,
-          action: preset ? readPresetAction(tool) : action,
-        })),
-        preset ? this._expectedRules(tools) : undefined,
-        preset || undefined
+        tools.map((tool) => ({ tool: tool.name, action }))
       );
       this.accessServer = null;
-      if (preset) {
-        this.suggestRulesFor = null;
-        if (this._reportSavedRules(results, server)) await this.loadData();
-        return;
-      }
       showToast(
         `Saved ${action === 'allow' ? 'allow' : 'approval'} rules for ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}.`,
         'success'
@@ -1862,12 +2190,7 @@ export class ToolsView extends LitElement {
       await this.loadData();
     } catch (error) {
       const detail = error instanceof Error ? error.message : '';
-      if (action === 'read_only_preset') {
-        await this.loadData();
-        this.accessError = `Preloop could not confirm the rules were saved. ${detail} Review the split before trying again.`;
-      } else {
-        this.accessError = `Preloop could not confirm the rules were saved. ${detail} Try again.`;
-      }
+      this.accessError = `Preloop could not confirm the rules were saved. ${detail} Try again.`;
     } finally {
       this.accessSaving = false;
     }
@@ -1882,6 +2205,30 @@ export class ToolsView extends LitElement {
     const enabled = this._enabledServerTools(server.id);
     const needsChoice = enabled.length > 0 && !enabled.some(toolHasRules);
     const failed = server.status === 'error';
+    if (this.presetOnly) {
+      const review = this._renderReadPreset(server);
+      return html`<sl-dialog
+        class="preset-dialog"
+        open
+        label=${`Tool access · ${server.name}`}
+        data-testid="server-access-dialog"
+        @sl-request-close=${(event: CustomEvent) => {
+          if (this.accessSaving) event.preventDefault();
+          else void this._closePreset();
+        }}
+      >
+        ${this.accessError ? html`<p role="alert">${this.accessError}</p>` : nothing}
+        ${review === nothing ? html`<p role="alert">This preset is no longer available for this server.</p>` : review}
+        ${
+          review === nothing ||
+          !this.presetReady ||
+          this.presetSaved ||
+          !this._completeInventory(server)
+            ? html`<div slot="footer">${this._cancelPreset()}</div>`
+            : nothing
+        }
+      </sl-dialog>`;
+    }
     return html`<sl-dialog
       open
       label=${`${failed ? (server.connection_mode === 'per_member' ? 'Check discovery' : 'Check connection') : 'Tool access'} · ${server.name}`}
@@ -1894,20 +2241,26 @@ export class ToolsView extends LitElement {
     >
       ${
         this.codeModeServerId === server.id && !failed
-          ? enabled
-              .filter((tool) => tool.free_form_code)
-              .map(
-                (tool) =>
-                  html` <code-rule-presets
-                    .serverId=${server.id}
-                    .toolName=${tool.name}
-                    @code-rules-added=${(event: CustomEvent) => {
-                      this.accessServer = null;
-                      if (this._reportSavedRules(event.detail.results, server))
-                        void this.loadData();
-                    }}
-                  ></code-rule-presets>`
-              )
+          ? !this.showInspection
+            ? html`<sl-button @click=${() => (this.showInspection = true)}
+                >Review code inspection</sl-button
+              >`
+            : enabled
+                .filter((tool) => tool.free_form_code)
+                .map(
+                  (tool) =>
+                    html` <code-rule-presets
+                      .serverId=${server.id}
+                      .toolName=${tool.name}
+                      @code-rules-added=${(event: CustomEvent) => {
+                        this.accessServer = null;
+                        if (
+                          this._reportSavedRules(event.detail.results, server)
+                        )
+                          void this.loadData();
+                      }}
+                    ></code-rule-presets>`
+                )
           : nothing
       }
       <p>
@@ -1925,7 +2278,7 @@ export class ToolsView extends LitElement {
       ${needsChoice && !failed ? this._approvalWarning() : nothing}
       ${this.accessError ? html`<p role="alert">${this.accessError}</p>` : nothing}
       ${this._renderReadPreset(server, needsChoice)}
-      <div class="access-actions">
+      <div class="access-actions" ?inert=${this.checkingPreset}>
         ${
           failed &&
           this.canConfigure(server) &&
@@ -3540,6 +3893,12 @@ export class ToolsView extends LitElement {
         @toggle-expand=${() => this.loadToolSchemas()}
         .mcpDefault=${this.mcpDefault}
         .serverAccess=${canWriteToolRules(this.permissions) ? this._serverAccessMessages() : {}}
+        .readPresetServers=${this._presetServers()}
+        @read-preset=${(event: CustomEvent<string>) => {
+          const server = this.mcpServers.find((row) => row.id === event.detail);
+          if (server && this._presetServers().has(server.id))
+            this._chooseAccess(server, true);
+        }}
         @choose-access=${(e: CustomEvent<string>) => {
           const server = this.mcpServers.find((item) => item.id === e.detail);
           if (server) this._chooseAccess(server);
@@ -4688,7 +5047,7 @@ export class ToolsView extends LitElement {
                 ${this.accessError ? html`<p role="alert">${this.accessError}</p>` : nothing}
                 ${this._renderReadPreset(this.suggestRulesFor.server)}
                 <server-rule-suggestions
-                  ?inert=${this.accessSaving}
+                  ?inert=${this.accessSaving || this.checkingPreset}
                   .authoring=${this.suggestRulesFor.authoring}
                   server-id=${this.suggestRulesFor.server.id}
                   server-name=${this.suggestRulesFor.server.name}
