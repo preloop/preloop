@@ -355,6 +355,17 @@ describe('price-gap-fix', () => {
     );
   });
 
+  it('links the longest alias by its exact search too', async () => {
+    const alias = 'example/' + 'l'.repeat(255 - 'example/'.length);
+    rows = [gap(alias, false)];
+    const fix = await one(alias);
+    await waitUntil(() => fix.shadowRoot!.querySelector('a'));
+    const link = new URL(href(fix)!, location.href).searchParams;
+    // A 261-character id is still a valid search, so the Inbox reads it.
+    expect(link.get('q')).to.equal('price:' + alias);
+    expect(link.get('item')).to.equal('price:' + alias);
+  });
+
   it('asks for many aliases 50 at a time', async () => {
     rows = Array.from({ length: 120 }, (_, i) => gap(`example/m-${i}`, false));
     const root = await fixture<HTMLDivElement>(
