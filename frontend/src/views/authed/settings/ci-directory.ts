@@ -877,7 +877,7 @@ export class CiDirectory extends AgentCollection<Identity> {
                       ['expired', 'Expired'],
                       ['none', 'No future expiry'],
                     ])}${pinControl('ci', { ...this.filters, query: undefined })}
-                    ${this.count('identities')}
+                    ${this.count('identities', 'identity')}
                   </div>
                   ${this.error && !this.mode ? html`<p role="alert">${this.error}</p>` : nothing}
                   ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}

@@ -681,6 +681,82 @@ describe('Agents and connections directories', () => {
       setConsoleSession(null);
     }
   });
+  it('agrees the agent count with one, zero, several and a filter', async () => {
+    const text = (root: ShadowRoot): string =>
+      root.querySelector('.count')!.textContent!.replace(/\s+/g, ' ').trim();
+    const cases: [number, number, string, unknown[]][] = [
+      [1, 1, '1 of 1 agent', rows.slice(0, 1)],
+      [0, 1, '0 of 1 agent', []],
+      [3, 5, '3 of 5 agents', rows.slice(0, 3)],
+      [0, 0, '', []],
+    ];
+    for (const [matched, total, expected, items] of cases) {
+      api?.restore();
+      api = mockApi({
+        routes: [
+          {
+            path: agents,
+            body: ({ search }: RecordedCall) =>
+              search.includes('count=true')
+                ? { total, matched, kinds: [], sources: [], groups: {} }
+                : { items, nextCursor: null },
+          },
+        ],
+      });
+      const el = await fixture(
+        html`<agent-inventory
+          .session=${session}
+          .actions=${() => []}
+        ></agent-inventory>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(
+        () =>
+          root.querySelector('.count') &&
+          !root.querySelector('.count sl-skeleton'),
+        `count for ${matched} of ${total}`
+      );
+      expect(text(root)).to.equal(expected);
+      el.remove();
+      session.cache.dispose();
+      session = {
+        ...session,
+        cache: new ConsoleReadCache(session.cache.scope),
+      };
+    }
+  });
+  it('holds a skeleton, not a wrong count, while the count is pending', async () => {
+    api = mockApi({ routes: [page(agents, rows.slice(0, 1))] });
+    let finish!: (response: Response) => void;
+    api.stub
+      .withArgs(sinon.match(/agents\/directory\?.*count=true/))
+      .callsFake(() => new Promise<Response>((resolve) => (finish = resolve)));
+    const el = await fixture(
+      html`<agent-inventory
+        .session=${session}
+        .actions=${() => []}
+      ></agent-inventory>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!finish && root.querySelector('.count sl-skeleton'));
+    expect(root.querySelector('.count')!.textContent).not.to.contain('agent');
+    finish(
+      new Response(
+        JSON.stringify({
+          total: 1,
+          matched: 1,
+          kinds: [],
+          sources: [],
+          groups: {},
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await waitUntil(() =>
+      root.querySelector('.count')?.textContent?.includes('1 of 1 agent')
+    );
+    expect(root.querySelector('.count')!.textContent).not.to.contain('agents');
+  });
   it('keeps Agents usable when only the discovery summary is refused', async () => {
     // Entitled to Agents, refused the waiting-work summary: the list, its
     // count and the permitted More actions render, and no skeleton is left.
