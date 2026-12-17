@@ -996,8 +996,8 @@ describe('Onboard agents (new console)', () => {
       status = 401;
       checkAgain();
       await waitUntil(
-        () => text(root).includes('You cannot start discovery'),
-        'denial'
+        () => text(root).includes('session has ended'),
+        'signed out'
       );
       await new Promise((r) => setTimeout(r, 30));
       expect(unhandled).to.deep.equal([]);
@@ -1210,5 +1210,230 @@ describe('Onboard agents (new console)', () => {
     await waitUntil(() => text(root).includes('preloop agents discover'));
     expect(session.cache.disposed).to.equal(false);
     expect(text(root)).not.to.contain('You cannot start discovery here');
+  });
+
+  describe('Verify receipt: alert, progress and focus stay in step', () => {
+    const KEY2 = '00000000-0000-4000-8000-000000000007';
+    const base = `/console/agents?dialog=onboard&source=cli&step=4&since=2026-12-16T10:00:00Z&installation=${INSTALLATION}`;
+    let replies: { status: number; hold?: boolean }[];
+    let release: (() => void) | undefined;
+    let pendingFor: string;
+
+    function receiptApi(): MockApi {
+      const m = mockApi({ routes: routes() });
+      m.stub
+        .withArgs(
+          sinon.match((u: unknown) => String(u).includes('installation_id'))
+        )
+        .callsFake(async (input: RequestInfo | URL) => {
+          const q = new URL(String(input), location.origin).searchParams;
+          if (q.get('decision_key') === pendingFor)
+            return Response.json({ ...COUNTS, decision_receipt: null });
+          const next = replies.shift() ?? { status: 200 };
+          if (next.hold) await new Promise<void>((r) => (release = r));
+          if (next.status !== 200)
+            return Response.json(
+              { detail: 'Synthetic.' },
+              { status: next.status }
+            );
+          return Response.json({ ...COUNTS, decision_receipt: null });
+        });
+      // A refresh that cannot renew the session leaves the 401 standing.
+      m.stub
+        .withArgs(sinon.match((u: unknown) => String(u).includes('/refresh')))
+        .callsFake(async () => Response.json({}, { status: 503 }));
+      return m;
+    }
+    async function mountAt(address: string) {
+      const el = await fixture<OnboardAgents>(
+        html`<onboard-agents
+          .session=${session}
+          .address=${address}
+        ></onboard-agents>`
+      );
+      return { el, root: el.shadowRoot! };
+    }
+    const alerts = (root: ShadowRoot) =>
+      [...root.querySelectorAll('[role=alert]')].map((a) =>
+        (a.textContent ?? '').replace(/\s+/g, ' ').trim()
+      );
+    const railCheck = (root: ShadowRoot) =>
+      [...root.querySelectorAll<HTMLElement>('sl-button')].find(
+        (b) =>
+          b.textContent?.includes('Check again') && !b.closest('[slot=footer]')
+      );
+    const pressRail = (root: ShadowRoot) => {
+      const b = railCheck(root)!;
+      b.focus();
+      b.click();
+    };
+
+    beforeEach(() => {
+      replies = [];
+      release = undefined;
+      pendingFor = '';
+    });
+
+    it('a failed read then a pending Check again leaves no stale alert', async () => {
+      replies = [{ status: 500 }, { status: 200 }];
+      api = receiptApi();
+      const { root } = await mountAt(`${base}&decision=${KEY}`);
+      await waitUntil(() => text(root).includes('Decision not confirmed'));
+      expect(alerts(root).join()).to.contain('could not be confirmed yet');
+      pressRail(root);
+      await waitUntil(() => text(root).includes('Waiting for its receipt'));
+      expect(alerts(root)).to.deep.equal([]);
+      expect(root.querySelectorAll('.rail li.done')).to.have.length(2);
+    });
+
+    it('a scope refusal then a pending Check again clears only the receipt alert', async () => {
+      replies = [{ status: 404 }, { status: 200 }];
+      api = receiptApi();
+      const { el, root } = await mountAt(`${base}&decision=${KEY}`);
+      await waitUntil(() => text(root).includes('outside the current scope'));
+      // An unrelated failure elsewhere in the dialog must survive the re-read.
+      (el as unknown as { error: string }).error =
+        'Unrelated synthetic failure.';
+      await el.updateComplete;
+      expect(alerts(root)).to.have.length(2);
+      // The scope refusal offers no rail Check again; re-read by the footer
+      // keeps the generic path, so drive the rail through readReceipt instead.
+      (el as unknown as { checkAgain: () => void }).checkAgain();
+      await waitUntil(() => text(root).includes('Waiting for its receipt'));
+      expect(alerts(root).join()).not.to.contain('outside the current scope');
+      expect(alerts(root).join()).to.contain('Unrelated synthetic failure.');
+    });
+
+    it('a 401 on Check again shows one session alert and drops private state', async () => {
+      replies = [{ status: 500 }, { status: 401 }];
+      api = receiptApi();
+      const { root } = await mountAt(`${base}&decision=${KEY}`);
+      await waitUntil(() => text(root).includes('Decision not confirmed'));
+      pressRail(root);
+      await waitUntil(() => text(root).includes('session has ended'));
+      expect(alerts(root)).to.have.length(1);
+      expect(alerts(root)[0]).not.to.contain('could not be confirmed');
+      expect(text(root)).not.to.contain('You cannot start discovery');
+      expect(text(root)).not.to.contain('agents reported');
+      expect(root.querySelector('a[href="/login"]')).to.exist;
+      // Focus lands on the heading, never on the page body.
+      expect(root.activeElement?.tagName).to.equal('H2');
+    });
+
+    it('the signed-out state holds across Back and reads nothing more', async () => {
+      replies = [{ status: 500 }, { status: 401 }];
+      api = receiptApi();
+      const { el, root } = await mountAt(`${base}&decision=${KEY}`);
+      await waitUntil(() => text(root).includes('Decision not confirmed'));
+      pressRail(root);
+      await waitUntil(() => text(root).includes('session has ended'));
+      const before = api.stub.callCount;
+      el.address = `${base}&decision=${KEY2}`;
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 30));
+      expect(api.stub.callCount).to.equal(before);
+      expect(text(root)).to.contain('session has ended');
+    });
+
+    it('a server refusal recovers on Back to an address it allows', async () => {
+      api = mockApi({ routes: routes() });
+      let refuse = true;
+      api.stub
+        .withArgs(
+          sinon.match((u: unknown) => String(u).includes('/discovery-setup'))
+        )
+        .callsFake(async (input: RequestInfo | URL) =>
+          refuse
+            ? Response.json({ detail: 'Not allowed.' }, { status: 403 })
+            : Response.json(
+                setupBody({
+                  search: new URL(String(input), location.origin).search,
+                } as RecordedCall)
+              )
+        );
+      const { el, root } = await mountAt(
+        '/console/agents?dialog=onboard&source=cli&step=2'
+      );
+      await waitUntil(() => text(root).includes('You cannot start discovery'));
+      refuse = false;
+      el.address = '/console/agents?dialog=onboard&source=cli&step=3';
+      await waitUntil(() => !text(root).includes('You cannot start discovery'));
+      expect(text(root)).to.contain('Inventory reports only');
+    });
+
+    it('keeps keyboard focus in the rail while held and on Check again after', async () => {
+      replies = [{ status: 500 }, { status: 200, hold: true }];
+      api = receiptApi();
+      const { el, root } = await mountAt(`${base}&decision=${KEY}`);
+      await waitUntil(() => text(root).includes('Decision not confirmed'));
+      pressRail(root);
+      await waitUntil(() => !!release);
+      await el.updateComplete;
+      expect(document.activeElement === el, 'focus inside the dialog').to.equal(
+        true
+      );
+      expect(root.activeElement?.classList.contains('receipt')).to.equal(true);
+      release!();
+      await waitUntil(() => text(root).includes('Waiting for its receipt'));
+      await el.updateComplete;
+      expect(
+        root.activeElement === railCheck(root),
+        'on rail Check again'
+      ).to.equal(true);
+    });
+
+    it('never pulls focus back once the person moved on', async () => {
+      replies = [{ status: 500 }, { status: 200, hold: true }];
+      api = receiptApi();
+      const { el, root } = await mountAt(`${base}&decision=${KEY}`);
+      await waitUntil(() => text(root).includes('Decision not confirmed'));
+      pressRail(root);
+      await waitUntil(() => !!release);
+      await el.updateComplete;
+      const footer = button(root, 'Review agents')!;
+      footer.focus();
+      release!();
+      await waitUntil(() => text(root).includes('Waiting for its receipt'));
+      await el.updateComplete;
+      expect(root.activeElement === footer, 'focus stays put').to.equal(true);
+    });
+
+    it('closing the review dialog returns focus to its Review button', async () => {
+      api = mockApi({ routes: routes() });
+      const { el, root } = await mountAt(
+        '/console/agents?dialog=onboard&source=cli&step=4&since=2026-12-16T10:00:00Z'
+      );
+      await waitUntil(() => !!button(root, 'Review'));
+      const review = button(root, 'Review')!;
+      review.focus();
+      review.click();
+      await waitUntil(() => !!root.querySelector('extension-bulk-review'));
+      root
+        .querySelector('extension-bulk-review')!
+        .dispatchEvent(new CustomEvent('review-close'));
+      await waitUntil(() => !!button(root, 'Review'));
+      await el.updateComplete;
+      await waitUntil(
+        () => root.activeElement === button(root, 'Review'),
+        'focus back on Review'
+      );
+    });
+
+    it('Back and Forward that remove the focused control refocus the heading', async () => {
+      replies = [{ status: 500 }];
+      pendingFor = KEY2;
+      api = receiptApi();
+      const { el, root } = await mountAt(`${base}&decision=${KEY}`);
+      await waitUntil(() => text(root).includes('Decision not confirmed'));
+      railCheck(root)!.focus();
+      replies = [{ status: 200, hold: true }];
+      el.address = `${base}&decision=${KEY2}`;
+      await waitUntil(() => text(root).includes('Waiting for its receipt'));
+      await el.updateComplete;
+      expect(document.activeElement === el, 'focus inside the dialog').to.equal(
+        true
+      );
+      expect(root.activeElement?.tagName).to.equal('H2');
+    });
   });
 });

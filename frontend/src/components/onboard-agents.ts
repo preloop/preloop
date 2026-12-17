@@ -56,6 +56,14 @@ function receiptBinding(q: URLSearchParams): string {
 }
 
 export const STEPS = ['Source', 'Coverage', 'Review', 'Verify'] as const;
+/** The alert for each receipt problem; none once the receipt reads cleanly. */
+const RECEIPT_ALERTS: Record<'scope' | 'denied' | 'failed' | '', string> = {
+  scope:
+    'This installation is outside the current scope. Choose another item to review.',
+  denied: 'You cannot read this decision. Choose another item to review.',
+  failed: 'The decision could not be confirmed yet. Check again.',
+  '': '',
+};
 export const RAIL = [
   'Discover agents and devices',
   'Review loaded items',
@@ -189,6 +197,11 @@ export class OnboardAgents extends LitElement {
       .rail .done::after {
         content: ' ✓';
       }
+      .receipt:focus-visible,
+      h2:focus-visible {
+        outline: var(--sl-focus-ring);
+        outline-offset: var(--sl-focus-ring-offset);
+      }
       code,
       pre {
         font-family: var(--sl-font-mono);
@@ -289,6 +302,13 @@ export class OnboardAgents extends LitElement {
   @state() private message = '';
   @state() private busy = false;
   @state() private denied = '';
+  /**
+   * Who refused: the permission gate on open (stays), the server for this
+   * address (re-read when the address moves), or a session that is no
+   * longer valid (stays, and nothing private is kept or read again).
+   */
+  private deniedBy: 'gate' | 'server' | '' = '';
+  @state() private signedOut = false;
   /** The source whose setup read the server refused for this person. */
   @state() private refused: SetupSource | '' = '';
   @state() private copied = false;
@@ -297,6 +317,12 @@ export class OnboardAgents extends LitElement {
   private read?: AbortController;
   /** The one receipt read in flight, bound to the address that asked. */
   private receiptRead?: AbortController;
+  /** The control inside this dialog that held focus before this render. */
+  private lastFocus?: Element;
+  /** A rail Check again started from the keyboard or pointer in the rail. */
+  private railFocus = false;
+  /** The extension whose Review opened the review dialog. */
+  private returnTo = '';
 
   private get params(): URLSearchParams {
     return new URL(this.address || location.href, location.origin).searchParams;
@@ -326,6 +352,7 @@ export class OnboardAgents extends LitElement {
     if (!this.can('manage_own_agents')) {
       this.denied =
         'You cannot start discovery here. An account admin can review your access.';
+      this.deniedBy = 'gate';
       return;
     }
     void this.refresh();
@@ -336,9 +363,79 @@ export class OnboardAgents extends LitElement {
     this.token = '';
     super.disconnectedCallback();
   }
+
+  /** The control in this dialog that holds focus now, if the person put it there. */
+  private ownFocus(): Element | undefined {
+    const at = (this.renderRoot as ShadowRoot).activeElement;
+    // The modal parks focus on its own panel when a control disappears;
+    // that is not where the person is working.
+    return at && at.localName !== 'sl-dialog' ? at : undefined;
+  }
+  /**
+   * Nothing the person chose holds focus: the page body, or the dialog
+   * panel the modal falls back to when the focused control is removed.
+   */
+  private focusLost(): boolean {
+    const a = document.activeElement;
+    if (!a || a === document.body) return true;
+    const own = (this.renderRoot as ShadowRoot).activeElement;
+    return own?.localName === 'sl-dialog';
+  }
+  /**
+   * Keep focus where the person is working. Focus only moves when the
+   * control that held it is gone and nothing else took it: never after the
+   * person moved on.
+   */
+  protected updated(): void {
+    const root = this.renderRoot as ShadowRoot;
+    const receipt = root.querySelector<HTMLElement>('.receipt');
+    // A held rail read answered while focus waited on the rail: hand it to
+    // the next control there, if the new state offers one.
+    if (
+      this.railFocus &&
+      receipt &&
+      root.activeElement === receipt &&
+      receipt.getAttribute('aria-busy') !== 'true'
+    ) {
+      this.railFocus = false;
+      const next = receipt.querySelector<
+        HTMLElement & { updateComplete?: Promise<unknown> }
+      >('sl-button');
+      // Wait for the button to render, then move only if nothing else did.
+      void Promise.resolve(next?.updateComplete).then(() => {
+        if (next?.isConnected && root.activeElement === receipt) next.focus();
+      });
+      return;
+    }
+    // The review dialog hands focus back to its Review button once, on close.
+    const back =
+      this.returnTo && !this.reviewing
+        ? root.querySelector<HTMLElement>(
+            `sl-button[data-review="${CSS.escape(this.returnTo)}"]`
+          )
+        : null;
+    if (!this.reviewing) this.returnTo = '';
+    if (!this.focusLost()) return;
+    if (!back && (!this.lastFocus || this.lastFocus.isConnected)) return;
+    const target =
+      back ||
+      (this.railFocus && receipt) ||
+      root.querySelector<HTMLElement>('h2');
+    void Promise.resolve(
+      (target as { updateComplete?: Promise<unknown> } | null)?.updateComplete
+    ).then(() => {
+      if (target?.isConnected && this.focusLost()) target.focus();
+    });
+  }
+
   protected willUpdate(changed: Map<string, unknown>): void {
+    // Where focus is before this render, so a removed control can hand it on.
+    // Focus outside the dialog means the person moved on: nothing to keep.
+    this.lastFocus = this.ownFocus();
+    if (!this.lastFocus?.closest('.receipt')) this.railFocus = false;
     const before = changed.get('address') as string | undefined;
-    if (before === undefined || !this.isConnected || this.denied) return;
+    if (before === undefined || !this.isConnected || this.signedOut) return;
+    if (this.denied && this.deniedBy === 'gate') return;
     const was = new URL(before || location.href, location.origin).searchParams;
     // A receipt belongs to one installation, decision and window. Drop it
     // before the next render whenever any of them moves.
@@ -346,6 +443,7 @@ export class OnboardAgents extends LitElement {
       this.receiptRead?.abort();
       this.receipt = undefined;
       this.receiptProblem = '';
+      this.railFocus = false;
     }
     const keys = [
       'source',
@@ -356,8 +454,32 @@ export class OnboardAgents extends LitElement {
       'installation',
       'decision',
     ];
-    if (keys.some((k) => was.get(k) !== this.params.get(k)))
+    if (keys.some((k) => was.get(k) !== this.params.get(k))) {
+      // A server refusal belonged to the earlier address; read this one.
+      if (this.deniedBy === 'server') this.denied = this.deniedBy = '';
       void this.refresh();
+    }
+  }
+
+  /**
+   * The session is no longer valid (a 401 the token refresh could not
+   * renew). Drop everything private this dialog holds, stop reading, and
+   * offer sign-in. A refused scope is a 403 and is handled separately.
+   */
+  private endSession(): void {
+    this.read?.abort();
+    this.receiptRead?.abort();
+    this.token = '';
+    this.signedOut = true;
+    this.denied = this.deniedBy = '';
+    this.error = this.message = '';
+    this.setup = this.counts = this.orgs = undefined;
+    this.pending = this.manual = this.waiting = undefined;
+    this.receipt = undefined;
+    this.receiptProblem = '';
+    this.reviewing = undefined;
+    this.railFocus = false;
+    this.session.cache.invalidate(...DEVICE_COVERAGE_RESOURCES);
   }
 
   /** Move within the dialog. Only safe parameters reach history. */
@@ -436,13 +558,19 @@ export class OnboardAgents extends LitElement {
       await Promise.all(tasks);
     } catch (e) {
       if (signal.aborted) return;
-      if (e instanceof DirectoryError && [401, 403].includes(e.status)) {
+      if (e instanceof DirectoryError && e.status === 401) {
+        this.endSession();
+        return;
+      }
+      if (e instanceof DirectoryError && e.status === 403) {
         if (source === 'organization')
           this.error =
             'An account admin manages the Claude organization. Use the CLI or ask an admin.';
-        else
+        else {
           this.denied =
             'You cannot start discovery here. An account admin can review your access.';
+          this.deniedBy = 'server';
+        }
         return;
       }
       this.error =
@@ -511,14 +639,17 @@ export class OnboardAgents extends LitElement {
    */
   private checkAgain(): void {
     const binding = receiptBinding(this.params);
+    // Keep focus on the rail while it reads, if that is where it was.
+    const receipt = this.renderRoot.querySelector('.receipt');
+    const at = this.ownFocus();
+    this.railFocus = !!receipt && !!at && receipt.contains(at);
     this.readReceipt().catch((e) => {
       if (binding !== receiptBinding(this.params)) return;
       if (e instanceof DirectoryError && e.status === 401) {
-        this.denied =
-          'You cannot start discovery here. An account admin can review your access.';
+        this.endSession();
         return;
       }
-      this.error = 'Could not read the receipt.';
+      this.receiptProblem = 'failed';
     });
   }
   private async readReceipt(signal?: AbortSignal): Promise<void> {
@@ -556,14 +687,10 @@ export class OnboardAgents extends LitElement {
       this.receipt = undefined;
       const status = e instanceof DirectoryError ? e.status : 0;
       if (status === 401) throw e;
+      // The alert is drawn from this one field, so status, progress and
+      // alert always change together and no other error is touched.
       this.receiptProblem =
         status === 404 ? 'scope' : status === 403 ? 'denied' : 'failed';
-      this.error = {
-        scope:
-          'This installation is outside the current scope. Choose another item to review.',
-        denied: 'You cannot read this decision. Choose another item to review.',
-        failed: 'The decision could not be confirmed yet. Check again.',
-      }[this.receiptProblem];
     }
   }
 
@@ -1019,6 +1146,7 @@ export class OnboardAgents extends LitElement {
         : reported
           ? 1
           : 0;
+    const busy = decision && receipt === undefined && !problem;
     return html`${
         c
           ? html`${this.line(
@@ -1064,64 +1192,69 @@ export class OnboardAgents extends LitElement {
       }
       <h3>Next</h3>
       ${this.rail(done)}
-      ${
-        receipt
-          ? this.line(
-              html`<strong>First decision complete</strong>`,
-              `${receipt.extension_id} · revision ${receipt.revision}${receipt.content_hash ? ' · SHA-256 …' + receipt.content_hash.slice(-4) : ''}. Delivery and use are checked separately.`,
-              html`<a @pointerdown=${pressConsoleLink} href=${receipt.href}
-                >View receipt</a
-              >`
-            )
-          : problem === 'failed'
+      <div class="receipt" tabindex="-1" aria-busy=${busy ? 'true' : 'false'}>
+        ${
+          receipt
             ? this.line(
-                'Decision not confirmed',
-                'Its state could not be read. Nothing is marked done.',
-                html`<sl-button size="small" @click=${() => this.checkAgain()}
-                  >Check again</sl-button
+                html`<strong>First decision complete</strong>`,
+                `${receipt.extension_id} · revision ${receipt.revision}${receipt.content_hash ? ' · SHA-256 …' + receipt.content_hash.slice(-4) : ''}. Delivery and use are checked separately.`,
+                html`<a @pointerdown=${pressConsoleLink} href=${receipt.href}
+                  >View receipt</a
                 >`
               )
-            : decision && receipt === undefined && !problem
-              ? this.skeleton(1)
-              : decision && receipt === null
-                ? this.line(
-                    'Decision saved',
-                    'Waiting for its receipt.',
-                    html`<sl-button
-                      size="small"
-                      @click=${() => this.checkAgain()}
-                      >Check again</sl-button
-                    >`
-                  )
-                : !this.waiting
-                  ? this.skeleton(2)
-                  : this.waiting.length
-                    ? this.waiting.map((w) =>
-                        this.line(
-                          w.name || w.extension_id,
-                          `${w.extension_kind} · ${w.agent_kind}${w.devices ? ' · ' + w.devices + ' machines' : ''}`,
-                          this.can('manage_agents')
-                            ? html`<sl-button
-                                size="small"
-                                @click=${() =>
-                                  (this.reviewing = {
-                                    agent_kind: w.agent_kind,
-                                    extension_kind: w.extension_kind,
-                                    extension_id: w.extension_id,
-                                  })}
-                                >Review</sl-button
-                              >`
-                            : nothing
+            : problem === 'failed'
+              ? this.line(
+                  'Decision not confirmed',
+                  'Its state could not be read. Nothing is marked done.',
+                  html`<sl-button size="small" @click=${() => this.checkAgain()}
+                    >Check again</sl-button
+                  >`
+                )
+              : busy
+                ? this.skeleton(1)
+                : decision && receipt === null
+                  ? this.line(
+                      'Decision saved',
+                      'Waiting for its receipt.',
+                      html`<sl-button
+                        size="small"
+                        @click=${() => this.checkAgain()}
+                        >Check again</sl-button
+                      >`
+                    )
+                  : !this.waiting
+                    ? this.skeleton(2)
+                    : this.waiting.length
+                      ? this.waiting.map((w) =>
+                          this.line(
+                            w.name || w.extension_id,
+                            `${w.extension_kind} · ${w.agent_kind}${w.devices ? ' · ' + w.devices + ' machines' : ''}`,
+                            this.can('manage_agents')
+                              ? html`<sl-button
+                                  size="small"
+                                  data-review=${w.extension_id}
+                                  @click=${() => {
+                                    this.returnTo = w.extension_id;
+                                    this.reviewing = {
+                                      agent_kind: w.agent_kind,
+                                      extension_kind: w.extension_kind,
+                                      extension_id: w.extension_id,
+                                    };
+                                  }}
+                                  >Review</sl-button
+                                >`
+                              : nothing
+                          )
                         )
-                      )
-                    : html`<p>
-                        ${
-                          reported
-                            ? 'Nothing waits for a decision yet.'
-                            : 'Loaded items appear after the first report.'
-                        }
-                      </p>`
-      }
+                      : html`<p>
+                          ${
+                            reported
+                              ? 'Nothing waits for a decision yet.'
+                              : 'Loaded items appear after the first report.'
+                          }
+                        </p>`
+        }
+      </div>
       <p>
         <a
           @pointerdown=${pressConsoleLink}
@@ -1146,16 +1279,26 @@ export class OnboardAgents extends LitElement {
     const step = this.step;
     const source = this.source;
     const refused = !!this.refused && this.refused === source && step > 1;
-    const body = this.denied
-      ? html`<p role="alert">${this.denied} <a href="/console">Home</a></p>`
-      : refused
-        ? this.renderRefused()
-        : [
-            () => this.renderSource(),
-            () => this.renderCoverage(),
-            () => this.renderReview(),
-            () => this.renderVerify(),
-          ][step - 1]();
+    const blocked = this.signedOut || !!this.denied;
+    const receiptAlert =
+      !blocked && step === 4 && this.params.get('decision')
+        ? RECEIPT_ALERTS[this.receiptProblem]
+        : '';
+    const body = this.signedOut
+      ? html`<p role="alert">
+          Your session has ended. Sign in again to continue; nothing was
+          changed. <a href="/login">Sign in</a>
+        </p>`
+      : this.denied
+        ? html`<p role="alert">${this.denied} <a href="/console">Home</a></p>`
+        : refused
+          ? this.renderRefused()
+          : [
+              () => this.renderSource(),
+              () => this.renderCoverage(),
+              () => this.renderReview(),
+              () => this.renderVerify(),
+            ][step - 1]();
     const primary =
       step === 4
         ? 'Review agents'
@@ -1176,12 +1319,13 @@ export class OnboardAgents extends LitElement {
         <small>Step ${step} of 4 · ${STEPS[step - 1]}</small>
         <h2 tabindex="-1">Onboard agents</h2>
       </div>
-      ${this.error ? html`<p role="alert">${this.error} <sl-button size="small" @click=${this.refresh}>Retry</sl-button></p>` : nothing}
+      ${receiptAlert ? html`<p role="alert">${receiptAlert}</p>` : nothing}
+      ${this.error && !blocked ? html`<p role="alert">${this.error} <sl-button size="small" @click=${this.refresh}>Retry</sl-button></p>` : nothing}
       ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
       ${body}
       <div slot="footer" class="foot">
         ${
-          step > 1 && step < 4 && !this.denied
+          step > 1 && step < 4 && !blocked
             ? html`<sl-button
                 size="small"
                 @click=${() => this.go({ step: String(step - 1) })}
@@ -1190,7 +1334,7 @@ export class OnboardAgents extends LitElement {
             : nothing
         }
         ${
-          step === 4
+          step === 4 && !blocked
             ? html`<sl-button size="small" @click=${this.refresh}
                 >Check again</sl-button
               >`
@@ -1198,7 +1342,7 @@ export class OnboardAgents extends LitElement {
         }
         <span class="grow"></span>
         ${
-          this.denied
+          blocked
             ? html`<sl-button size="small" @click=${this.close}
                 >Close</sl-button
               >`
