@@ -1904,7 +1904,9 @@ describe('AIModelDetailView', () => {
         await resetSameModel(element);
         // The same model loads again before the first save settles.
         void element['loadData']();
-        await waitUntil(() => element['pricing'] !== null && !element['loading']);
+        await waitUntil(
+          () => element['pricing'] !== null && !element['loading']
+        );
         await element.updateComplete;
         await startSave(element, '5');
         expect(overrideWrites).to.have.length(2);
@@ -1955,7 +1957,9 @@ describe('AIModelDetailView', () => {
           await waitUntil(() =>
             fetchStub
               .getCalls()
-              .some((c) => /ai-models\/model-1\/pricing$/.test(String(c.args[0])))
+              .some((c) =>
+                /ai-models\/model-1\/pricing$/.test(String(c.args[0]))
+              )
           );
           await resetSameModel(element);
           reload.release(json(pricingResponse));
