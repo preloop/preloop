@@ -899,4 +899,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert observation_repair.down_revision == set_repair.revision
     sign_in_repair = script.get_revision("20270221_console_sign_in_repair")
     assert sign_in_repair.down_revision == observation_repair.revision
-    assert script.get_heads() == [sign_in_repair.revision]
+    flow_index = script.get_revision("20270222_console_flow_index")
+    assert flow_index.down_revision == sign_in_repair.revision
+    assert script.get_heads() == [flow_index.revision]

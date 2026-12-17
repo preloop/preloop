@@ -13,27 +13,39 @@ from __future__ import annotations
 
 import re
 import sys
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
+from typing import Any
+from uuid import UUID
 
 import pytest
 from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud import crud_api_usage
+from preloop.models.crud.base import CRUDBase
 
-# The values a caller varies: these stay parameters in the generic plan.
-VARIABLE = ("account_id", "timestamp", "ai_model_id", "action_type", "cost_source")
 COVERING = ("ix_api_usage_customer_totals", "ix_api_usage_customer_model_totals")
+FLOW_INDEX = "ix_api_usage_customer_flow_totals"
 ACCOUNT = "00000000-0000-0000-0000-0000000000a1"
 MODELS = [f"00000000-0000-0000-0000-0000000000b{n}" for n in range(3)]
 
 
 def _captured_select(
-    db_session: Session, method: str = "get_gateway_usage_by_model", **kwargs
-) -> tuple[str, dict]:
-    statements: list[tuple[str, dict]] = []
+    db_session: Session, method: str = "get_gateway_usage_by_model", **kwargs: Any
+) -> tuple[str, dict[str, Any]]:
+    """Capture the executed aggregate including any leading visibility CTEs."""
+    statements: list[tuple[str, dict[str, Any]]] = []
 
-    def _record(conn, cursor, statement, parameters, context, executemany):
+    def _record(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: dict[str, Any],
+        context: Any,
+        executemany: bool,
+    ) -> None:
         if statement.lstrip().upper().startswith(("SELECT", "WITH")):
             statements.append((statement, parameters))
 
@@ -57,35 +69,39 @@ def _captured_select(
     return statements[0]
 
 
-def _generic_plan(db_session: Session, statement: str, parameters: dict) -> str:
-    """EXPLAIN the statement as a generic prepared plan, other indexes hidden.
+def _generic_sql(statement: str, parameters: dict[str, Any]) -> str:
+    """Number every driver bind, keeping casts and reusing repeated names.
 
-    Named ``%(name)s`` placeholders become ``$n`` so PostgreSQL plans it the
-    way it plans a prepared statement, whichever driver runs the tests. Only
-    the covering indexes and a sequential scan stay available, so the plan
-    shows whether their predicate can be matched at all. The test
-    transaction rolls the catalogue change back.
+    This includes JSON keys, principal markers and expanded suffix lists.
+    Only literals already in the executed query may inform the generic plan.
     """
     numbers: dict[str, int] = {}
+    # psycopg2 leaves both arms of these counts untyped. PostgreSQL resolves
+    # that CASE to text before applying SUM. One integer arm types both.
+    count_flags = {
+        then_name
+        for then_name, else_name in re.findall(
+            r"\bTHEN %\(([^)]+)\)s ELSE %\(([^)]+)\)s END\b", statement
+        )
+        if type(parameters[then_name]) is int and type(parameters[else_name]) is int
+    }
 
-    def _placeholder(match: re.Match) -> str:
+    def _placeholder(match: re.Match[str]) -> str:
         name = match.group(1)
-        if not name.startswith(VARIABLE):
-            # Constants such as the 0 of a COALESCE: a generic plan cannot
-            # type an untyped parameter inside SUM, and they decide nothing.
-            value = parameters[name]
-            assert isinstance(value, (int, float)) or value in (
-                "day",
-                "api_equivalent_cost",
-                "number",
-                "unknown",
-            ), (name, value)
-            return repr(value)
         number = numbers.setdefault(name, len(numbers) + 1)
+        if name in count_flags:
+            return f"${number}::INTEGER"
         return f"${number}"
 
     generic = re.sub(r"%\(([^)]+)\)s", _placeholder, statement)
+    assert numbers.keys() == parameters.keys()
+    assert any(name.startswith("account_id") for name in numbers), numbers
     assert any(name.startswith("timestamp") for name in numbers), numbers
+    return generic
+
+
+def _isolate_indexes(db_session: Session, keep: tuple[str, ...]) -> None:
+    """Test eligibility independently of cost. The fixture rolls this back."""
     db_session.execute(text("SET LOCAL enable_seqscan = off"))
     db_session.execute(
         text(
@@ -97,10 +113,54 @@ def _generic_plan(db_session: Session, statement: str, parameters: dict) -> str:
               AND NOT (c.relname = ANY(:keep))
             """
         ),
-        {"keep": list(COVERING)},
+        {"keep": list(keep)},
     )
+
+
+def _generic_plan(
+    db_session: Session, statement: str, parameters: dict[str, Any]
+) -> str:
+    """Explain a generic prepared plan with only the selected indexes available."""
+    generic = _generic_sql(statement, parameters)
+    _isolate_indexes(db_session, COVERING)
     rows = db_session.connection().exec_driver_sql("EXPLAIN (GENERIC_PLAN) " + generic)
     return "\n".join(row[0] for row in rows)
+
+
+def _nodes(plan: dict[str, Any], *, subplans: bool = True) -> Iterator[dict[str, Any]]:
+    """Walk a PostgreSQL JSON plan, optionally following only data inputs."""
+    yield plan
+    for child in plan.get("Plans", []):
+        if subplans or child["Parent Relationship"] not in ("InitPlan", "SubPlan"):
+            yield from _nodes(child, subplans=subplans)
+
+
+def _flow_scans(plan: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Identify the grouped window and the independent reserved-session history."""
+    (group,) = (
+        node
+        for node in _nodes(plan, subplans=False)
+        if node["Node Type"] == "Aggregate"
+        and "api_usage.flow_id" in node.get("Group Key", [])
+    )
+    (window,) = (
+        node
+        for node in _nodes(group, subplans=False)
+        if node.get("Relation Name") == "api_usage"
+    )
+    (recursive,) = (
+        node for node in _nodes(plan) if node["Node Type"] == "Recursive Union"
+    )
+    assert recursive["Subplan Name"].startswith("CTE ")
+    (history,) = (
+        node for node in _nodes(recursive) if node.get("Relation Name") == "api_usage"
+    )
+    predicates = history.get("Filter", "") + history.get("Index Cond", "")
+    assert "runtime_session_id IS NOT NULL" in predicates, history
+    assert "account_id =" in predicates, history
+    # A second branch or an extra lookup must not hide behind a covering scan.
+    assert sum(n.get("Relation Name") == "api_usage" for n in _nodes(plan)) == 2
+    return window, history
 
 
 @pytest.mark.parametrize(
@@ -163,19 +223,76 @@ def test_model_keyed_covering_index_is_built_valid(db_session):
     ],
 )
 def test_cost_headline_and_timeseries_use_customer_covering_index(
-    db_session: Session, method: str, monkeypatch: pytest.MonkeyPatch
+    db_session: Session, method: str
 ) -> None:
     """Prepared Cost aggregates can exclude overhead off the heap."""
-    if method == "get_gateway_usage_by_flow":
-        # The model-keyed index intentionally omits flow_id. On an empty
-        # fixture its heap scan can cost less than the account index-only scan;
-        # isolate the index that actually covers this query to test eligibility.
-        monkeypatch.setattr(
-            sys.modules[__name__], "COVERING", ("ix_api_usage_customer_totals",)
-        )
     statement, parameters = _captured_select(db_session, method=method)
+    if method == "get_gateway_usage_by_flow":
+        generic = _generic_sql(statement, parameters)
+        _isolate_indexes(db_session, (FLOW_INDEX,))
+        result = (
+            db_session.connection()
+            .exec_driver_sql("EXPLAIN (GENERIC_PLAN, FORMAT JSON) " + generic)
+            .scalar_one()
+        )
+        window, _ = _flow_scans(result[0]["Plan"])
+        assert window["Node Type"] == "Index Only Scan", window
+        assert window["Index Name"] == FLOW_INDEX
+        condition = window["Index Cond"]
+        for key in ("account_id =", '"timestamp" >=', '"timestamp" <'):
+            assert re.search(rf"{key} \$\d+", condition), condition
+        for column in (
+            "flow_id",
+            "flow_execution_id",
+            "runtime_session_id",
+            "runtime_principal_type",
+            "runtime_principal_id",
+        ):
+            assert re.search(rf"\b{column}\b", window["Filter"]), window
+        return
     plan = _generic_plan(db_session, statement, parameters)
     assert any(f"Index Only Scan using {index}" in plan for index in COVERING), plan
+
+
+def test_flow_window_without_reserved_hosts_skips_usage_history(
+    db_session: Session,
+) -> None:
+    """A populated session exercises the guard with all indexes available."""
+    account = CRUDBase(models.Account).create(db_session, obj_in={"id": UUID(ACCOUNT)})
+    session = CRUDBase(models.RuntimeSession).create(
+        db_session,
+        obj_in=dict(
+            account_id=account.id,
+            session_source_type="custom",
+            session_source_id="sample",
+            started_at=datetime.now(timezone.utc),
+        ),
+    )
+    crud_api_usage.create(
+        db_session,
+        obj_in=dict(
+            account_id=account.id,
+            runtime_session_id=session.id,
+            action_type="model_gateway",
+            endpoint="/example",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            timestamp=datetime.now(timezone.utc) - timedelta(minutes=1),
+        ),
+    )
+    statement, parameters = _captured_select(db_session, "get_gateway_usage_by_flow")
+    result = (
+        db_session.connection()
+        .exec_driver_sql(
+            "EXPLAIN (ANALYZE, TIMING OFF, SUMMARY OFF, FORMAT JSON) " + statement,
+            parameters,
+        )
+        .scalar_one()
+    )
+    window, history = _flow_scans(result[0]["Plan"])
+    assert window["Actual Loops"] == window["Actual Rows"] == 1
+    assert history["Actual Loops"] == 0
 
 
 def test_old_replay_covering_index_requires_heap_for_governance_filter(
