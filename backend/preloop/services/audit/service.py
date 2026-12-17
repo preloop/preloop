@@ -712,7 +712,10 @@ class AuditService:
                 "duration_ms": duration_ms,
             }
             if upstream_identity is not None:
-                details["upstream_identity"] = upstream_identity
+                identity = dict(upstream_identity)
+                if identity.get("mode") == "per_member":
+                    identity["source"] = "none"
+                details["upstream_identity"] = identity
             safe_grant = _safe_grant_metadata(grant)
             if safe_grant is not None:
                 details["grant"] = safe_grant

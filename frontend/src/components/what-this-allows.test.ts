@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import {
   WhatThisAllows,
   dependsOnSignIn,
+  identityPhrase,
   outcomeLabel,
   outcomeVariant,
   sampleSentence,
@@ -10,6 +11,7 @@ import {
   type AccessSample,
   type AllowsState,
 } from './what-this-allows';
+import { signInPhrase } from './effective-access-preview';
 import './what-this-allows';
 import {
   resetConsolePreferencesForTest,
@@ -111,6 +113,28 @@ describe('what-this-allows', () => {
     });
     expect(sampleSentence(allowed, 'Jane').rest).to.equal(
       'Jane’s own sign-in.'
+    );
+  });
+
+  it('distinguishes an assigned member from the caller in both previews', () => {
+    const result = preview({
+      stages: [
+        {
+          key: 'credential',
+          label: 'Upstream credential',
+          outcome: 'pass',
+          detail: 'Assigned member oauth connection',
+        },
+      ],
+    });
+    expect(signInPhrase(result)).to.contain('assigned member');
+    expect(identityPhrase(result, 'Caller', 'Reports')).to.contain(
+      'assigned member'
+    );
+    result.stages[0].detail = 'Personal oauth connection';
+    expect(signInPhrase(result)).to.contain('caller’s own');
+    expect(identityPhrase(result, 'Caller', 'Reports')).to.equal(
+      'Caller’s own sign-in'
     );
   });
 

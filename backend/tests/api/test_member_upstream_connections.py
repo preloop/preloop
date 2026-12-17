@@ -4,6 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -166,6 +167,39 @@ def test_authenticated_routes_never_use_discovery(
         flow_row, flow = issue(
             "Flow", {"flow_execution_id": str(uuid4()), "allowed_mcp_tools": ["echo"]}
         )
+        machines = [("key", machine.id, key), ("key", flow_row.id, flow)]
+        for index in range(2):
+            ref = str(uuid4())
+            agent = models.ManagedAgent(
+                account_id=account_id,
+                agent_kind="custom",
+                session_source_type="custom",
+                session_source_id=ref,
+                session_reference=ref,
+                enrolled_via="runtime_session_token",
+                last_seen_at=datetime.now(timezone.utc),
+                lifecycle_updated_at=datetime.now(timezone.utc),
+                owner_user_id=b.id,
+                display_name=f"Runner {index}",
+            )
+            db.add(agent)
+            db.flush()
+            transport_key, transport = issue(
+                f"Transport {index}",
+                {
+                    "managed_agent_id": str(agent.id),
+                    "credential_kind": "managed_agent_durable",
+                },
+            )
+            crud.crud_managed_agent_credential.create_for_agent(
+                db,
+                account_id=account_id,
+                agent_id=agent.id,
+                api_key_id=transport_key.id,
+                created_by_user_id=a.id,
+                name=f"Transport {index}",
+            )
+            machines.append(("agent", agent.id, transport))
         machine_id, member_id, admin_id = machine.id, b.id, a.id
         personal_id = personal_row.id
         flow_id = flow_row.id
@@ -187,6 +221,21 @@ def test_authenticated_routes_never_use_discovery(
             server_path = "/api/v1/mcp-servers/" + str(server_id)
             switch = {"connection_mode": "per_member"}
             assert client.put(server_path, headers=bh, json=switch).status_code == 403
+            preview = path + "/mode-change"
+            assert client.get(preview, headers=bh).status_code == 403
+            initial = client.get(preview, headers=ah).json()
+            # The inventory-only key cannot invoke tools in either mode.
+            assert all(c["name"] != "Inventory" for c in initial["callers"])
+            assert sorted(c["kind"] for c in initial["callers"]) == [
+                "agent",
+                "agent",
+                "client",
+                "key",
+                "key",
+                "member",
+                "member",
+            ]
+            assert "discovery" not in json.dumps(initial)
             switched = client.put(server_path, headers=ah, json=switch)
             assert switched.status_code == 200
             assert switched.json()["member_connection_state"] == "disconnected"
@@ -279,6 +328,128 @@ def test_authenticated_routes_never_use_discovery(
                 )
                 assert "connect_url" not in details
             assert len([r for r in peer.calls if r[0] == "tools/call"]) == 5
+            assert client.get(path + "/machines", headers=kh).status_code == 403
+            for index, (kind, principal_id, credential) in enumerate(machines):
+                route = path + f"/assignments/{kind}/{principal_id}"
+                missing = rpc(client, "/mcp", credential, "blocked")
+                assert missing["isError"]
+                assert (
+                    str(principal_id) in missing["structuredContent"]["assignment_url"]
+                )
+                secret = f"restricted-{index}"
+                assert (
+                    client.put(
+                        route, headers=ah, json={"mode": "service", "token": secret}
+                    ).status_code
+                    == 204
+                )
+                # A stale empty editor cannot disconnect a newer assignment.
+                assert (
+                    client.put(
+                        route,
+                        headers=ah,
+                        json={"mode": "unassigned", "expected_assignment_id": None},
+                    ).status_code
+                    == 409
+                )
+                for endpoint in ("/mcp", "/mcp/v1/sets/example"):
+                    assert not rpc(client, endpoint, credential, kind)["isError"]
+                    assert [
+                        h["authorization"]
+                        for m, _, h in peer.calls
+                        if m == "tools/call"
+                    ][-1] == "Bearer " + secret
+                metadata = client.get(route, headers=ah).json()
+                assert metadata["state"] == "connected" and metadata["last_used_at"]
+                assert secret not in json.dumps(metadata)
+            roster = client.get(path + "/machines", headers=ah).json()
+            assert {r["principal_id"] for r in roster if r["mode"] == "service"} == {
+                str(i) for _, i, _ in machines
+            }
+            assert len([r for r in peer.calls if r[0] == "tools/call"]) == 13
+            assert client.get(preview, headers=ah).json()["grants"] == 6
+            with Session(db_engine) as db:
+                inventory = crud.crud_managed_agent.list_for_account(
+                    db, account_id=str(account_id)
+                )
+                assert len(inventory["items"]) == 2
+                for item in inventory["items"]:
+                    scope: dict[str, Any] = {
+                        "account_id": str(account_id),
+                        "agent_id": str(item["id"]),
+                    }
+                    (credential_row,) = (
+                        crud.crud_managed_agent_credential.list_for_agent(db, **scope)
+                    )
+                    assert credential_row["last_used_at"]
+                    summary = crud.crud_managed_agent.get_summary_for_account(
+                        db, **scope
+                    )
+                    lightweight = crud.crud_managed_agent.get_summary_for_account(
+                        db, include_usage=False, **scope
+                    )
+                    assert lightweight and lightweight["last_request_at"]
+                    assert lightweight["last_request_at"].tzinfo is None
+                    aggregate = crud.crud_managed_agent.get_usage_aggregate_for_account(
+                        db, **scope
+                    )
+                    for usage in (summary, item, aggregate):
+                        assert usage and usage["total_requests"] == 2
+                        assert usage["last_request_at"]
+                        assert usage["estimated_cost"] == 0
+                        assert usage["latest_model_alias"] is None
+            # Hold the same tool on each route, irrespective of the selected grant.
+            workflow_id = str(uuid4())
+            decisions: list[str] = []
+            holds: list[str] = []
+
+            async def rule(**kwargs: Any) -> tuple[str, str, str]:
+                """Apply one approval rule to all six callers."""
+                identity = kwargs["subject_context"]["upstream_identity"]
+                decisions.append(identity["source"])
+                return "require_approval", workflow_id, "Review echo"
+
+            async def hold(**kwargs: Any) -> tuple[bool, str]:
+                """Refuse dispatch at the normal approval boundary."""
+                holds.append(kwargs["workflow_id"])
+                return False, "Approval required"
+
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    "preloop.services.policy_evaluator.evaluate_policy_async", rule
+                )
+                patch.setattr("preloop.services.approval_helper.require_approval", hold)
+                for endpoint in ("/mcp", "/mcp/v1/sets/example"):
+                    for credential in (
+                        browser_a,
+                        browser_b,
+                        *(t for _, _, t in machines),
+                    ):
+                        assert rpc(client, endpoint, credential, "held")["isError"]
+            assert (
+                decisions
+                == [
+                    "member",
+                    "member",
+                    "key_owned",
+                    "key_owned",
+                    "agent_owned",
+                    "agent_owned",
+                ]
+                * 2
+            )
+            assert holds == [workflow_id] * 12
+            assert sum(m == "tools/call" for m, _, _ in peer.calls) == 13
+            peer.call_status = 401
+            denied = rpc(client, "/mcp", key, "rejected")
+            assert denied["structuredContent"]["code"] == "upstream_reconnect_required"
+            peer.call_status = 200
+            assert "connect_url" not in denied["structuredContent"]
+            assert (
+                rpc(client, "/mcp", key, "expired")["structuredContent"]["code"]
+                == "upstream_reconnect_required"
+            )
+            assert sum(m == "tools/call" for m, _, _ in peer.calls) == 14
             # Rotating discovery credentials leaves personal authority intact.
             assert (
                 client.put(
@@ -319,13 +490,26 @@ def test_authenticated_routes_never_use_discovery(
                 -1
             ] == "Bearer B"
             machine_path = path + "/assignments/key/" + str(machine_id)
+            previous = client.get(machine_path, headers=ah).json()["id"]
             assert (
                 client.put(
                     machine_path,
                     headers=ah,
-                    json={"mode": "member", "user_id": str(member_id)},
+                    json={
+                        "mode": "member",
+                        "user_id": str(member_id),
+                        "expected_assignment_id": previous,
+                    },
                 ).status_code
                 == 204
+            )
+            assert (
+                client.put(
+                    machine_path,
+                    headers=ah,
+                    json={"mode": "unassigned", "expected_assignment_id": previous},
+                ).status_code
+                == 409
             )
             pending = rpc(client, "/mcp", key, "pending")
             assert pending["isError"]
@@ -394,6 +578,22 @@ def test_authenticated_routes_never_use_discovery(
                     == "consent_required"
                     for row in audits
                 )
+                identities = [
+                    row.details["upstream_identity"]
+                    for row in audits
+                    if row.details and "upstream_identity" in row.details
+                ]
+                for kind, principal_id, _ in machines:
+                    assert any(
+                        i.get("source") == kind + "_owned"
+                        and i["owner_kind"] == kind
+                        and i["owner_id"] == str(principal_id)
+                        and i["assignment_id"]
+                        for i in identities
+                    )
+                assert {"none", "member", "assigned_member"} <= {
+                    i["source"] for i in identities
+                }
                 logged = json.dumps([row.details for row in audits])
                 for secret in ("Bearer ", "new-discovery", "unwanted"):
                     assert secret not in logged

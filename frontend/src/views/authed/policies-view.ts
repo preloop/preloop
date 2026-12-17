@@ -73,7 +73,7 @@ import type {
 } from '../../api';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import type { RouterCommands, RouterLocation } from '../../router';
-import { hasPermission } from '../../permissions';
+import { canWriteToolRules, hasPermission } from '../../permissions';
 import type { ApprovalWorkflow } from '../../components/tool-card';
 import '../../components/policy-generate-dialog';
 import '../../components/sensitive-data-panel';
@@ -205,6 +205,17 @@ export class PoliciesView extends LitElement {
   @state() private _permissionDenied = false;
   /** Read-only governance editor for members without `manage_policies`. */
   @state() private _canManagePolicies = false;
+  private _canReadTools = true;
+  private _canReadWorkflows = true;
+  private _canReadPolicies = false;
+
+  private get proposing(): boolean {
+    return (
+      this._features?.rbac === true &&
+      this._canReadPolicies &&
+      !this._canManagePolicies
+    );
+  }
   @state() private _canManageWorkflows = false;
   @state() private _canManageTools = false;
   @state() private _canManageAccount = false;
@@ -1038,14 +1049,17 @@ export class PoliciesView extends LitElement {
         this._loading = false;
         return;
       }
+      this._canReadPolicies = true;
+      this._canReadTools = hasPermission(profile.permissions, 'view_tools');
+      this._canReadWorkflows = hasPermission(
+        profile.permissions,
+        'view_approvals'
+      );
       this._canManageWorkflows = hasPermission(
         profile?.permissions,
         'manage_approval_workflows'
       );
-      this._canManageTools = hasPermission(
-        profile?.permissions,
-        'manage_tools'
-      );
+      this._canManageTools = canWriteToolRules(profile.permissions);
       this._canManagePolicies = hasPermission(
         profile?.permissions,
         'manage_policies'
@@ -1056,7 +1070,10 @@ export class PoliciesView extends LitElement {
       );
     } catch {
       // Keep the list readable, but don't open editors without a permission check.
-      this._canManageTools = this._canManagePolicies = false;
+      this._canReadPolicies =
+        this._canManageTools =
+        this._canManagePolicies =
+          false;
     }
     const params = new URLSearchParams(location.search);
     if (params.has('from_approval') && this._canManageTools) {
@@ -1150,7 +1167,10 @@ export class PoliciesView extends LitElement {
     rule?: ToolAccessRule | null,
     name?: string
   ): void {
-    if (model ? !this._canManagePolicies : !this._canManageTools) {
+    if (
+      !this.proposing &&
+      (model ? !this._canManagePolicies : !this._canManageTools)
+    ) {
       showToast(
         model
           ? 'You need permission to manage policies.'
@@ -1180,8 +1200,10 @@ export class PoliciesView extends LitElement {
     try {
       const [tools, policies, featuresResponse, modelIORules] =
         await Promise.all([
-          getToolRules(),
-          this.canReadRouting ? getApprovalWorkflows() : Promise.resolve([]),
+          this._canReadTools ? getToolRules() : [],
+          this._canReadWorkflows && this.canReadRouting
+            ? getApprovalWorkflows()
+            : [],
           getFeatures(),
           listModelIORules(),
           this._refreshCurrentExport(),
@@ -2316,6 +2338,20 @@ export class PoliciesView extends LitElement {
   }) {
     const isModel = Boolean(rule.modelRule);
     const isTool = Boolean(rule.toolRule?.accessRuleId);
+    if (this.proposing && (isModel || isTool)) {
+      return html`<sl-button
+        size="small"
+        @click=${(event: Event) => {
+          event.stopPropagation();
+          this.openEditor(
+            event.currentTarget as HTMLElement,
+            rule.modelRule,
+            rule.toolRule
+          );
+        }}
+        >Propose change</sl-button
+      >`;
+    }
     if (
       !(isModel ? this._canManagePolicies : this._canManageTools) ||
       (!isModel && !isTool)
@@ -2652,7 +2688,7 @@ export class PoliciesView extends LitElement {
                     <div
                       class="access-rule-card ${rule.enabled ? '' : 'is-disabled'}"
                       data-rule-id=${rule.id}
-                      @click=${(rule.modelRule ? this._canManagePolicies : this._canManageTools) ? (event: Event) => this.openEditor(event.currentTarget as HTMLElement, rule.modelRule, rule.toolRule) : nothing}
+                      @click=${this.proposing || (rule.modelRule ? this._canManagePolicies : this._canManageTools) ? (event: Event) => this.openEditor(event.currentTarget as HTMLElement, rule.modelRule, rule.toolRule) : nothing}
                     >
                       <div class="access-rule-header">
                         <div class="access-rule-info">
@@ -4009,11 +4045,11 @@ defaults:
                 </sl-button>
                 <sl-button
                   size="small"
-                  ?disabled=${this._loading || (!this._canManageTools && !this._canManagePolicies)}
+                  ?disabled=${this._loading || (!this.proposing && !this._canManageTools && !this._canManagePolicies)}
                   @click=${(event: Event) => openRuleEditor(event.currentTarget as HTMLElement)}
                 >
                   <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-                  Add rule
+                  ${this.proposing ? 'Propose rule' : 'Add rule'}
                 </sl-button>
                 <sl-tooltip
                   content="Apply a policy YAML file, with a diff first"

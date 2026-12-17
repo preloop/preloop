@@ -491,7 +491,7 @@ export function classicConsoleTarget(
       return '/console';
     case '/console/people/roles':
     case '/console/settings/roles':
-      // The authorized classic leaf opens the Roles disclosure at this URL.
+      // The authorized Classic leaf opens the role catalogue.
       return canViewUsers ? undefined : '/console';
   }
 }
@@ -629,14 +629,11 @@ export function withConsoleAliases(children: readonly Route[]): Route[] {
       }
       aliases.push({ ...route, path: alias.path });
       if (alias.path === 'people/roles') {
-        // Keep the old frame's Roles disclosure ahead of the person wildcard.
-        const users = byPath.get('settings/users');
-        if (users)
-          aliases.push({
-            ...users,
-            path: alias.path,
-            matchesSearch: () => !isNewConsole(),
-          });
+        // Keep the guarded catalogue ahead of the person wildcard too.
+        const catalogue = children.find(
+          (child) => child.component === 'classic-roles-view'
+        );
+        if (catalogue) aliases.push({ ...catalogue, path: alias.path });
       }
     } else if (alias.path === 'people/access') {
       // The hierarchy adapter is optional. Refused calls always have a return path.

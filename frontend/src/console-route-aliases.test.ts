@@ -107,10 +107,10 @@ describe('console route aliases', () => {
     }
   });
 
-  it('reserves Roles for the existing Users host without taking over person links', async () => {
+  it('reserves Roles for the role catalogue without taking over person links', async () => {
     for (const segment of ['roles', '%72oles']) {
       await router.render(`/console/people/${segment}?filter=a%2Fb#section`);
-      expect(leaf().localName).to.equal('user-management-view');
+      expect(leaf().localName).to.equal('classic-roles-view');
       expect(leaf().location?.params).not.to.have.property('userId');
       expect(legacyConsolePath(router.location!.pathname)).to.equal(
         '/console/settings/roles'
@@ -119,7 +119,7 @@ describe('console route aliases', () => {
       expect(router.location!.hash).to.equal('#section');
     }
     await router.render('/console/settings/roles');
-    expect(leaf().localName).to.equal('user-management-view');
+    expect(leaf().localName).to.equal('classic-roles-view');
     setNewConsoleForTest(true);
     await router.render('/console/people/%72oles?filter=a%2Fb#section');
     expect(leaf().localName).to.equal('roles-view');

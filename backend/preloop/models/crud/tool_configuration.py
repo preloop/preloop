@@ -1,6 +1,7 @@
 """CRUD operations for ToolConfiguration model."""
 
 from typing import Any, List, Optional
+from uuid import UUID
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, selectinload
@@ -405,6 +406,42 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
         return {
             name: by_upstream[upstream] for name, upstream in upstream_names.items()
         }
+
+    def has_dependent_rules(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        server_id: UUID | None = None,
+        agent_id: UUID | None = None,
+    ) -> bool:
+        """Lock the parent and configurations before checking for cascading rules."""
+        if bool(server_id) == bool(agent_id):
+            raise ValueError("Choose one server or agent")
+        if server_id:
+            from preloop.models.crud import crud_mcp_server
+
+            crud_mcp_server.get(
+                db, id=server_id, account_id=str(account_id), for_update=True
+            )
+        scope = (
+            self.model.mcp_server_id == server_id
+            if server_id
+            else self.model.managed_agent_id == agent_id
+        )
+        config_ids = db.scalars(
+            select(self.model.id)
+            .where(self.model.account_id == account_id, scope)
+            .with_for_update()
+        ).all()
+        if not config_ids:
+            return False
+        protected = select(self.model.id).where(
+            self.model.id.in_(config_ids),
+            self.model.approval_workflow_id.is_not(None)
+            | self.model.access_rules.any(),
+        )
+        return bool(db.scalar(select(protected.exists())))
 
     def get_by_mcp_server(
         self, db: Session, mcp_server_id: str

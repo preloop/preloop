@@ -88,6 +88,7 @@ def permitted_children(db: Session, user: models.User) -> dict[str, list[str]]:
     add("inbox", "approvals", can("view_approvals"))
     add("agents", "agents", agents)
     add("people", "members", users and can("view_users"))
+    add("people", "roles", features.get("rbac") is True and can("view_users"))
     add("people", "teams", teams and can("view_teams"))
     add("people", "invitations", invite or ((users or teams) and can("view_users")))
     add(

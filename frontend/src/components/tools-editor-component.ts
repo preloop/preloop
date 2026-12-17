@@ -1,4 +1,9 @@
-import { hasPermission, type UserPermissions } from '../permissions';
+import {
+  canManageServer,
+  canWriteToolRules,
+  hasPermission,
+  type UserPermissions,
+} from '../permissions';
 import { openRuleEditor } from '../utils/rule-motion';
 import { LitElement, html, css, nothing } from 'lit';
 import { ruleActionMeta } from '../utils/rule-actions';
@@ -127,6 +132,7 @@ const GROUP_TOOL_LIMIT = 25;
 @customElement('tools-editor-component')
 export class ToolsEditorComponent extends LitElement {
   @property({ type: Boolean }) canManageDiscovery = false;
+  @property({ attribute: false }) memberId?: string;
   @property({ attribute: false }) permissions: UserPermissions;
   private can(permission: string): boolean {
     return hasPermission(this.permissions, permission);
@@ -1228,7 +1234,12 @@ export class ToolsEditorComponent extends LitElement {
       ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${serverProblem(server) || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
       ${
         readOnly ||
-        !this.can('edit_mcp_servers') ||
+        !canManageServer(
+          this.permissions,
+          this.memberId,
+          server,
+          'edit_mcp_servers'
+        ) ||
         (server.connection_mode === 'per_member' && !this.canManageDiscovery)
           ? nothing
           : html`
@@ -1257,11 +1268,22 @@ export class ToolsEditorComponent extends LitElement {
     const server = group.server;
     const discovery = server?.connection_mode === 'per_member';
     const canEdit =
-      (!discovery || this.canManageDiscovery) && this.can('edit_mcp_servers');
+      (!discovery || this.canManageDiscovery) &&
+      canManageServer(
+        this.permissions,
+        this.memberId,
+        server,
+        'edit_mcp_servers'
+      );
     const canScan =
       server?.status !== 'disabled' &&
       (!discovery || this.canManageDiscovery) &&
-      this.can('manage_mcp_servers');
+      canManageServer(
+        this.permissions,
+        this.memberId,
+        server,
+        'manage_mcp_servers'
+      );
     return html` ${
       group.type === 'imported' &&
       this.mode === 'global' &&
@@ -1289,8 +1311,13 @@ export class ToolsEditorComponent extends LitElement {
       !readOnly &&
       (canEdit ||
         canScan ||
-        this.can('delete_mcp_servers') ||
-        this.can('manage_tools'))
+        canManageServer(
+          this.permissions,
+          this.memberId,
+          server,
+          'delete_mcp_servers'
+        ) ||
+        canWriteToolRules(this.permissions))
         ? html`
             <div
               class="section-actions"
@@ -1309,7 +1336,9 @@ export class ToolsEditorComponent extends LitElement {
                 ></sl-button>
                 <sl-menu>
                   ${
-                    this.serverDirectory && this.serverAccess[group.id]
+                    this.serverDirectory &&
+                    canWriteToolRules(this.permissions) &&
+                    this.serverAccess[group.id]
                       ? html`<sl-menu-item
                           class="server-access-action"
                           @click=${() => this.dispatchEvent(new CustomEvent('choose-access', { detail: group.id }))}
@@ -1362,7 +1391,7 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    this.can('manage_tools')
+                    canWriteToolRules(this.permissions)
                       ? html`<sl-menu-item
                           data-action="suggest"
                           data-testid="suggest-server-rules"
@@ -1382,7 +1411,7 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    this.can('manage_tools')
+                    canWriteToolRules(this.permissions)
                       ? html`<sl-menu-item
                           data-action="add-rule"
                           @click=${(e: Event) => openRuleEditor(e.currentTarget as HTMLElement, undefined, undefined, { server: server.id })}
@@ -1391,7 +1420,12 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    this.can('delete_mcp_servers')
+                    canManageServer(
+                      this.permissions,
+                      this.memberId,
+                      server,
+                      'delete_mcp_servers'
+                    )
                       ? html`<sl-divider></sl-divider>
                           <sl-menu-item
                             data-action="delete"
@@ -1437,7 +1471,7 @@ export class ToolsEditorComponent extends LitElement {
           }
           .mode=${this.mode}
           .sharedServer=${readOnly}
-          .readOnly=${readOnly || (this.mode === 'global' && !this.can('manage_tools'))}
+          .readOnly=${readOnly || (this.mode === 'global' && !canWriteToolRules(this.permissions))}
           .tool=${{ ...tool, is_enabled: toolIsEnabled }}
           .usageStat=${this.toolStats[tool.name] || null}
           .accessRules=${rules}
@@ -1504,7 +1538,13 @@ export class ToolsEditorComponent extends LitElement {
                     this.can('manage_mcp_servers') &&
                     server?.status !== 'disabled' &&
                     (server?.connection_mode !== 'per_member' ||
-                      this.canManageDiscovery)
+                      this.canManageDiscovery) &&
+                    canManageServer(
+                      this.permissions,
+                      this.memberId,
+                      server,
+                      'manage_mcp_servers'
+                    )
                       ? html`<sl-button
                           size="small"
                           variant="text"

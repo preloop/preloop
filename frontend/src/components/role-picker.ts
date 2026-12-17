@@ -12,23 +12,24 @@ import {
 
 // Labels describe individual grants. Never infer a grant from a role's name.
 // Tool set writes check manage_account (tool_sets.can_manage).
-const groups: Record<string, Record<string, string>> = {
+export const permissionGroups: Record<string, Record<string, string>> = {
   Tools: { execute_tools: 'Use tools', view_tools: 'View tools' },
   Approvals: {
     decide_approvals: 'Approve or decline requests',
     view_approvals: 'View requests',
   },
   Rules: {
-    manage_tools: 'Change tool rules',
+    manage_tools: 'Manage tools (writes also require Change policies)',
     manage_policies: 'Change policies',
     manage_approval_workflows: 'Change approval workflows',
     view_policies: 'View policies',
   },
   'Servers and tool sets': {
     create_mcp_servers: 'Create servers',
-    edit_mcp_servers: 'Edit servers',
-    delete_mcp_servers: 'Delete servers',
-    manage_mcp_servers: 'Manage and scan servers',
+    manage_own_mcp_servers: 'Edit, connect, scan and delete your own servers',
+    edit_mcp_servers: 'Edit any server',
+    delete_mcp_servers: 'Delete any server',
+    manage_mcp_servers: 'Scan any server',
     manage_account: 'Manage tool sets and account settings',
     view_mcp_servers: 'View servers',
   },
@@ -83,7 +84,7 @@ const groups: Record<string, Record<string, string>> = {
 };
 
 const actions = new Map(
-  Object.values(groups).flatMap((group) => Object.entries(group))
+  Object.values(permissionGroups).flatMap((group) => Object.entries(group))
 );
 // Prefer the most consequential grants in the one-line preview.
 const highlights = [
@@ -94,6 +95,7 @@ const highlights = [
   'manage_policies',
   'manage_agents',
   'manage_own_agents',
+  'manage_own_mcp_servers',
   'manage_trackers',
   'view_audit_logs',
   'run_compliance',
@@ -146,7 +148,7 @@ function permissions(grants: Set<string>): TemplateResult {
       </div>
     </div>`;
   return html`
-    ${Object.entries(groups).map(([title, labels]) => {
+    ${Object.entries(permissionGroups).map(([title, labels]) => {
       const can: string[] = [],
         cannot: string[] = [];
       for (const [key, label] of Object.entries(labels)) {

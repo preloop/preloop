@@ -51,6 +51,7 @@ const cases: [string, string, string, string | null, string?][] = [
     'people',
     'Members',
   ],
+  ['settings/roles', 'people/roles', 'roles-view', 'people', 'Roles'],
   ['settings/teams', 'people/teams', 'team-management-view', 'people', 'Teams'],
   [
     'settings/access-grants',
@@ -706,12 +707,14 @@ describe('console placement', () => {
       for (const [oldPath, newPath, legacyComponent, owner, tab] of cases) {
         // The new frame opens a named session as its case, in Live.
         const component =
-          enabled &&
-          (oldPath.startsWith('agents/a/talk') ||
-            oldPath.startsWith('flow-conversations/c/talk') ||
-            oldPath.startsWith('runtime-sessions/s'))
-            ? 'session-case-view'
-            : legacyComponent;
+          !enabled && oldPath === 'settings/roles'
+            ? 'classic-roles-view'
+            : enabled &&
+                (oldPath.startsWith('agents/a/talk') ||
+                  oldPath.startsWith('flow-conversations/c/talk') ||
+                  oldPath.startsWith('runtime-sessions/s'))
+              ? 'session-case-view'
+              : legacyComponent;
         for (const target of new Set([oldPath, newPath])) {
           await router.render(
             '/console/' +

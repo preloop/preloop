@@ -6,13 +6,20 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastmcp.exceptions import ToolError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from preloop.api.auth import get_current_active_user
 from preloop.models import models, schemas
-from preloop.models.crud import crud_audit_log, crud_tool_configuration, tool_sets
+from preloop.models.crud import (
+    crud_audit_log,
+    crud_tool_configuration,
+    crud_user,
+    tool_sets,
+)
 from preloop.schemas.management_tools import MANAGEMENT_NAMES, AuditSearch
 from preloop.services import management_tools as mcp
 from preloop.services.dynamic_mcp_server import UserContext
@@ -464,3 +471,187 @@ async def test_busy_policy(
         "status"
     ] == "pending"
     assert client.post(url).status_code == 200
+
+
+@pytest.mark.parametrize("decision", ["apply", "decline"])
+def test_console_proposal(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    decision: str,
+    app: FastAPI,
+) -> None:
+    """A console edit queues an audited diff and changes policy only on approval."""
+    body = {"operations": [ADD]}
+    assert client.post(ROOT, json=body).status_code == 403
+    reader = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "username": "reader",
+            "email": "reader@example.com",
+            "is_active": True,
+        },
+    )
+    vars(reader)["_auth_session_digest"] = "reader-session"
+    app.dependency_overrides[get_current_active_user] = lambda: reader
+    assert client.post(ROOT, json={"yaml": "version: invalid"}).status_code == 422
+    response = client.post(ROOT, json=body)
+    assert response.status_code == 201, response.text
+    pid = response.json()["id"]
+    vars(test_user)["_auth_session_digest"] = "review-session"
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    assert client.get(ROOT).json()[0]["id"] == pid
+    assert not any(
+        t.conditions
+        for t in export_current_policy(
+            db_session, account_id=test_user.account_id
+        ).tools
+        or []
+    )
+    assert client.post(f"{ROOT}/{pid}/{decision}").status_code == 200
+    assert any(
+        t.conditions
+        for t in export_current_policy(
+            db_session, account_id=test_user.account_id
+        ).tools
+        or []
+    ) == (decision == "apply")
+    audit = crud_audit_log.get_by_account(
+        db_session, account_id=test_user.account_id, resource_id=pid
+    )
+    outcome = (
+        "policy_proposal_applied" if decision == "apply" else "policy_proposal_declined"
+    )
+    assert {(row.action, row.user_id) for row in audit} == {
+        ("policy_proposal_proposed", reader.id),
+        (outcome, test_user.id),
+    }
+
+
+def test_console_model_rule(
+    caller: UserContext, client: TestClient, test_user: models.User
+) -> None:
+    """An approved model rule can be removed only with another reviewed diff."""
+    vars(test_user)["_auth_session_digest"] = "session"
+    target = "/api/v1/policies/model-io-rules"
+    rule = {
+        "id": "example",
+        "target": "model.response",
+        "conditions": [{"expression": "true", "action": "deny"}],
+    }
+    for body, count in [
+        ({"op": "add", "model_id": "example", "rule": rule}, 1),
+        ({"op": "remove", "model_id": "example"}, 0),
+    ]:
+        response = client.post(ROOT, json=body)
+        assert response.status_code == 201, response.text
+        assert set(response.json()) == {"id", "status"}
+        assert len(client.get(target).json()["rules"]) == 1 - count
+        result = client.post(f"{ROOT}/{response.json()['id']}/apply")
+        assert result.status_code == 200, result.text
+        assert len(client.get(target).json()["rules"]) == count
+
+
+def test_console_native_condition(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+) -> None:
+    """Preserve the native source when proposing an agent tool condition."""
+    vars(test_user)["_auth_session_digest"] = "session"
+    operation = {**ADD, "server": "agent", "tool": "Bash"}
+    result = client.post(ROOT, json={"operations": [operation]})
+    assert result.status_code == 201, result.text
+    decision = client.post(f"{ROOT}/{result.json()['id']}/apply")
+    assert decision.status_code == 200, decision.text
+    policy = export_current_policy(db_session, account_id=test_user.account_id)
+    assert any(
+        t.source == "agent" and t.name == "Bash" and t.conditions
+        for t in policy.tools or []
+    )
+
+
+@pytest.mark.parametrize("model_rule", [False, True])
+def test_review_requires_current_manager(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    model_rule: bool,
+) -> None:
+    """Losing review access after opening a diff leaves the proposal pending."""
+    from preloop.models.crud import crud_permission, crud_role, crud_user_role
+    from preloop.utils import permissions
+
+    monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
+    reviewer = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "username": "reviewer",
+            "email": "reviewer@example.com",
+            "is_active": True,
+        },
+    )
+    role = crud_role.create(
+        db_session, obj_in={"account_id": test_user.account_id, "name": "Reviewer"}
+    )
+    permission = crud_permission.get_by_name(db_session, name="manage_policies")
+    assert permission is not None
+    crud_role.assign_permission(
+        db_session, role_id=role.id, permission_id=permission.id
+    )
+    crud_user_role.assign_role(db_session, user_id=reviewer.id, role_id=role.id)
+    reader = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "username": "reader",
+            "email": "reader@example.com",
+            "is_active": True,
+        },
+    )
+    read_role = crud_role.create(
+        db_session, obj_in={"account_id": test_user.account_id, "name": "Reader"}
+    )
+    for name in ("view_tools", "view_policies"):
+        grant = crud_permission.get_by_name(db_session, name=name)
+        assert grant is not None
+        crud_role.assign_permission(
+            db_session, role_id=read_role.id, permission_id=grant.id
+        )
+    crud_user_role.assign_role(db_session, user_id=reader.id, role_id=read_role.id)
+    vars(reader)["_auth_session_digest"] = "proposal-session"
+    body = (
+        {
+            "op": "add",
+            "model_id": "example",
+            "rule": {
+                "id": "example",
+                "target": "model.response",
+                "conditions": [{"expression": "true", "action": "deny"}],
+            },
+        }
+        if model_rule
+        else {"operations": [ADD]}
+    )
+    app.dependency_overrides[get_current_active_user] = lambda: reader
+    result = client.post(ROOT, json=body)
+    assert result.status_code == 201
+    pid = result.json()["id"]
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 403
+    vars(reviewer)["_auth_session_digest"] = "review-session"
+    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    review = client.get(ROOT, params={"proposal": pid}).json()[0]
+    assert review["diff"]["changes"]
+    crud_user_role.remove_role(db_session, user_id=reviewer.id, role_id=role.id)
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 403
+    assert client.get(ROOT).status_code == 403
+    crud_user_role.assign_role(db_session, user_id=reviewer.id, role_id=role.id)
+    assert client.get(ROOT).json()[0] == review
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 200

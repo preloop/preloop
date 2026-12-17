@@ -12,6 +12,7 @@ from sqlalchemy.orm import Query, Session
 from preloop.models import models
 
 from .base import CRUDBase
+from .upstream_connections import clear_keys
 
 ApiKey = models.ApiKey
 ManagedAgentCredential = models.ManagedAgentCredential
@@ -580,7 +581,9 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             query = query.filter(ApiKey.account_id == account_id)
         return [tuple(row) for row in query.limit(limit).all()]
 
-    def deactivate_ids(self, db: Session, *, key_ids: List[Any]) -> int:
+    def deactivate_ids(
+        self, db: Session, *, account_id: Any, key_ids: List[Any]
+    ) -> int:
         """Deactivate the given keys that are still active; no commit.
 
         Returns:
@@ -588,11 +591,19 @@ class CRUDApiKey(CRUDBase[ApiKey]):
         """
         if not key_ids:
             return 0
-        return (
+        count = (
             db.query(ApiKey)
-            .filter(ApiKey.id.in_(key_ids), ApiKey.is_active.is_(True))
+            .filter(
+                ApiKey.account_id == account_id,
+                ApiKey.id.in_(key_ids),
+                ApiKey.is_active.is_(True),
+            )
             .update({ApiKey.is_active: False}, synchronize_session=False)
         )
+
+        # Bulk updates bypass the ORM flush listener.
+        clear_keys(db, key_ids, account_id=account_id)
+        return count
 
     def deactivate_runtime_keys_for_flow_execution(
         self,

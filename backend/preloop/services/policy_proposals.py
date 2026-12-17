@@ -12,6 +12,7 @@ from preloop.models.crud import policy_proposal as queue
 from preloop.schemas.management_tools import Change
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.policy import export_current_policy
+from preloop.services.policy.schema import PolicyDocument
 from preloop.services.policy_changes import (
     RANK,
     base_digest,
@@ -94,9 +95,32 @@ def manage(db: Session, caller: UserContext, name: str, args: dict[str, Any]) ->
     change = Change.model_validate(
         {k: v for k, v in args.items() if k in ("yaml", "operations")}
     )
+    return review_change(
+        db,
+        account,
+        proposer,
+        current,
+        change,
+        simulate=name == "simulate_policy",
+        limit=args.get("limit", 50),
+    )
+
+
+def review_change(
+    db: Session,
+    account: UUID,
+    proposer: dict[str, str],
+    current: PolicyDocument,
+    change: Change,
+    *,
+    simulate: bool = False,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Prepare the same immutable review evidence for console and MCP edits."""
+    actor = UUID(proposer["user_id"])
     effective, patch, review = prepare(db, account, actor, current, change)
-    simulation = replay(db, account, actor, current, effective, args.get("limit", 50))
-    if name == "simulate_policy":
+    simulation = replay(db, account, actor, current, effective, limit)
+    if simulate:
         return simulation
     review["simulation"] = simulation
     if any(RANK[c["before"]] > RANK.get(c["after"], 0) for c in simulation["changes"]):
@@ -105,7 +129,7 @@ def manage(db: Session, caller: UserContext, name: str, args: dict[str, Any]) ->
         db,
         account_id=account,
         proposer=proposer,
-        author=author,
+        author=digest(proposer),
         base_digest=base_digest(current),
         patch=patch.model_dump(mode="json", exclude_none=True),
         review=review,

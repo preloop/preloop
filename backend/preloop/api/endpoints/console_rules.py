@@ -425,7 +425,9 @@ def rule_source(
     case, target = from_case(
         db, current_user, case_id, inventory(db, current_user), proposal_id
     )
-    manage = may(db, current_user, "manage_tools")
+    manage = may(db, current_user, "manage_tools") and may(
+        db, current_user, "manage_policies"
+    )
     if not manage:
         require(db, current_user, "decide_approvals")
     pending = store.proposal(db, current_user, case_id)
@@ -502,6 +504,7 @@ def review(
 ) -> tuple[models.Account, list[dict[str, Any]], rules.Routing, str]:
     """Re-resolve the full proposed scope and route at both review and save."""
     require(db, user, "manage_tools")
+    require(db, user, "manage_policies")
     require(db, user, "view_approvals")
     account = account_for(db, user, lock)
     check_caller(db, user, change)
@@ -801,7 +804,9 @@ def native_change(
     from preloop.api.endpoints.account import _governance_defaults_response
 
     preset = change.mode == "preset"
-    require(db, current_user, "manage_tools" if preset else "manage_policies")
+    require(db, current_user, "manage_policies")
+    if preset:
+        require(db, current_user, "manage_tools")
     account = account_for(db, current_user, bool(change.revision))
     defaults = _governance_defaults_response(db, account)
     route = None
@@ -916,6 +921,7 @@ def remove_workflow(
         )
     if routing.dependencies.get(workflow_id) or workflow.is_default:
         require(db, current_user, "manage_tools")
+        require(db, current_user, "manage_policies")
         if not change.replacement or change.replacement == workflow_id:
             raise HTTPException(409, "Choose a replacement for dependent calls.")
         try:

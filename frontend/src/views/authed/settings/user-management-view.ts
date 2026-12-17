@@ -10,7 +10,11 @@ import { normalizePath } from '../../../router';
 import '../../../components/preloop-invite-dialog';
 import './invitation-management-view';
 import type { InvitationManagementView } from './invitation-management-view';
-import { renderRoles, roleStyles } from '../../../components/role-picker';
+import {
+  permissionNames,
+  renderRoles,
+  roleStyles,
+} from '../../../components/role-picker';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { InvitationAccess } from '../../../controllers/invitation-access';
@@ -82,6 +86,7 @@ export class UserManagementView extends LitElement {
       this.newUser = {};
       this.editUser = {};
       this.userRoles = [];
+      this.rolesReady = false;
       this.dialogError = null;
       this.advancedRolesEnabled = false;
       this.isLoading = true;
@@ -121,6 +126,7 @@ export class UserManagementView extends LitElement {
 
   @state()
   private userRoles: Role[] = [];
+  @state() private rolesReady = false;
 
   @state()
   private newUser: Partial<UserCreate> = {};
@@ -560,12 +566,29 @@ export class UserManagementView extends LitElement {
     this.selectedUser = user;
     this.dialogError = null;
     this.isRoleModalOpen = true;
+    this.rolesReady = false;
+    this.userRoles = [];
+    const current = this.roleEditor(user);
     try {
-      this.userRoles = await getUserRoles(user.id);
-    } catch (error) {
-      console.error('Failed to fetch user roles:', error);
-      this.userRoles = [];
+      const roles = await getUserRoles(user.id, current);
+      if (!current()) return;
+      this.userRoles = roles;
+      this.rolesReady = true;
+    } catch {
+      if (current())
+        this.dialogError =
+          'Could not verify the current roles. Reopen to retry.';
     }
+  }
+
+  private roleEditor(user: User): () => boolean {
+    const generation = this.editPermissions.generation;
+    return () =>
+      this.editPermissions.current(generation) &&
+      this.editPermissions.allows('assign_roles') &&
+      this.advancedRolesEnabled &&
+      this.isRoleModalOpen &&
+      this.selectedUser === user;
   }
 
   async handleToggleRole(
@@ -573,23 +596,43 @@ export class UserManagementView extends LitElement {
     isChecked: boolean,
     box?: HTMLInputElement
   ) {
-    if (!this.editPermissions.allows('assign_roles')) return;
-    if (!this.selectedUser) return;
-
+    if (!this.selectedUser || !this.rolesReady) return;
+    const user = this.selectedUser;
+    const current = this.roleEditor(user);
+    const role = this.roles.find((r) => r.id === roleId);
+    if (!role || !current()) return;
+    this.rolesReady = false;
     try {
-      if (isChecked) {
-        await assignUserRole(this.selectedUser.id, roleId);
-      } else {
-        await removeUserRole(this.selectedUser.id, roleId);
+      const { roles } = await getRoles(current);
+      if (!current()) return;
+      const fresh = roles.find((r) => r.id === roleId);
+      if (
+        !fresh ||
+        fresh.name !== role.name ||
+        fresh.is_system_role !== role.is_system_role ||
+        JSON.stringify(permissionNames(fresh).sort()) !==
+          JSON.stringify(permissionNames(role).sort())
+      ) {
+        this.roles = roles;
+        throw new Error('Role changed. Review access before trying again.');
       }
-      // Refresh user roles
-      this.userRoles = await getUserRoles(this.selectedUser.id);
+      if (isChecked) await assignUserRole(user.id, roleId, current);
+      else await removeUserRole(user.id, roleId, current);
+      if (!current()) return;
+      const saved = await getUserRoles(user.id, current);
+      if (!current()) return;
+      this.userRoles = saved;
+      if (saved.some((r) => r.id === roleId) !== isChecked)
+        throw new Error('Could not verify the saved roles.');
       this.dialogError = null;
     } catch (error) {
+      if (!current()) return;
       this.dialogError =
         error instanceof Error ? error.message : 'Failed to update role';
       // The change was refused: show the role as it still is on the server.
       if (box) box.checked = !isChecked;
+    } finally {
+      if (current()) this.rolesReady = true;
     }
   }
 
@@ -907,6 +950,7 @@ export class UserManagementView extends LitElement {
     return html`
       <view-header headerText="Users" width="narrow">
         <div class="user-actions" slot="main-column">
+          ${this.advancedRolesEnabled && this.editPermissions.allows('view_users') ? html`<a href=${consoleHref('/console/settings/roles')}>Roles</a>` : nothing}
           ${
             this.editPermissions.allows('view_users')
               ? html`<a
@@ -1131,7 +1175,8 @@ export class UserManagementView extends LitElement {
         ${this.renderDialogError()}
         ${renderRoles(this.roles, {
           ids: this.userRoles.map((role) => role.id),
-          disabled: !this.editPermissions.allows('assign_roles'),
+          disabled:
+            !this.rolesReady || !this.editPermissions.allows('assign_roles'),
           toggle: (id, checked, box) =>
             void this.handleToggleRole(id, checked, box),
         })}

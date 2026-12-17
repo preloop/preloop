@@ -980,7 +980,7 @@ describe('Invitation access across the two settings pages', () => {
       expect(disclosure()!.getBoundingClientRect().bottom).to.be.at.most(
         innerHeight
       );
-      const link = root.querySelector('view-header a');
+      const link = root.querySelector('view-header a[href*="invitations"]');
       expect(link?.getAttribute('href')).to.equal(
         (choice ? '/console/people/invitations' : invitations) + '?tab=accepted'
       );

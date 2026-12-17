@@ -415,6 +415,7 @@ export class RolesView extends LitElement {
       >
         <div slot="filters" class="filters">
           ${peopleSearch('Search roles', this.search, (value) => (this.search = value))}
+          ${this.enforced ? html`<a href="/console/people/roles?editor=custom">Custom roles</a>` : nothing}
           ${pinControl('roles', {})}
         </div>
         ${

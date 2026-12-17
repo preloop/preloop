@@ -125,7 +125,7 @@ describe('Shared rule page', () => {
           overrides['auth/users/me'] = {
             id: 'viewer',
             account_id: 'account',
-            permissions: ['manage_tools'],
+            permissions: ['manage_tools', 'manage_policies'],
           };
         const page = await mount('from_approval=call&step=check');
         const root = page.shadowRoot!;
@@ -261,6 +261,7 @@ describe('Shared rule page', () => {
           permissions: [
             'manage_tools',
             'view_tools',
+            'manage_policies',
             ...(allowed ? ['manage_approval_workflows'] : []),
           ],
         };
@@ -304,6 +305,42 @@ describe('Shared rule page', () => {
       );
     return JSON.parse(request!.args[1].body);
   }
+  it('proposes an edit without mutating the tool for a rule reader', async () => {
+    overrides.features = { features: { rbac: true } };
+    overrides['auth/users/me'] = {
+      id: 'reader',
+      account_id: 'account',
+      permissions: [
+        'view_tools',
+        'view_policies',
+        'view_mcp_servers',
+        'view_approvals',
+      ],
+    };
+    const page = await mount(url + '&rule=review&step=decision');
+    click(page, 'Allow');
+    enter(page, url + '&rule=review&step=check');
+    await waitUntil(() => !!page.shadowRoot!.querySelector('.summary'));
+    click(page, 'Propose change');
+    const body = await saved('/policies/proposals');
+    expect(body.operations).to.deep.include({
+      op: 'replace',
+      server: 'Payments',
+      tool: 'issue_refund',
+      index: 0,
+      rule: {
+        action: 'allow',
+        expression: 'args.amount > 5000',
+        enabled: true,
+        condition_type: 'simple',
+        description: null,
+        approval_workflow: null,
+      },
+    });
+    expect(
+      fetch.getCalls().some((c) => String(c.args[0]).includes('/access-rules/'))
+    ).to.be.false;
+  });
   it('keeps long arguments opt-in, supports a partial string and preserves nested object equality', async () => {
     const code = 'x'.repeat(4999) + '\n';
     const options = Object.fromEntries(
@@ -583,6 +620,50 @@ describe('Shared rule page', () => {
       .find((c) => String(c.args[0]).endsWith('/rule-suggestions'))!;
     expect(JSON.parse(request.args[1].body).code_tool).to.equal(tool.name);
   });
+  for (const refused of [false, true]) {
+    it(`proposes a model rule without a direct write (refused: ${refused})`, async () => {
+      overrides.features = { features: { rbac: true } };
+      overrides['auth/users/me'] = {
+        id: 'reader',
+        account_id: 'account',
+        permissions: ['view_policies'],
+      };
+      overrides['policies/model-io-rules'] = { rules: [] };
+      overrides['policies/proposals'] = refused
+        ? Response.json({ detail: 'Review unavailable' }, { status: 403 })
+        : { id: 'pending', status: 'pending' };
+      const page = await mount('draft=model&step=when');
+      const root = page.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('[data-detector]'));
+      click(page, 'Conditions');
+      await page.updateComplete;
+      click(page, 'Flag prompt injection');
+      enter(page, 'draft=model&step=decision');
+      await waitUntil(() => !!root.querySelector('button.notify'));
+      click(page, 'Notify');
+      enter(page, 'draft=model&step=check');
+      await waitUntil(() => !!root.querySelector('.summary'));
+      click(page, 'Propose change');
+      if (refused) {
+        await waitUntil(() => root.textContent!.includes('Review unavailable'));
+        expect(go.called).to.be.false;
+      } else {
+        expect(await saved('/policies/proposals')).to.include({
+          op: 'add',
+          model_id: 'flag-injection',
+        });
+      }
+      const writes = fetch
+        .getCalls()
+        .filter((c) => c.args[1]?.method && c.args[1].method !== 'GET');
+      expect(writes.map((c) => c.args[0])).to.deep.equal([
+        '/api/v1/policies/proposals',
+      ]);
+      expect(fetch.getCalls().some((c) => String(c.args[0]).endsWith('/tools')))
+        .to.be.false;
+    });
+  }
+
   it('creates model presets, allows Notify and keeps it out of tool decisions', async () => {
     const page = await mount('draft=model');
     const root = page.shadowRoot!;

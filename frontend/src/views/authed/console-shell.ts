@@ -166,8 +166,8 @@ const NAV_PERMISSIONS: Record<string, string[]> = {
   // carries a decision token is exempt (see _deniedPermissionForPath).
   '/console/approval': ['view_approvals'],
   '/console/audit': ['view_audit_logs'],
-  '/console/settings/users': ['view_users'],
   '/console/settings/roles': ['view_users'],
+  '/console/settings/users': ['view_users'],
   '/console/settings/teams': ['view_teams'],
   '/console/settings/invitations': ['invite_users', 'view_users'],
   '/console/settings/account': ['manage_account', 'view_billing'],
@@ -3103,6 +3103,12 @@ export class ConsoleShell extends LitElement {
                                 ? this._renderNavLink(
                                     '/console/settings/users',
                                     html`<span class="nav-row">Users</span>`
+                                  )
+                                : nothing,
+                              this.features.rbac === true
+                                ? this._renderNavLink(
+                                    '/console/settings/roles',
+                                    html`<span class="nav-row">Roles</span>`
                                   )
                                 : nothing,
                               this.features.team_management

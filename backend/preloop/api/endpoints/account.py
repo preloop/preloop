@@ -226,6 +226,7 @@ from preloop.services.member_scope import (
     own_work_user_id,
     restrict_session_list,
     ensure_can_manage_agent,
+    ensure_rules_preserved,
     ensure_can_manage_agents,
 )
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
@@ -1188,6 +1189,7 @@ def _build_managed_agent_detail_response(
         ),
         aggregate=(
             ManagedAgentUsageAggregate(
+                model_requests=aggregate["model_requests"],
                 session_count=aggregate["session_count"] if aggregate else 0,
                 total_requests=aggregate["total_requests"] if aggregate else 0,
                 successful_requests=aggregate["successful_requests"]
@@ -2912,6 +2914,7 @@ def update_account_flow_governance(
 ) -> FlowGovernanceResponse:
     """Store a governance override for one flow's executions."""
     ensure_permission_in_oss(db, current_user, "edit_flows")
+    ensure_permission_in_oss(db, current_user, "manage_policies")
     _require_account_flow(db, account, flow_id)
     _validate_governance_workflow(db, account, payload.approval_workflow_id)
     account.meta_data = set_subject_governance(
@@ -2940,6 +2943,7 @@ def reset_account_flow_governance(
 ) -> FlowGovernanceResponse:
     """Drop the flow's override so it inherits the account policy again."""
     ensure_permission_in_oss(db, current_user, "edit_flows")
+    ensure_permission_in_oss(db, current_user, "manage_policies")
     _require_account_flow(db, account, flow_id)
     account.meta_data = set_subject_governance(
         account.meta_data or {},
@@ -3004,6 +3008,9 @@ async def update_account_managed_agent_governance(
         lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
     await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
+    await run_db_off_loop(
+        lambda: ensure_permission_in_oss(db, current_user, "manage_policies")
+    )
     agent = crud_managed_agent.get_visible_target(
         db, account_id=str(account.id), agent_id=agent_id
     )
@@ -4062,6 +4069,9 @@ async def delete_account_managed_agent(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
 
+    await run_db_off_loop(
+        lambda: ensure_rules_preserved(db, current_user, agent_id=agent.id)
+    )
     subscriptions = crud_ai_model.agent_subscription_models(
         db, account_id=account.id, agent_id=agent.id, for_update=detach_subscriptions
     )

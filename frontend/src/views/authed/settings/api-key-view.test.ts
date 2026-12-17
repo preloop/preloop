@@ -55,6 +55,29 @@ describe('ApiKeyView', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
+        if (url.includes('/agents/connections?')) {
+          if (opts.keyFails) return json({}, 403);
+          const key = opts.key ?? {};
+          const state =
+            key.activity_status ?? (key.expires_at ? 'expired' : 'active');
+          return json(
+            url.includes('count=true')
+              ? { can_manage: true }
+              : {
+                  items: [
+                    {
+                      id: 'key:key-1',
+                      kind: 'key',
+                      state,
+                      user_id: 'self',
+                      agent_id:
+                        key.managed_agent_id ?? key.runtime_principal_id,
+                    },
+                  ],
+                }
+          );
+        }
+
         if (/\/api\/v1\/auth\/api-keys\/key-1$/.test(url) && method === 'GET') {
           if (opts.keyFails) {
             return json({ detail: 'boom' }, 500);
@@ -129,6 +152,32 @@ describe('ApiKeyView', () => {
     wsStateStub.restore();
     localStorage.clear();
     resetConfirmDialogForTests();
+  });
+
+  it('opens the assignment link without loading creator-only key data', async () => {
+    const url = location.href;
+    try {
+      history.replaceState({}, '', '?assign=reports');
+      fetchStub = createFetchStub();
+      fetchStub
+        .withArgs(sinon.match(/upstream-connections/))
+        .callsFake(async () => json([]));
+      const el = await fixture<ApiKeyView>(
+        html`<api-key-view
+          .location=${{ params: { keyId: 'key-1' } }}
+        ></api-key-view>`
+      );
+      await waitUntil(
+        () => !!el.shadowRoot!.querySelector('upstream-connections')
+      );
+      expect(
+        fetchStub
+          .getCalls()
+          .some((c) => String(c.args[0]).includes('/auth/api-keys/'))
+      ).to.be.false;
+    } finally {
+      history.replaceState({}, '', url);
+    }
   });
 
   async function mount(): Promise<ApiKeyView> {
@@ -220,7 +269,8 @@ describe('ApiKeyView', () => {
     )!.shadowRoot!;
     await waitUntil(() => !!panel.querySelector('sl-button'));
     expect(panel.textContent).to.contain('No connection assigned');
-    expect(panel.textContent).to.contain('Assign connection');
+    expect(panel.textContent).to.contain('Use own connection');
+    expect(panel.textContent).to.contain('Assign member');
   });
 
   for (const enabled of [false, true])
@@ -395,24 +445,6 @@ describe('ApiKeyView', () => {
         )!.shadowRoot!;
         await waitUntil(() => !!panel.querySelector('sl-button'));
         options.keyFails = true;
-        fetchStub
-          .withArgs(sinon.match(/agents\/connections\?/))
-          .callsFake(async (url: string) =>
-            json(
-              url.includes('count=true')
-                ? { can_manage: true }
-                : {
-                    items: [
-                      {
-                        id: 'key:key-1',
-                        kind: 'key',
-                        user_id: 'self',
-                        state: 'active',
-                      },
-                    ],
-                  }
-            )
-          );
         const load = el.loadData();
         await el.updateComplete;
         expect(el.shadowRoot!.querySelector('upstream-connections')).to.be.null;
@@ -470,6 +502,7 @@ describe('ApiKeyView', () => {
   });
 
   for (const key of [
+    { scopes: ['mcp:read'] },
     { activity_status: 'revoked' },
     { expires_at: '2000-01-01T00:00:00Z' },
     { runtime_principal_type: 'managed_agent' },

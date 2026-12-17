@@ -50,6 +50,7 @@ export const consoleRouteLoaders = {
     import('../views/authed/settings/claude-organization-view'),
   'subscriptions-view': () =>
     import('../views/authed/settings/subscriptions-view'),
+  'classic-roles-view': () => import('../views/authed/settings/roles-view'),
   'user-management-view': () =>
     import('../views/authed/settings/user-management-view'),
   'user-detail-view': () => import('../views/authed/settings/user-detail-view'),

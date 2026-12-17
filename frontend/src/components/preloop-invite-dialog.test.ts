@@ -47,6 +47,7 @@ describe('PreloopInviteDialog', () => {
               {
                 id: 'role-1',
                 name: 'team_admin',
+                is_system_role: false,
                 permissions: ['create_flows'],
               },
             ],
@@ -252,7 +253,7 @@ describe('PreloopInviteDialog', () => {
     expect(posts()).to.deep.equal([]);
   });
 
-  it('sends each address with the checked role and forgets access on close', async () => {
+  it('sends each address with the checked custom role and forgets access on close', async () => {
     fetchStub = createFetchStub();
     const element = await mount();
     const root = element.shadowRoot!;

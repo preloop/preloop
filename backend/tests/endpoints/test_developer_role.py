@@ -997,3 +997,176 @@ def test_session_owners_resolve_in_a_bounded_number_of_queries(
     assert set(owners.values()) == {people.dev.id}
     # One read for the sessions, a couple for their one agent: not per row.
     assert len(statements) <= 4, len(statements)
+
+
+def test_restricted_delete_preserves_rules(people: People, db_session: Session) -> None:
+    """An owner cannot erase attached rules through a cascading delete."""
+    from fastapi import HTTPException
+
+    from preloop.models import schemas
+    from preloop.models.crud import (
+        crud_mcp_server,
+        crud_tool_access_rule,
+        crud_tool_configuration,
+    )
+
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "account_id": people.dev.account_id,
+            "owner_user_id": people.dev.id,
+            "name": "Example",
+            "url": "https://example.com/mcp",
+        },
+    )
+    member_scope.ensure_rules_preserved(db_session, people.dev, server_id=server.id)
+    config = crud_tool_configuration.create(
+        db_session,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=str(people.dev.account_id),
+            tool_name="example",
+            tool_source="mcp",
+            mcp_server_id=str(server.id),
+        ),
+    )
+    crud_tool_access_rule.create(
+        db_session,
+        obj_in={
+            "account_id": people.dev.account_id,
+            "tool_configuration_id": config.id,
+            "action": "deny",
+            "condition_expression": "true",
+            "priority": 0,
+        },
+    )
+    with pytest.raises(HTTPException) as exc:
+        member_scope.ensure_rules_preserved(db_session, people.dev, server_id=server.id)
+    assert exc.value.status_code == 409
+    member_scope.ensure_rules_preserved(db_session, people.admin, server_id=server.id)
+
+
+def test_onboarding_rollback_preserves_agent_rules(
+    client: TestClient, people: People, as_user: Any
+) -> None:
+    """A rollback cannot remove an agent's rules using a caller-supplied flag."""
+    from preloop.models import schemas
+    from preloop.models.crud import crud_tool_access_rule, crud_tool_configuration
+
+    agent = people.agent(people.dev, "New agent")
+    config = crud_tool_configuration.create(
+        people.db,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=str(agent.account_id),
+            tool_name="Bash",
+            tool_source="agent",
+            managed_agent_id=str(agent.id),
+        ),
+    )
+    crud_tool_access_rule.create(
+        people.db,
+        obj_in={
+            "account_id": agent.account_id,
+            "tool_configuration_id": config.id,
+            "action": "deny",
+            "condition_expression": "true",
+            "priority": 0,
+        },
+    )
+    as_user(people.dev)
+    result = client.post(
+        f"{API}/agents/{agent.id}/onboarding-rollback",
+        json={"created_resources": {"agent_created": True}},
+    )
+    assert result.status_code == 409, result.text
+    assert crud_tool_configuration.has_dependent_rules(
+        people.db, account_id=agent.account_id, agent_id=agent.id
+    )
+
+
+def _grant_custom(people: People, *grants: str) -> None:
+    """Give both developers the same additional account role."""
+    from preloop.models.crud import crud_permission
+
+    role = crud_role.create(
+        people.db, obj_in={"account_id": people.dev.account_id, "name": "Custom"}
+    )
+    for name in grants:
+        permission = crud_permission.get_by_name(people.db, name=name)
+        assert permission is not None
+        crud_role.assign_permission(
+            people.db, role_id=role.id, permission_id=permission.id
+        )
+    for user in (people.dev, people.other_dev):
+        crud_user_role.assign_role(people.db, user_id=user.id, role_id=role.id)
+
+
+def test_fallback_server_actions(
+    client: TestClient, people: People, as_user: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scoped grants allow editing, scanning and connecting only the creator's server."""
+    from unittest.mock import AsyncMock
+
+    from preloop.api.endpoints import mcp_servers
+    from preloop.models.crud import crud_mcp_server
+
+    _grant_custom(people, "manage_own_mcp_servers", "create_mcp_servers")
+    monkeypatch.setattr(
+        mcp_servers, "scan_mcp_server_tools", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(mcp_servers, "mint_authorize_token", lambda *_: {})
+    server = crud_mcp_server.create(
+        people.db,
+        obj_in={
+            "account_id": people.dev.account_id,
+            "owner_user_id": people.dev.id,
+            "name": "Test",
+            "url": "https://example.com/mcp",
+            "auth_type": "none",
+        },
+    )
+    path = f"{API}/mcp-servers/{server.id}"
+    as_user(people.other_dev)
+    assert client.put(path, json={"name": "Changed"}).status_code == 403
+    for action in ("scan", "oauth/authorize-token", "oauth/disconnect"):
+        assert client.post(f"{path}/{action}").status_code == 403
+    assert client.delete(path).status_code == 403
+    orphan = crud_mcp_server.create(
+        people.db,
+        obj_in={
+            "account_id": people.dev.account_id,
+            "name": "Unowned",
+            "url": "https://example.com/unowned",
+            "auth_type": "none",
+        },
+    )
+    as_user(people.dev)
+    orphan_path = f"{API}/mcp-servers/{orphan.id}"
+    assert client.put(orphan_path, json={"name": "Claim"}).status_code == 403
+    assert client.post(f"{orphan_path}/scan").status_code == 403
+    assert client.delete(orphan_path).status_code == 403
+    assert client.put(path, json={"name": "Changed"}).is_success
+    assert client.post(f"{path}/scan").is_success
+    assert client.post(f"{path}/oauth/authorize-token").is_success
+    assert client.delete(path).is_success
+
+
+def test_fallback_tool_manager_requires_policy_access(
+    client: TestClient, people: People, as_user: Any
+) -> None:
+    """Tool management alone must never authorize a direct rule change."""
+    from preloop.models import schemas
+    from preloop.models.crud import crud_tool_configuration
+
+    _grant_custom(people, "manage_tools")
+    as_user(people.dev)
+    config = crud_tool_configuration.create(
+        people.db,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=str(people.dev.account_id),
+            tool_name="search_audit_log",
+        ),
+    )
+    path = f"{API}/tool-configurations/{config.id}/access-rules"
+    result = client.post(path, json={"action": "deny", "condition_expression": "true"})
+    assert result.status_code == 403, result.text
+    assert "manage_policies" in result.json()["detail"]

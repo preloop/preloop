@@ -1122,10 +1122,8 @@ export class PreloopDeployWizard extends LitElement {
             include: ['aggregate'],
           });
           if (generation !== this.customGeneration) return;
-          count =
-            Number(
-              detail.aggregate?.total_requests ?? detail.agent.total_requests
-            ) || 0;
+          // Completed MCP calls can include failures or another credential.
+          count = Number(detail.aggregate?.model_requests) || 0;
         }
         let used = false;
         if (!count && this.customUsage !== 'models') {

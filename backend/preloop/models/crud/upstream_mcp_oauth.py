@@ -107,12 +107,12 @@ class OAuthSnapshot:
     verifier: str | None = field(default=None, repr=False)
     connection_id: UUID | None = None
     switch_shared: bool = False
-    discovery_only: bool = False
     agent_id: UUID | None = None
     api_key_id: UUID | None = None
     assignment_id: str | None = None
     initiator_id: UUID | None = None
     auth_generation: int | None = None
+    discovery_only: bool = False
 
 
 def digest(value: str) -> str:
@@ -150,6 +150,59 @@ def public_auth_config(value: Any) -> Any:
     if isinstance(value, list):
         return [public_auth_config(item) for item in value]
     return value
+
+
+def _check_server_access(
+    db: Session, server: models.MCPServer, actor: models.User
+) -> None:
+    """Recheck the issuing member's edit rights before exchange and attachment."""
+    from preloop.utils.permissions import user_holds_permission
+    from .tool_sets import can_manage
+
+    if server.connection_mode == "per_member" and not can_manage(db, actor):
+        raise OAuthContextError(
+            "An account administrator must authorize this connection."
+        )
+    if user_holds_permission(db, actor, "edit_mcp_servers"):
+        return
+    if server.owner_user_id != actor.id or not user_holds_permission(
+        db, actor, "manage_own_mcp_servers"
+    ):
+        raise OAuthContextError("Server edit permission required.")
+
+
+def _check_service_access(
+    db: Session,
+    server: models.MCPServer,
+    row: models.UpstreamConnection,
+    actor: models.User,
+) -> None:
+    """Recheck visibility and the exact assignment before exchanging a code."""
+    from preloop.plugins.account_hooks import VISIBLE_MCP_SERVER, filter_viewable
+    from . import upstream_connections as connections
+    from .tool_sets import can_manage
+
+    if (
+        not can_manage(db, actor)
+        or not filter_viewable(db, actor, VISIBLE_MCP_SERVER, [server])
+        or (row.agent_id and not connections.visible_agent(db, actor, row.agent_id))
+    ):
+        raise OAuthContextError("Service connection unavailable.")
+    try:
+        selector, _, personal = connections.principal(
+            db, server, row.agent_id, row.api_key_id
+        )
+    except connections.ConnectionUnavailableError:
+        raise OAuthContextError("Service connection unavailable.") from None
+    if (
+        personal
+        or not db.query(models.UpstreamAssignment.id)
+        .filter_by(
+            server_id=server.id, connection_id=row.id, mode="service", **selector
+        )
+        .first()
+    ):
+        raise OAuthContextError("Service connection unavailable.")
 
 
 class CRUDUpstreamMCPOAuth:
@@ -373,7 +426,7 @@ class CRUDUpstreamMCPOAuth:
         server = self._server(db, server_id, account_id)
         if server.connection_mode != "per_member":
             raise OAuthContextError("Member sign-in is unavailable.")
-        connections.member(db, server, user_id)
+        actor = connections.member(db, server, user_id)
         shared = self._connection(db, server)
         registration = self._config(db, server, shared)
         config = {
@@ -401,6 +454,7 @@ class CRUDUpstreamMCPOAuth:
             ):
                 raise OAuthContextError("Service connection unavailable.")
             assignment_id = self._service_binding(db, server, row, assignment_id)
+            _check_service_access(db, server, row, actor)
         else:
             owned = connections.owned(db, server, {"user_id": user_id}, create=True)
             assert owned is not None
@@ -487,6 +541,7 @@ class CRUDUpstreamMCPOAuth:
         row.version += 1
         if isinstance(row, models.UpstreamConnection):
             row.authorization_id = uuid4()
+            row.provider_identity = None
             row.sign_in_error = None
         else:
             # The provider may never redirect back. Save the outcome before
@@ -577,15 +632,8 @@ class CRUDUpstreamMCPOAuth:
             .one_or_none()
         )
         context = json.loads(decrypt_value(transaction.context_encrypted))
-        if context.get("switch_shared") or (
-            isinstance(row, models.UpstreamConnection) and not row.user_id
-        ):
-            from .tool_sets import can_manage
-
-            if user is None or not can_manage(db, user):
-                raise OAuthContextError(
-                    "An account administrator must authorize this connection."
-                )
+        if isinstance(row, models.UpstreamConnection) and not row.user_id and user:
+            _check_service_access(db, server, row, user)
         if (
             (
                 context["config"].get("authorization_response_iss_parameter_supported")
@@ -606,7 +654,9 @@ class CRUDUpstreamMCPOAuth:
                 "OAuth authorization context is expired or mismatched."
             )
         binding = None
-        if isinstance(row, models.UpstreamConnection) and not row.user_id:
+        if not isinstance(row, models.UpstreamConnection):
+            _check_server_access(db, server, user)
+        elif not row.user_id:
             binding = self._service_binding(
                 db, server, row, context.get("assignment_id")
             )
@@ -628,13 +678,13 @@ class CRUDUpstreamMCPOAuth:
             assignment_id=binding,
             initiator_id=user.id,
             auth_generation=transaction.auth_generation,
+            switch_shared=context.get("switch_shared") is True,
             agent_id=row.agent_id
             if isinstance(row, models.UpstreamConnection)
             else None,
             api_key_id=row.api_key_id
             if isinstance(row, models.UpstreamConnection)
             else None,
-            switch_shared=context.get("switch_shared") is True,
             discovery_only=(
                 server.connection_mode == "per_member"
                 and transaction.connection_id is None
@@ -655,11 +705,7 @@ class CRUDUpstreamMCPOAuth:
         if row.version != snapshot.version or row.lease_id != snapshot.lease_id:
             db.commit()
             return False
-        if snapshot.initiator_id is not None and isinstance(
-            row, models.UpstreamConnection
-        ):
-            from .tool_sets import can_manage
-
+        if snapshot.initiator_id is not None:
             user = (
                 db.query(models.User)
                 .filter_by(
@@ -670,13 +716,12 @@ class CRUDUpstreamMCPOAuth:
                 .populate_existing()
                 .one_or_none()
             )
-            if (
-                user is None
-                or (user.auth_generation or 0) != snapshot.auth_generation
-                or (not row.user_id and not can_manage(db, user))
-            ):
+            if user is None or (user.auth_generation or 0) != snapshot.auth_generation:
                 raise OAuthContextError("Sign-in is no longer available.")
-            if not row.user_id:
+            if not isinstance(row, models.UpstreamConnection):
+                _check_server_access(db, server, user)
+            elif not row.user_id:
+                _check_service_access(db, server, row, user)
                 self._service_binding(db, server, row, snapshot.assignment_id)
         if snapshot.connection_id is None:
             server.status = "active"
@@ -698,7 +743,17 @@ class CRUDUpstreamMCPOAuth:
             server.grant_revision = uuid4()
         self._store(db, server, row, config)
         row.version += 1
-        row.state = "connected"
+        # A browser might silently reuse an administrator's personal session.
+        # Only the initial exchange needs review, never a routine refresh.
+        row.state = (
+            "confirmation_required"
+            if (
+                isinstance(row, models.UpstreamConnection)
+                and not row.user_id
+                and snapshot.verifier is not None
+            )
+            else "connected"
+        )
         if isinstance(row, models.UpstreamConnection):
             row.sign_in_error = None
         row.lease_id = row.lease_until = row.retry_at = None
@@ -726,6 +781,7 @@ class CRUDUpstreamMCPOAuth:
             row.lease_id = row.lease_until = None
             row.state = "reconnect_required"
         if row.state in {
+            "confirmation_required",
             "connecting",
             "reconnect_required",
             "disconnected",
