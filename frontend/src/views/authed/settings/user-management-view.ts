@@ -64,11 +64,21 @@ export class UserManagementView extends LitElement {
   private readonly editPermissions = new InvitationAccess(
     this,
     'users',
-    () => {
+    (keepEditor) => {
       this.users = [];
       this.roles = [];
       this.subaccounts = [];
-      this.inviting = false;
+      if (!keepEditor) this.inviting = false;
+      this.isCreateModalOpen =
+        this.isEditModalOpen =
+        this.isRoleModalOpen =
+          false;
+      this.selectedUser = null;
+      this.newUser = {};
+      this.editUser = {};
+      this.userRoles = [];
+      this.dialogError = null;
+      this.advancedRolesEnabled = false;
       this.isLoading = true;
       this.error = null;
     },
@@ -765,6 +775,31 @@ export class UserManagementView extends LitElement {
   }
 
   render() {
+    const canInvite =
+      this.featureEnabled &&
+      this.editPermissions.allows('view_users') &&
+      this.editPermissions.allows('invite_users');
+    return html`
+      ${this.renderDirectory(canInvite)}
+      ${
+        canInvite || this.editPermissions.keepEditor
+          ? html`<preloop-invite-dialog
+              resume="users"
+              ?open=${this.inviting}
+              @close=${() => (this.inviting = false)}
+              @invitations-sent=${() =>
+                this.renderRoot
+                  .querySelector<InvitationManagementView>(
+                    'invitation-management-view'
+                  )
+                  ?.fetchInvitations()}
+            ></preloop-invite-dialog>`
+          : nothing
+      }
+    `;
+  }
+
+  private renderDirectory(canInvite: boolean) {
     if (this.isLoading) {
       return html`
         <div class="loading">
@@ -781,9 +816,13 @@ export class UserManagementView extends LitElement {
       `;
     }
 
-    const canInvite =
-      this.editPermissions.allows('view_users') &&
-      this.editPermissions.allows('invite_users');
+    // On the Roles route a late pending page must not move the scroll target.
+    const rolesDisclosure = this.advancedRolesEnabled
+      ? html`<details class="people-options" ?open=${this.rolesLink}>
+          <summary>Roles and permissions</summary>
+          ${renderRoles(this.roles)}
+        </details>`
+      : nothing;
     return html`
       <view-header headerText="Users" width="narrow">
         <div class="user-actions" slot="main-column">
@@ -886,21 +925,6 @@ export class UserManagementView extends LitElement {
                 >
               </details>
             </section>`
-          : nothing
-      }
-      ${
-        canInvite
-          ? html`<preloop-invite-dialog
-              resume="users"
-              ?open=${this.inviting}
-              @close=${() => (this.inviting = false)}
-              @invitations-sent=${() =>
-                this.renderRoot
-                  .querySelector<InvitationManagementView>(
-                    'invitation-management-view'
-                  )
-                  ?.fetchInvitations()}
-            ></preloop-invite-dialog>`
           : nothing
       }
       ${
