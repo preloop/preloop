@@ -331,18 +331,21 @@ def claim_batch(db, *, now: Optional[datetime] = None) -> list[PreparedDelivery]
             delivery.last_error = "endpoint no longer exists"
             db.add(delivery)
             continue
-        if not outbox.endpoint_is_deliverable(endpoint, moment):
+        if (
+            not outbox.endpoint_is_deliverable(endpoint, moment)
+            or endpoint.id in probing
+        ):
+            if not crud.crud_flow_execution.check_claimed_completion(
+                db, delivery=delivery, endpoint=endpoint
+            ):
+                continue
             delivery.claimed_at = None
             probe_at = outbox.circuit_probe_at(endpoint)
-            if probe_at is not None:
+            if probe_at is not None and endpoint.id not in probing:
                 delivery.next_attempt_at = probe_at
             db.add(delivery)
             continue
         if endpoint.circuit_opened_at is not None:
-            if endpoint.id in probing:
-                delivery.claimed_at = None
-                db.add(delivery)
-                continue
             probing.add(endpoint.id)
         if not crud.crud_flow_execution.prepare_completion_delivery(
             db, delivery=delivery, endpoint=endpoint, now=moment

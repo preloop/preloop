@@ -417,3 +417,53 @@ def test_restricted_callback_rechecks_ordinary_flow_and_principal() -> None:
     assert "flow.account_id =" in conditions
     assert "flow.builtin_agent IS false" in conditions
     assert "flow_execution.ci_principal_id =" in conditions
+
+
+@pytest.mark.parametrize("endpoint_state", ["active", "paused", "circuit"])
+@pytest.mark.parametrize("private", [False, True])
+def test_withheld_copy_stays_withheld_after_pruning(
+    endpoint_state: str, private: bool
+) -> None:
+    """Losing an indirect link must never turn a denial into a replay grant."""
+    db, delivery, endpoint = _queued(True, events.EVENT_SESSION_ENDED)
+    delivery.subject_id = uuid4()
+    delivery.payload["data"] = {
+        "runtime_session_id": str(delivery.subject_id),
+        "session_source_type": "api_key",
+        "session_source_id": str(uuid4()),
+        "reason": "idle",
+    }
+    endpoint.active = endpoint_state != "paused"
+    if endpoint_state == "circuit":
+        endpoint.circuit_opened_at = NOW
+    # The row exists, but an indirect reference can hide it.
+    links = db.execute.return_value.mappings.return_value.one_or_none
+    links.return_value = None if private else {"session_source_type": "api_key"}
+    db.scalar.return_value = True
+    with (
+        patch.object(outbox, "claim_due_deliveries", return_value=[delivery]),
+        patch.object(worker, "prepare_claimed") as render,
+    ):
+        worker.claim_batch(db, now=NOW)
+    assert render.called is (not private and endpoint_state == "active")
+    assert delivery.attempt_count == 2
+    if private:
+        assert delivery.status == "dead"
+        assert delivery.claimed_at is None
+    else:
+        # Ordinary transport failures may still be replayed after retention.
+        delivery.status = "dead"
+        delivery.last_error = "receiver unavailable"
+    endpoint.active = True
+    endpoint.circuit_opened_at = None
+    db.scalar.return_value = False
+    links.return_value = None
+    db.execute.return_value.scalars.return_value.all.return_value = [delivery]
+    with (
+        patch.object(crud.crud_ci_subscription, "replay_allowed", return_value=True),
+        patch.object(outbox, "_insert_deliveries", return_value=[]) as insert,
+    ):
+        outbox.replay_event(
+            db, account_id=delivery.account_id, event_id=delivery.event_id
+        )
+    assert bool(insert.called and insert.call_args.args[1]) is (not private)
