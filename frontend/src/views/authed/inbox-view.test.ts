@@ -1297,7 +1297,7 @@ describe('Inbox, the routed queue', () => {
       await press(view);
       await waitUntil(() => said(view).includes('Could not load'));
       expect(said(view)).not.to.contain('No more items');
-      expect(primary(view).textContent).to.contain('Review next');
+      expect(primary(view).textContent).to.contain('Try again');
       fail = false;
       await press(view);
       await waitUntil(() => current(view) === 'approval:req-7');
@@ -1344,7 +1344,7 @@ describe('Inbox, the routed queue', () => {
       await waitUntil(() => said(view).includes('None of the next'));
       expect(cursorReads()).to.equal(2);
       expect(said(view)).not.to.contain('No more items');
-      expect(primary(view).textContent).to.contain('Review next');
+      expect(primary(view).textContent).to.contain('Keep looking');
     });
 
     it('a filter change during a press takes no focus and opens nothing', async () => {
@@ -1375,6 +1375,167 @@ describe('Inbox, the routed queue', () => {
       ).to.equal(null);
       expect(document.activeElement).to.equal(before);
       expect(said(view)).not.to.contain('No more items');
+    });
+
+    it('shows and says it is busy at once while a page is read', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      pages = async (url) => {
+        if (!url.searchParams.get('cursor'))
+          return json({
+            items: [approval(1), approval(2, { eligible: false })],
+            next_cursor: 'c2',
+          });
+        await gate;
+        return json({ items: [approval(7)], next_cursor: null });
+      };
+      const view = await mount();
+      await ready(view);
+      const header = root(view).querySelector('header')!;
+      const height = header.getBoundingClientRect().height;
+      const before = document.activeElement;
+      primary(view).click();
+      await view.updateComplete;
+      const state = root(view).querySelector<HTMLElement>('.state')!;
+      expect(state.innerText).to.contain('Loading more items');
+      expect(state.querySelector('sl-spinner')).to.exist;
+      expect(said(view)).to.contain('Loading more items');
+      expect(said(view)).not.to.contain('Reviewing');
+      expect(primary(view).getAttribute('aria-busy')).to.equal('true');
+      expect(document.activeElement).to.equal(before);
+      expect(header.getBoundingClientRect().height).to.equal(height);
+      // A second press while busy starts nothing new.
+      primary(view).click();
+      release();
+      await waitUntil(() => current(view) === 'approval:req-7');
+      await view.updateComplete;
+      expect(cursorReads()).to.equal(1);
+      expect(state.innerText).not.to.contain('Loading');
+      expect(primary(view).getAttribute('aria-busy')).to.equal('false');
+      expect(said(view)).to.contain('Reviewing');
+    });
+
+    it('says a status in place of the count without moving the list', async () => {
+      for (const width of [390, 1280]) {
+        await setViewport({ width, height: 900 });
+        pages = (url) =>
+          url.searchParams.get('cursor')
+            ? json({ detail: 'unavailable' }, 503)
+            : json({
+                items: [approval(1), approval(2, { eligible: false })],
+                next_cursor: 'c2',
+              });
+        const view = await mount();
+        await ready(view);
+        const tabs = root(view).querySelector('nav.tabs')!;
+        const header = root(view).querySelector('header')!;
+        // Relative to the header: a reveal may scroll the page itself.
+        const offset = () =>
+          tabs.getBoundingClientRect().top - header.getBoundingClientRect().top;
+        const top = offset();
+        await press(view);
+        await waitUntil(() => said(view).includes('Could not load'));
+        await view.updateComplete;
+        const state = root(view).querySelector<HTMLElement>('.state')!;
+        expect(state.innerText).to.contain('Could not load more items.');
+        expect(offset(), `${width}px`).to.be.closeTo(top, 0.5);
+        // One line, across the full width at 390 px.
+        expect(state.getBoundingClientRect().height, `${width}px`).to.be.below(
+          24
+        );
+        // The count stays readable in the list's own count.
+        expect(root(view).querySelector('.count')).to.exist;
+      }
+      await setViewport({ width: 1280, height: 900 });
+    });
+
+    it('marks the row it opened apart from the hover fill', async () => {
+      const view = await mount();
+      await ready(view);
+      const row = root(view).querySelector<HTMLElement>(
+        'article.current .row'
+      )!;
+      const style = getComputedStyle(row);
+      expect(style.boxShadow).to.contain('inset');
+      expect(style.backgroundColor).to.equal('rgba(0, 0, 0, 0)');
+    });
+
+    it('keeps the header with Review next pinned while the list scrolls', async () => {
+      const view = await mount();
+      await ready(view);
+      const header = root(view).querySelector('header')!;
+      expect(getComputedStyle(header).position).to.equal('sticky');
+      expect(getComputedStyle(header).top).to.match(/^-?\d+px$/);
+    });
+
+    it('continues after a decided row once the refresh removes it', async () => {
+      let rows = [approval(1), approval(2), approval(3), approval(4)];
+      pages = () => json({ items: rows, next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      expect(current(view)).to.equal('approval:req-2');
+      // The decision component reports a decision on the second row; the
+      // server then drops it from the waiting list.
+      rows = [approval(1), approval(3), approval(4)];
+      root(view)
+        .querySelector('article[data-id="approval:req-2"] inbox-decision')!
+        .dispatchEvent(
+          new CustomEvent('inbox-decided', { bubbles: true, composed: true })
+        );
+      await waitUntil(
+        () => !root(view).querySelector('article[data-id="approval:req-2"]'),
+        'refresh removes the decided row',
+        { timeout: 4000 }
+      );
+      await press(view);
+      expect(current(view)).to.equal('approval:req-3');
+      await press(view);
+      expect(current(view)).to.equal('approval:req-4');
+      // Deciding the last row, then pressing, reaches the honest end.
+      rows = [approval(1), approval(3)];
+      root(view)
+        .querySelector('article[data-id="approval:req-4"] inbox-decision')!
+        .dispatchEvent(
+          new CustomEvent('inbox-decided', { bubbles: true, composed: true })
+        );
+      await waitUntil(
+        () => !root(view).querySelector('article[data-id="approval:req-4"]'),
+        'refresh removes the last decided row',
+        { timeout: 4000 }
+      );
+      await press(view);
+      expect(said(view)).to.contain('No more items to review');
+      expect(requests.some((u) => u.pathname.includes('/decide'))).to.equal(
+        false
+      );
+    });
+
+    it('losing access during a press claims no end and moves no focus', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      pages = async (url) => {
+        if (!url.searchParams.get('cursor'))
+          return json({
+            items: [approval(1), approval(2, { eligible: false })],
+            next_cursor: 'c2',
+          });
+        await gate;
+        return json({ detail: 'Not allowed' }, 403);
+      };
+      const view = await mount();
+      await ready(view);
+      primary(view).click();
+      await waitUntil(() => cursorReads() === 1);
+      expect(said(view)).to.contain('Loading more items');
+      const before = document.activeElement;
+      release();
+      await waitUntil(() => !view['reviewLoading']);
+      await view.updateComplete;
+      expect(said(view)).not.to.contain('No more items');
+      expect(said(view)).not.to.contain('Loading');
+      expect(view['reviewEnd']).to.equal(false);
+      expect(document.activeElement).to.equal(before);
     });
 
     it('keeps Open latest in Decided', async () => {
