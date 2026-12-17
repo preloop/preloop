@@ -2,6 +2,10 @@ import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
+import '@shoelace-style/shoelace/dist/components/menu/menu.js';
+import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
+import { dismissAttentionItem, restoreAttentionItem } from '../api';
 import {
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
@@ -10,12 +14,14 @@ import {
   inboxCountKey,
   readInboxCounts,
   readInboxPage,
+  refreshInboxCount,
   type InboxRow,
   type InboxCounts,
 } from '../console-inbox-item';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
 import { Router } from '../router';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import './inbox-access';
@@ -121,6 +127,74 @@ function saveShapes(cache: ConsoleReadCache | undefined, shapes: string[]) {
   }
 }
 
+/** Most hides kept per person and scope; the oldest are forgotten first. */
+const HIDDEN_LIMIT = 200;
+
+/**
+ * Items this person hid from Home: row id to the revision they hid. A row
+ * whose revision changed (a new failure, request or pin) shows again. Only
+ * ids and revisions are stored, never titles or facts.
+ */
+export function hiddenFromHome(
+  cache: ConsoleReadCache | undefined
+): Record<string, string> {
+  const key = shapesKey(cache);
+  if (!key) return {};
+  try {
+    const raw: unknown = JSON.parse(
+      localStorage.getItem(`${key}:hidden`) ?? 'null'
+    );
+    if (raw && typeof raw === 'object' && !Array.isArray(raw))
+      return Object.fromEntries(
+        Object.entries(raw).filter(([, v]) => typeof v === 'string')
+      ) as Record<string, string>;
+  } catch {
+    /* A broken entry hides nothing. */
+  }
+  return {};
+}
+
+function saveHidden(
+  cache: ConsoleReadCache | undefined,
+  hidden: Record<string, string>
+): void {
+  const key = shapesKey(cache);
+  if (!key) return;
+  const entries = Object.entries(hidden).slice(-HIDDEN_LIMIT);
+  try {
+    if (entries.length)
+      localStorage.setItem(
+        `${key}:hidden`,
+        JSON.stringify(Object.fromEntries(entries))
+      );
+    else localStorage.removeItem(`${key}:hidden`);
+  } catch {
+    /* Storage refused: the hide lasts for this visit only. */
+  }
+}
+
+/** Kinds whose dismissal would read as a decision: they are only hidden. */
+const DECISION_KINDS = ['approvals', 'questions', 'access', 'discoveries'];
+
+/** How long a count may wait for rows close behind it before reshaping. */
+export const CLOSE_MS = 150;
+
+/** Rows read for Home, so hidden items can be backfilled in place. */
+const PAGE = 10;
+
+type Reason = 'expected' | 'snoozed' | 'fixed';
+const REASON_RECEIPT: Record<Reason, string> = {
+  expected: 'Marked expected',
+  snoozed: 'Snoozed for 7 days',
+  fixed: 'Marked fixed',
+};
+
+/** What the last hide or dismissal did, with its Undo. */
+type Receipt =
+  | { kind: 'hidden'; row: InboxRow }
+  | { kind: 'dismissed'; row: InboxRow; reason: Reason }
+  | { kind: 'error'; row: InboxRow; text: string };
+
 /** "3 waiting" or "3 of 7 waiting", as the strip heads its items. */
 export function needsYouLabel(shown: number, total: number): string {
   return shown < total ? `${shown} of ${total} waiting` : `${total} waiting`;
@@ -138,7 +212,21 @@ const UNKNOWN_SHAPES = ['agent', 'agent', 'agent'];
  */
 @customElement('inbox-needs-you')
 export class InboxNeedsYou extends LitElement {
+  /** The rows on show: the eligible pool minus hidden and dismissed ones. */
   @state() private rows: InboxRow[] = [];
+  /** Every eligible row read, in Inbox order, to backfill from. */
+  private pool: InboxRow[] = [];
+  /** The routed queue continues beyond the rows read. */
+  private more = false;
+  /** This person's hides in this scope: row id to revision. */
+  private hiddenIds: Record<string, string> = {};
+  /** Rows dismissed here while the write and the next read settle. */
+  private gone = new Set<string>();
+  /** Waiting rows read that this person hid from Home. */
+  @state() private hiddenSeen = 0;
+  @state() private receipt?: Receipt;
+  private busy = new Set<string>();
+  private closeTimer?: number;
   @state() private shapes: string[] | undefined;
   @state() private total = 0;
   @state() private partial = false;
@@ -156,6 +244,10 @@ export class InboxNeedsYou extends LitElement {
   private clear = (): void => {
     this.abort?.abort();
     this.rows = [];
+    this.pool = [];
+    this.hiddenSeen = 0;
+    this.receipt = undefined;
+    window.clearTimeout(this.closeTimer);
     // Nothing to reserve once the session or access ends: hide, rather
     // than hold a placeholder no read will fill.
     this.shapes = [];
@@ -215,6 +307,7 @@ export class InboxNeedsYou extends LitElement {
       }
       h2 {
         margin: 0;
+        white-space: nowrap;
         font-size: var(--console-text-meta);
         font-weight: 600;
       }
@@ -224,6 +317,92 @@ export class InboxNeedsYou extends LitElement {
       }
       header a {
         margin-inline-start: auto;
+      }
+      header .show {
+        margin-inline-start: auto;
+      }
+      header .show + a {
+        margin-inline-start: 0;
+      }
+      button.link {
+        font: inherit;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--console-link-color);
+        cursor: pointer;
+      }
+      button.link:focus-visible,
+      article:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: 2px;
+      }
+      article:focus {
+        outline: none;
+      }
+      article:focus-visible {
+        outline-offset: -2px;
+        border-radius: var(--sl-border-radius-large);
+      }
+      /* The personal control ends the title line, quiet until wanted. */
+      .title .own,
+      .title .dismiss {
+        margin-inline-start: auto;
+        font-size: var(--console-text-meta);
+        line-height: 1;
+        white-space: nowrap;
+      }
+      .title .dismiss .own {
+        margin: 0;
+      }
+      .own sl-icon {
+        display: none;
+      }
+      /* In a phone column the control is a 44 px corner target, so it adds
+         no line to the row; its name stays for assistive technology. */
+      @container (max-width: 35.99rem) {
+        .where {
+          display: none;
+        }
+        article {
+          position: relative;
+        }
+        .title {
+          padding-inline-end: 1rem;
+        }
+        .title .own,
+        .title .dismiss {
+          position: absolute;
+          inset-block-start: 0;
+          inset-inline-end: 0;
+          margin: 0;
+        }
+        .title .own {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 44px;
+          height: 44px;
+          color: var(--console-meta-color);
+        }
+        .own sl-icon {
+          display: block;
+          font-size: 1rem;
+        }
+        .own .label {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+          white-space: nowrap;
+        }
+      }
+      .receipt {
+        margin: 6px 0 0;
+        padding: 0 var(--sl-spacing-medium);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
       }
       a {
         color: var(--console-link-color);
@@ -299,6 +478,10 @@ export class InboxNeedsYou extends LitElement {
         }
       }
       @media (max-width: 767px), (pointer: coarse) {
+        button.link {
+          min-height: 44px;
+          min-width: 44px;
+        }
         a {
           display: inline-flex;
           align-items: center;
@@ -434,6 +617,7 @@ export class InboxNeedsYou extends LitElement {
     this.observer = new ResizeObserver(() => this.measure());
     this.observer.observe(this);
     this.pageShapes = false;
+    this.hiddenIds = hiddenFromHome(this.cache);
     const counts = this.cache?.peek<InboxCounts>(inboxCountKey({}))?.value;
     if (counts) this.reserve(counts);
     void this.load();
@@ -479,6 +663,7 @@ export class InboxNeedsYou extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    window.clearTimeout(this.closeTimer);
     this.unbind?.();
     this.observer?.disconnect();
     this.clear();
@@ -508,10 +693,10 @@ export class InboxNeedsYou extends LitElement {
       };
       const readBoth = async (signal: AbortSignal) => {
         const [page, counts] = await Promise.all([
-          readInboxPage({ state: 'waiting' }, null, 10, signal).then((page) => {
+          this.readPool(signal).then((page) => {
+            window.clearTimeout(this.closeTimer);
             if (!controller.signal.aborted && !this.loaded) {
-              this.shapes = page.items
-                .filter((row) => row.eligible)
+              this.shapes = this.visible(page.rows)
                 .slice(0, NEEDS_YOU_LIMIT)
                 .map((row) => this.shape(row));
               this.pageShapes = true;
@@ -519,31 +704,35 @@ export class InboxNeedsYou extends LitElement {
               // rows now instead of waiting for a second count read.
               const badge = inboxBadge(cache);
               if (badge && !cache?.disposed)
-                this.show(
-                  page.items
-                    .filter((row) => row.eligible)
-                    .slice(0, NEEDS_YOU_LIMIT),
-                  badge
-                );
+                this.show(page.rows, badge, page.more);
             }
             return page;
           }),
           readInboxCounts({}, signal, cache).then((counts) => {
-            if (!controller.signal.aborted) this.reserve(counts);
+            if (controller.signal.aborted) return counts;
+            // On a first visit nothing says what the rows look like. When
+            // they follow close behind the count, go from the placeholder
+            // straight to the rows instead of reshaping it in between. A
+            // zero count still clears at once.
+            if (this.shapes === undefined && counts.waiting > 0) {
+              window.clearTimeout(this.closeTimer);
+              this.closeTimer = window.setTimeout(() => {
+                if (!controller.signal.aborted) this.reserve(counts);
+              }, CLOSE_MS);
+            } else this.reserve(counts);
             return counts;
           }),
         ]);
         return {
-          rows: page.items
-            .filter((row) => row.eligible)
-            .slice(0, NEEDS_YOU_LIMIT),
+          rows: page.rows,
+          more: page.more,
           waiting: counts.waiting,
           partial: !!counts.partial,
         };
       };
       const show = (value: Awaited<ReturnType<typeof read>>) => {
         if (controller.signal.aborted || cache?.disposed) return;
-        this.show(value.rows, inboxBadge(cache) ?? value);
+        this.show(value.rows, inboxBadge(cache) ?? value, value.more);
       };
       const result = cache?.read(
         { resource: 'console.home.inbox' },
@@ -557,7 +746,9 @@ export class InboxNeedsYou extends LitElement {
       if (!controller.signal.aborted && !cache?.disposed)
         publishInboxCount(fresh.waiting);
     } catch (error) {
-      if (controller.signal.aborted) return;
+      // A write elsewhere invalidated the read: the next read replaces it.
+      if (controller.signal.aborted || (error as Error)?.name === 'AbortError')
+        return;
       this.failed = true;
       const status = (error as { status?: number }).status;
       if (!controller.signal.aborted && (status === 401 || status === 403))
@@ -565,11 +756,65 @@ export class InboxNeedsYou extends LitElement {
     }
   }
 
+  /**
+   * The eligible waiting rows in Inbox order. When hidden items leave fewer
+   * than three to show, read on (a few pages at most) to backfill them.
+   */
+  private async readPool(
+    signal: AbortSignal
+  ): Promise<{ rows: InboxRow[]; more: boolean }> {
+    const rows: InboxRow[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; pages < 3; pages++) {
+      const page = await readInboxPage(
+        { state: 'waiting' },
+        cursor,
+        PAGE,
+        signal
+      );
+      rows.push(...page.items.filter((row) => row.eligible));
+      cursor = page.next_cursor;
+      if (!cursor || this.visible(rows).length >= NEEDS_YOU_LIMIT) break;
+    }
+    return { rows, more: !!cursor };
+  }
+
+  private isHidden(row: InboxRow): boolean {
+    return this.hiddenIds[row.id] === row.revision;
+  }
+
+  /** Rows that may show on Home, in order, before the limit. */
+  private visible(rows: InboxRow[]): InboxRow[] {
+    return rows.filter((row) => !this.isHidden(row) && !this.gone.has(row.id));
+  }
+
+  /** Recompute the rows on show from the pool. */
+  private refilter(): void {
+    this.rows = this.visible(this.pool).slice(0, NEEDS_YOU_LIMIT);
+    this.hiddenSeen = this.pool.filter(
+      (row) => this.isHidden(row) && !this.gone.has(row.id)
+    ).length;
+  }
+
   private show(
     rows: InboxRow[],
-    badge: { waiting: number; partial?: boolean }
+    badge: { waiting: number; partial?: boolean },
+    more = false
   ): void {
-    this.rows = rows;
+    window.clearTimeout(this.closeTimer);
+    this.pool = rows;
+    this.more = more;
+    // A hide outlives a change only when the revision is the same: forget
+    // the stale ones among the rows read.
+    let pruned = false;
+    for (const row of rows)
+      if (row.id in this.hiddenIds && !this.isHidden(row)) {
+        delete this.hiddenIds[row.id];
+        pruned = true;
+      }
+    if (pruned) saveHidden(this.cache, this.hiddenIds);
+    this.refilter();
+    rows = this.rows;
     this.total = badge.waiting;
     this.partial = !!badge.partial;
     this.failed = false;
@@ -659,6 +904,226 @@ export class InboxNeedsYou extends LitElement {
     >`;
   }
 
+  /** A notice this person may dismiss for the account, as in Inbox. */
+  private dismissible(row: InboxRow): boolean {
+    const permissions = currentConsoleSession()?.permissions;
+    return (
+      !!row.fingerprint &&
+      row.evidence.price_gap !== true &&
+      !DECISION_KINDS.includes(row.kind) &&
+      permissions !== undefined &&
+      hasPermission(permissions, 'manage_agents')
+    );
+  }
+
+  /** The session this row was read in is still the current one. */
+  private live(cache: ConsoleReadCache | undefined): boolean {
+    return (
+      this.isConnected &&
+      !cache?.disposed &&
+      currentConsoleSession()?.cache === cache
+    );
+  }
+
+  /**
+   * After a row leaves, focus the row that took its place (or the one
+   * before it); with none left, the way to show hidden items again.
+   */
+  private async focusAfter(index: number): Promise<void> {
+    await this.updateComplete;
+    const rows = [
+      ...(this.shadowRoot?.querySelectorAll<HTMLElement>(
+        '.rows > article[data-id]'
+      ) ?? []),
+    ];
+    const target =
+      rows[index] ??
+      rows[index - 1] ??
+      this.shadowRoot?.querySelector<HTMLElement>('button.show') ??
+      this.shadowRoot?.querySelector<HTMLElement>('.receipt button');
+    target?.focus({ focusVisible: true } as FocusOptions);
+  }
+
+  /** The routed queue holds more than was read: read again to backfill. */
+  private backfill(): void {
+    if (this.more && this.rows.length < NEEDS_YOU_LIMIT) this.reload();
+  }
+
+  /** Hide one item from Home for this person. Nothing is decided. */
+  private hide(row: InboxRow): void {
+    const index = this.rows.indexOf(row);
+    this.hiddenIds = { ...this.hiddenIds, [row.id]: row.revision };
+    saveHidden(this.cache, this.hiddenIds);
+    this.receipt = { kind: 'hidden', row };
+    this.refilter();
+    saveShapes(
+      this.cache,
+      this.rows.map((r) => this.shape(r))
+    );
+    void this.focusAfter(index);
+    this.backfill();
+  }
+
+  private unhide(ids: string[]): void {
+    const next = { ...this.hiddenIds };
+    for (const id of ids) delete next[id];
+    this.hiddenIds = next;
+    saveHidden(this.cache, next);
+    this.receipt = undefined;
+    this.refilter();
+  }
+
+  /** Bring back every item hidden here and focus the first of them. */
+  private showHidden(): void {
+    this.unhide(this.pool.filter((row) => this.isHidden(row)).map((r) => r.id));
+    void this.focusAfter(0);
+  }
+
+  /** Dismiss a notice with the same reasons and write as Inbox. */
+  private async dismiss(row: InboxRow, reason: Reason): Promise<void> {
+    const cache = this.cache;
+    if (!row.fingerprint || this.busy.has(row.id) || !this.dismissible(row))
+      return;
+    const index = this.rows.indexOf(row);
+    this.busy.add(row.id);
+    // Optimistic: the row leaves at once and returns if the write fails.
+    this.gone = new Set([...this.gone, row.id]);
+    this.total = Math.max(0, this.total - 1);
+    this.receipt = { kind: 'dismissed', row, reason };
+    this.refilter();
+    void this.focusAfter(index);
+    try {
+      await dismissAttentionItem(row.id, {
+        fingerprint: row.fingerprint,
+        reason,
+        ...(reason === 'snoozed' ? { snooze_days: 7 } : {}),
+      });
+      if (!this.live(cache)) return;
+      cache?.invalidate(
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox'
+      );
+      void refreshInboxCount();
+      this.backfill();
+    } catch {
+      if (!this.live(cache)) return;
+      this.rollback(
+        row,
+        'Could not dismiss this notice. It is back in the list.'
+      );
+    } finally {
+      this.busy.delete(row.id);
+    }
+  }
+
+  /** Put a row back after a failed write and read the queue afresh. */
+  private rollback(row: InboxRow, text: string): void {
+    const gone = new Set(this.gone);
+    if (gone.delete(row.id)) this.total += 1;
+    this.gone = gone;
+    this.receipt = { kind: 'error', row, text };
+    this.refilter();
+    void this.updateComplete.then(() =>
+      this.shadowRoot
+        ?.querySelector<HTMLElement>(`article[data-id="${CSS.escape(row.id)}"]`)
+        ?.focus({ focusVisible: true } as FocusOptions)
+    );
+    // The item may have changed or been settled elsewhere: refresh it.
+    this.reload();
+  }
+
+  private async undo(): Promise<void> {
+    const receipt = this.receipt;
+    if (!receipt || receipt.kind === 'error') return;
+    const { row } = receipt;
+    if (receipt.kind === 'hidden') {
+      this.unhide([row.id]);
+      void this.focusAfter(Math.max(0, this.rows.indexOf(row)));
+      return;
+    }
+    const cache = this.cache;
+    if (this.busy.has(row.id)) return;
+    this.busy.add(row.id);
+    try {
+      await restoreAttentionItem(row.id);
+      if (!this.live(cache)) return;
+      const gone = new Set(this.gone);
+      gone.delete(row.id);
+      this.gone = gone;
+      this.receipt = undefined;
+      cache?.invalidate(
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox'
+      );
+      void refreshInboxCount();
+      this.reload();
+    } catch {
+      if (this.live(cache))
+        this.receipt = {
+          kind: 'error',
+          row,
+          text: 'Could not restore this notice. Try again from Inbox.',
+        };
+    } finally {
+      this.busy.delete(row.id);
+    }
+  }
+
+  /** The personal control on each row: Dismiss for notices, else Hide. */
+  private own(row: InboxRow): unknown {
+    // A price gap carries its own Dismiss for me.
+    if (row.evidence.price_gap === true) return nothing;
+    if (this.dismissible(row))
+      return html`<sl-dropdown class="dismiss" hoist placement="bottom-end">
+        <button
+          slot="trigger"
+          class="link own"
+          type="button"
+          aria-label=${`Dismiss: ${row.title}`}
+        >
+          <sl-icon name="bell-slash" aria-hidden="true"></sl-icon
+          ><span class="label">Dismiss</span>
+        </button>
+        <sl-menu
+          @sl-select=${(event: CustomEvent<{ item: { value: Reason } }>) =>
+            void this.dismiss(row, event.detail.item.value)}
+        >
+          <sl-menu-item value="expected">Expected</sl-menu-item>
+          <sl-menu-item value="snoozed">Snooze 7 days</sl-menu-item>
+          <sl-menu-item value="fixed">Fixed</sl-menu-item>
+        </sl-menu>
+      </sl-dropdown>`;
+    return html`<button
+      class="link own hide"
+      type="button"
+      aria-label=${`Hide from Home: ${row.title}`}
+      title="Hides it from Home for you. It stays in Inbox until it is decided."
+      @click=${() => this.hide(row)}
+    >
+      <sl-icon name="eye-slash" aria-hidden="true"></sl-icon
+      ><span class="label">Hide from Home</span>
+    </button>`;
+  }
+
+  private renderReceipt(): unknown {
+    const r = this.receipt;
+    if (!r) return nothing;
+    if (r.kind === 'error')
+      return html`<p class="receipt" role="alert">${r.text}</p>`;
+    const text =
+      r.kind === 'hidden'
+        ? 'Hidden from Home for you. It is still waiting in Inbox.'
+        : `${REASON_RECEIPT[r.reason]}. Inbox shows it again if it changes.`;
+    return html`<p class="receipt" role="status">
+      ${text}
+      <button class="link" type="button" @click=${() => void this.undo()}>
+        Undo
+      </button>
+    </p>`;
+  }
+
   /** Remember the settled rows' heights at this width for the next visit. */
   private measure(): void {
     if (!this.loaded || this.failed || this.hidden || !this.total) return;
@@ -701,7 +1166,7 @@ export class InboxNeedsYou extends LitElement {
       (!this.failed && !this.loaded && this.shapes?.length === 0) ||
       (this.loaded &&
         !this.failed &&
-        (this.total === 0 || !this.rows.length) &&
+        (this.total === 0 || (!this.rows.length && !this.hiddenSeen)) &&
         !this.partial);
   }
 
@@ -739,7 +1204,7 @@ export class InboxNeedsYou extends LitElement {
           }
         </div>
       </section>`;
-    if (this.total === 0 || !this.rows.length)
+    if (this.total === 0 || (!this.rows.length && !this.hiddenSeen))
       return this.partial
         ? html`<p>
             Some sources reached their limit.
@@ -751,8 +1216,19 @@ export class InboxNeedsYou extends LitElement {
         <span class="dot" aria-hidden="true"></span>
         <h2 id="needs-you">Needs you</h2>
         <span class="count"
-          >${this.partial ? 'At least ' + this.total + ' waiting' : needsYouLabel(this.rows.length, this.total)}</span
+          >${this.partial ? 'At least ' + this.total + ' waiting' : this.rows.length ? needsYouLabel(this.rows.length, this.total) : `${this.total} waiting`}${this.hiddenSeen ? html` · ${this.rows.length ? this.hiddenSeen : 'all'} hidden<span class="where"> from Home</span>` : nothing}</span
         >
+        ${
+          this.hiddenSeen
+            ? html`<button
+                class="link show"
+                type="button"
+                @click=${this.showHidden}
+              >
+                Show hidden
+              </button>`
+            : nothing
+        }
         <a href="/console/inbox">View all</a>
       </header>
       <div class="rows">
@@ -761,9 +1237,14 @@ export class InboxNeedsYou extends LitElement {
           (row) => row.id,
           (row) => {
             const title = html`<p class="title" slot="title">
-              <strong>${row.title}</strong>${this.when(row)}
+              <strong>${row.title}</strong>${this.when(row)}${this.own(row)}
             </p>`;
-            return html`<article class=${this.shape(row)} data-id=${row.id}>
+            return html`<article
+              class=${this.shape(row)}
+              data-id=${row.id}
+              tabindex="-1"
+              aria-label=${row.title}
+            >
               ${
                 // Agents and price gaps use the shared compact notice, so a
                 // price gap can be fixed or dismissed for this person here.
@@ -780,6 +1261,7 @@ export class InboxNeedsYou extends LitElement {
           }
         )}
       </div>
+      ${this.renderReceipt()}
     </section>`;
   }
 }

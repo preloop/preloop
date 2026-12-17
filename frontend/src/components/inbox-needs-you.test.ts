@@ -721,3 +721,302 @@ describe('Needs you after refused access', () => {
     ).to.equal(null);
   });
 });
+
+describe('Needs you: hide and dismiss on Home', () => {
+  let writes: { method: string; url: string; body: unknown }[];
+  let failWrites: boolean;
+  let items: InboxRow[];
+  let waiting: number;
+
+  function session(permissions: string[], person = 'p'): void {
+    setConsoleSession({
+      enabled: true,
+      permissions,
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person,
+        effectivePerson: person,
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+  }
+
+  beforeEach(() => {
+    writes = [];
+    failWrites = false;
+    waiting = 5;
+    items = [1, 2, 3, 4, 5].map(row);
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    session([]);
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      const method = (init as RequestInit | undefined)?.method ?? 'GET';
+      if (method !== 'GET') {
+        writes.push({
+          method,
+          url: url.pathname,
+          body: JSON.parse(String((init as RequestInit).body ?? 'null')),
+        });
+        if (failWrites) return new Response('{}', { status: 500 });
+        return json({});
+      }
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({
+          scope: 'one',
+          waiting,
+          decided: 0,
+          mine: 0,
+          by_kind: {},
+        });
+      return json({ scope: 'one', items, next_cursor: null });
+    });
+  });
+
+  afterEach(() => {
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  const root = (el: InboxNeedsYou) => el.shadowRoot!;
+  const ids = (el: InboxNeedsYou) =>
+    [...root(el).querySelectorAll<HTMLElement>('article[data-id]')].map(
+      (a) => a.dataset.id
+    );
+  const label = (el: InboxNeedsYou) =>
+    root(el).querySelector('.count')?.textContent?.trim() ?? '';
+  const hideButton = (el: InboxNeedsYou, id: string) =>
+    root(el).querySelector<HTMLButtonElement>(
+      `article[data-id="${id}"] button.hide`
+    )!;
+  const ready = async () => {
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => ids(el).length === 3);
+    return el;
+  };
+
+  it('hides a routed item for this person only, keeps the count and backfills', async () => {
+    const el = await ready();
+    const first = items[0].id;
+    expect(hideButton(el, first).textContent?.trim()).to.equal(
+      'Hide from Home'
+    );
+    hideButton(el, first).click();
+    await el.updateComplete;
+    expect(ids(el)).to.deep.equal([items[1].id, items[2].id, items[3].id]);
+    // Nothing was decided or cleared: the genuine count stays.
+    expect(label(el)).to.equal('3 of 5 waiting · 1 hidden from Home');
+    expect(writes).to.deep.equal([]);
+    const status = root(el).querySelector('[role="status"].receipt');
+    expect(status?.textContent).to.contain('still waiting in Inbox');
+    // Focus moves to the row that took its place.
+    expect(root(el).activeElement?.getAttribute('data-id')).to.equal(
+      items[1].id
+    );
+
+    root(el).querySelector<HTMLButtonElement>('.receipt button')!.click();
+    await el.updateComplete;
+    expect(ids(el)).to.deep.equal([items[0].id, items[1].id, items[2].id]);
+    expect(label(el)).to.equal('3 of 5 waiting');
+  });
+
+  it('keeps the strip and the count when every waiting item is hidden', async () => {
+    const el = await ready();
+    for (let i = 0; i < 5; i++) {
+      const next = ids(el)[0]!;
+      hideButton(el, next).click();
+      await el.updateComplete;
+      if (i < 2) expect(ids(el)).to.have.length(3);
+    }
+    expect(ids(el)).to.deep.equal([]);
+    expect(el.hidden).to.equal(false);
+    expect(label(el)).to.equal('5 waiting · all hidden from Home');
+    const show = root(el).querySelector<HTMLButtonElement>('button.show')!;
+    expect(root(el).activeElement).to.equal(show);
+    show.click();
+    await el.updateComplete;
+    expect(ids(el)).to.have.length(3);
+    expect(label(el)).to.equal('3 of 5 waiting');
+  });
+
+  it('keeps a hide per person and brings the item back when it changes', async () => {
+    let el = await ready();
+    hideButton(el, items[0].id).click();
+    await el.updateComplete;
+    el.remove();
+
+    // The same person, same revision: still hidden after a reload.
+    el = await ready();
+    expect(ids(el)).not.to.include(items[0].id);
+    el.remove();
+
+    // Another person in the same account sees it.
+    session([], 'q');
+    el = await ready();
+    expect(ids(el)[0]).to.equal(items[0].id);
+    el.remove();
+
+    // A material change (new revision) shows it again to the first person.
+    session([], 'p');
+    items = [{ ...items[0], revision: '2' }, ...items.slice(1)];
+    el = await ready();
+    expect(ids(el)[0]).to.equal(items[0].id);
+  });
+
+  it('never offers Dismiss on a decision, and hiding one writes nothing', async () => {
+    session(['manage_agents']);
+    items = [
+      {
+        ...row(1),
+        id: 'approval:r1',
+        kind: 'approvals',
+        title: 'Example worker asks to publish',
+        fingerprint: null,
+      },
+      ...[2, 3].map(row),
+    ];
+    waiting = 3;
+    const el = await ready();
+    const article = root(el).querySelector('article[data-id="approval:r1"]')!;
+    expect(article.querySelector('.dismiss')).to.equal(null);
+    expect(hideButton(el, 'approval:r1').title).to.contain('stays in Inbox');
+    hideButton(el, 'approval:r1').click();
+    await el.updateComplete;
+    expect(writes).to.deep.equal([]);
+    expect(label(el)).to.equal('2 of 3 waiting · 1 hidden from Home');
+  });
+
+  it('dismisses a notice with the Inbox reasons, then rolls back if the write fails', async () => {
+    session(['manage_agents']);
+    items = [
+      { ...row(1), fingerprint: 'fp-1' },
+      { ...row(2), fingerprint: 'fp-2' },
+      row(3),
+      row(4),
+    ];
+    waiting = 4;
+    const el = await ready();
+    const dismiss = (id: string, reason: string) =>
+      root(el)
+        .querySelector(`article[data-id="${id}"] .dismiss sl-menu`)!
+        .dispatchEvent(
+          new CustomEvent('sl-select', {
+            detail: { item: { value: reason } },
+          })
+        );
+    expect(hideButton(el, items[0].id)).to.equal(null);
+
+    dismiss(items[0].id, 'snoozed');
+    await el.updateComplete;
+    expect(ids(el)).to.deep.equal([items[1].id, items[2].id, items[3].id]);
+    await waitUntil(() => writes.length === 1);
+    expect(writes[0].method).to.equal('PUT');
+    expect(writes[0].url).to.contain(
+      '/attention/dismissals/' + encodeURIComponent(items[0].id)
+    );
+    expect(writes[0].body).to.deep.equal({
+      fingerprint: 'fp-1',
+      reason: 'snoozed',
+      snooze_days: 7,
+    });
+    expect(root(el).querySelector('.receipt')?.textContent).to.contain(
+      'Snoozed for 7 days'
+    );
+
+    failWrites = true;
+    dismiss(items[1].id, 'expected');
+    await el.updateComplete;
+    expect(ids(el)).not.to.include(items[1].id);
+    await waitUntil(() => ids(el).includes(items[1].id));
+    expect(root(el).querySelector('[role="alert"]')?.textContent).to.contain(
+      'Could not dismiss'
+    );
+    expect(root(el).activeElement?.getAttribute('data-id')).to.equal(
+      items[1].id
+    );
+  });
+
+  it('skips the count-only reshape when the rows follow close behind', async () => {
+    let releaseCount!: () => void;
+    let releasePage!: () => void;
+    const countGate = new Promise<void>((r) => (releaseCount = r));
+    const pageGate = new Promise<void>((r) => (releasePage = r));
+    items = [1].map(row);
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/inbox/count')) {
+        await countGate;
+        return json({
+          scope: 'one',
+          waiting: 1,
+          decided: 0,
+          mine: 0,
+          by_kind: { discoveries: 1 },
+        });
+      }
+      await pageGate;
+      return json({ scope: 'one', items, next_cursor: null });
+    });
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    const skeleton = () =>
+      [...root(el).querySelectorAll('[data-skeleton-row]')].map(
+        (a) => a.className
+      );
+    await el.updateComplete;
+    expect(skeleton()).to.deep.equal(['agent', 'agent', 'agent']);
+    const seen: string[][] = [];
+    const watch = new MutationObserver(() => seen.push(skeleton()));
+    watch.observe(root(el), {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    });
+    releaseCount();
+    await new Promise((r) => setTimeout(r, 30));
+    releasePage();
+    await waitUntil(() => ids(el).length === 1);
+    watch.disconnect();
+    // No placeholder shape other than the first and the rows themselves.
+    expect(
+      seen.filter((s) => s.length && s.join() !== 'agent,agent,agent')
+    ).to.deep.equal([]);
+  });
+
+  it('still reshapes from the count when the rows are slow', async () => {
+    let releasePage!: () => void;
+    const pageGate = new Promise<void>((r) => (releasePage = r));
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({
+          scope: 'one',
+          waiting: 1,
+          decided: 0,
+          mine: 0,
+          by_kind: { discoveries: 1 },
+        });
+      await pageGate;
+      return json({ scope: 'one', items: [row(1)], next_cursor: null });
+    });
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(
+      () =>
+        [...root(el).querySelectorAll('[data-skeleton-row]')]
+          .map((a) => a.className)
+          .join() === 'discovery',
+      'reshapes once the close window has passed',
+      { timeout: 1000 }
+    );
+    releasePage();
+    await waitUntil(() => ids(el).length === 1);
+  });
+});
