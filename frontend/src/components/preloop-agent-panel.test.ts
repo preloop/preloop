@@ -1083,84 +1083,6 @@ describe('Preloop agent panel', () => {
       (window as unknown as Record<string, unknown>).SpeechRecognition = saved;
     });
 
-    it('explains first, listens only on Start, and the words stay editable', async () => {
-      const el = await fixture<AgentDictation>(
-        html`<agent-dictation scope="a"></agent-dictation>`
-      );
-      const result = el.open();
-      await el.updateComplete;
-      expect(el.shadowRoot!.textContent).to.contain(
-        'Your browser may send audio to its provider for transcription.'
-      );
-      expect(FakeRecognition.started).to.equal(0);
-      (
-        el.shadowRoot!.querySelector(
-          '[data-testid="dictation-start"]'
-        ) as HTMLElement
-      ).click();
-      expect(FakeRecognition.started).to.equal(1);
-      FakeRecognition.last!.say('pause review');
-      await el.updateComplete;
-      (
-        el.shadowRoot!.querySelector(
-          '[data-testid="dictation-stop"]'
-        ) as HTMLElement
-      ).click();
-      await el.updateComplete;
-      const field = el.shadowRoot!.querySelector<HTMLTextAreaElement>(
-        '[data-testid="dictation-transcript"]'
-      )!;
-      field.value = 'Pause Review now';
-      field.dispatchEvent(new Event('input'));
-      await el.updateComplete;
-      (
-        el.shadowRoot!.querySelector(
-          '[data-testid="dictation-use"]'
-        ) as HTMLElement
-      ).click();
-      expect(await result).to.equal('Pause Review now');
-    });
-
-    it('a refused microphone keeps typing available and submits nothing', async () => {
-      const el = await fixture<AgentDictation>(
-        html`<agent-dictation scope="a"></agent-dictation>`
-      );
-      const result = el.open();
-      await el.updateComplete;
-      (
-        el.shadowRoot!.querySelector(
-          '[data-testid="dictation-start"]'
-        ) as HTMLElement
-      ).click();
-      FakeRecognition.last!.say('partial', false);
-      FakeRecognition.last!.onerror?.({ error: 'not-allowed' });
-      await el.updateComplete;
-      expect(el.shadowRoot!.textContent).to.contain(
-        'Microphone unavailable. Type instead.'
-      );
-      el.cancel();
-      expect(await result).to.equal(null);
-    });
-
-    it('late callbacks after a change of account are ignored', async () => {
-      const el = await fixture<AgentDictation>(
-        html`<agent-dictation scope="a"></agent-dictation>`
-      );
-      const result = el.open();
-      await el.updateComplete;
-      (
-        el.shadowRoot!.querySelector(
-          '[data-testid="dictation-start"]'
-        ) as HTMLElement
-      ).click();
-      const recognition = FakeRecognition.last!;
-      el.scope = 'b';
-      await el.updateComplete;
-      expect(await result).to.equal(null);
-      recognition.say('late words');
-      expect(el.transcript).to.equal('');
-    });
-
     it('dictated words are sent as voice only after Send', async () => {
       const el = await opened();
       const dictation = q<AgentDictation>(el, 'agent-dictation')!;
@@ -1171,6 +1093,29 @@ describe('Preloop agent panel', () => {
       expect(writes()).to.have.length(0);
       await el.send();
       expect(writes()[0]!.body).to.include({ input_source: 'voice' });
+    });
+
+    it('dictation adds to a typed draft once and returns focus to it', async () => {
+      const el = await opened();
+      el.draft = 'Before lunch,';
+      const dictation = q<AgentDictation>(el, 'agent-dictation')!;
+      sinon.stub(dictation, 'open').resolves('pause the review');
+      (q(el, '[data-testid="agent-mic"]') as HTMLElement).click();
+      await waitUntil(() => el.draft === 'Before lunch, pause the review');
+      await el.updateComplete;
+      expect(el.shadowRoot!.activeElement).to.exist;
+      expect(writes()).to.have.length(0);
+    });
+
+    it('a cancelled dictation leaves the typed draft as it was', async () => {
+      const el = await opened();
+      el.draft = 'typed words';
+      const dictation = q<AgentDictation>(el, 'agent-dictation')!;
+      sinon.stub(dictation, 'open').resolves(null);
+      (q(el, '[data-testid="agent-mic"]') as HTMLElement).click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(el.draft).to.equal('typed words');
+      expect(el.source).to.equal('typed');
     });
   });
 });

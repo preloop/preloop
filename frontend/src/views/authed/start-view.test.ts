@@ -8,6 +8,10 @@ import { matchOutcomes, OUTCOME_CARDS } from '../../utils/plan-catalogue';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { continueTarget, type StartView } from './start-view';
 import './start-view';
+import {
+  FakeRecognition,
+  installFakeRecognition,
+} from '../../utils/test-speech';
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -321,5 +325,97 @@ describe('Start: What should Preloop do first?', () => {
       'automate',
       'team',
     ]);
+  });
+  describe('dictation', () => {
+    let restore: () => void;
+    beforeEach(() => {
+      restore = installFakeRecognition();
+      sinon.stub(window, 'confirm').returns(true);
+    });
+    afterEach(() => restore());
+    const input = (view: StartView) =>
+      root(view).querySelector<HTMLInputElement>('#say')!;
+    const mic = (view: StartView) =>
+      root(view).querySelector<HTMLButtonElement>('.mic')!;
+    const status = (view: StartView) =>
+      root(view).querySelector('[data-testid="say-voice"]')?.textContent ?? '';
+
+    it('keeps the typed words and adds what was said, once', async () => {
+      const view = await mount();
+      input(view).value = 'Review pull requests';
+      input(view).dispatchEvent(new Event('input'));
+      mic(view).click();
+      await view.updateComplete;
+      expect(status(view)).to.contain('Allow the microphone');
+      const r = FakeRecognition.last!;
+      r.allow();
+      await view.updateComplete;
+      expect(status(view)).to.contain('Listening');
+      r.say('and hold', false);
+      await view.updateComplete;
+      expect(input(view).value).to.equal('Review pull requests and hold');
+      r.say('and hold refunds');
+      r.end();
+      await view.updateComplete;
+      expect(input(view).value).to.equal(
+        'Review pull requests and hold refunds'
+      );
+      expect(status(view)).to.contain('Review the words');
+      expect(sent.some((row) => row.method !== 'GET')).to.be.false;
+    });
+
+    it('Stop keeps the final words that arrive after it', async () => {
+      const view = await mount();
+      mic(view).click();
+      const r = FakeRecognition.last!;
+      r.allow();
+      r.say('team', false);
+      await view.updateComplete;
+      mic(view).click();
+      expect(r.stopped).to.equal(1);
+      r.say('team rollout');
+      r.end();
+      await view.updateComplete;
+      expect(input(view).value).to.equal('team rollout');
+    });
+
+    it('a silent end says so and Try again listens again', async () => {
+      const view = await mount();
+      input(view).value = 'typed';
+      input(view).dispatchEvent(new Event('input'));
+      mic(view).click();
+      FakeRecognition.last!.allow();
+      FakeRecognition.last!.end();
+      await view.updateComplete;
+      expect(status(view)).to.contain('No speech was heard');
+      expect(input(view).value).to.equal('typed');
+      root(view)
+        .querySelector<HTMLButtonElement>('[data-testid="say-retry"]')!
+        .click();
+      expect(FakeRecognition.instances).to.have.length(2);
+    });
+
+    it('a blocked microphone explains it and restores the typed words', async () => {
+      const view = await mount();
+      input(view).value = 'typed';
+      input(view).dispatchEvent(new Event('input'));
+      mic(view).click();
+      FakeRecognition.last!.say('partial', false);
+      FakeRecognition.last!.fail('not-allowed');
+      await view.updateComplete;
+      expect(status(view)).to.contain('Microphone access is blocked');
+      expect(input(view).value).to.equal('typed');
+      expect(root(view).activeElement).to.not.equal(input(view));
+    });
+
+    it('leaving the page aborts and ignores late words', async () => {
+      const view = await mount();
+      mic(view).click();
+      const r = FakeRecognition.last!;
+      view.remove();
+      expect(r.aborted).to.equal(1);
+      r.say('late');
+      expect(input(view).value).to.equal('');
+    });
   });
 });

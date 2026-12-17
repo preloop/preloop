@@ -27,6 +27,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { getUserProfile } from '../api';
 import { consolePanelMotion } from '../console-transition';
+import { currentConsoleSession } from '../console-session';
 import { recordRead } from '../views/authed/record-list';
 import { formatUsd } from '../utils/money';
 import {
@@ -1168,6 +1169,16 @@ export class PreloopAgentPanel extends LitElement {
     }
   };
 
+  /**
+   * The opt-in server path needs the permission the transcription endpoint
+   * checks; whether the account has a speech model is learnt on first use.
+   */
+  private get serverTranscription(): boolean {
+    return Boolean(
+      currentConsoleSession()?.permissions?.includes('view_ai_models')
+    );
+  }
+
   private async dictate(): Promise<void> {
     const words = await this.dictation?.open();
     if (words) {
@@ -1434,7 +1445,8 @@ export class PreloopAgentPanel extends LitElement {
             : nothing
         }
         ${
-          AgentDictation.supported
+          AgentDictation.supported ||
+          (this.serverTranscription && AgentDictation.canRecord)
             ? html`<button
                 class="icon"
                 type="button"
@@ -1551,7 +1563,10 @@ export class PreloopAgentPanel extends LitElement {
             ></access-request-dialog>`
           : nothing
       }
-      <agent-dictation scope=${this.scope}></agent-dictation>`;
+      <agent-dictation
+        scope=${this.scope}
+        ?serverTranscription=${this.serverTranscription}
+      ></agent-dictation>`;
   }
 }
 

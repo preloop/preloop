@@ -1,0 +1,248 @@
+import { expect } from '@open-wc/testing';
+import {
+  AudioRecording,
+  joinDraft,
+  mediaFailure,
+  SpeechCapture,
+  type CaptureSnapshot,
+} from './speech-capture';
+import {
+  FakeRecognition,
+  installFakeRecognition,
+  installFakeRecorder,
+} from './test-speech';
+
+describe('SpeechCapture', () => {
+  let restore: () => void;
+  let seen: CaptureSnapshot[];
+  const capture = (drainMs = 20): SpeechCapture =>
+    new SpeechCapture({
+      onChange: (s) => seen.push(s),
+      lang: 'el-GR',
+      drainMs,
+    });
+  beforeEach(() => {
+    restore = installFakeRecognition();
+    seen = [];
+  });
+  afterEach(() => restore());
+
+  it('waits for the permission, then listens only once audio starts', () => {
+    const c = capture();
+    expect(c.start()).to.be.true;
+    expect(c.phase).to.equal('starting');
+    expect(FakeRecognition.last!.lang).to.equal('el-GR');
+    expect(FakeRecognition.last!.interimResults).to.be.true;
+    FakeRecognition.last!.allow();
+    expect(c.phase).to.equal('listening');
+  });
+
+  it('shows interim words and replaces them with the final ones', () => {
+    const c = capture();
+    c.start();
+    const r = FakeRecognition.last!;
+    r.allow();
+    r.say('hold ref', false);
+    expect(seen.at(-1)!.interim).to.equal('hold ref');
+    r.say('hold refunds', true);
+    r.say('over a hundred', false);
+    expect(c.text).to.equal('hold refunds over a hundred');
+  });
+
+  it('Stop drains final words that arrive after it', async () => {
+    const c = capture(500);
+    c.start();
+    const r = FakeRecognition.last!;
+    r.allow();
+    r.say('pause the', false);
+    c.stop();
+    expect(c.phase).to.equal('stopping');
+    r.say('pause the review', true);
+    r.end();
+    expect(c.phase).to.equal('done');
+    expect(c.final).to.equal('pause the review');
+  });
+
+  it('Stop keeps interim words when the browser never ends', async () => {
+    const c = capture(10);
+    c.start();
+    FakeRecognition.last!.allow();
+    FakeRecognition.last!.say('half said', false);
+    c.stop();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(c.phase).to.equal('done');
+    expect(c.final).to.equal('half said');
+  });
+
+  it('never doubles a repeated or cumulative final', () => {
+    const c = capture();
+    c.start();
+    const r = FakeRecognition.last!;
+    r.onresult!({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: 'open' } }],
+    });
+    r.onresult!({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: 'open' } }],
+    });
+    r.onresult!({
+      resultIndex: 1,
+      results: [
+        { isFinal: true, 0: { transcript: 'open' } },
+        { isFinal: true, 0: { transcript: 'open the plan' } },
+      ],
+    });
+    expect(c.final).to.equal('open the plan');
+  });
+
+  it('an end without words is reported as no speech, never silent', () => {
+    const c = capture();
+    c.start();
+    FakeRecognition.last!.allow();
+    FakeRecognition.last!.end();
+    expect(c.phase).to.equal('failed');
+    expect(c.failure).to.equal('no-speech');
+  });
+
+  for (const [error, failure] of [
+    ['not-allowed', 'denied'],
+    ['service-not-allowed', 'disabled'],
+    ['audio-capture', 'device'],
+    ['network', 'network'],
+    ['language-not-supported', 'language'],
+    ['no-speech', 'no-speech'],
+    ['bad-grammar', 'failed'],
+  ] as const) {
+    it(`maps ${error} to ${failure}`, () => {
+      const c = capture();
+      c.start();
+      FakeRecognition.last!.fail(error);
+      FakeRecognition.last!.end();
+      expect(c.failure).to.equal(failure);
+      expect(c.final).to.equal('');
+    });
+  }
+
+  it('a refusal drops partial words; a late network drop keeps them', () => {
+    const c = capture();
+    c.start();
+    FakeRecognition.last!.say('partial', false);
+    FakeRecognition.last!.fail('not-allowed');
+    expect(c.text).to.equal('');
+    c.start();
+    FakeRecognition.last!.say('kept words', true);
+    FakeRecognition.last!.fail('network');
+    expect(c.phase).to.equal('done');
+    expect(c.final).to.equal('kept words');
+  });
+
+  it('offline starts nothing and says why', () => {
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      get: () => false,
+    });
+    try {
+      const c = capture();
+      expect(c.start()).to.be.false;
+      expect(c.failure).to.equal('network');
+      expect(FakeRecognition.instances).to.have.length(0);
+    } finally {
+      Reflect.deleteProperty(navigator, 'onLine');
+    }
+  });
+
+  it('without recognition it reports unsupported', () => {
+    const c = new SpeechCapture({ onChange: () => {}, Recognition: null });
+    expect(c.start()).to.be.false;
+    expect(c.failure).to.equal('unsupported');
+  });
+
+  it('abort ignores every late callback', () => {
+    const c = capture();
+    c.start();
+    const r = FakeRecognition.last!;
+    c.abort();
+    expect(r.aborted).to.equal(1);
+    const count = seen.length;
+    r.say('late');
+    expect(c.text).to.equal('');
+    expect(seen.length).to.equal(count);
+  });
+
+  it('a retry starts a fresh capture and ignores the old one', () => {
+    const c = capture();
+    c.start();
+    const first = FakeRecognition.last!;
+    first.fail('no-speech');
+    c.start();
+    first.onresult?.({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: 'stale' } }],
+    });
+    FakeRecognition.last!.say('fresh');
+    expect(c.final).to.equal('fresh');
+  });
+
+  it('joins drafts with one space', () => {
+    expect(joinDraft('typed ', ' spoken')).to.equal('typed spoken');
+    expect(joinDraft('', 'spoken')).to.equal('spoken');
+    expect(joinDraft('typed', '')).to.equal('typed');
+  });
+});
+
+describe('AudioRecording', () => {
+  it('releases the microphone on cancel and hands back no audio', async () => {
+    const fake = installFakeRecorder();
+    try {
+      const rec = new AudioRecording();
+      await rec.start();
+      expect(rec.active).to.be.true;
+      rec.cancel();
+      expect(rec.active).to.be.false;
+      expect(await rec.stop()).to.equal(null);
+      expect(fake.tracks[0]!.stopped).to.be.true;
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('stop returns the audio and releases the microphone', async () => {
+    const fake = installFakeRecorder();
+    try {
+      const rec = new AudioRecording();
+      await rec.start();
+      const audio = await rec.stop();
+      expect(audio?.size).to.be.greaterThan(0);
+      expect(fake.tracks[0]!.stopped).to.be.true;
+      expect(rec.active).to.be.false;
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('a lost device is reported', async () => {
+    const fake = installFakeRecorder();
+    try {
+      const rec = new AudioRecording();
+      let lost = false;
+      rec.onDeviceLost = () => (lost = true);
+      await rec.start();
+      fake.tracks[0]!.dispatchEvent(new Event('ended'));
+      expect(lost).to.be.true;
+      rec.cancel();
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('maps permission and device errors', () => {
+    expect(mediaFailure(new DOMException('x', 'NotAllowedError'))).to.equal(
+      'denied'
+    );
+    expect(mediaFailure(new DOMException('x', 'NotFoundError'))).to.equal(
+      'device'
+    );
+    expect(mediaFailure(new Error('x'))).to.equal('failed');
+  });
+});
