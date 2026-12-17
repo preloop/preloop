@@ -87,6 +87,9 @@ class AuthUserCreate(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8, max_length=72)
     full_name: Optional[str] = None
+    altcha: Optional[str] = Field(
+        None, max_length=4096, description="Single-use ALTCHA proof when required."
+    )
     bootstrap_token: Optional[str] = Field(
         None,
         description=(

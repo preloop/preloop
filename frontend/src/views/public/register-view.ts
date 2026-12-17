@@ -147,6 +147,37 @@ export class RegisterView extends LitElement {
   @state()
   private _loading = false;
 
+  @state()
+  private altchaRequired = false;
+
+  @state()
+  private altchaReady = false;
+
+  private altchaProof = '';
+
+  private async loadAltcha() {
+    this.altchaRequired = true;
+    try {
+      await import('altcha');
+      // ALTCHA installs its stylesheet on document, outside this shadow root.
+      const styles = document.getElementById('altcha-css');
+      if (styles && !this.renderRoot.querySelector('#altcha-css')) {
+        this.renderRoot.appendChild(styles.cloneNode(true));
+      }
+      this.altchaReady = true;
+    } catch {
+      this.error =
+        'Could not load verification. Refresh this page to try again.';
+    }
+  }
+
+  private onAltchaState(
+    event: CustomEvent<{ state: string; payload?: string }>
+  ) {
+    this.altchaProof =
+      event.detail.state === 'verified' ? event.detail.payload || '' : '';
+  }
+
   /**
    * Set when the account exists but the instance requires a verified email
    * before the first sign-in. Replaces the form with a check-your-email note.
@@ -327,6 +358,9 @@ export class RegisterView extends LitElement {
         features.features['first_account_pending'] === true;
       this.bootstrapPending =
         features.features['registration_bootstrap_pending'] === true;
+      if (features.features['registration_altcha'] === true) {
+        await this.loadAltcha();
+      }
     } catch (error) {
       this.oauthProviders = [];
       this.firstAccountPending = false;
@@ -358,6 +392,15 @@ export class RegisterView extends LitElement {
     try {
       await this.planChoiceChecked;
       const payload: Record<string, unknown> = { username, email, password };
+      if (this.altchaRequired) {
+        if (!this.altchaProof) {
+          this._loading = false;
+          this.error =
+            'Complete the verification before creating your account.';
+          return;
+        }
+        payload.altcha = this.altchaProof;
+      }
       if (this.bootstrapToken) {
         payload.bootstrap_token = this.bootstrapToken;
       }
@@ -442,8 +485,19 @@ export class RegisterView extends LitElement {
       Router.go('/login?registered=true');
     } catch (error) {
       this._loading = false;
+      if (this.altchaReady) {
+        this.altchaProof = '';
+        this.renderRoot.querySelector('altcha-widget')?.reset();
+      }
       if (error instanceof Error) {
         const message = error.message || '';
+        // Settings can change while a cached registration page is open.
+        if (
+          !this.altchaRequired &&
+          /complete the registration verification/i.test(message)
+        ) {
+          await this.loadAltcha();
+        }
         if (/setup link required/i.test(message)) {
           // Unclaimed instance and our token was missing or stale: show the
           // amber setup-link notice instead of a generic error. Drop the
@@ -668,9 +722,18 @@ export class RegisterView extends LitElement {
                 help-text="At least 8 characters."
               ></sl-input>
             </div>
+            ${
+              this.altchaReady
+                ? html`<altcha-widget
+                    challenge=${REST_API_PREFIX + '/auth/register/challenge'}
+                    @statechange=${this.onAltchaState}
+                  ></altcha-widget>`
+                : nothing
+            }
             <div class="form-actions">
               <sl-button
                 type="submit"
+                ?disabled=${this.altchaRequired && !this.altchaReady}
                 variant="primary"
                 ?loading=${this._loading}
                 >Create account</sl-button

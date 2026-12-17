@@ -137,6 +137,8 @@ spec:
             - name: PRELOOP_RELEASES_REPO
               value: {{ .Values.environment.releasesRepo | quote }}
             {{- end }}
+            - name: REGISTRATION_ALTCHA_ENABLED
+              value: {{ .Values.api.registrationAltcha.enabled | quote }}
             - name: SECRET_KEY
               valueFrom:
                 secretKeyRef:

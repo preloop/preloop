@@ -454,6 +454,7 @@ The `pre-upgrade` hook runs against the pods that are still serving. See
 | `environment.host`             | Server host                                           | `0.0.0.0`   |
 | `environment.port`             | Server port                                           | `8000`      |
 | `environment.debug`            | Enable debug mode                                     | `false`     |
+| `api.registrationAltcha.enabled` | Require [local proof of work](#registration-proof-of-work) for public password registration | `false` |
 | `environment.jwtSecret`        | JWT signing key. Required unless `existingSecret` is set; empty and placeholder values refuse to install | `""` (fails closed) |
 | `environment.jwtAlgorithm`     | JWT algorithm                                         | `HS256`     |
 | `environment.jwtExpireMinutes` | JWT expiration time in minutes                        | `60`        |
@@ -753,6 +754,42 @@ Or in a values file:
 environment:
   jwtSecret: <output of openssl rand -hex 32>
 ```
+
+### Registration proof of work
+
+To increase the cost of automated public signups, enable the self-hosted
+[ALTCHA](https://altcha.org/) widget after updating both API and console images.
+
+```yaml
+api:
+  registrationAltcha:
+    enabled: true
+```
+
+Outside Helm, set `REGISTRATION_ALTCHA_ENABLED=true` on every API replica.
+The default is off. Keep the installation's unique `SECRET_KEY` consistent
+across replicas. Challenge signatures use separate keys derived from it.
+The API rejects known development placeholders. Rotating the secret invalidates
+outstanding challenges and affects authentication.
+
+The widget runs on the sign-up page over HTTPS or localhost. Serve the
+bundled JavaScript locally and allow workers from `blob:` in your CSP. No
+external verification service is involved. The browser does the work, which
+can take longer on older phones. Keep rate limits and email verification in
+place. The proof raises the cost of automation without establishing identity.
+
+Clients can check `features.registration_altcha` on `GET /api/v1/features`.
+When true, request `GET /api/v1/auth/register/challenge`, solve the ALTCHA v2
+challenge and include the base64 payload as `altcha` in the JSON body of
+`POST /api/v1/auth/register`. Each proof lasts five minutes and is spent
+before username and email checks. Request a fresh proof after a failed
+submission. Replicas share spent nonces through PostgreSQL. If that check
+fails, registration returns 503. Challenge requests use a separate IP budget
+of 30 per ten minutes, configurable via `RATE_LIMIT_AUTH_REGISTER_CHALLENGE`.
+
+This setting only covers public password signup. It leaves setup links,
+invitations, sign-in and other account provisioning flows unchanged.
+Setting it back to false removes the proof requirement.
 
 ### Ingress Configuration
 

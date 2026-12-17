@@ -18,6 +18,7 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import Session
@@ -27,6 +28,7 @@ from preloop.services.rate_limit import (
     AUTH_LOGIN_USER,
     AUTH_REFRESH,
     AUTH_REGISTER,
+    AUTH_REGISTER_CHALLENGE,
     AUTH_RESET_PASSWORD,
     check_without_counting,
     client_ip_for_rate_limit,
@@ -34,7 +36,7 @@ from preloop.services.rate_limit import (
     login_failure_identity,
     record as record_rate_limit,
 )
-from preloop.api.auth import bootstrap
+from preloop.api.auth import bootstrap, registration_altcha
 from preloop.api.auth.identity import (
     login_membership,
     require_active_identity,
@@ -661,6 +663,18 @@ INVALID_ONBOARDING_CLAIM_MESSAGE = (
 )
 
 
+@router.get(
+    "/register/challenge",
+    dependencies=[Depends(limit_by_ip(AUTH_REGISTER_CHALLENGE))],
+)
+def registration_challenge(response: Response) -> dict[str, Any]:
+    """Issue a single-use proof-of-work challenge for standard signup."""
+    if not settings.registration_altcha_enabled or not settings.registration_enabled:
+        raise HTTPException(status_code=404, detail="Registration challenge disabled.")
+    response.headers["Cache-Control"] = "no-store"
+    return registration_altcha.issue()
+
+
 @router.post(
     "/register",
     response_model=AuthUserResponse,
@@ -719,6 +733,9 @@ async def register(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Registration is disabled. Please contact an administrator for an invitation.",
         )
+
+    if settings.registration_altcha_enabled and not decision.claims_instance:
+        await run_in_threadpool(registration_altcha.require_proof, user_data.altcha)
 
     logger.info(f"[REGISTER] Starting registration for username: {user_data.username}")
 

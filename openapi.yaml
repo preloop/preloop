@@ -376,6 +376,30 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/auth/register/challenge:
+    get:
+      tags:
+      - Auth
+      summary: Registration Challenge
+      description: Issue a single-use proof-of-work challenge for standard signup.
+      operationId: registration_challenge_api_v1_auth_register_challenge_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Registration Challenge Api V1 Auth Register Challenge
+                  Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/auth/register:
     post:
       tags:
@@ -44107,6 +44131,13 @@ components:
           - type: string
           - type: 'null'
           title: Full Name
+        altcha:
+          anyOf:
+          - type: string
+            maxLength: 4096
+          - type: 'null'
+          title: Altcha
+          description: Single-use ALTCHA proof when required.
         bootstrap_token:
           anyOf:
           - type: string
