@@ -7,7 +7,7 @@ Nothing here writes usage, spend or prices.
 """
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, Field
@@ -96,33 +96,85 @@ def _readable(db: Session, user: models.User) -> dict[str, bool]:
 @router.get("/price-gaps")
 def list_price_gaps(
     include_dismissed: bool = Query(False),
+    alias: list[str] | None = Query(
+        None,
+        max_length=price_gap.ALIAS_LIMIT,
+        description="Answer for these exact aliases only, wherever they rank.",
+    ),
+    dismissed: Literal["only"] | None = Query(
+        None, description="Only the gaps this person dismissed, paged."
+    ),
+    offset: int = Query(0, ge=0, le=100_000),
+    limit: int = Query(price_gap.ALIAS_LIMIT, ge=0, le=price_gap.ALIAS_LIMIT),
     user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Diagnosed unpriced models, without the ones this person dismissed.
 
+    Without ``alias`` or ``dismissed`` this is the account's top
+    :data:`~preloop.models.crud.price_gap.GAP_LIMIT` aliases, as before;
+    ``complete`` is false when that bound was reached, so an alias missing
+    from the reply is not proof that it has no gap. ``alias`` answers for up
+    to 50 exact aliases beyond that bound. ``dismissed=only`` pages this
+    person's own dismissed gaps, 50 at a time, with their total.
+
     Args:
         include_dismissed: Also return this person's dismissed gaps, marked.
+        alias: Exact aliases to answer for.
+        dismissed: ``only`` for this person's dismissed gaps.
+        offset: Rows skipped in ``dismissed=only``.
+        limit: Rows returned in ``dismissed=only``; 0 returns the total only.
         user: The signed-in caller.
         db: Database session.
 
     Returns:
-        ``items`` and ``total``; each item names its cause, its dates, the
-        editor it can open and whether its past period can be priced.
+        ``items``, ``total`` and ``complete``; each item names its cause, its
+        dates, the editor it can open and whether its past period can be
+        priced.
     """
     rights = _readable(db, user)
-    gaps = _gaps(db, user)
+    seen = model_access(db, user)
+    if dismissed == "only":
+        page, total = price_gap.dismissed_page(
+            db,
+            account_id=user.account_id,
+            user_id=user.id,
+            readable=seen.readable,
+            editable=seen.editable,
+            offset=offset,
+            limit=limit,
+        )
+        return {
+            "items": [{**_project(gap, rights), "dismissed": True} for gap in page],
+            "total": total,
+            "complete": True,
+        }
+    if alias is not None and any(not a or len(a) > 255 for a in alias):
+        raise HTTPException(422, "Name each alias in 1 to 255 characters.")
+    gaps = price_gap.diagnosed_gaps(
+        db,
+        account_id=user.account_id,
+        readable=seen.readable,
+        editable=seen.editable,
+        aliases=alias,
+    )
     mine = price_gap.dismissals_for(db, account_id=user.account_id, user_id=user.id)
     items = []
     for gap in gaps:
-        dismissed = price_gap.is_dismissed(gap, mine.get(gap.item_id))
-        if dismissed and not include_dismissed:
+        is_hidden = price_gap.is_dismissed(gap, mine.get(gap.item_id))
+        if is_hidden and not include_dismissed:
             continue
-        items.append({**_project(gap, rights), "dismissed": dismissed})
-    return {"items": items, "total": len(items)}
+        items.append({**_project(gap, rights), "dismissed": is_hidden})
+    return {
+        "items": items,
+        "total": len(items),
+        "complete": alias is not None or len(gaps) < price_gap.GAP_LIMIT,
+    }
 
 
-def _gaps(db: Session, user: models.User) -> list[price_gap.PriceGap]:
+def _gaps(
+    db: Session, user: models.User, aliases: list[str] | None = None
+) -> list[price_gap.PriceGap]:
     """Diagnose for this viewer: only models they could open are named."""
     seen = model_access(db, user)
     return price_gap.diagnosed_gaps(
@@ -130,11 +182,13 @@ def _gaps(db: Session, user: models.User) -> list[price_gap.PriceGap]:
         account_id=user.account_id,
         readable=seen.readable,
         editable=seen.editable,
+        aliases=aliases,
     )
 
 
 def _current(db: Session, user: models.User, item_id: str) -> price_gap.PriceGap:
-    for gap in _gaps(db, user):
+    # Read the one alias, wherever it ranks among the account's gaps.
+    for gap in _gaps(db, user, aliases=[item_id[len("price:") :]]):
         if gap.item_id == item_id:
             return gap
     raise HTTPException(404, "This price gap is no longer open.")
