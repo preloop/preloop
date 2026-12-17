@@ -105,6 +105,7 @@ describe('Managed setup across console entry points', () => {
           body: { can_manage: true, assignments: [] },
         },
         { path: '/api/v1/tool-sets/directory', body: page },
+        { path: '/api/v1/tool-sets/selection/selection', body: () => docs },
         { path: '/api/v1/tool-sets', body: () => (available ? [docs] : []) },
         {
           path: '/api/v1/tool-sets/callers',
@@ -172,7 +173,11 @@ describe('Managed setup across console entry points', () => {
 
   async function dialog(slug = ''): Promise<ShadowRoot> {
     const host = await fixture(
-      html`<mcp-setup-dialog open .setSlug=${slug}></mcp-setup-dialog>`
+      html`<mcp-setup-dialog
+        open
+        .setSlug=${slug}
+        .setId=${slug ? docs.id : ''}
+      ></mcp-setup-dialog>`
     );
     return host.shadowRoot!;
   }
@@ -531,7 +536,7 @@ describe('Managed setup across console entry points', () => {
       .null;
   });
 
-  it('keeps Classic guided client setup on the original scoped configuration', async () => {
+  it('keeps the original scoped configuration when the New setup page is inactive', async () => {
     session.enabled = false;
     setNewConsoleForTest(false);
     const root = await guided();
@@ -847,6 +852,90 @@ describe('Managed setup across console entry points', () => {
           });
         }
 
+        it('removes personal commands when a scoped endpoint changes while open', async () => {
+          const root = await dialog('docs');
+          await toggle(root);
+          expect(root.querySelector('pre')?.textContent).to.include(scoped);
+          Object.assign(root.host, { setSlug: '', setId: '' });
+          await (root.host as LitElement).updateComplete;
+          expect(root.querySelector('[role=alert]')).to.exist;
+          expect(root.querySelector('pre, sl-switch, sl-copy-button')).to.be
+            .null;
+          Object.assign(root.host, { open: false });
+          await (root.host as LitElement).updateComplete;
+          Object.assign(root.host, { open: true });
+          await (root.host as LitElement).updateComplete;
+          expect(root.querySelector('pre')?.textContent)
+            .to.include(baseUrl)
+            .and.not.include('/discovery');
+        });
+
+        it('keeps an inherited URL separate from direct managed assignment', async () => {
+          const bodies = registrationBodies();
+          const host = await fixture(
+            html`<mcp-setup-dialog
+              open
+              .inheritedSlug=${docs.slug}
+              .assignedSets=${[docs.name]}
+            ></mcp-setup-dialog>`
+          );
+          const link = host.shadowRoot!;
+          expect(link.querySelector('pre')?.textContent).to.include(scoped);
+          const root = await custom(link);
+          await waitUntil(() => root.querySelector('sl-option[value=owner]'));
+          expect(root.querySelector(selected)).to.have.property('value', '');
+          expect(root.querySelector('section.notice')?.textContent)
+            .to.include('No direct tool set')
+            .and.not.include(scoped);
+          edit(root, '[name=display_name]', 'Reader');
+          const submit = root.querySelector<HTMLButtonElement>(registration)!;
+          await waitUntil(() => !submit.disabled);
+          submit.click();
+          await waitUntil(() => bodies.length > 0);
+          expect(bodies).to.deep.equal([{ display_name: 'Reader' }]);
+        });
+
+        it('refuses a different set that reuses the incoming slug', async () => {
+          api.stub
+            .withArgs('/api/v1/tool-sets')
+            .callsFake(async () =>
+              Response.json([{ ...docs, id: 'replacement' }])
+            );
+          const root = await custom(await dialog('docs'));
+          await waitUntil(() =>
+            root.querySelector('[role=alert], [name=usage]')
+          );
+          expect(root.querySelector('[role=alert]')).to.exist;
+          expect(root.querySelector(registration)).to.be.null;
+        });
+
+        it('retains the selected restriction when switching to models and blocks a stale set', async () => {
+          const bodies = registrationBodies();
+          const root = await custom(await dialog('docs'));
+          await waitUntil(
+            () =>
+              root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+          );
+          edit(root, '[name=display_name]', 'Reader');
+          edit(root, '[name=usage]', 'models');
+          await (root.host as LitElement).updateComplete;
+          expect(root.querySelector(selected)).to.have.property(
+            'value',
+            docs.id
+          );
+          root.querySelector<HTMLElement>(registration)!.click();
+          await waitUntil(() => root.querySelector('.wizard-summary'));
+          expect(root.querySelector('section.notice')?.textContent)
+            .to.include(docs.name)
+            .and.not.include('/mcp/');
+          docs.enabled = false;
+          root.querySelector<HTMLElement>(registration)!.click();
+          await waitUntil(
+            () => bodies.length || root.querySelector('[role=alert]')
+          );
+          expect(bodies).to.be.empty;
+        });
+
         it('does not silently drop a cleared set or reuse a changed link on submit', async () => {
           const bodies = registrationBodies();
           const link = await dialog('docs');
@@ -873,7 +962,10 @@ describe('Managed setup across console entry points', () => {
           submit.click();
           await (root.host as LitElement).updateComplete;
           expect(bodies).to.be.empty;
-          expect(root.querySelector('[role=alert]')).to.exist;
+          expect(
+            link.querySelector('[role=alert]') ||
+              root.querySelector('[role=alert]')
+          ).to.exist;
         });
 
         it('rechecks the selected set at the model step before making a request', async () => {
@@ -895,6 +987,123 @@ describe('Managed setup across console entry points', () => {
           await (root.host as LitElement).updateComplete;
           expect(bodies).to.be.empty;
           expect(root.querySelector('[role=alert]')).to.exist;
+        });
+
+        for (const reason of [
+          'disabled',
+          'renamed',
+          'missing',
+          'members changed',
+          'rules changed',
+          'permission lost',
+        ]) {
+          it('refuses a set that changed after review: ' + reason, async () => {
+            const bodies = registrationBodies();
+            const root = await custom(await dialog('docs'));
+            await waitUntil(
+              () =>
+                root.querySelector<HTMLInputElement>(selected)?.value ===
+                docs.id
+            );
+            edit(root, '[name=display_name]', 'Reader');
+            const submit = root.querySelector<HTMLButtonElement>(registration)!;
+            await waitUntil(() => !submit.disabled);
+            if (reason === 'permission lost') permissions.splice(0, 1);
+            api.stub
+              .withArgs('/api/v1/tool-sets/selection/selection')
+              .callsFake(async () =>
+                reason === 'missing'
+                  ? Response.json({}, { status: 404 })
+                  : Response.json({
+                      ...docs,
+                      enabled: reason !== 'disabled',
+                      members: reason === 'members changed' ? [] : docs.members,
+                      rules:
+                        reason === 'rules changed'
+                          ? [{ ...docs.members[0], decision: 'deny' }]
+                          : undefined,
+                      slug: reason === 'renamed' ? 'changed' : docs.slug,
+                    })
+              );
+            submit.click();
+            await waitUntil(
+              () => bodies.length > 0 || root.querySelector('[role=alert]')
+            );
+            expect(bodies).to.be.empty;
+            expect(root.textContent).not.to.include('No direct tool set');
+            expect(api.callsTo('/api/v1/mcp-servers')).to.be.empty;
+          });
+        }
+
+        it('accepts identical members and rules in a different response order', async () => {
+          const bodies = registrationBodies();
+          const members = [
+            ...docs.members,
+            { mcp_server_id: 'service', tool_name: 'read_item' },
+          ];
+          const rules = members.map((member) => ({
+            ...member,
+            decision: 'require_approval',
+          }));
+          api.stub
+            .withArgs('/api/v1/tool-sets')
+            .callsFake(async () =>
+              Response.json([{ ...docs, members, rules }])
+            );
+          api.stub
+            .withArgs('/api/v1/tool-sets/selection/selection')
+            .callsFake(async () =>
+              Response.json({
+                ...docs,
+                members: [...members].reverse(),
+                rules: [...rules].reverse(),
+              })
+            );
+          const root = await custom(await dialog('docs'));
+          await waitUntil(
+            () =>
+              root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+          );
+          edit(root, '[name=display_name]', 'Reader');
+          const submit = root.querySelector<HTMLButtonElement>(registration)!;
+          await waitUntil(() => !submit.disabled);
+          submit.click();
+          await waitUntil(
+            () => bodies.length > 0 || root.querySelector('[role=alert]')
+          );
+          expect(bodies).to.deep.equal([
+            { display_name: 'Reader', tool_set_id: docs.id },
+          ]);
+        });
+
+        it('ignores a pending selection read after losing the session', async () => {
+          const bodies = registrationBodies();
+          const root = await custom(await dialog('docs'));
+          await waitUntil(
+            () =>
+              root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+          );
+          edit(root, '[name=display_name]', 'Reader');
+          const submit = root.querySelector<HTMLButtonElement>(registration)!;
+          await waitUntil(() => !submit.disabled);
+          let finish!: (response: Response) => void;
+          const read = api.stub.withArgs(
+            '/api/v1/tool-sets/selection/selection'
+          );
+          read.callsFake(
+            () =>
+              new Promise<Response>((resolve) => {
+                finish = resolve;
+              })
+          );
+          submit.click();
+          await waitUntil(() => read.calledOnce);
+          expect(read.firstCall.args[1].cache).to.equal('no-store');
+          session.cache.dispose();
+          finish(Response.json(docs));
+          await new Promise(requestAnimationFrame);
+          expect(bodies).to.be.empty;
+          expect(root.querySelector(registration)).to.be.null;
         });
 
         it('drops the acknowledged count on owner change and blocks revoked access', async () => {
@@ -940,60 +1149,74 @@ describe('Managed setup across console entry points', () => {
     edit(root, '[name=display_name]', 'Reader');
     const submit = root.querySelector<HTMLButtonElement>(registration)!;
     await waitUntil(() => !submit.disabled);
-    expect(root.querySelector('section.notice, [label=Owner]')).to.be.null;
+    expect(root.querySelector('[label=Owner]')).to.be.null;
+    expect(root.querySelector('section.notice')?.textContent)
+      .to.include('No direct tool set')
+      .and.include(baseUrl);
     submit.click();
     await waitUntil(() => bodies.length === 1);
     expect(bodies).to.deep.equal([{ display_name: 'Reader' }]);
     expect(api.callsTo(/tool-sets|mcp-servers|tools\/summary/)).to.be.empty;
   });
 
-  for (const usage of ['mcp', 'models', 'both']) {
-    it('matches the Classic review and request for ' + usage, async () => {
-      session.enabled = false;
-      setNewConsoleForTest(false);
-      const bodies = registrationBodies();
-      if (usage === 'mcp')
-        api.stub
-          .withArgs('/api/v1/tools/summary')
-          .callsFake(async () => Response.json({}, { status: 403 }));
-      const root = await custom(await dialog('docs'));
-      await waitUntil(
-        () => root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+  for (const enabled of [false, true]) {
+    for (const usage of ['mcp', 'models', 'both']) {
+      it(
+        'matches the ' +
+          (enabled ? 'New' : 'Classic') +
+          ' review and request for ' +
+          usage,
+        async () => {
+          session.enabled = enabled;
+          setNewConsoleForTest(enabled);
+          const bodies = registrationBodies();
+          if (usage === 'mcp')
+            api.stub
+              .withArgs('/api/v1/tools/summary')
+              .callsFake(async () => Response.json({}, { status: 403 }));
+          const root = await custom(await dialog('docs'));
+          await waitUntil(
+            () =>
+              root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+          );
+          edit(root, '[name=display_name]', 'Reader');
+          edit(root, '[label=Owner]', 'owner');
+          edit(root, '[name=usage]', usage);
+          await (root.host as LitElement).updateComplete;
+          if (usage === 'mcp') {
+            await waitUntil(() => root.querySelector('[data-empty-set]'));
+            const ack =
+              root.querySelector<HTMLInputElement>('[data-empty-set]')!;
+            expect(ack.textContent).to.include('unavailable');
+            ack.checked = true;
+            ack.dispatchEvent(new Event('sl-change'));
+            await (root.host as LitElement).updateComplete;
+          } else {
+            root.querySelector<HTMLElement>(registration)!.click();
+            await waitUntil(() => root.querySelector('.wizard-summary'));
+          }
+          const review =
+            root.querySelector('section.notice')?.textContent ?? '';
+          expect(review).to.include('Team member');
+          if (usage === 'models') {
+            expect(review).to.include('Documents').and.not.include('/mcp/');
+          } else {
+            expect(review).to.include('Documents').and.include(scoped);
+          }
+          root.querySelector<HTMLElement>(registration)!.click();
+          await waitUntil(() =>
+            root.textContent?.includes('Stopped for review')
+          );
+          expect(bodies).to.deep.equal([
+            {
+              display_name: 'Reader',
+              owner_user_id: 'owner',
+              tool_set_id: docs.id,
+            },
+          ]);
+        }
       );
-      edit(root, '[name=display_name]', 'Reader');
-      edit(root, '[label=Owner]', 'owner');
-      edit(root, '[name=usage]', usage);
-      await (root.host as LitElement).updateComplete;
-      if (usage === 'mcp') {
-        await waitUntil(() => root.querySelector('[data-empty-set]'));
-        const ack = root.querySelector<HTMLInputElement>('[data-empty-set]')!;
-        expect(ack.textContent).to.include('unavailable');
-        ack.checked = true;
-        ack.dispatchEvent(new Event('sl-change'));
-        await (root.host as LitElement).updateComplete;
-      } else {
-        root.querySelector<HTMLElement>(registration)!.click();
-        await waitUntil(() => root.querySelector('.wizard-summary'));
-      }
-      const review = root.querySelector('section.notice')?.textContent ?? '';
-      expect(review).to.include('Team member');
-      if (usage === 'models') {
-        expect(review)
-          .to.include('No direct tool set')
-          .and.not.include('/mcp/');
-      } else {
-        expect(review).to.include('Documents').and.include(scoped);
-      }
-      root.querySelector<HTMLElement>(registration)!.click();
-      await waitUntil(() => root.textContent?.includes('Stopped for review'));
-      expect(bodies).to.deep.equal([
-        {
-          display_name: 'Reader',
-          owner_user_id: 'owner',
-          ...(usage === 'models' ? {} : { tool_set_id: docs.id }),
-        },
-      ]);
-    });
+    }
   }
 
   it('keeps Classic custom setup and Back separate from personal client commands', async () => {
@@ -1050,12 +1273,14 @@ describe('Managed setup across console entry points', () => {
       .and.include('Documents')
       .and.include('Team member');
     edit(root, '[name="usage"]', 'models');
-    await waitUntil(() => !root.querySelector(selected));
+    await (root.host as LitElement).updateComplete;
+    expect(root.querySelector(selected)).to.have.property('value', docs.id);
     root.querySelector<HTMLElement>(registration)!.click();
     await waitUntil(() => root.querySelector('.wizard-summary'));
     expect(notice())
       .to.include('What this allows')
-      .and.not.include('Documents');
+      .and.include('Documents')
+      .and.not.include('/mcp/');
     root.querySelector<HTMLElement>('.wizard-back')!.click();
     await waitUntil(() => root.querySelector('[name="usage"]'));
     edit(root, '[name="usage"]', 'both');

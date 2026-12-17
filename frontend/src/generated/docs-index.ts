@@ -1030,9 +1030,13 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     title: 'Connect a custom agent',
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/tools/framework-agent/',
-    headings: [],
+    headings: [
+      'Choose a setup',
+      'Register a custom agent',
+      'Connect from TypeScript',
+    ],
     excerpt:
-      'Open Agents → Deploy new agent → Connect a custom agent. Give the agent a name, choose its owner and optionally assign a tool set. Continue to the optional model selection and select Register agent & mint credential.…',
+      'Use a managed agent when an application needs its own identity in audit records and approval requests. For an app that uses your own sign-in or a key you already have, use Connect your MCP client.',
   },
   {
     title: 'Inspect execute tool calls',

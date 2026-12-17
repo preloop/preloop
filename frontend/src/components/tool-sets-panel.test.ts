@@ -92,15 +92,19 @@ describe('Tool set membership', () => {
       const pick = () =>
         root
           .querySelector('console-windowed-list')
-          ?.shadowRoot?.querySelector('tr.data sl-button');
+          ?.shadowRoot?.querySelector<HTMLElement>('tr.data sl-button');
       await waitUntil(() => pick());
       pick()!.click();
       await waitUntil(() =>
-        root.querySelector('.actions sl-button:not([href])')
+        root.querySelector<HTMLElement>('.actions sl-button:not([href])')
       );
-      root.querySelector('.actions sl-button:not([href])')!.click();
-      await waitUntil(() => root.querySelector('sl-dialog tbody sl-button'));
-      root.querySelector('sl-dialog tbody sl-button')!.click();
+      root
+        .querySelector<HTMLElement>('.actions sl-button:not([href])')!
+        .click();
+      await waitUntil(() =>
+        root.querySelector<HTMLElement>('sl-dialog tbody sl-button')
+      );
+      root.querySelector<HTMLElement>('sl-dialog tbody sl-button')!.click();
       expect(
         go.calledWith('/console/people/access?give=u&kind=users&set=clear')
       ).to.be.true;
@@ -115,11 +119,11 @@ describe('Tool set membership', () => {
     localStorage.setItem('accessToken', 'test');
     const fetch = sinon.stub(window, 'fetch').callsFake(async () =>
       Response.json(
-        ['support', 'reports'].map((slug) => ({
+        ['support', 'reports', 'disabled'].map((slug) => ({
           id: slug,
           name: slug,
           slug,
-          enabled: true,
+          enabled: slug !== 'disabled',
           members: [],
         }))
       )
@@ -151,6 +155,12 @@ describe('Tool set membership', () => {
           .disabled
       ).to.be.true;
     }
+    select.value = 'disabled';
+    select.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(root.querySelector('.endpoint, sl-copy-button, sl-switch')).to.be
+      .null;
+    expect(root.textContent).to.include('Enable this tool set');
     const requests = fetch
       .getCalls()
       .filter((c) => String(c.args[0]).endsWith('/tool-sets'));
