@@ -155,6 +155,7 @@ import {
   type NarrowViewportSubscription,
 } from '../../utils/view-mode';
 import '../../components/view-header';
+import { pageTitle } from '../../utils/page-title';
 
 export { flowTriggerSummary };
 
@@ -2180,6 +2181,16 @@ export class FlowsView extends LitElement {
    */
   protected updated(changed: PropertyValues): void {
     super.updated(changed);
+    // The new frame draws its heading in the route skeleton, not view-header,
+    // so name the tab here on every render while the list is on screen. A
+    // render after leaving the page must not take the tab back.
+    if (
+      this.paged &&
+      this.isConnected &&
+      /^\/console\/flows\/?$/.test(location.pathname) &&
+      document.title !== pageTitle('Flows')
+    )
+      document.title = pageTitle('Flows');
     if (
       this.paged &&
       (changed.has('filters') || changed.has('range')) &&

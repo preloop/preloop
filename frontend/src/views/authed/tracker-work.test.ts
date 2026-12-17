@@ -281,6 +281,58 @@ describe('Tracker work in the new console', () => {
     expect(button(page, 'Sync now')).to.be.undefined;
   });
 
+  it('counts the connection scope in the singular for one and plural otherwise', async () => {
+    history.replaceState({}, '', root + '/example?tab=connection');
+    let scope = { organization_include: 1, project_include: 1, project_exclude: 1 };
+    let projects = 1;
+    request.callsFake(async (url: string) =>
+      String(url).includes('count=true')
+        ? json({ total: 1, matched: 1 })
+        : json({ items: [{ ...rows[0], projects, scope }] })
+    );
+    const text = async () => {
+      const page = await fixture<TrackerWork>(
+        html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+      );
+      await waitUntil(() =>
+        page.shadowRoot!.textContent!.includes('excluded')
+      );
+      return page.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    };
+    const one = await text();
+    expect(one).to.contain('1 organization · 1 selected project · 1 excluded');
+    expect(one).to.contain('1 project ·');
+    expect(one).not.to.match(/\b1 (organizations|projects|selected projects)\b/);
+    scope = { organization_include: 0, project_include: 0, project_exclude: 0 };
+    projects = 0;
+    cache.dispose();
+    cache = new ConsoleReadCache({
+      person: 'viewer',
+      effectivePerson: 'viewer',
+      account: 'example',
+      scope: 'read',
+      accessRevision: '2',
+    });
+    enable();
+    const none = await text();
+    expect(none).to.contain('0 organizations · No repositories selected · 0 excluded');
+    expect(none).to.contain('0 projects ·');
+    scope = { organization_include: 3, project_include: 2, project_exclude: 4 };
+    projects = 12;
+    cache.dispose();
+    cache = new ConsoleReadCache({
+      person: 'viewer',
+      effectivePerson: 'viewer',
+      account: 'example',
+      scope: 'read',
+      accessRevision: '3',
+    });
+    enable();
+    const many = await text();
+    expect(many).to.contain('3 organizations · 2 selected projects · 4 excluded');
+    expect(many).to.contain('12 projects ·');
+  });
+
   it('removes actions and tabs on unavailable trackers, even after a cached hit', async () => {
     history.replaceState({}, '', root + '/example?tab=connection');
     await readDetail(cache, 'example', '').refresh;
