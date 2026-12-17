@@ -183,10 +183,18 @@ export class ComplianceDeviceView extends LitElement {
     `,
   ];
 
-  onBeforeEnter(location: { params?: { fingerprint?: string } }): void {
+  onBeforeEnter(location: {
+    params?: { fingerprint?: string };
+    search?: string;
+  }): void {
     const next = location.params?.fingerprint ?? '';
-    if (next === this.fingerprint && this.evidence === this.evidenceRoute())
-      return;
+    // The router calls this before it writes the destination URL, so the
+    // tab comes from the router's search, not from the address bar.
+    const search = location.search ?? window.location.search;
+    const unchanged =
+      next === this.fingerprint && this.evidence === this.evidenceRoute(search);
+    this.routeSearch = search;
+    if (unchanged) return;
     this.fingerprint = next;
     if (this.isConnected) void this.load();
   }
@@ -204,11 +212,15 @@ export class ComplianceDeviceView extends LitElement {
   }
 
   @state() private evidence = false;
-  private evidenceRoute(): boolean {
+  /** Search of the destination the router last entered, if any. */
+  private routeSearch: string | null = null;
+  private evidenceRoute(
+    search: string = this.routeSearch ?? window.location.search
+  ): boolean {
     return (
       !!currentConsoleSession()?.enabled &&
       isNewConsole() &&
-      new URLSearchParams(location.search).get('tab') === 'evidence'
+      new URLSearchParams(search).get('tab') === 'evidence'
     );
   }
   private async load(): Promise<void> {
