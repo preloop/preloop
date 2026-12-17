@@ -5,6 +5,8 @@ import { loadCapabilities } from '../capabilities';
 import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
 import { hasPermission } from '../permissions';
+import { readReviewCoverage } from '../repair-api';
+import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 import { randomUuid } from '../utils/random-uuid';
 import { gitLabProjectSummary } from '../utils/gitlab-project-filter';
 import { Router } from '../router';
@@ -49,6 +51,50 @@ const route = '/console/flows/new';
 function suggestedName(row: FlowChoice): string {
   if (row.id === 'blank') return '';
   return row.account_id ? row.name + ' flow' : row.name;
+}
+
+/** Recheck one quick setup selection before opening it in the full editor. */
+async function reviewDraft(
+  preset: FlowChoice,
+  params: URLSearchParams,
+  signal: AbortSignal
+): Promise<CreationEditor['preset']> {
+  const tracker = params.get('trackerId');
+  const project = params.get('project');
+  const model = params.get('ai_model_id');
+  const trigger = params.get('review_trigger');
+  if (
+    !reviewPreset(preset) ||
+    !tracker ||
+    !project ||
+    !model ||
+    (trigger !== 'opened' && trigger !== 'updates')
+  )
+    return;
+  const coverage = await readReviewCoverage(
+    tracker,
+    [project],
+    trigger,
+    model,
+    signal
+  );
+  const target = coverage.repositories[0];
+  if (
+    coverage.preset_id !== preset.id ||
+    target?.project_id !== project ||
+    target.state !== 'uncovered' ||
+    target.blocker ||
+    !target.plan_digest ||
+    !target.samples?.length ||
+    !coverage.events.length
+  )
+    return;
+  return {
+    ...preset,
+    ai_model_id: model,
+    runner_pool: 'server',
+    trigger_event_types: coverage.events,
+  };
 }
 
 /** Only the working copy belongs in tab storage. Never persist a provider response. */
@@ -243,10 +289,12 @@ export class FlowCreation extends LitElement {
       this.denied = !this.canCreate;
       const scope = session?.cache.scope;
       const params = this.params;
+      const review = params.has('review_trigger');
+      const entryKeys = review
+        ? ['preset_id', 'review_trigger', 'ai_model_id', 'trackerId', 'project']
+        : ['preset_id', 'agent_id', 'agent_type', 'runner_pool'];
       this.entry = new URLSearchParams(
-        [...params].filter(([key]) =>
-          ['preset_id', 'agent_id', 'agent_type', 'runner_pool'].includes(key)
-        )
+        [...params].filter(([key]) => entryKeys.includes(key))
       ).toString();
       if (scope)
         this.key =
@@ -272,6 +320,15 @@ export class FlowCreation extends LitElement {
         this.forget();
       }
       if (retry) stored = { ...retry, pending: false, step: 2 };
+      if (
+        new URLSearchParams(this.entry).has('review_trigger') &&
+        !REVIEW_PERMISSIONS.every((right) =>
+          hasPermission(this.permissions, right)
+        )
+      ) {
+        this.denied = this.ready = true;
+        return;
+      }
       if (!this.canCreate && !this.canView) {
         this.ready = true;
         this.forget();
@@ -308,7 +365,16 @@ export class FlowCreation extends LitElement {
       this.busy = true;
       const row = preset === 'blank' ? blank : await getFlowPreset(preset);
       if (generation !== this.generation) return;
-      this.selected = row;
+      if (review && !stored?.editor && preset === params.get('preset_id')) {
+        const draft = await reviewDraft(row, params, this.abort.signal);
+        if (generation !== this.generation) return;
+        if (!draft) {
+          this.error =
+            'Return to Set up review and check the repository again.';
+          return;
+        }
+        this.selected = draft;
+      } else this.selected = row;
       this.name = stored?.name ?? suggestedName(row);
       if (stored) {
         this.resumed = this.dirty = true;
@@ -382,11 +448,11 @@ export class FlowCreation extends LitElement {
     const params = new URLSearchParams(this.entry);
     // On reload the old preset link must not override a tracker changed in
     // Setup. Only a deliberate return from Connect replaces a draft's source.
-    if (!this.snapshot || this.params.get('draft') === 'flow') {
-      for (const key of ['trackerId', 'project']) {
-        const value = this.params.get(key);
-        if (value) params.set(key, value);
-      }
+    for (const key of ['trackerId', 'project']) {
+      params.delete(key);
+      if (this.snapshot && this.params.get('draft') !== 'flow') continue;
+      const value = this.params.get(key);
+      if (value) params.set(key, value);
     }
     this.editor = {
       name: this.name.trim(),
@@ -807,7 +873,16 @@ export class FlowCreation extends LitElement {
         <div class="flow-head">
           <div class="flow-title">
             <h1 tabindex="-1">New flow</h1>
-            <p class="flow-sentence">Choose the event and what happens next.</p>
+            <p class="flow-sentence">
+              ${
+                this.step <= 2 &&
+                this.params.has('review_trigger') &&
+                this.selected &&
+                reviewPreset(this.selected)
+                  ? 'In Setup, change summary and privacy settings under Agent, model and runner.'
+                  : 'Choose the event and what happens next.'
+              }
+            </p>
           </div>
           <div class="flow-actions">
             ${
@@ -856,7 +931,11 @@ export class FlowCreation extends LitElement {
       ${
         blocked
           ? html`<div class="flow-card" role="alert">
-              Only flow creators may save. Ask an admin for access.
+              ${
+                this.params.has('review_trigger')
+                  ? 'Ask an admin for permission to set up reviews.'
+                  : 'Only flow creators may save. Ask an admin for access.'
+              }
             </div>`
           : !this.ready
             ? html`<div class="flow-card" aria-busy="true">

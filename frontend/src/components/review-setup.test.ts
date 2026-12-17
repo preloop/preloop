@@ -1,4 +1,5 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
@@ -26,7 +27,11 @@ describe('Hosted review setup', () => {
     name: 'Renamed',
     prompt_template: 'Review',
     agent_type: 'codex',
-    allowed_mcp_tools: [{ name: 'update_pull_request' }],
+    agent_config: {},
+    allowed_mcp_tools: [
+      { name: 'get_pull_request' },
+      { name: 'update_pull_request' },
+    ],
     git_clone_config: { review_publication: { required: true } },
     webhook_config: { supersede_on_update: true },
   };
@@ -63,12 +68,14 @@ describe('Hosted review setup', () => {
   let data: Record<string, unknown>;
   let status: Record<string, number>;
   let requests: string[];
+  let writes: string[];
   let enables: Record<string, unknown>[];
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'synthetic');
     invalidateUserProfileCache();
     requests = [];
+    writes = [];
     enables = [];
     status = {};
     data = {
@@ -123,6 +130,7 @@ describe('Hosted review setup', () => {
     };
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const path = String(input).split('/api/v1/').pop()!.split('?')[0]!;
+      if (init?.method && init.method !== 'GET') writes.push(path);
       requests.push(String(input).split('/api/v1/').pop()!);
       if (path === 'flows/review-setup/enable') {
         const body = JSON.parse(String(init!.body));
@@ -539,6 +547,149 @@ describe('Hosted review setup', () => {
     expect(requests.some((p) => p.includes('agents'))).to.equal(false);
   });
 
+  it('explains inherited privacy before consent and opens a scoped draft by keyboard', async () => {
+    const root = await setup();
+    await toConfirm(root);
+    const privacy = root.querySelector('[aria-label="Preset privacy"]')!;
+    const text = privacy.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.include('automatic summaries');
+    expect(text).to.include('account’s default model');
+    expect(text).to.include('doesn’t require zero data retention');
+    expect(text).to.include('Gateway events may include message content');
+    expect(text).to.include(
+      'Preloop can keep review output, logs, tool evidence and proof of posting'
+    );
+    const rights = root.querySelector('sl-checkbox')!;
+    expect(
+      privacy.compareDocumentPosition(rights) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.ok;
+    expect(button(root, 'Enable reviews').hasAttribute('disabled')).true;
+    const link = privacy.querySelector('a')!;
+    const url = new URL(link.href);
+    expect(url.pathname).to.equal('/console/flows/new');
+    expect(Object.fromEntries(url.searchParams)).to.deep.equal({
+      preset_id: 'preset',
+      trackerId: 'tracker',
+      project: 'repo',
+      ai_model_id: 'model',
+      review_trigger: 'opened',
+    });
+    const navigate = sinon.spy((event: Event) => event.preventDefault());
+    link.addEventListener('click', navigate);
+    link.focus();
+    await sendKeys({ press: 'Enter' });
+    expect(navigate.calledOnce).true;
+    expect(writes).empty;
+  });
+
+  it('treats a null agent configuration as the gateway default', async () => {
+    data['flows/presets/preset'] = { ...preset, agent_config: null };
+    const root = await setup();
+    await toConfirm(root);
+    expect(root.textContent).to.include('account’s default model');
+    expect(writes).empty;
+  });
+
+  it('refreshes the preset before Confirm and distinguishes a summary opt-out from strict privacy', async () => {
+    const root = await setup();
+    data['flows/presets/preset'] = {
+      ...preset,
+      agent_config: { disable_session_summaries: true, extra: 'private-value' },
+    };
+    await toConfirm(root);
+    const privacy = (): string =>
+      root
+        .querySelector('[aria-label="Preset privacy"]')!
+        .textContent!.replace(/\s+/g, ' ');
+    expect(privacy()).to.include('Automatic gateway summaries are off');
+    expect(privacy()).to.include('doesn’t require zero data retention');
+    expect(privacy()).not.to.include('private-value');
+    await confirm(root);
+    await click(root, 'Back');
+    data['flows/presets/preset'] = {
+      ...preset,
+      agent_config: {
+        require_zdr: true,
+        native_result: true,
+        disable_session_summaries: false,
+        zdr_route: 'private-route',
+      },
+    };
+    await click(root, 'Check coverage');
+    await waitUntil(() => !!root.querySelector('sl-checkbox'));
+    expect(privacy()).to.include('requires a zero data retention route');
+    expect(privacy()).to.include('Automatic gateway summaries are off');
+    expect(privacy()).to.include('omit message bodies and previews');
+    expect(privacy()).to.include('tool evidence and proof of posting');
+    expect(privacy()).not.to.include('private-route');
+    expect(button(root, 'Enable reviews').hasAttribute('disabled')).true;
+    expect(writes).empty;
+  });
+
+  for (const problem of [
+    'changed preset',
+    'unavailable',
+    'invalid settings',
+    'nested settings',
+  ]) {
+    it(
+      'never claims defaults or offers enablement for ' + problem,
+      async () => {
+        const root = await setup();
+        if (problem === 'changed preset')
+          Object.assign(data['flows/review-setup/coverage']!, {
+            preset_id: 'other',
+          });
+        else if (problem === 'unavailable')
+          status['flows/presets/preset'] = 404;
+        else
+          data['flows/presets/preset'] = {
+            ...preset,
+            agent_config:
+              problem === 'nested settings'
+                ? { agent_config: { disable_session_summaries: true } }
+                : { require_zdr: 'false' },
+          };
+        await pick(root, 'example/api');
+        await click(root, 'Continue');
+        await click(root, 'Check coverage');
+        await waitUntil(
+          () => !!root.querySelector('[role=alert], sl-checkbox')
+        );
+        expect(root.textContent).to.include('preset');
+        expect(root.querySelector('sl-checkbox, a[href*="preset_id"]')).to.be
+          .null;
+        expect(button(root, 'Enable reviews')).undefined;
+        expect(writes).empty;
+      }
+    );
+  }
+
+  it('offers full setup per eligible repository without including existing reviewers', async () => {
+    const rows = ['repo', 'web'].map((project_id) => ({
+      project_id,
+      state: 'uncovered',
+      plan_digest: 'a'.repeat(64),
+      samples,
+    }));
+    Object.assign(data['flows/review-setup/coverage']!, { repositories: rows });
+    const root = await setup();
+    await pick(root, 'example/web');
+    await toConfirm(root);
+    const projects = (): (string | null)[] =>
+      Array.from(
+        root.querySelectorAll<HTMLAnchorElement>('a[href*="preset_id"]'),
+        (a) => new URL(a.href).searchParams.get('project')
+      );
+    expect(projects()).deep.equal(['repo', 'web']);
+    await click(root, 'Back');
+    rows[0]!.state = 'covered';
+    await click(root, 'Check coverage');
+    await waitUntil(() => !!root.querySelector('sl-checkbox'));
+    expect(projects()).deep.equal(['web']);
+    expect(writes).empty;
+  });
+
   it('enables one reviewer per uncovered repository with a request id and the server reservation', async () => {
     const root = await setup();
     await toConfirm(root);
@@ -556,6 +707,15 @@ describe('Hosted review setup', () => {
     expect(document.title).to.contain('Receipt');
     expect(root.activeElement?.id).to.equal('review-title');
     expect(enables).to.have.length(1);
+    expect(enables[0]).to.have.keys(
+      'tracker_id',
+      'project_id',
+      'ai_model_id',
+      'trigger',
+      'rights_confirmed',
+      'request_id',
+      'plan_digest'
+    );
     expect(enables[0]).to.deep.include({
       tracker_id: 'tracker',
       project_id: 'repo',
@@ -993,6 +1153,8 @@ describe('Hosted review setup', () => {
         await click(root, 'Continue');
       }
       expect(root.textContent).to.include(message);
+      expect(root.querySelector('a[href*="preset_id"]')).to.be.null;
+      expect(writes).empty;
       expect(root.querySelector('sl-checkbox')).to.be.null;
       expect(enables).to.be.empty;
     });
