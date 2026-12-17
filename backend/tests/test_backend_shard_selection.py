@@ -3,11 +3,13 @@
 import argparse
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
 import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -268,19 +270,98 @@ def test_committed_durations_plan_within_wall_time_budget() -> None:
     durations = json.loads((ROOT / ".github/backend-shard-durations.json").read_text())
     inventory = sharding.discover_files(ROOT)
     plan = sharding.budget_plan(inventory, durations, ROOT)
-    assert set(_covered(plan)) == set(inventory)
+    _assert_budget_plan(plan, inventory, durations, ROOT)
+
+
+def _assert_budget_plan(
+    plan: dict[str, Any], inventory: list[str], durations: dict[str, float], root: Path
+) -> None:
+    """Check coverage, wall time and packing for the uncapped suite."""
+    weights, recorded = sharding.file_weights(inventory, durations, root)
+    shards = plan["shards"]
+    covered = _covered(plan)
+    assert set(covered) == set(inventory), "file coverage"
+    whole_files = [path for path in covered if path not in plan["split_files"]]
+    assert len(whole_files) == len(set(whole_files)), "duplicate whole file"
     budget = sharding.JOB_BUDGET
-    assert all(0 < shard["hosted_seconds"] <= budget for shard in plan["shards"])
+    for shard in shards:
+        assert 0 < shard["hosted_seconds"] <= budget, "wall-time budget"
+        assert shard["files"]
+        assert shard["nodes"].keys() <= set(shard["files"])
+        assert all(
+            (path in sharding.SERIAL_FILES) == shard["serial"]
+            for path in shard["files"]
+        )
     split_nodes = [
         node
-        for shard in plan["shards"]
+        for shard in shards
         for slices in shard["nodes"].values()
         for nodes in slices
         for node in nodes
     ]
-    assert len(set(split_nodes)) == len(split_nodes)
-    # Nine-minute shards sized for two-vCPU private runners: a few dozen.
-    assert 20 <= len(plan["shards"]) <= 45
+    assert len(set(split_nodes)) == len(split_nodes), "duplicate split node"
+    expected_nodes = {node for path in plan["split_files"] for node in recorded[path]}
+    assert set(split_nodes) == expected_nodes, "missing split node"
+
+    # Each lane reserves setup and compatibility time on every job. The full
+    # inventory packs tightly enough to attain the capacity bound in each lane.
+    usable_seconds = budget - sharding.HOSTED_OVERHEAD - sharding.SQLALCHEMY_CHECK
+    for serial, rate in ((True, 1.0), (False, sharding.WORKER_RATE)):
+        seconds = math.fsum(
+            weight
+            for path, weight in weights.items()
+            if (path in sharding.SERIAL_FILES) == serial
+        )
+        minimum = math.ceil(seconds / (usable_seconds * rate))
+        actual = sum(shard["serial"] == serial for shard in shards)
+        lane = "serial" if serial else "parallel"
+        assert actual == minimum, f"{lane} shard count for {seconds:.3f} case-seconds"
+
+
+def test_budget_check_rejects_a_shard_per_small_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even a fully covered, in-budget plan can waste jobs."""
+    files = _files(tmp_path, 30)
+    monkeypatch.setattr(
+        sharding, "_lpt", lambda items, bins: [[key] for key, _ in items]
+    )
+    plan = sharding.budget_plan(files, {}, tmp_path)
+    with pytest.raises(AssertionError, match="parallel shard count"):
+        _assert_budget_plan(plan, files, {}, tmp_path)
+
+
+def test_budget_check_rejects_missing_files(tmp_path: Path) -> None:
+    """A smaller plan must still cover the original inventory."""
+    files = _files(tmp_path, 3)
+    plan = sharding.budget_plan(files[:-1], {}, tmp_path)
+    with pytest.raises(AssertionError, match="file coverage"):
+        _assert_budget_plan(plan, files, {}, tmp_path)
+
+
+def test_budget_check_rejects_overloaded_shards(tmp_path: Path) -> None:
+    """A capped plan can exceed the full suite's wall-time budget."""
+    files = _files(tmp_path, 2)
+    durations = dict.fromkeys(files, 300.0)
+    plan = sharding.budget_plan(files, durations, tmp_path, max_shards=1)
+    with pytest.raises(AssertionError, match="wall-time budget"):
+        _assert_budget_plan(plan, files, durations, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("copies", "message"), [(0, "missing split node"), (2, "duplicate split node")]
+)
+def test_budget_check_requires_each_split_node_once(
+    tmp_path: Path, copies: int, message: str
+) -> None:
+    """File coverage alone cannot detect a lost or repeated slice."""
+    files = _files(tmp_path, 1)
+    durations = {f"{files[0]}::test_one[{i}]": 300.0 for i in range(2)}
+    plan = sharding.budget_plan(files, durations, tmp_path)
+    slices = plan["shards"][0]["nodes"][files[0]]
+    slices[0] *= copies
+    with pytest.raises(AssertionError, match=message):
+        _assert_budget_plan(plan, files, durations, tmp_path)
 
 
 def test_planner_exposes_every_shard_to_routing(
