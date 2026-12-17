@@ -32,6 +32,8 @@ class _References:
     ids: dict[str, UUID] = field(default_factory=dict)
     flows: set[UUID] = field(default_factory=set)
     runs: set[UUID] = field(default_factory=set)
+    sessions: set[UUID] = field(default_factory=set)
+    commands: set[str] = field(default_factory=set)
 
     def add(self, key: str, value: Any) -> None:
         """Accept repeated envelope and payload links only if they agree."""
@@ -41,7 +43,7 @@ class _References:
         if self.ids.setdefault(key, identifier) != identifier:
             raise ValueError("Conflicting event references")
 
-    def read(self, fields: dict) -> None:
+    def read(self, fields: dict, *, owner_notice: bool = False) -> None:
         """Read routing fields only, never inspect arbitrary tool or turn text."""
         for key in (
             "flow_id",
@@ -53,17 +55,51 @@ class _References:
             "audit_log_id",
         ):
             self.add(key, fields.get(key))
+        if not owner_notice:
+            if (
+                fields.get("consent_owner_id") is not None
+                or fields.get("tool_name") == "owner_consent"
+                or fields.get("type") == "owner_consent"
+                or fields.get("action") == "owner_consent"
+            ):
+                raise ValueError("Invalid audience")
+            self.add("approval_id", fields.get("approval_request_id"))
         self.add("execution_id", fields.get("flow_execution_id"))
         self.add("execution_id", fields.get("current_execution_id"))
+        self.add("retry_of_api_usage_id", fields.get("retry_of_api_usage_id"))
+        for key in (
+            "parent_execution_id",
+            "root_execution_id",
+            "retry_of_execution_id",
+            "resume_execution_id",
+            "resume_from_execution_id",
+            "resume_root_execution_id",
+        ):
+            if fields.get(key) is not None:
+                self.runs.add(UUID(str(fields[key])))
+        for key in ("parent_session_id", "root_session_id", "history_session_id"):
+            if fields.get(key) is not None:
+                self.sessions.add(UUID(str(fields[key])))
         principal = fields.get("runtime_principal")
         principal = principal if isinstance(principal, dict) else {}
         for kind, value in (
             (fields.get("session_source_type"), fields.get("session_source_id")),
             (fields.get("runtime_principal_type"), fields.get("runtime_principal_id")),
             (principal.get("type"), principal.get("id")),
+            (fields.get("subject_type"), fields.get("subject_id")),
+            (fields.get("resource_type"), fields.get("resource_id")),
         ):
             if kind == "flow_execution":
-                self.add("execution_id", str(value).partition(":")[0])
+                source = str(value)
+                if source[36:37] in (":", "-"):
+                    source = source[:36]
+                self.add("execution_id", source)
+            elif kind == "flow":
+                self.add("flow_id", value)
+            elif kind in ("runtime_session", "approval", "model_gateway"):
+                self.add(
+                    "api_usage_id" if kind == "model_gateway" else f"{kind}_id", value
+                )
         for key, target in (
             ("flow_ids", self.flows),
             ("running_execution_ids", self.runs),
@@ -89,6 +125,13 @@ class _References:
                     and current == runtime
                     and realtime_visibility.session_pruned(db, current)
                 )
+            # Walk ancestry here with cycle detection. Ancestor executions
+            # need not be the same as the current session's execution.
+            links = dict(links)
+            parents = (
+                links.pop("parent_session_id", None),
+                links.pop("root_session_id", None),
+            )
             if current == runtime:
                 self.read(links)
             else:
@@ -96,8 +139,7 @@ class _References:
                 ancestor.read(links)
                 if not ancestor.ordinary(db, account_id):
                     return False
-            for key in ("parent_session_id", "root_session_id"):
-                parent = links.get(key)
+            for parent in parents:
                 if parent is not None and parent not in seen:
                     pending.add(parent)
         return True
@@ -112,15 +154,15 @@ class _References:
             if receipt is None:
                 return False
             self.read(receipt)
-            key = {
-                "flow": "flow_id",
-                "flow_execution": "execution_id",
-                "runtime_session": "runtime_session_id",
-                "approval": "approval_id",
-                "model_gateway": "api_usage_id",
-            }.get(str(receipt.get("resource_type")))
-            if key:
-                self.add(key, receipt.get("resource_id"))
+        for command in self.commands:
+            route = realtime_visibility.command_links(db, account_id, command)
+            if route is None:
+                return False
+            self.read(route)
+        if "retry_of_api_usage_id" in ids and not _References(
+            ids={"api_usage_id": ids["retry_of_api_usage_id"]}
+        ).ordinary(db, account_id):
+            return False
         for key, lookup in (
             ("approval_id", realtime_visibility.approval_links),
             ("api_usage_id", realtime_visibility.usage_links),
@@ -130,6 +172,11 @@ class _References:
                 if links is None:
                     return False
                 self.read(links)
+        for session in self.sessions:
+            if session != ids.get("runtime_session_id") and not ordinary_session(
+                db, account_id, session
+            ):
+                return False
         if "runtime_session_id" in ids and not self.read_runtime(
             db, account_id, ids["runtime_session_id"]
         ):
@@ -216,26 +263,53 @@ async def event_visible(data: dict, account_id: str | None) -> bool:
     ):
         return False
     kind = data.get("type")
+    owner_notice = bool(
+        account_id
+        and data.get("consent_owner_id")
+        and data.get("tool_name") == "owner_consent"
+        and isinstance(kind, str)
+        and kind.startswith("approval_")
+    )
     if kind == "agent_log_line" and not all(
         data.get(key) for key in ("account_id", "flow_id", "execution_id")
     ):
         return False
     try:
         refs = _References()
-        refs.read(data)
-        refs.read(payload)
-        if not (refs.ids or refs.flows or refs.runs):
-            # A lifecycle frame without its subject cannot be classified.
-            from preloop.services.execution_realtime import LIFECYCLE_TYPES
+        from preloop.services.execution_realtime import LIFECYCLE_TYPES
 
-            return (
-                kind not in LIFECYCLE_TYPES
-                and data.get("topic") != "flow_executions"
-                and not any(
-                    isinstance(value, str) and value.startswith("runtime_session_")
-                    for value in (kind, payload.get("action"))
-                )
-            )
+        topic = data.get("topic")
+        for fields in (data, payload):
+            refs.read(fields, owner_notice=fields is data and owner_notice)
+            for key in ("details", "metadata", "fleet_context", "gateway_subject"):
+                nested = fields.get(key)
+                if isinstance(nested, dict):
+                    refs.read(nested)
+        if topic == "agent_control":
+            for message in (
+                payload,
+                payload.get("agent_payload"),
+                payload.get("payload"),
+            ):
+                if isinstance(message, dict):
+                    refs.read(message)
+                    if message.get("command_id") is not None:
+                        refs.commands.add(str(message["command_id"]))
+        runtime_notice = topic == "runtime_sessions" or any(
+            isinstance(value, str) and value.startswith("runtime_session_")
+            for value in (kind, payload.get("action"))
+        )
+        if runtime_notice:
+            refs.add("runtime_session_id", payload.get("id"))
+        if (
+            kind in LIFECYCLE_TYPES
+            or topic == "flow_executions"
+            or data.get("sequence_domain") == "execution"
+            or "fleet_context" in payload
+        ) and "execution_id" not in refs.ids:
+            return False
+        if not (refs.ids or refs.flows or refs.runs or refs.sessions or refs.commands):
+            return not runtime_notice
         if not account_id:
             return False
         account = UUID(account_id)

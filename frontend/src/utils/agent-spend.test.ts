@@ -1,5 +1,6 @@
 import { expect } from '@open-wc/testing';
 import {
+  aggregateSpend,
   agentSpendOf,
   agentSpendSortValue,
   modelSpendOf,
@@ -35,6 +36,37 @@ describe('agent spend', () => {
       agentSpendOf({ estimated_cost: null, cost_unpriced_requests: null }, true)
     ).to.deep.equal({ kind: 'unpriced', count: null });
     expect(agentSpendOf({}, true)).to.deep.equal({ kind: 'unknown' });
+  });
+
+  it('keeps incomplete zero amounts and missing amounts out of priced totals', () => {
+    for (const missing of [null, 2]) {
+      expect(
+        agentSpendOf(
+          { estimated_cost: 0, cost_unpriced_requests: missing },
+          true
+        ).kind
+      ).to.equal('unpriced');
+      expect(
+        aggregateSpend({ estimated_cost: 0, unpriced_requests: missing }).kind
+      ).to.equal('unpriced');
+    }
+    expect(
+      aggregateSpend({ estimated_cost: null, unpriced_requests: 0 }).kind
+    ).to.equal('unknown');
+    expect(
+      agentSpendOf({ estimated_cost: 0.0001, cost_unpriced_requests: 1 }, true)
+    ).to.deep.equal({ kind: 'amount', value: 0.0001, unpriced: 1 });
+    expect(
+      modelSpendOf(
+        {
+          estimated_cost: 0,
+          subscription_request_count: 0,
+          unpriced_request_count: null,
+        },
+        true,
+        true
+      ).kind
+    ).to.equal('unknown');
   });
 
   it('ties hidden and unknown figures below every amount', () => {

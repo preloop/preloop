@@ -325,13 +325,29 @@ def test_gateway_usage_filters_by_ai_model_id(db_session, create_account, create
         },
         account_id=account.id,
     )
+    from preloop.models import crud, models
+
+    runs = []
+    for name in ("Flow A", "Flow B"):
+        flow = crud.CRUDBase(models.Flow).create(
+            db_session,
+            obj_in=dict(
+                account_id=account.id, name=name, prompt_template="", agent_config={}
+            ),
+            commit=False,
+        )
+        runs.append(
+            crud.CRUDBase(models.FlowExecution).create(
+                db_session, obj_in=dict(flow_id=flow.id, status="RUNNING"), commit=False
+            )
+        )
     session_a = crud_runtime_session.upsert_by_source(
         db_session,
         account_id=account.id,
         session_source_type="custom",
         session_source_id="session-a",
         runtime_principal_type="flow_execution",
-        runtime_principal_id="flow-a",
+        runtime_principal_id=str(runs[0].id),
         runtime_principal_name="Flow A",
         started_at=datetime.now(timezone.utc),
         last_activity_at=datetime.now(timezone.utc),
@@ -342,7 +358,7 @@ def test_gateway_usage_filters_by_ai_model_id(db_session, create_account, create
         session_source_type="custom",
         session_source_id="session-b",
         runtime_principal_type="flow_execution",
-        runtime_principal_id="flow-b",
+        runtime_principal_id=str(runs[1].id),
         runtime_principal_name="Flow B",
         started_at=datetime.now(timezone.utc),
         last_activity_at=datetime.now(timezone.utc),

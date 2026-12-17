@@ -250,6 +250,7 @@ def _bind(db: Session, row: models.FlowConversation, age: int) -> models.Runtime
         db,
         account_id=row.account_id,
         session_source_type="flow_execution",
+        for_execution=True,
         session_source_id=str(run.id),
         started_at=datetime.now(UTC) - timedelta(minutes=age),
     )
@@ -396,6 +397,7 @@ def test_unbound_host_has_no_public_fallback(
         db_session,
         account_id=test_user.account_id,
         session_source_type="flow_execution",
+        for_execution=True,
         session_source_id=str(run.id),
         started_at=datetime.now(UTC),
     )

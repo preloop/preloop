@@ -236,13 +236,9 @@ def test_execution_session_close_and_stored_copy(ordinary: bool) -> None:
         "session_source_type": session.session_source_type,
         "session_source_id": session.session_source_id,
     }
-    with (
-        patch(
-            "preloop.services.flow_runtime_token.crud_runtime_session.get_by_source",
-            return_value=session,
-        ),
-        patch.object(outbox, "enqueue_event") as queue,
-    ):
+    session.ended_at = NOW
+    db.scalars.return_value.one_or_none.return_value = session
+    with patch.object(outbox, "enqueue_event") as queue:
         assert end_flow_execution_runtime_session(
             db, account_id=session.account_id, execution_id=session.session_source_id
         )
@@ -335,13 +331,9 @@ def test_routing_failure_preserves_retirement() -> None:
         session_source_id=str(delivery.subject_id),
     )
     db.execute.side_effect = SQLAlchemyError("unavailable")
-    with (
-        patch(
-            "preloop.services.flow_runtime_token.crud_runtime_session.get_by_source",
-            return_value=session,
-        ),
-        patch.object(outbox, "enqueue_event") as queue,
-    ):
+    session.ended_at = NOW
+    db.scalars.return_value.one_or_none.return_value = session
+    with patch.object(outbox, "enqueue_event") as queue:
         assert end_flow_execution_runtime_session(
             db, account_id=session.account_id, execution_id=session.session_source_id
         )

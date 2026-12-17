@@ -3,7 +3,7 @@
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -560,3 +560,62 @@ def test_runtime_projection_checks_indirect_run_sources(database: MagicMock) -> 
     assert "api_usage.runtime_principal_type" in sql
     assert "api_usage.runtime_principal_id" in sql
     assert "agent_control_command.flow_execution_id" in sql
+
+
+@pytest.mark.asyncio
+async def test_scope_lookup_once_off_loop(database: MagicMock) -> None:
+    """One notice needs a single routing lookup regardless of listener count."""
+    from threading import get_ident
+
+    manager = WebSocketManager()
+    first, second, unrelated = (AsyncMock() for _ in range(3))
+    for member in (first, second):
+        await manager.connect_with_account(member, str(ACCOUNT))
+    await manager.connect_with_account(unrelated, str(uuid4()))
+    threads: list[int] = []
+
+    def scope() -> tuple[UUID, UUID]:
+        threads.append(get_ident())
+        return ACCOUNT, FLOW
+
+    database.execute.return_value.one_or_none.side_effect = scope
+    await manager.broadcast_json(
+        {"type": "status_update", "execution_id": str(RUN)}, str(ACCOUNT)
+    )
+    assert len(threads) == 1 and threads[0] != get_ident()
+    first.send_text.assert_awaited_once()
+    second.send_text.assert_awaited_once()
+    unrelated.send_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stale_execution_snapshot_preserves_unstored_logs(
+    database: MagicMock,
+) -> None:
+    """An ordinary local snapshot does not override the current routing scope."""
+    from preloop.services import flow_orchestrator
+    from tests.services.test_private_execution_events import _run
+
+    run = _run(False)
+    with (
+        patch(
+            "preloop.services.execution_realtime.stamp_execution_event_async",
+            side_effect=lambda event, **kwargs: event,
+        ),
+        patch.object(flow_orchestrator.crud_flow_execution_log, "append_logs") as store,
+    ):
+        await run._publish_update("agent_log_line", {})
+        await run._publish_update("agent_log_line", {}, stored_log_id=str(uuid4()))
+        run.nats_client.publish.assert_not_awaited()
+        store.assert_called_once()
+        [(execution, saved)] = store.call_args.args[1]
+        assert execution == str(run.execution_log.id)
+        assert saved["type"] == "agent_log_line" and saved["_persistence_id"]
+
+        database.execute.return_value.one_or_none.return_value = (
+            run.flow.account_id,
+            run.flow.id,
+        )
+        await run._publish_update("agent_log_line", {})
+        run.nats_client.publish.assert_awaited_once()
+        store.assert_called_once()

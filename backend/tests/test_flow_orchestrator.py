@@ -140,6 +140,16 @@ def test_flow(db_session: Session, test_account: Account, test_user: User) -> Fl
 
 
 @pytest.fixture
+def realtime_reads(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve the run in the test transaction, invisible to another connection."""
+    lookup = AsyncMock(side_effect=lambda operation: operation(db_session))
+    monkeypatch.setattr(
+        "preloop.services.realtime_visibility.run_db_async",
+        lookup,
+    )
+
+
+@pytest.fixture
 def mock_nats_client():
     """Create a mock NATS client."""
     mock_client = AsyncMock()
@@ -234,6 +244,7 @@ class TestFlowExecutionOrchestrator:
     """Test suite for FlowExecutionOrchestrator."""
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("realtime_reads")
     async def test_full_lifecycle_success(
         self,
         db_session: Session,
@@ -696,6 +707,7 @@ class TestFlowExecutionOrchestrator:
         pass
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("realtime_reads")
     async def test_nats_updates_published(
         self,
         db_session: Session,
@@ -922,6 +934,7 @@ class TestFlowExecutionOrchestrator:
             assert orchestrator.execution_log.end_time is not None
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("realtime_reads")
     async def test_nats_publish_error_handling(
         self,
         db_session: Session,

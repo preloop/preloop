@@ -41,6 +41,7 @@ from preloop.models.crud import (
     crud_approval_request,
     crud_approval_scope_grant,
 )
+from preloop.models.crud.owner_consent import visible_approval
 from preloop.models.db.session import get_async_db_session, get_db_session
 from preloop.models.models import ApprovalRequest
 from preloop.models.models.user import User
@@ -324,6 +325,22 @@ def _visible_request(
     return row
 
 
+def _decision_ids(db: Session, user: User, ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """Filter a selection before handing any ids to the decision service."""
+    return crud_approval_request.visible_ids(
+        db, ids=ids, account_id=user.account_id, viewer_id=_consent_viewer(user)
+    )
+
+
+async def _require_visible_decision(
+    db: Session, user: User, request_id: uuid.UUID
+) -> None:
+    """Reject hidden requests before the service loads status or arguments."""
+    visible = await run_db_off_loop(lambda: _decision_ids(db, user, [request_id]))
+    if request_id not in visible:
+        raise HTTPException(404, "Approval request not found")
+
+
 def _check_approval_permission(
     permission: str,
     *,
@@ -533,15 +550,16 @@ def get_approval_request_stats(
     before paging.
     """
     ensure_permission_in_oss(db, current_user, "view_approvals")
-    crud_approval_request.expire_stale_pending(db, account_id=current_user.account_id)
+    viewer_id = _consent_viewer(current_user)
+    crud_approval_request.expire_stale_pending(
+        db, account_id=current_user.account_id, visibility=visible_approval(viewer_id)
+    )
     return ApprovalRequestStats(
         **crud_approval_request.stats_by_account(
-            db,
-            account_id=current_user.account_id,
-            viewer_id=_consent_viewer(current_user),
+            db, account_id=current_user.account_id, viewer_id=viewer_id
         ),
         chat_delivery_failures=crud_approval_request.pending_chat_failures(
-            db, current_user.account_id, viewer_id=_consent_viewer(current_user)
+            db, current_user.account_id, viewer_id=viewer_id
         ),
     )
 
@@ -1017,6 +1035,7 @@ async def approve_request(
     base_url = os.getenv("PRELOOP_URL", str(request.base_url).rstrip("/"))
 
     async with get_async_db_session() as async_db:
+        await _require_visible_decision(db, current_user, request_id)
         approval_service = ApprovalService(async_db, base_url)
 
         # Get approval request
@@ -1121,6 +1140,7 @@ async def decline_request(
     base_url = os.getenv("PRELOOP_URL", str(request.base_url).rstrip("/"))
 
     async with get_async_db_session() as async_db:
+        await _require_visible_decision(db, current_user, request_id)
         approval_service = ApprovalService(async_db, base_url)
 
         # Get approval request
@@ -1229,6 +1249,7 @@ async def decide_request(
     base_url = os.getenv("PRELOOP_URL", str(request.base_url).rstrip("/"))
 
     async with get_async_db_session() as async_db:
+        await _require_visible_decision(db, current_user, request_id)
         approval_service = ApprovalService(async_db, base_url)
 
         # Get approval request
@@ -1350,25 +1371,28 @@ async def decide_requests_batch(
     base_url = os.getenv("PRELOOP_URL", str(request.base_url).rstrip("/"))
 
     fields = requester_fields(current_user)
-    if any(fields.values()):
 
-        def check_batch_requester(session: Session) -> None:
+    def check_batch_requester(session: Session) -> set[uuid.UUID]:
+        visible = _decision_ids(session, current_user, decision.unique_ids)
+        if visible and any(fields.values()):
             key = vars(current_user).get("_auth_api_key")
             if key is not None:
                 require_decision_key_scope(session, key)
             candidates = crud_approval_request.requiring_credential_check(
                 session,
                 account_id=current_user.account_id,
-                ids=decision.unique_ids,
+                ids=list(visible),
                 **fields,
             )
             for candidate in candidates:
                 require_decision_credential(session, current_user, candidate)
 
-        if isinstance(sync_db, Session):
-            await run_db_off_loop(lambda: check_batch_requester(sync_db))
-        else:
-            await db.run_sync(check_batch_requester)
+        return visible
+
+    if isinstance(sync_db, Session):
+        visible_ids = await run_db_off_loop(lambda: check_batch_requester(sync_db))
+    else:
+        visible_ids = await db.run_sync(check_batch_requester)
 
     results: list[ApprovalBatchItemResult] = []
     approval_service = ApprovalService(db, base_url)
@@ -1378,7 +1402,11 @@ async def decide_requests_batch(
     # timeline events and broadcasts, and several of those running at once
     # against one session is how a batch turns into a deadlock.
     for request_id in decision.unique_ids:
-        approval_request = await approval_service.get_approval_request(request_id)
+        approval_request = (
+            await approval_service.get_approval_request(request_id)
+            if request_id in visible_ids
+            else None
+        )
         if not approval_request:
             results.append(
                 ApprovalBatchItemResult(

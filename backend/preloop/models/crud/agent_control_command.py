@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Union
 
-from sqlalchemy import String, func, or_, select, update
+from sqlalchemy import ColumnElement, String, and_, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_execution, ordinary_session_id
 
 from .base import CRUDBase
 
@@ -69,6 +70,29 @@ class SessionNoteSummary:
 # ``list_notes`` still returns those rows: the composer is the history of what
 # was written, including a withdrawal.
 NOTE_STATUSES_THAT_STEER = ("pending", "claimed", "delivered", "acked")
+
+
+def _ordinary_target(account_id: Any, agent_id: Any = None) -> ColumnElement[bool]:
+    """Apply the resource boundary even when addressed by receipt or agent."""
+    target = models.AgentControlCommand
+    return and_(
+        or_(
+            target.runtime_session_id.is_(None),
+            ordinary_session_id(
+                target.runtime_session_id, account_id, agent_id=agent_id
+            ),
+        ),
+        or_(
+            target.flow_execution_id.is_(None),
+            select(models.FlowExecution.id)
+            .where(
+                models.FlowExecution.id == target.flow_execution_id,
+                ordinary_execution(),
+            )
+            .correlate(target)
+            .exists(),
+        ),
+    )
 
 
 class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
@@ -132,6 +156,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
     ) -> Optional[AgentControlCommand]:
         """Read the consumer's in-flight receipt, including after share revocation."""
         query = select(self.model).where(
+            _ordinary_target(account_id, managed_agent_id),
             or_(
                 self.model.account_id == account_id,
                 self.model.consuming_account_id == account_id,
@@ -314,6 +339,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         ack or mark delivery for another agent's commands.
         """
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.command_id == command_id,
         )
@@ -335,6 +361,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
     ) -> Optional[AgentControlCommand]:
         """Transition a pending command to delivered (idempotent)."""
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.command_id == command_id,
             AgentControlCommand.status == "pending",
@@ -374,6 +401,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         log and continue — acks are tolerant, never errors.
         """
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.command_id == command_id,
             AgentControlCommand.status.in_(["pending", "delivered"]),
@@ -414,6 +442,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
     ) -> Optional[AgentControlCommand]:
         """Mark a command as failed when no delivery channel was available."""
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.command_id == command_id,
             AgentControlCommand.kind == "command",
@@ -475,6 +504,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             The command row, or None when it does not exist.
         """
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.command_id == command_id,
             AgentControlCommand.kind == "command",
@@ -529,7 +559,9 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         ``limit`` caps how many envelopes are loaded per reconnect so a
         long offline period cannot flood the WebSocket or RAM.
         """
-        query = db.query(AgentControlCommand)
+        query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id)
+        )
         if account_id is not None:
             query = query.filter(AgentControlCommand.account_id == account_id)
         return (
@@ -576,6 +608,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         """
         now = now or datetime.now(timezone.utc)
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id),
             or_(
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.consuming_account_id == account_id,
@@ -642,6 +675,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         record = (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id, managed_agent_id),
                 or_(
                     AgentControlCommand.account_id == account_id,
                     AgentControlCommand.consuming_account_id == account_id,
@@ -763,6 +797,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         updated = (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id, managed_agent_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.managed_agent_id == managed_agent_id,
                 AgentControlCommand.command_id.in_(command_ids),
@@ -791,7 +826,9 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         commit: bool = True,
     ) -> int:
         """Mark pending commands past their expires_at as expired."""
-        query = db.query(AgentControlCommand)
+        query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id, managed_agent_id)
+        )
         if account_id is not None:
             query = query.filter(AgentControlCommand.account_id == account_id)
         if managed_agent_id is not None:
@@ -823,6 +860,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         return (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id, managed_agent_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.managed_agent_id == managed_agent_id,
                 AgentControlCommand.kind == "command",
@@ -902,6 +940,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         return (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.command_id == note_id,
                 AgentControlCommand.kind == "note",
@@ -921,6 +960,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         state: Optional[str] = None,
     ) -> Any:
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.kind == "note",
             # Keyed hook prompts have their own sender-scoped queue and receipt.
@@ -1032,6 +1072,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
                 & (AgentControlCommand.runtime_session_id.is_(None))
             )
         query = db.query(AgentControlCommand).filter(
+            _ordinary_target(account_id),
             AgentControlCommand.account_id == account_id,
             AgentControlCommand.kind == "note",
             AgentControlCommand.status == "pending",
@@ -1067,6 +1108,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
     def _native_ci_notes(self, db: Session) -> Any:
         note = AgentControlCommand
         return db.query(note).filter(
+            _ordinary_target(None),
             note.kind == "note",
             note.source == "flow_event",
             note.flow_execution_id.is_not(None),
@@ -1145,7 +1187,8 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         return (
             self._native_ci_notes(db)
             .filter(
-                note.account_id == account_id, note.flow_execution_id == execution_id
+                note.account_id == account_id,
+                note.flow_execution_id == execution_id,
             )
             .order_by(note.created_at.desc(), note.id.desc())
             .limit(50)
@@ -1258,6 +1301,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         statement = (
             update(AgentControlCommand)
             .where(
+                _ordinary_target(account_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.kind == "note",
                 AgentControlCommand.runtime_session_id == runtime_session_id,
@@ -1280,6 +1324,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         return int(
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.kind == "note",
                 AgentControlCommand.status.in_(["pending", "claimed"]),
@@ -1315,6 +1360,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         changed = (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id),
                 AgentControlCommand.account_id == account_id,
                 or_(
                     AgentControlCommand.managed_agent_id == managed_agent_id,
@@ -1347,6 +1393,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         rows = (
             db.query(AgentControlCommand)
             .filter(
+                _ordinary_target(account_id),
                 AgentControlCommand.account_id == account_id,
                 AgentControlCommand.runtime_session_id == runtime_session_id,
                 AgentControlCommand.kind == "note",

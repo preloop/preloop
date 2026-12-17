@@ -279,7 +279,10 @@ Every console background comes from one surface ladder declared per theme at doc
 Each person can switch to the new console frame from the person menu
 (`console-frame-switch`). The choice is stored per person, never per browser,
 and the old frame stays the default. The router and shell share one in-memory
-read of the choice, profile, features and account label. Until it resolves,
+read of the choice, profile and features. Only a verified member who opted
+in starts the navigation and account label reads. The opening page can reuse
+a matching account response once. A missing or late choice falls back to
+Classic after one second. While the frame is being selected,
 the console shows a neutral loading header. This matters on a direct link to
 `/console/sessions`, which opens runtime sessions in the new frame and
 conversations in the previous one. Explicit `view=continue`, `view=all` and

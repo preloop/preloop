@@ -1,3 +1,4 @@
+import { forgetAgentSnapshots } from './agent-spend';
 import '../../components/builtin-agent-settings';
 import '../../components/agent-page-activity';
 import { takeAgentPageReturn } from '../../components/agent-page-activity';
@@ -284,6 +285,19 @@ export class AgentDetailView extends LitElement {
 
   @state()
   private aggregate: ManagedAgentUsageAggregate | null = null;
+
+  // Section reads race the lightweight identity. A refusal on any one of
+  // them wins over earlier figures until the next full detail load.
+  @state() private spendWithheld = false;
+
+  private checkSpendAccess(agent: ManagedAgentSummary): void {
+    if (agent?.cost_withheld || agent?.is_shared) {
+      if (!this.spendWithheld) void forgetAgentSnapshots();
+      this.spendWithheld = true;
+      this.aggregate = null;
+      this.usageByModel = [];
+    }
+  }
 
   /** Machines the agent is reported on; empty when unknown. */
   @state()
@@ -1756,6 +1770,7 @@ export class AgentDetailView extends LitElement {
         this.associatedFlowsLoaded = false;
         this.associatedFlows = [];
       }
+      this.spendWithheld = false;
       this.aggregate = null;
       this.usageByModel = [];
       this.modelCostWithheld = false;
@@ -1787,6 +1802,7 @@ export class AgentDetailView extends LitElement {
       await Promise.all([
         identity.then((detail) => {
           if (generation !== this.detailLoadGeneration) return detail;
+          this.checkSpendAccess(detail.agent);
           this.agent = detail.agent;
           this.devices = detail.devices ?? [];
           this.selectedOwnerUserId = detail.agent.owner_user_id ?? '';
@@ -1883,11 +1899,13 @@ export class AgentDetailView extends LitElement {
       });
       if (generation !== this.spendGeneration || agentId !== this.agentId)
         return;
-      this.aggregate = detail.aggregate;
+      this.checkSpendAccess(detail.agent);
+      this.aggregate = this.spendWithheld ? null : detail.aggregate;
     } catch (error) {
       if (generation !== this.spendGeneration || agentId !== this.agentId)
         return;
-      if (isNewConsole()) this.aggregate = null;
+      this.aggregate = null;
+      void forgetAgentSnapshots();
       this.spendError =
         error instanceof Error ? error.message : 'Could not load spend';
     } finally {
@@ -1995,6 +2013,7 @@ export class AgentDetailView extends LitElement {
       });
       if (generation !== this.sectionGeneration || agentId !== this.agentId)
         return;
+      this.checkSpendAccess(detail.agent);
       const fresh = detail.sessions;
       if (more) {
         const shown = new Set(this.sessions.map((row) => row.id));
@@ -2057,7 +2076,11 @@ export class AgentDetailView extends LitElement {
    * lacks `view_cost`.
    */
   private modelCostVisible(): boolean {
-    if (this.modelCostWithheld || this.agent?.cost_withheld === true)
+    if (
+      this.spendWithheld ||
+      this.modelCostWithheld ||
+      this.agent?.cost_withheld === true
+    )
       return false;
     return isNewConsole()
       ? this.pagePermission('view_cost')
@@ -2117,6 +2140,7 @@ export class AgentDetailView extends LitElement {
         // An unreadable profile leaves the permissions unknown: no spend.
         this.profilePermissions = profile ? (profile.permissions ?? null) : [];
       }
+      this.checkSpendAccess(detail.agent);
       this.modelCostWithheld = detail.agent?.cost_withheld === true;
       this.usageByModel = this.modelCostVisible() ? detail.usage_by_model : [];
       this.usageError = null;
@@ -2127,8 +2151,8 @@ export class AgentDetailView extends LitElement {
         range !== this.budgetTimeRange
       )
         return;
-      // Say so: with no usage rows the configured model would read as
-      // "$0.00 spent", which is a claim, not a failed read.
+      this.usageByModel = [];
+      this.loadedSections.delete('usage_by_model');
       this.usageError =
         error instanceof Error ? error.message : 'Could not load model usage';
     }
@@ -2481,7 +2505,7 @@ export class AgentDetailView extends LitElement {
     aggregate: ManagedAgentUsageAggregate | null
   ): TemplateResult | typeof nothing {
     if (!this.agent) return nothing;
-    const requests = aggregate?.total_requests ?? 0;
+    const requests = aggregate?.total_requests;
     const reference = this.agent.session_reference;
     return html`
       <div class="summary-strip" role="region" aria-label="Agent summary">
@@ -2509,7 +2533,7 @@ export class AgentDetailView extends LitElement {
           aria-busy=${this.spendLoading ? 'true' : 'false'}
         >
           ${this.spendLoading ? html`<span role="status">${this.aggregate ? 'Updating spend…' : 'Loading spend…'}</span>` : nothing}
-          ${this.spendError ? html`<span role="status">Spend unavailable${this.aggregate ? '; showing previous values' : ''}</span>` : nothing}
+          ${this.spendError ? html`<span role="status">Spend unavailable</span>` : nothing}
           <span class="strip-label"
             >Estimated spend · ${this.spendRangeLabel()}</span
           >
@@ -2531,8 +2555,8 @@ export class AgentDetailView extends LitElement {
           ${this.renderWithoutSubscriptions(aggregate)}
           <span
             class="strip-requests"
-            title=${aggregate ? `${formatCountExact(requests)} request${requests === 1 ? '' : 's'}` : 'Usage unavailable'}
-            >${aggregate ? formatCount(requests) : '—'}
+            title=${requests != null ? `${formatCountExact(requests)} request${requests === 1 ? '' : 's'}` : 'Usage unavailable'}
+            >${requests != null ? formatCount(requests) : '—'}
             request${requests === 1 ? '' : 's'}</span
           >
           <time-range-select
@@ -2570,7 +2594,14 @@ export class AgentDetailView extends LitElement {
   private renderWithoutSubscriptions(
     aggregate: ManagedAgentUsageAggregate | null
   ): TemplateResult | typeof nothing {
-    if (!aggregate?.subscription_usage?.request_count) return nothing;
+    if (
+      !aggregate?.subscription_usage?.request_count ||
+      this.spendWithheld ||
+      aggregate.unpriced_requests === null ||
+      aggregate.unpriced_requests ||
+      aggregate.estimated_cost == null
+    )
+      return nothing;
     const estimate = subscriptionEstimate(
       aggregate.estimated_cost,
       aggregate.subscription_usage
@@ -2924,6 +2955,7 @@ export class AgentDetailView extends LitElement {
     ]);
     if (generation !== this.detailLoadGeneration) return;
     this.desktopEndpoints = endpoints;
+    this.profilePermissions = profile ? (profile.permissions ?? null) : [];
     this.canControlDesktop = canTakeDesktopControl(profile);
     this.primaryAdmin = !!(profile?.is_account_owner || profile?.is_superuser);
     this.canManageAgents =
@@ -3024,6 +3056,8 @@ export class AgentDetailView extends LitElement {
           ? (nextActivityAt ?? this.agent.last_request_at)
           : this.agent.last_request_at,
     };
+    if (payload.cost_withheld === true)
+      this.checkSpendAccess({ ...this.agent, cost_withheld: true });
     if (type === 'model_gateway_call' && this.aggregate) {
       this.aggregate = {
         ...this.aggregate,
@@ -3035,7 +3069,10 @@ export class AgentDetailView extends LitElement {
           this.aggregate.failed_requests +
           ((payload.status_code ?? 200) >= 400 ? 1 : 0),
         estimated_cost:
-          this.aggregate.estimated_cost + Number(payload.estimated_cost ?? 0),
+          this.aggregate.estimated_cost == null ||
+          payload.estimated_cost == null
+            ? this.aggregate.estimated_cost
+            : this.aggregate.estimated_cost + Number(payload.estimated_cost),
         // A call with tokens and no price is not a free call.
         unpriced_requests:
           // An explicit null; a payload masked for a reader without
@@ -6359,7 +6396,10 @@ export class AgentDetailView extends LitElement {
       );
     }
 
-    const aggregate = this.aggregate;
+    const aggregate =
+      this.spendWithheld || !this.classicPermission('view_cost')
+        ? null
+        : this.aggregate;
     return html`
       <view-header headerText=${this.agent.display_name}>
         <div slot="top" style="margin-bottom: var(--sl-spacing-small);">

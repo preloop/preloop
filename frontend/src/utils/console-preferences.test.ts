@@ -1,6 +1,11 @@
 import { expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { invalidateApiCaches } from '../api';
+import {
+  getAccountDetails,
+  getAccountOrganization,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../api';
 import { LOCATION_CHANGED, router, type RouterCommands } from '../router';
 import {
   consoleSwitchState,
@@ -43,6 +48,7 @@ describe('console preferences', () => {
   let patches: Partial<ConsolePreferences>[];
   let allowed: Record<string, string[]>;
   beforeEach(() => {
+    invalidateApiCaches();
     localStorage.setItem('accessToken', 'synthetic');
     server = initial();
     patches = [];
@@ -74,6 +80,7 @@ describe('console preferences', () => {
     });
   });
   afterEach(async () => {
+    invalidateApiCaches();
     await setConsoleFramesAvailable(false);
     sinon.restore();
     history.replaceState(null, '', start);
@@ -157,7 +164,9 @@ describe('console preferences', () => {
         const ready = sinon.spy();
         void prepareConsoleFrame().then(ready);
         await started.promise;
-        await clock.tickAsync(1500);
+        await clock.tickAsync(999);
+        expect(ready.called).to.be.false;
+        await clock.tickAsync(1);
         expect(request.calledOnce).to.be.true;
         expect(ready.calledOnce).to.be.true;
         expect(ready.firstCall.args[0].profile.id).to.equal('member');
@@ -282,6 +291,112 @@ describe('console preferences', () => {
       expect(await setNewConsole(true)).to.be.false;
     }
   });
+
+  function stubIdentity(): void {
+    fetch
+      .withArgs(sinon.match(/auth\/users\/me$/))
+      .callsFake(async () =>
+        json({ id: 'member', account_id: 'account', permissions: [] })
+      );
+    fetch
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () => json({ features: {} }));
+  }
+
+  it('does not activate or request a label or mask for an unavailable profile', async () => {
+    stubIdentity();
+    server.new_console = true;
+    fetch.withArgs(sinon.match(/auth\/users\/me$/)).resolves(json({}, 403));
+    await prepareConsoleFrame();
+    expect(isNewConsole()).to.be.false;
+    expect(consoleSwitchState()).to.equal('hidden');
+    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
+      .to.be.false;
+  });
+
+  it('uses the verified membership label while sharing the pending account read', async () => {
+    stubIdentity();
+    server.new_console = true;
+    fetch
+      .withArgs(sinon.match(/\/features$/))
+      .resolves(json({ features: { multi_account: true } }));
+    fetch.withArgs(sinon.match(/me\/memberships$/)).resolves(
+      json({
+        items: [
+          {
+            account_id: 'account',
+            account_name: 'Selected membership',
+          },
+        ],
+      })
+    );
+    let release!: (response: Response) => void;
+    const account = fetch
+      .withArgs(sinon.match(/account\/details$/))
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    const frame = await prepareConsoleFrame();
+    expect(frame?.accountName).to.equal('Selected membership');
+    const page = getAccountDetails();
+    release(json({ id: 'account', organization_name: 'Organization' }));
+    expect((await page).organization_name).to.equal('Organization');
+    expect(account.callCount).to.equal(1);
+  });
+
+  it('shares the verified account once with the opening page only', async () => {
+    history.replaceState({}, '', '/console/runs');
+    stubIdentity();
+    server.new_console = true;
+    const account = fetch
+      .withArgs(sinon.match(/account\/details$/))
+      .callsFake(async () =>
+        json({ id: 'account', default_runner_pool: 'pool' })
+      );
+    await Promise.all([prepareConsoleFrame(), prepareConsoleFrame()]);
+    expect((await getAccountOrganization()).default_runner_pool).to.equal(
+      'pool'
+    );
+    expect(account.callCount).to.equal(1);
+    await getAccountOrganization();
+    expect(account.callCount).to.equal(2);
+  });
+
+  for (const boundary of [
+    'path',
+    'profile',
+    'off',
+    'identity',
+    'mismatch',
+    'denied',
+    'write',
+  ]) {
+    it(`does not reuse boot account data after ${boundary}`, async () => {
+      history.replaceState({}, '', '/console/settings/account');
+      stubIdentity();
+      server.new_console = true;
+      const account = fetch.withArgs(sinon.match(/account\/details$/));
+      account.onFirstCall().resolves(
+        json(
+          {
+            id: boundary === 'mismatch' ? 'other' : 'account',
+            organization_name: 'Initial',
+          },
+          boundary === 'denied' ? 403 : 200
+        )
+      );
+      account
+        .onSecondCall()
+        .resolves(json({ id: 'account', organization_name: 'Current' }));
+      await prepareConsoleFrame();
+      if (boundary === 'path') history.replaceState({}, '', '/console/runs');
+      if (boundary === 'profile') invalidateUserProfileCache();
+      if (boundary === 'off') await setNewConsole(false);
+      if (boundary === 'write') await setShowEverything(true);
+      if (boundary === 'identity')
+        window.dispatchEvent(new Event('auth-change'));
+      expect((await getAccountDetails()).organization_name).to.equal('Current');
+      expect(account.callCount).to.equal(2);
+    });
+  }
 
   it('replays a stale pin once, keeps both pins and masks lost access', async () => {
     server.new_console = true;

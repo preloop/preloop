@@ -78,6 +78,24 @@ def _ordinary_run(account_id: UUID, execution_id: Any) -> Any:
 
 def runtime_links(db: Session, account_id: UUID, session_id: UUID) -> dict | None:
     """Resolve the runtime's principals and reject private indirect associations."""
+    from preloop.models.models.flow_execution import AGENT_CONTROL_BINDING_KEY
+
+    run = models.FlowExecution
+    binding_data = run.trigger_event_details[AGENT_CONTROL_BINDING_KEY]
+    # A dispatch may name only the historical runtime, without a receipt.
+    private_dispatch = (
+        select(run.id)
+        .join(models.Flow, models.Flow.id == run.flow_id)
+        .where(
+            models.Flow.account_id == account_id,
+            models.Flow.builtin_agent.is_(True),
+            or_(
+                binding_data["runtime_session_id"].astext == str(session_id),
+                binding_data["history_session_id"].astext == str(session_id),
+            ),
+        )
+        .exists()
+    )
     runtime = models.RuntimeSession
     binding, thread = models.SessionBinding, models.FlowConversation
     usage, activity = models.ApiUsage, models.RuntimeSessionActivity
@@ -85,7 +103,11 @@ def runtime_links(db: Session, account_id: UUID, session_id: UUID) -> dict | Non
     # Guard the UUID cast on historical principal text. Keep the indexed
     # execution id unmodified, even for a source with a generation suffix.
     principal = func.replace(
-        func.split_part(usage.runtime_principal_id, ":", 1), "-", ""
+        func.substring(
+            usage.runtime_principal_id, r"^([a-fA-F0-9-]{36}|[a-fA-F0-9]{32})(?:$|[:-])"
+        ),
+        "-",
+        "",
     )
     principal_id = case(
         (principal.regexp_match("^[a-fA-F0-9]{32}$"), cast(principal, Uuid))
@@ -171,6 +193,7 @@ def runtime_links(db: Session, account_id: UUID, session_id: UUID) -> dict | Non
                 ~unsafe_usage,
                 ~unsafe_activity,
                 ~unsafe_command,
+                ~private_dispatch,
             )
         )
         .mappings()
@@ -222,6 +245,17 @@ def audit_links(db: Session, account_id: UUID, audit_id: UUID) -> dict | None:
                         "session_source_type",
                         "session_source_id",
                         "approval_id",
+                        "approval_request_id",
+                        "parent_execution_id",
+                        "root_execution_id",
+                        "retry_of_execution_id",
+                        "resume_execution_id",
+                        "resume_from_execution_id",
+                        "resume_root_execution_id",
+                        "parent_session_id",
+                        "root_session_id",
+                        "history_session_id",
+                        "retry_of_api_usage_id",
                         "api_usage_id",
                     )
                 ),
@@ -235,11 +269,15 @@ def audit_links(db: Session, account_id: UUID, audit_id: UUID) -> dict | None:
 
 def approval_links(db: Session, account_id: UUID, approval_id: UUID) -> dict | None:
     """Resolve a linked approval without reading arguments or votes."""
+    from .owner_consent import visible_approval
+
     approval = models.ApprovalRequest
     row = (
         db.execute(
             select(approval.execution_id, approval.runtime_session_id).where(
-                approval.account_id == account_id, approval.id == approval_id
+                approval.account_id == account_id,
+                approval.id == approval_id,
+                visible_approval(None),
             )
         )
         .mappings()
@@ -280,3 +318,18 @@ def ordinary_runs(db: Session, account_id: UUID, ids: set[UUID]) -> bool:
         )
     )
     return set(db.scalars(statement)) == ids
+
+
+def command_links(db: Session, account_id: UUID, command_id: str) -> dict | None:
+    """Resolve a reply's routing links without loading the command body."""
+    command = models.AgentControlCommand
+    row = (
+        db.execute(
+            select(command.flow_execution_id, command.runtime_session_id).where(
+                command.account_id == account_id, command.command_id == command_id
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return dict(row) if row is not None else None

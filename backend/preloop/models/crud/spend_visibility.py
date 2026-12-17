@@ -125,8 +125,11 @@ def ordinary_sessions(
         .correlate(binding)
         .exists()
     )
+    from .flow_visibility import ordinary_session_id
+
     ordinary = and_(
         session.id.is_not(None),
+        ordinary_session_id(session.id, account_id),
         _ordinary_source(
             account_id, session.session_source_type, session.session_source_id
         ),

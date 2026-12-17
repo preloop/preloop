@@ -16,6 +16,7 @@ from ..models.optimization_job import (
     OptimizationJobStatus,
 )
 from .base import CRUDBase
+from preloop.models.crud.flow_visibility import ordinary_session_id
 
 
 def _utcnow() -> datetime:
@@ -53,6 +54,7 @@ class CRUDOptimizationJob(CRUDBase[OptimizationJob]):
             .filter(
                 self.model.id == job_id,
                 self.model.account_id == account_id,
+                ordinary_session_id(self.model.runtime_session_id, account_id),
                 self.model.runtime_session_id == runtime_session_id,
             )
             .first()
@@ -105,6 +107,7 @@ class CRUDOptimizationJob(CRUDBase[OptimizationJob]):
             db.query(self.model)
             .filter(
                 self.model.account_id == account_id,
+                ordinary_session_id(self.model.runtime_session_id, account_id),
                 self.model.runtime_session_id == runtime_session_id,
                 self.model.viewer_key == viewer_key,
                 self.model.scope_key == scope_key,

@@ -11,7 +11,7 @@ EXCLUSIVE on ``flow_execution`` failed every attempt on ``lock_timeout``.
 from types import SimpleNamespace
 from typing import List
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.orm import Session
@@ -197,7 +197,17 @@ async def test_release_does_not_expire_execution_before_publish(
         trigger_event_data={"source": "test", "type": "test", "payload": {}},
         nats_client=nats,
     )
+    orchestrator.flow = flow
     orchestrator.execution_log = execution
+    # The relay uses a separate reader that cannot see this transaction.
+    # Materialize its normal result before the monitor releases the session.
+    from preloop.models.crud import realtime_visibility
+
+    scope = realtime_visibility.execution_scope(db_session, UUID(str(execution.id)))
+    assert scope == (account.id, flow.id)
+    monkeypatch.setattr(
+        realtime_visibility, "execution_scope", lambda _db, _execution: scope
+    )
     orchestrator.tool_calls_count = -1
     monkeypatch.setattr(orchestrator, "_persist_live_metrics", AsyncMock())
 

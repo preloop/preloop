@@ -220,7 +220,7 @@ async def test_update_ai_model_repoint_foreign_secret_is_400(
 
 
 @pytest.mark.asyncio
-async def test_delete_ai_model(mock_account: Account, mocker: MockerFixture):
+async def test_delete_ai_model(mock_account: MagicMock, mocker: MockerFixture) -> None:
     """Tests that an AI model is deleted correctly."""
     # Arrange
     model_id = uuid.uuid4()
@@ -228,8 +228,14 @@ async def test_delete_ai_model(mock_account: Account, mocker: MockerFixture):
         "preloop.api.endpoints.ai_models.crud_ai_model",
         new_callable=MagicMock,
     )
-    mock_ai_model = MagicMock(account_id=mock_account.account_id)
+    mock_ai_model = MagicMock(
+        id=model_id, account_id=mock_account.account_id, model_identifier="example"
+    )
     mock_crud_ai_model.get.return_value = mock_ai_model
+
+    dependency = mocker.patch(
+        "preloop.models.crud.crud_flow.has_unsupported_dependency", return_value=False
+    )
 
     # Act
     await maybe_await(
@@ -239,6 +245,15 @@ async def test_delete_ai_model(mock_account: Account, mocker: MockerFixture):
     )
 
     # Assert
+    dependency.assert_any_call(
+        mocker.ANY,
+        account_id=mock_account.account_id,
+        model_ids={str(model_id)},
+        fallback_keys={str(model_id)},
+    )
+    dependency.assert_any_call(
+        mocker.ANY, account_id=mock_account.account_id, fallback_keys={"example"}
+    )
     mock_crud_ai_model.get.assert_called_once_with(db=mocker.ANY, id=model_id)
     mock_crud_ai_model.remove.assert_called_once_with(db=mocker.ANY, id=model_id)
 

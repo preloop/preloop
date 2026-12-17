@@ -22,6 +22,7 @@ from sqlalchemy.orm import Query, Session
 
 from preloop.models import models
 from preloop.models.crud.api_usage import exclude_replay_usage_condition
+from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.services.flow_failure_category import FAILURE_STATUSES
 
 
@@ -69,7 +70,9 @@ class FlowListQuery:
         """Filter a scoped flow query and optionally order it by display values."""
         flow, run, usage = models.Flow, models.FlowExecution, models.ApiUsage
         keys = set() if count else {key.lstrip("-") for key in self.sort}
-        owned: ColumnElement[bool] = flow.account_id == self.account_id
+        owned: ColumnElement[bool] = and_(
+            flow.account_id == self.account_id, ordinary_flow()
+        )
         started = literal(self.since) <= run.start_time
         window = and_(started, run.status != "SKIPPED")
         needs_state = self.search or self.statuses or "status" in keys

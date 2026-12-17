@@ -47,7 +47,10 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from preloop.services.artifact_access import audited_search, search_document_conditions
+from preloop.services.artifact_access import (
+    audited_search,
+    search_document_conditions,
+)
 
 from preloop.config import settings
 
@@ -67,6 +70,7 @@ from ..models.session_search_document import (
     SessionSearchDocument,
 )
 from .base import CRUDBase
+from preloop.models.crud.flow_visibility import ordinary_session_id
 
 #: Text search configuration. This has to be the configuration the corpus is
 #: indexed with (``session_search_document.search_vector`` is generated as
@@ -2092,6 +2096,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         )
         filters = [
             SessionSearchDocument.account_id == account_id,
+            ordinary_session_id(SessionSearchDocument.runtime_session_id, account_id),
             claimable_state,
             SessionSearchDocument.redaction_state == REDACTION_STATE_CLEAR,
             SessionSearchDocument.embedding.is_(None),
