@@ -9,12 +9,29 @@ from sqlalchemy.orm import Session, defer
 
 from preloop.models import models
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
+from preloop.models.crud.upstream_mcp_oauth import INCOMPLETE_SIGN_IN
 from preloop.plugins.account_hooks import (
     VISIBLE_MCP_SERVER,
     extra_visible_ids,
     filter_viewable,
     get_authorizer,
 )
+
+# Only these complete, locally authored diagnostics identify an unfinished
+# discovery sign-in. Never include a stored error or provider response in a page.
+_SIGN_IN_ISSUES = {
+    INCOMPLETE_SIGN_IN: "incomplete",
+    f"{INCOMPLETE_SIGN_IN} Client metadata document (CIMD).": "cimd",
+    f"{INCOMPLETE_SIGN_IN} Dynamic registration (DCR).": "dcr",
+    f"{INCOMPLETE_SIGN_IN} Saved client ID.": "saved",
+    f"{INCOMPLETE_SIGN_IN} Registration method unavailable.": "unavailable",
+    f"{INCOMPLETE_SIGN_IN} Could not read the provider’s sign-in settings.": "discovery",
+    f"{INCOMPLETE_SIGN_IN} Client registration failed.": "registration",
+    (
+        f"{INCOMPLETE_SIGN_IN} Dynamic registration (DCR) rejected the callback URL."
+    ): "callback",
+    f"{INCOMPLETE_SIGN_IN} Could not create the authorization request.": "authorization",
+}
 
 
 def page(
@@ -96,17 +113,50 @@ def _routes(
         )
         .scalar_subquery()
     )
-    servers = select(
-        s.id,
-        personal_state.label("personal_state"),
-        s.name,
-        s.status,
-        s.last_scan_at,
-        s.connection_mode,
-        s.tool_prefix,
-        s.auth_type,
-        (s.account_id != user.account_id).label("shared"),
-    ).where(_visible(db, user))
+    # Older first attempts predate the saved diagnostic. As on the setup
+    # page, a pending account handshake is not evidence of a successful scan.
+    discovery = models.UpstreamMCPOAuthConnection
+    pending = and_(
+        s.status.in_(("active", "error")),
+        func.coalesce(s.last_error, "") == "",
+        discovery.state == "connecting",
+    )
+    issue = case(
+        (pending, "unavailable"),
+        (
+            and_(
+                s.status == "error",
+                discovery.state.in_(
+                    ("connecting", "reconnect_required", "disconnected")
+                ),
+            ),
+            case(_SIGN_IN_ISSUES, value=s.last_error),
+        ),
+    )
+    servers = (
+        select(
+            s.id,
+            personal_state.label("personal_state"),
+            issue.label("sign_in_issue"),
+            s.name,
+            case((pending, "error"), else_=s.status).label("status"),
+            s.last_scan_at,
+            s.connection_mode,
+            s.tool_prefix,
+            s.auth_type,
+            (s.account_id != user.account_id).label("shared"),
+        )
+        .outerjoin(
+            discovery,
+            and_(
+                discovery.server_id == s.id,
+                discovery.account_id == s.account_id,
+                s.account_id == user.account_id,
+                s.auth_type == "oauth",
+            ),
+        )
+        .where(_visible(db, user))
+    )
     if server_id:
         servers = servers.where(s.id == server_id)
     sources = servers.cte("sources")
