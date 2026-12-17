@@ -363,6 +363,21 @@ def create_flow_runtime_token(
             # Keep the Flow's model/MCP scope and execution principal while
             # enforcing the employee's native policy and lifecycle on every call.
             context_data["managed_agent_id"] = str(agent.id)
+        if runtime_session_id is not None:
+            if execution_id is None or flow_id is None:
+                return None, None
+            # Keep the account-first lock order used by admission and offboarding.
+            crud_account.lock_for_update(db, account_id=account.id)
+            if not crud_flow_execution.lock_runtime_source(
+                db,
+                account_id=account.id,
+                flow_id=flow_id,
+                execution_id=execution_id,
+                runtime_session_id=runtime_session_id,
+                attempt_id=attempt_id,
+                builtin=builtin,
+            ):
+                raise ValueError("Runtime source unavailable")
         api_key, token_key = crud_api_key.create_runtime_key(
             db,
             name=f"Flow Execution {execution_id_value or 'temp'}",

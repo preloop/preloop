@@ -216,7 +216,11 @@ def rig(
         )
         threads.bind_execution(db, row, UUID(str(run.id)))
         crud_flow_execution.record_runtime_attempt(
-            db, execution_id=run.id, attempt_id=uuid4()
+            db,
+            account_id=row.account_id,
+            flow_id=row.flow_id,
+            execution_id=run.id,
+            attempt_id=uuid4(),
         )
 
     async def local(operation: Callable[[Session], Any]) -> Any:
@@ -575,7 +579,11 @@ def test_measured_gateway_and_tool_restriction(rig: Fixture) -> None:
     ledger.settle(rig.db, entry, Decimal("0.0123"))
     assert ledger.charged(rig.db, row.account_id, rig.user.id) == Decimal("0.0123")
     crud_flow_execution.record_runtime_attempt(
-        rig.db, execution_id=row.execution_id, attempt_id=uuid4()
+        rig.db,
+        account_id=row.account_id,
+        flow_id=row.flow_id,
+        execution_id=row.execution_id,
+        attempt_id=uuid4(),
     )
     with pytest.raises(BudgetDenialError):
         reserve_agent_request(rig.db, auth, rig.model, {})

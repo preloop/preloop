@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -44,6 +45,7 @@ from preloop.plugins import account_hooks
 from preloop.schemas.flow_conversation import InteractiveSettings
 from preloop.services import builtin_conversation as agent
 from preloop.services.artifact_access import bind_reader, bind_user
+from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 
 from tests.endpoints.test_session_saved_search_api import _colleague
@@ -250,6 +252,8 @@ def _bind(db: Session, row: models.FlowConversation, age: int) -> models.Runtime
         db,
         account_id=row.account_id,
         session_source_type="flow_execution",
+        for_execution=True,
+        execution_flow_id=row.flow_id,
         session_source_id=str(run.id),
         started_at=datetime.now(UTC) - timedelta(minutes=age),
     )
@@ -378,6 +382,54 @@ def test_bounded_queries_for_conversation_page(
     assert len(statements) <= 3
 
 
+def test_hosted_worker_keeps_owner_and_recovered_session(
+    api: FastAPI,
+    db_session: Session,
+    test_user: models.User,
+    host: models.Flow,
+) -> None:
+    """Keep the owner's runtime through a background monitor handoff."""
+    db = db_session
+    _switch(db, test_user, True)
+    thread = _thread(db, test_user, host)
+    runtime = _bind(db, thread, 0)
+    run = crud_flow_execution.get(db, id=thread.execution_id)
+    assert run
+    worker = FlowExecutionOrchestrator(
+        db, host.id, {"_conversation_owner_user_id": str(test_user.id)}, AsyncMock()
+    )
+    worker.flow = host
+    with (
+        patch.object(worker, "execution_log", run),
+        patch("preloop.plugins.base.get_plugin_manager"),
+        patch("preloop.services.flow_orchestrator.emit_account_event") as emit,
+        patch.object(
+            crud_api_key, "create_runtime_key", side_effect=RuntimeError
+        ) as issue,
+    ):
+        assert worker._create_temporary_api_token() == (None, None)
+        issue.assert_called_once()
+        assert issue.call_args.kwargs["user_id"] == thread.owner_user_id
+        context = issue.call_args.kwargs["context_data"]
+        assert context["conversation_id"] == str(thread.id)
+        assert context["runtime_session_id"] == str(runtime.id)
+        assert context["runtime_attempt_id"] == str(run.runtime_attempt_id)
+
+        _switch(db, test_user, False)
+        monitor = FlowExecutionOrchestrator(db, host.id, {}, AsyncMock())
+        monitor.flow = models.Flow(
+            id=host.id, account_id=host.account_id, name=host.name
+        )
+        ended = datetime.now(UTC)
+        with patch.object(monitor, "execution_log", run):
+            closed = monitor._sync_runtime_session(ended_at=ended)
+        assert closed and closed.id == runtime.id
+        assert closed.ended_at == ended.replace(tzinfo=None)
+        emit.assert_not_called()
+        issue.assert_called_once()
+    _assert_hidden(_reader(api, test_user), thread.id, runtime.id)
+
+
 def test_unbound_host_has_no_public_fallback(
     api: FastAPI,
     db_session: Session,
@@ -396,6 +448,8 @@ def test_unbound_host_has_no_public_fallback(
         db_session,
         account_id=test_user.account_id,
         session_source_type="flow_execution",
+        for_execution=True,
+        execution_flow_id=host.id,
         session_source_id=str(run.id),
         started_at=datetime.now(UTC),
     )

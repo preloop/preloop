@@ -6501,21 +6501,91 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         failed = set(row[3] or []) & ARTIFACT_TRANSFER_FAILURES
         return row[0], row[1], row[2], bool(failed)
 
+    def lock_runtime_source(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID | str,
+        flow_id: uuid.UUID | str,
+        execution_id: uuid.UUID,
+        runtime_session_id: uuid.UUID | None = None,
+        attempt_id: uuid.UUID | None = None,
+        builtin: bool | None = None,
+    ) -> bool:
+        """Keep the worker's stored binding stable through the current write.
+
+        A recovered monitor can maintain a run independently of reader access.
+        For a session credential, also match the session and launch attempt
+        after the worker's intervening commits.
+
+        Args:
+            db: Transaction that will write the session or credential.
+            account_id: Account expected to own the flow.
+            flow_id: Flow selected for launch or recovery.
+            execution_id: Run being maintained.
+            runtime_session_id: Canonical session for credential preparation.
+            attempt_id: Launch attempt when the credential is attempt-bound.
+            builtin: Expected flow marker for a session credential.
+
+        Returns:
+            Whether the matching rows are locked until the transaction ends.
+        """
+        query = (
+            select(FlowExecution.id)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .where(
+                FlowExecution.id == execution_id,
+                Flow.id == flow_id,
+                Flow.account_id == account_id,
+            )
+        )
+        if runtime_session_id is not None:
+            runtime = models.RuntimeSession
+            query = query.join(runtime, runtime.account_id == Flow.account_id).where(
+                runtime.id == runtime_session_id,
+                runtime.session_source_type == "flow_execution",
+                runtime.session_source_id == str(execution_id),
+                Flow.builtin_agent.is_(builtin),
+            )
+            if attempt_id is not None:
+                query = query.where(FlowExecution.runtime_attempt_id == attempt_id)
+        with db.no_autoflush:
+            return db.scalar(query.with_for_update(read=True)) is not None
+
     def record_runtime_attempt(
         self,
         db: Session,
         *,
+        account_id: uuid.UUID | str,
+        flow_id: uuid.UUID | str,
         execution_id: Any,
         attempt_id: uuid.UUID,
         launch_name: str | None = None,
     ) -> None:
-        """Persist the credential scope and runtime name before launch."""
-        db.query(FlowExecution).filter(FlowExecution.id == execution_id).update(
-            {
-                FlowExecution.runtime_attempt_id: attempt_id,
-                FlowExecution.runtime_launch_name: launch_name,
-            }
+        """Persist the credential scope and runtime name before launch.
+
+        Raises:
+            ValueError: The execution no longer matches the worker's flow and account.
+        """
+        parent = (
+            select(Flow.id)
+            .where(Flow.id == flow_id, Flow.account_id == account_id)
+            .with_for_update(read=True)
+            .scalar_subquery()
         )
+        count = (
+            db.query(FlowExecution)
+            .execution_options(autoflush=False)
+            .filter(FlowExecution.id == execution_id, FlowExecution.flow_id == parent)
+            .update(
+                {
+                    FlowExecution.runtime_attempt_id: attempt_id,
+                    FlowExecution.runtime_launch_name: launch_name,
+                }
+            )
+        )
+        if count != 1:
+            raise ValueError("Runtime source unavailable")
         db.commit()
 
     def claim_terminal_effects(self, db: Session, *, execution_id: Any) -> bool:

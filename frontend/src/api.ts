@@ -386,11 +386,7 @@ if (typeof window !== 'undefined') {
     }
   });
   window.addEventListener('auth-change', (event) => {
-    if (!isTokenRefresh(event)) {
-      sessionEpoch++;
-      refreshPromise = null;
-    }
-    invalidateApiCaches();
+    invalidateApiCaches(isTokenRefresh(event) ? 'refresh' : undefined);
   });
   // A plan change moves every limit the nudges measure.
   window.addEventListener('billing-subscription-changed', () => {
@@ -10257,10 +10253,14 @@ export interface AccountOrganization {
   updated_at: string;
 }
 
-export async function getAccountOrganization(): Promise<AccountOrganization> {
+export async function getAccountOrganization(
+  signal?: AbortSignal
+): Promise<AccountOrganization> {
   const first = takeBootAccount();
   if (first) return first;
-  const response = await fetchWithAuth(REST_API_PREFIX + '/account/details');
+  const response = await fetchWithAuth(REST_API_PREFIX + '/account/details', {
+    signal,
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch account organization');
   }
