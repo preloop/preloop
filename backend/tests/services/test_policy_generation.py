@@ -1599,3 +1599,51 @@ def test_inventory_draft_honors_context_option(include: bool) -> None:
         "list_cases": "allow",
         "create_case": "require_approval",
     }
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Allow writes with approval",
+        "Allow reads and writes with approval",
+        "Allow writes only after approval",
+        "Allow writes with human confirmation",
+        "Allow writes if approved",
+        "Allow writes, but require approval first",
+        "Allow reads and writes but ask before writes",
+        "Allow read access and write access subject to manual review",
+        "Allow reads and writes, writes need approval",
+        "Only allow writes once I approve them",
+        "Allow writes only with sign-off",
+        "Allow writes only when confirmed",
+        "Allow writes but never without approval",
+        "Allow writes after asking me",
+    ],
+)
+def test_qualified_grant_cannot_bypass_approval(prompt: str) -> None:
+    """Approval-qualified grants must not become plain allow rules."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    assert intent_problem(prompt, "allow", "write")
+    assert not intent_problem(prompt, "require_approval", "write")
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Allow reads as well as writes",
+        "Allow read access and write access",
+        "Allow reads and also writes",
+        "Allow reads plus writes",
+        "Permit both read and write operations",
+        "Allow reads and writes without approval",
+        "Allow writes and require approval for reads",
+        "Allow writes without asking for confirmation",
+    ],
+)
+def test_explicit_write_grants(prompt: str) -> None:
+    """Positive grants can use coordinated subjects and optional access nouns."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    assert not intent_problem(prompt, "allow", "write")
+    assert intent_problem(prompt, "allow", "unknown")

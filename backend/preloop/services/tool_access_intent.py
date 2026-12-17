@@ -76,6 +76,23 @@ _WRITE_WORDS = (
 )
 
 
+_NOUN = r"(?: tools?| calls?| operations?| access)?"
+# Keep the entire pair in one grant. A subsequent qualifier such as
+# "with approval" must not be swallowed as part of the second subject.
+_BOTH = (
+    rf"(?:{_READ_WORDS}){_NOUN} (?:as well as|plus|and(?: also)?|&) "
+    rf"(?:all )?(?:{_WRITE_WORDS}){_NOUN}"
+)
+_GRANT = (
+    r"\b(?:allow|permit|grant) (?:both |all |only )?"
+    rf"(?:{_BOTH}|(?:{_WRITE_WORDS}){_NOUN})\b"
+)
+_REVIEW = (
+    r"\b(?:approv(?:als?|es?|ed|ing|er)|confirm(?:ations?|ed|s|ing)?|"
+    r"ask(?:ing)?|review(?:ed)?|sign[- ]?off|consent|permission|authorization)\b"
+)
+
+
 def _normalize(prompt: str) -> str:
     """Normalize common ways of asking for tools that do not modify data."""
     text = " ".join(prompt.lower().split()).strip(".! ")
@@ -109,6 +126,8 @@ def class_actions(prompt: str, server: str = "") -> dict[str, Action]:
         text = re.sub(
             rf"^(?:on|for|in) {label}[,:]? | (?:on|for|in) {label}$", "", text
         )
+    if re.fullmatch(rf"(?:allow|permit|grant) (?:both |all )?{_BOTH}", text):
+        return {"read": "allow", "write": "allow"}
     actions: dict[str, Action] = {}
     for clause in re.split(r"\s*(?:[,;.]\s*(?:and )?| and | but )\s*", text):
         if "read" in actions:
@@ -121,7 +140,7 @@ def class_actions(prompt: str, server: str = "") -> dict[str, Action]:
         match = re.fullmatch(
             r"(allow|deny|block|(?:require|ask for) approval (?:for|on)) "
             r"(?:(?:only|all|the) )*"
-            rf"({_READ_WORDS}|{_WRITE_WORDS})(?: tools?| calls?| operations?| access)?",
+            rf"({_READ_WORDS}|{_WRITE_WORDS}){_NOUN}",
             clause,
         )
         if not match:
@@ -167,21 +186,31 @@ def intent_problem(prompt: str, action: str, kind: Access) -> bool:
     if not writes:
         return kind != "read"
 
-    # Mentioning writes (including an exclusion) is not permission. For
-    # mixed requests require an affirmative grant before accepting a write.
-    excluded = re.search(
+    # Fully parsed instructions can qualify one class independently of
+    # another, e.g. "allow writes and require approval for reads".
+    actions = class_actions(text)
+    if actions:
+        return actions.get(kind) != "allow"
+
+    # Exempt explicit waivers before looking for a review requirement.
+    # An ambiguous qualifier must never turn a gated write into an allow.
+    text = re.sub(
+        r"(?<!not )(?<!never )\bwithout (?:asking(?: for)? |requiring )?"
+        r"(?:human |manual )?"
+        r"(?:approval|confirmation|review|asking)\b",
+        "",
+        text,
+    )
+    if re.search(_REVIEW, text):
+        return kind != "read"
+    if re.search(
         r"\b(?:not|no|never|except|without|exclude|excluding|don't|cannot|"
         r"deny|block|restrict|forbid|disallow)\b[^.,;]*?\b"
         rf"(?:{_WRITE_WORDS})\b",
         text,
-    )
-    if excluded:
+    ):
         return kind != "read"
-    grant = re.search(
-        r"\b(?:allow|permit) (?:all |only )?"
-        rf"(?:(?:{_READ_WORDS}) and )?(?:{_WRITE_WORDS})\b",
-        text,
-    )
+    grant = re.search(_GRANT, text)
     if kind == "write":
         return not grant
     return bool(grant and not reads)
