@@ -1978,6 +1978,143 @@ describe('AIModelDetailView', () => {
         expect(element['priceDraft'].input).to.equal('4');
         expect(q(element, 'price-cancel').disabled).to.not.equal(true);
       });
+
+      /** Hold every override write until the test releases it. */
+      const holdSaves = () => {
+        const gates: Array<ReturnType<typeof deferred>> = [];
+        fetchStub
+          .withArgs(sinon.match(/pricing-overrides/))
+          .callsFake((url: unknown, init?: RequestInit) => {
+            overrideWrites.push({
+              url: String(url),
+              method: (init?.method || 'GET').toUpperCase(),
+              body: init?.body ? JSON.parse(String(init.body)) : null,
+            });
+            const gate = deferred();
+            gates.push(gate);
+            return gate.reply;
+          });
+        return gates;
+      };
+      const startSave = async (element: AIModelDetailView, value: string) => {
+        await openByKeyboard(element);
+        element['setPriceField']('input', value);
+        element['setPriceField']('effectiveFrom', '2026-08-01');
+        await element.updateComplete;
+        q(element, 'save-price').click();
+        await waitUntil(() => element['pricingSaving']);
+      };
+      /** The detail resets while the same model comes back (A to B to A). */
+      const resetSameModel = async (element: AIModelDetailView) => {
+        element['resetDetail']();
+        expect(element.modelId).to.equal('model-1');
+        await element.updateComplete;
+      };
+      const settle = async (element: AIModelDetailView) => {
+        await new Promise((r) => setTimeout(r, 50));
+        await element.updateComplete;
+      };
+
+      it(`drops a provider price that arrives after the detail resets in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub
+          .withArgs(sinon.match(/pricing\/fetch/))
+          .callsFake(() => gate.reply);
+        await openByKeyboard(element);
+        q(element, 'fetch-price').click();
+        await waitUntil(() => element['pricingFetching']);
+        await resetSameModel(element);
+        expect(element['pricingFetching']).to.equal(false);
+        gate.release(json(pricingQuote));
+        await settle(element);
+        expect(element['pricingEditOpen']).to.equal(false);
+        expect(element['priceDraft'].input).to.equal('');
+        expect(element['pricingNotice']).to.equal(null);
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`drops a save error that arrives after the detail resets in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gates = holdSaves();
+        await startSave(element, '4');
+        await resetSameModel(element);
+        expect(element['pricingSaving']).to.equal(false);
+        gates[0].release(json({ detail: 'Conflict' }, 409));
+        await settle(element);
+        expect(element['pricingError']).to.equal(null);
+        expect(element['pricingEditOpen']).to.equal(false);
+      });
+
+      it(`keeps a newer pending save when an older one settles in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gates = holdSaves();
+        await startSave(element, '4');
+        await resetSameModel(element);
+        // The same model loads again before the first save settles.
+        void element['loadData']();
+        await waitUntil(() => element['pricing'] !== null && !element['loading']);
+        await element.updateComplete;
+        await startSave(element, '5');
+        expect(overrideWrites).to.have.length(2);
+        gates[0].release(json({ detail: 'Conflict' }, 409));
+        await settle(element);
+        // The older reply neither clears the newer pending save nor reports.
+        expect(element['pricingSaving']).to.equal(true);
+        expect(element['pricingError']).to.equal(null);
+        expect(element['priceDraft'].input).to.equal('5');
+        gates[1].release(json({ id: 'override-1' }));
+        await waitUntil(() => !element['pricingSaving']);
+        expect(overrideWrites).to.have.length(2);
+      });
+
+      it(`neither reports nor navigates for a save accepted after the detail resets in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const go = sinon.stub(Router, 'go');
+        sinon
+          .stub(element as any, 'spendHandoff')
+          .returns('/console/spend?model=x');
+        try {
+          const gates = holdSaves();
+          await startSave(element, '4');
+          await resetSameModel(element);
+          gates[0].release(json({ id: 'override-1' }));
+          await settle(element);
+          expect(go.called).to.equal(false);
+          expect(element['pricingNotice']).to.equal(null);
+          expect(element['pricingEditOpen']).to.equal(false);
+          expect(overrideWrites).to.have.length(1);
+        } finally {
+          go.restore();
+        }
+      });
+
+      it(`does not navigate when the detail changes while the saved price reloads in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const go = sinon.stub(Router, 'go');
+        sinon
+          .stub(element as any, 'spendHandoff')
+          .returns('/console/spend?model=x');
+        const reload = deferred();
+        try {
+          await startSave(element, '4');
+          fetchStub
+            .withArgs(sinon.match(/ai-models\/model-1\/pricing$/))
+            .callsFake(() => reload.reply);
+          await waitUntil(() =>
+            fetchStub
+              .getCalls()
+              .some((c) => /ai-models\/model-1\/pricing$/.test(String(c.args[0])))
+          );
+          await resetSameModel(element);
+          reload.release(json(pricingResponse));
+          await settle(element);
+          expect(go.called).to.equal(false);
+          expect(element['pricingSaving']).to.equal(false);
+        } finally {
+          go.restore();
+        }
+      });
     }
 
     it('offers no editor and no fetch for a model this person cannot edit', async () => {
