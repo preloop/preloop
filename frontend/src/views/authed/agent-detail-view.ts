@@ -1352,6 +1352,26 @@ export class AgentDetailView extends LitElement {
   @state() private pageNotice = '';
   private pageGeneration = 0;
   private pageActivityController: AbortController | null = null;
+  private releaseScope?: () => void;
+  @state() private assignmentTarget = '';
+  @state() private assignmentStatus: 'checking' | 'ready' | 'unavailable' =
+    'checking';
+  private newestGeneration = 0;
+  private pagePermission(name: string): boolean {
+    const session = currentConsoleSession();
+    return (
+      !!session?.enabled &&
+      !session.cache.disposed &&
+      hasPermission(session.permissions, name)
+    );
+  }
+
+  private get pageTabs(): typeof AGENT_PAGE_TABS {
+    return AGENT_PAGE_TABS.filter(
+      (tab) => tab.id !== 'cost' || this.pagePermission('view_cost')
+    );
+  }
+
   private pendingReturnFocus: string | null = null;
 
   onBeforeEnter(location: { params: { agentId?: string }; search?: string }) {
@@ -1364,6 +1384,7 @@ export class AgentDetailView extends LitElement {
     const params = new URLSearchParams(
       location.search ?? window.location.search
     );
+    this.assignmentTarget = params.get('assign') || '';
     if (isNewConsole() && nextAgentId !== 'preloop_agent') {
       // The new page has no second session viewer: an old session-selected
       // link opens that session in Live, replacing this address.
@@ -1453,32 +1474,25 @@ export class AgentDetailView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.stopWatchingAccess = watchAgentAccess((reason) => {
-      forgetAgentSnapshots(this.access?.scope ?? null);
-      this.clearSpend();
-      const keepPage = reason === 'cost' && !!this.agent && !this.loading;
-      if (keepPage) {
-        // Re-read the sections without unmounting the observer or editors.
-        // Existing rows remain masked until their own replies arrive.
-        this.spendWithheld = false;
-        this.loadedSections.clear();
-        this.sessionsChain = null;
-      } else if (reason !== 'refresh') {
-        this.clearSessions();
-        this.agent = null;
-        this.pageActivity = null;
-        this.aggregate = null;
-        this.newestSession = null;
-        this.headerConnections = this.headerRules = null;
-        this.pendingReturnFocus = null;
-        // Per-model spend was read under the old access: drop it and any
-        // reply still in flight, and read it again if allowed.
-        ++this.sectionGeneration;
-        this.usageByModel = [];
-        this.modelCostWithheld = false;
-        this.loadedSections.delete('usage_by_model');
-        this.requestUpdate();
-      });
+    this.releaseScope = currentConsoleSession()?.cache.onDispose(() => {
+      ++this.pageGeneration;
+      ++this.newestGeneration;
+      ++this.detailLoadGeneration;
+      ++this.spendGeneration;
+      this.pageActivityController?.abort();
+      this.agent = null;
+      this.pageActivity = null;
+      this.aggregate = null;
+      this.newestSession = null;
+      this.headerConnections = this.headerRules = null;
+      this.pendingReturnFocus = null;
+      // Per-model spend was read under the old access: drop it and any
+      // reply still in flight, and read it again if allowed.
+      ++this.sectionGeneration;
+      this.usageByModel = [];
+      this.modelCostWithheld = false;
+      this.loadedSections.delete('usage_by_model');
+      this.requestUpdate();
     });
     this.connectRealtime();
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
@@ -1767,6 +1781,7 @@ export class AgentDetailView extends LitElement {
       ++this.sectionGeneration;
     }
 
+    this.assignmentStatus = 'checking';
     // Identity, sessions and spend have independent critical paths.
     void this.loadActiveTabData(isSoftRefresh);
     const access = readAgentAccess();
@@ -1784,6 +1799,9 @@ export class AgentDetailView extends LitElement {
       await Promise.all([
         identity.then((detail) => {
           if (generation !== this.detailLoadGeneration) return detail;
+          if (detail.agent.id !== this.agentId)
+            throw Error('Agent unavailable.');
+          this.assignmentStatus = 'ready';
           this.checkSpendAccess(detail.agent);
           this.agent = detail.agent;
           this.devices = detail.devices ?? [];
@@ -1825,9 +1843,7 @@ export class AgentDetailView extends LitElement {
     } catch (error) {
       const verified = await access;
       if (generation !== this.detailLoadGeneration) return;
-      this.checkAccess(null, verified);
-      this.clearSpend();
-      forgetAgentSnapshots(verified.scope);
+      this.assignmentStatus = 'unavailable';
       console.error('Failed to load managed agent detail:', error);
       if (!isSoftRefresh) {
         const message =
@@ -6534,7 +6550,33 @@ export class AgentDetailView extends LitElement {
     `;
   }
 
-  /** The open tab's body; both console frames render it. */
+  private providerAssignments(): TemplateResult | typeof nothing {
+    const agent = this.agent;
+    if (
+      !agent ||
+      agent.id !== this.agentId ||
+      agent.is_shared ||
+      agent.lifecycle_state !== 'active' ||
+      (isNewConsole() && this.pageIdentity)
+    )
+      return nothing;
+    if (this.assignmentStatus !== 'ready')
+      return this.assignmentStatus === 'checking'
+        ? html`<sl-skeleton></sl-skeleton>`
+        : html`<p role="status">
+            Provider assignments unavailable.
+            <sl-button size="small" @click=${() => this.loadData(true)}
+              >Check again</sl-button
+            >
+          </p>`;
+    return html`<upstream-connections
+      .principalId=${agent.id}
+      .focusServer=${this.assignmentTarget}
+      .ownerId=${agent.owner_user_id ?? null}
+    ></upstream-connections>`;
+  }
+
+  /** Both console frames render the open tab here. */
   private renderTabBodies(): TemplateResult {
     if (!this.agent) return html``;
     const allowedModelAliases = this.getAllowedModelAliases();
@@ -6544,8 +6586,9 @@ export class AgentDetailView extends LitElement {
         (this.activeTab === 'tools' || this.activeTab === 'models') &&
         !this.editorContextReady
           ? html`<p role="status">
-              ${this.editorContextError || 'Loading governance and model settings…'}
-            </p>`
+                ${this.editorContextError || 'Loading governance and model settings…'}
+              </p>
+              ${this.activeTab === 'tools' && this.editorContextError ? this.providerAssignments() : nothing}`
           : nothing
       }
       ${
@@ -6753,6 +6796,7 @@ export class AgentDetailView extends LitElement {
                     }
                   </div>
 
+                  ${this.providerAssignments()}
                   <tools-editor-component
                     mode="scoped"
                     ?collapseByDefault=${true}
@@ -7089,10 +7133,12 @@ export class AgentDetailView extends LitElement {
                   : html`<agent-credentials-card
                         .agentId=${this.agent!.id}
                         .lifecycleState=${this.agent!.lifecycle_state}
-                      ></agent-credentials-card
-                      ><upstream-connections
-                        .principalId=${this.agent!.id}
-                      ></upstream-connections>`
+                      ></agent-credentials-card>
+                      ${
+                        this.activeTab === 'credentials'
+                          ? this.providerAssignments()
+                          : nothing
+                      }`
               }
               ${this.renderManualSetup()}
             </section>`
