@@ -1,6 +1,7 @@
 import { getNavigation, isNewConsole } from '../../utils/console-preferences';
 import '../../components/inbox-needs-you';
 import { currentConsoleSession } from '../../console-session';
+import type { ConsoleReadCache } from '../../console-read-cache';
 import { inboxWaiting } from '../../console-inbox-item';
 import { isHistoryUnavailable } from '../../utils/history-window';
 import { clearOnboardingStep } from '../../utils/cli-install';
@@ -124,10 +125,7 @@ import {
   type AttentionInputs,
   type AttentionItem,
 } from '../../utils/attention';
-import {
-  loadAttentionInputs,
-  type PrefetchedAttentionInputs,
-} from '../../utils/attention-data';
+import { loadAttentionInputs } from '../../utils/attention-data';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { publishAttentionSummary } from '../../utils/attention-summary';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -846,6 +844,8 @@ export class DashboardView extends AuthedElement {
    * /console/attention.
    */
   @state() private attentionInputs: AttentionInputs | null = null;
+  private attentionSource?: ConsoleReadCache;
+  private unsubscribeAttentionReset?: () => void;
   @state()
   private approvalStats = {
     total: 0,
@@ -1939,9 +1939,14 @@ export class DashboardView extends AuthedElement {
       return;
     }
     this.loadDismissedState();
+    this.attentionSource = currentConsoleSession()?.cache;
+    this.unsubscribeAttentionReset = this.attentionSource?.onDispose(() =>
+      this.resetAttention()
+    );
     this.snapshotScope = getConsoleSnapshotScope();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
       this.snapshots = {};
+      this.resetAttention();
       const previous = this.snapshotScope;
       // The API first finishes dropping its coalesced profile. A token refresh
       // can then resume this view's cache if the verified owner still agrees.
@@ -2030,6 +2035,11 @@ export class DashboardView extends AuthedElement {
     ++this.rangeRevision;
     this.rangeHeadline = null;
     this.snapshots = {};
+    this.unsubscribeAttentionReset?.();
+    this.unsubscribeAttentionReset = undefined;
+    this.attentionSource = undefined;
+    this.attentionInputs = null;
+    this.attentionMemo = null;
     this.snapshotScope = Promise.resolve(null);
     this.unsubscribeSnapshotReset?.();
     this.unsubscribeSnapshotReset = null;
@@ -3119,6 +3129,7 @@ export class DashboardView extends AuthedElement {
     // second kill-switch read while the cold Overview is still in flight.
     const releaseKillSwitchPoll = holdKillSwitchPoll();
     const generation = ++this.dashboardLoadGeneration;
+    const attentionCurrent = this.captureAttentionScope();
     const revision = this.rangeRevision;
     this.lastFetchStartedAt = Date.now();
     let loadCoveredTopics = false;
@@ -3327,6 +3338,7 @@ export class DashboardView extends AuthedElement {
       loadCoveredTopics = true;
 
       await this.fetchDeferredData(startDateStr, {
+        attentionCurrent,
         // A range change reloads what the range changes; the flows, the
         // people and the tool catalogue are the same at any range.
         rangeChangeOnly: options.preserveLoadingState === true,
@@ -3370,14 +3382,17 @@ export class DashboardView extends AuthedElement {
   /**
    * Everything below the fold, after the first paint.
    *
-   * The three groups run in parallel; the attention loader runs last because
-   * it is handed the approvals, agents, and budget policies this pass already
-   * fetched. The usage breakdown is not shared: attention always loads its
-   * own rolling 30-day window, which is not the Overview calendar-month range.
+   * Attention reuses the fold's pending approvals and agents. Only budgets
+   * are still outstanding. Inventory reads all statuses and the selected
+   * range, while Attention asks for failures and its own rolling windows.
    */
   private async fetchDeferredData(
     startDateStr: string,
-    options: { rangeChangeOnly?: boolean; range?: string } = {}
+    options: {
+      rangeChangeOnly: boolean;
+      range: string;
+      attentionCurrent: () => boolean;
+    }
   ): Promise<void> {
     if (options.rangeChangeOnly) {
       await Promise.all([
@@ -3402,22 +3417,32 @@ export class DashboardView extends AuthedElement {
     const pulsePromise = this.loadPulse();
     const compliancePromise = this.compliancePromise ?? Promise.resolve();
 
-    await inventoryPromise;
-    // The policies are one of the attention inputs, so this is the one place
-    // that does wait for them.
-    await this.budgetReady.catch(() => undefined);
-    if (!this.isConnected) return;
-    // Attention always uses its own rolling 30-day window. The Overview
-    // "month" range is a calendar month, which is not the same 30 days.
-    const attentionPromise = this.refreshAttentionInputs();
-    await breakdownPromise;
-    markOverviewTiming('overview-inventory-ready');
-    await Promise.all([
+    const budget = this.budgetReady.catch(() => undefined);
+    const attentionPromise = budget.then(() =>
+      this.refreshAttentionInputs(options.attentionCurrent)
+    );
+    // Observe failures immediately, but keep the shared stream open until
+    // every reader has settled, even if a sibling fails late.
+    const remaining = Promise.allSettled([
       attentionPromise,
       secondaryPromise,
       pulsePromise,
       compliancePromise,
     ]);
+    const inventory = await Promise.allSettled([
+      inventoryPromise,
+      breakdownPromise,
+      budget,
+    ]);
+    if (
+      this.isConnected &&
+      inventory.every((result) => result.status === 'fulfilled')
+    )
+      markOverviewTiming('overview-inventory-ready');
+    const results = [...inventory, ...(await remaining)];
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
+    if (!this.isConnected) return;
     markOverviewTiming('overview-deferred-ready');
   }
 
@@ -3760,7 +3785,7 @@ export class DashboardView extends AuthedElement {
       const executionsPromise = (async () => {
         const flowExecutions = await this.readOnboardingInput(
           'executions',
-          getFlowExecutions({ limit: FLOW_EXECUTIONS_PAGE_SIZE }),
+          getFlowExecutions({ part: 'page', limit: FLOW_EXECUTIONS_PAGE_SIZE }),
           [] as FlowExecution[]
         );
         if (flowExecutions) this.applyFlowExecutions(flowExecutions);
@@ -3892,8 +3917,7 @@ export class DashboardView extends AuthedElement {
 
   /**
    * Audit exceptions, teammates, the tool catalogue and the model list. The
-   * usage breakdown used to be awaited here too; it is now started beside
-   * this pass so the attention loader can reuse it.
+   * usage breakdown starts beside this pass.
    */
   private async fetchSecondaryDashboardData(startDateStr: string) {
     const revision = this.rangeRevision;
@@ -4461,6 +4485,25 @@ export class DashboardView extends AuthedElement {
     publishAttentionSummary(this.attentionItems);
   }
 
+  /** Access can change while Inventory is still loading behind a visible strip. */
+  private resetAttention(): void {
+    if (!this.attentionInputs) return;
+    this.attentionInputs = null;
+    this.attentionMemo = null;
+    publishAttentionSummary(null);
+  }
+
+  /** Bind the fold's inputs even when Classic has no console session. */
+  private captureAttentionScope(): () => boolean {
+    const generation = this.dashboardLoadGeneration;
+    const scope = this.snapshotScope;
+    return () =>
+      this.isConnected &&
+      generation === this.dashboardLoadGeneration &&
+      scope === this.snapshotScope &&
+      this.attentionSource === currentConsoleSession()?.cache;
+  }
+
   /**
    * Same loader, same rules as the Attention page. Approvals, agents and
    * budget policies come from the fold; the usage breakdown is never reused
@@ -4469,10 +4512,10 @@ export class DashboardView extends AuthedElement {
    * the cards above the fold.
    */
   private async refreshAttentionInputs(
-    shared: PrefetchedAttentionInputs = {}
+    isCurrent = this.captureAttentionScope()
   ): Promise<void> {
     try {
-      const source = currentConsoleSession()?.cache;
+      if (!isCurrent()) return;
       const inputs = await loadAttentionInputs({
         now: this.overviewLoadTime,
         includeAnsweredItems: false,
@@ -4480,11 +4523,9 @@ export class DashboardView extends AuthedElement {
           approvals: this.pendingApprovals as AttentionApproval[],
           agents: this.managedAgents,
           budgetPolicies: this.budgetPolicies,
-          ...shared,
         },
       });
-      if (!this.isConnected || source !== currentConsoleSession()?.cache)
-        return;
+      if (!isCurrent()) return;
       this.attentionInputs = inputs;
       this.publishAttentionCounts();
     } catch (error) {

@@ -317,7 +317,9 @@ export class ConsoleHeader extends LitElement {
   private _attentionSummary: AttentionSummary | null = null;
 
   private handleAttentionSummary = (event: Event) => {
-    this._attentionSummary = (event as CustomEvent<AttentionSummary>).detail;
+    this._attentionSummary = (
+      event as CustomEvent<AttentionSummary | null>
+    ).detail;
   };
 
   private unsubscribeFlow?: () => void;

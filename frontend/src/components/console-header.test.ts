@@ -827,6 +827,10 @@ describe('console-header bell empty state', () => {
     expect(
       el.shadowRoot!.querySelector('.attention-link')?.getAttribute('title')
     ).to.equal('1 item needs attention: 1 flow');
+
+    publishAttentionSummary(null);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.attention-link')).to.be.null;
   });
 });
 
