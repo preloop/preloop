@@ -167,7 +167,7 @@ def _create(
             status_code=status.HTTP_409_CONFLICT, detail=str(conflict)
         ) from conflict
     response = saved_search_service.to_read(saved, caller_user_id=user.id)
-    db.commit()
+    crud_session_saved_search.commit(db)
     return response
 
 
@@ -217,7 +217,7 @@ def _update(
         ) from conflict
     # Snapshot this edit before releasing the lock to a newer writer.
     response = saved_search_service.to_read(updated, caller_user_id=user.id)
-    db.commit()
+    crud_session_saved_search.commit(db)
     return response
 
 
