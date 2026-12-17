@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from fastmcp.exceptions import ToolError
 from preloop.api.auth.jwt import create_access_token
 from preloop.api.endpoints import agent_panel
 from preloop.api.endpoints import flow_conversations as conversations
@@ -767,3 +768,161 @@ def test_role_refusal_must_still_apply_when_asking(
     )
     assert panel.client.get(path).status_code == 404
     assert panel.client.post(path, json=data).status_code == 404
+
+
+def _member(fx: Fixture, name: str, *granted: str) -> tuple[models.User, Any]:
+    """Add a synthetic member holding only the named permissions."""
+    from fastapi.testclient import TestClient
+
+    from tests.permission_helpers import grant_permission
+
+    user = crud_user.create(
+        fx.db,
+        obj_in={
+            "account_id": fx.user.account_id,
+            "username": name,
+            "email": f"{name}@example.com",
+            "hashed_password": "unused",
+            "is_active": True,
+        },
+    )
+    for permission in granted:
+        grant_permission(fx.db, user, permission)
+    console_preference.update(
+        fx.db,
+        user,
+        revision=console_preference.get(fx.db, user).revision,
+        changes={"new_console": True},
+    )
+    token = create_access_token({"sub": str(user.id)})
+    return user, TestClient(fx.app, headers={"Authorization": "Bearer " + token})
+
+
+@pytest.mark.asyncio
+async def test_release_seed_personas_and_second_scope(
+    panel: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Named seed and positive control with roles enforced.
+
+    The owner (the admin persona) asks the agent to pause a flow that the
+    rule holds. An approver and a member holding only read access cannot
+    decide it, a flow of a second account cannot be targeted, and only the
+    owner releases the fresh digest. The member, who never had write access,
+    is then refused both the Undo and an agent pause with a reason, and no
+    success is recorded. Reads stay available to the member.
+    """
+    from preloop.models.crud import crud_account
+    from preloop.utils import permissions
+
+    monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
+    approver, approver_client = _member(panel, "approver", "decide_approvals")
+    member, member_client = _member(panel, "member", "view_flows")
+    other_account = crud_account.create(
+        panel.db, obj_in={"organization_name": "Second scope", "is_active": True}
+    )
+    elsewhere = crud_flow.create(
+        panel.db,
+        flow_in=FlowCreate(
+            trigger_event_source=None,
+            name="Review",
+            prompt_template="Review",
+            agent_type="opencode",
+            agent_config={},
+            allowed_mcp_servers=[],
+            allowed_mcp_tools=[],
+        ),
+        account_id=other_account.id,
+    )
+    flow = _flow(panel)
+    state = panel.state()
+    rule = {"held": [*state["held"], "flow.pause"], "revision": state["revision"]}
+    assert approver_client.put("/api/v1/agent/rule", json=rule).status_code == 403
+    assert member_client.put("/api/v1/agent/rule", json=rule).status_code == 403
+    assert panel.client.put("/api/v1/agent/rule", json=rule).status_code == 200
+    row = panel.start("Pause Review")
+    caller = panel.caller(row)
+    bridge = panel.app.state.dynamic_mcp.management_bridge
+    key = uuid4()
+    change: dict[str, Any] = {
+        "operation_id": PAUSE,
+        "path": {"flow_id": str(flow.id)},
+        "body": {"is_enabled": False},
+        "request_id": str(key),
+    }
+    assert (await bridge.invoke(caller, "preloop_call", change))["status"] == "held"
+    with pytest.raises(ToolError):
+        await bridge.invoke(
+            caller,
+            "preloop_call",
+            {
+                **change,
+                "path": {"flow_id": str(elsewhere.id)},
+                "request_id": str(uuid4()),
+            },
+        )
+    threads.runtime_turn(
+        panel.db, row, turn=1, answer="Waiting", finished=True, error=False
+    )
+    path = f"/api/v1/agent/holds/{key}"
+    card = panel.client.get(path).json()
+    decision = {"digest": card["digest"], "revision": card["revision"]}
+    for client in (approver_client, member_client):
+        seen = client.get(path)
+        refused = client.post(path, json={**decision, "approve": True})
+        assert seen.status_code == 404
+        assert refused.status_code == 404
+        assert refused.json()["detail"] == "Request unavailable."
+    assert panel.enabled(flow)
+    hold = agent_hold.get(panel.db, row.account_id, panel.user.id, key)
+    assert hold and hold.status == "held"
+    released = panel.client.post(path, json={**decision, "approve": True})
+    assert released.status_code == 200, released.text
+    assert not panel.enabled(flow)
+    current = crud_flow.get(panel.db, id=elsewhere.id, refresh=True)
+    assert current and current.is_enabled
+    panel.db.refresh(hold)
+    log = panel.db.get(models.AuditLog, UUID(hold.receipts[0]["audit_id"]))
+    assert log and log.change_id
+    change_id = str(log.change_id)
+
+    # The member never had write access: refused with a reason, no success.
+    undo = f"/api/v1/agent/changes/{change_id}/undo"
+    refused = member_client.post(undo + "/preview", json={})
+    assert refused.status_code == 403
+    direct = member_client.post(undo, json={"revision": "0" * 64})
+    reason = "Only the person who made this change can undo it."
+    assert refused.json()["detail"] == reason
+    assert direct.status_code == 403 and direct.json()["detail"] == reason
+    assert not member_client.get("/api/v1/agent/eligibility").json()["available"]
+    monkeypatch.setattr(conversations.agent, "rollout", lambda *_: True)
+    opened_key = uuid4()
+    opened = member_client.post(
+        f"/api/v1/flows/{row.flow_id}/conversations",
+        json={"request_id": str(opened_key), "message": "Resume Review"},
+    )
+    assert opened.status_code == 403
+    assert "execute_flows" in opened.json()["detail"]
+    assert not threads.list_conversations(
+        panel.db, member.account_id, owner_id=member.id
+    )
+    settings = member_client.put(
+        "/api/v1/agent/settings",
+        json={
+            "revision": panel.state()["revision"],
+            "enabled": True,
+            "daily_usd": "1",
+            "tools": ["preloop_call"],
+        },
+    )
+    assert settings.status_code == 403
+    assert settings.json()["detail"] == (
+        "Only an eligible administrator can change this setting."
+    )
+    assert not panel.enabled(flow)
+    assert not action_receipt.get_undo(panel.db, panel.user.account_id, UUID(change_id))
+    assert member_client.get("/api/v1/flows/summary").status_code == 200
+
+    # The owner who made the change can still undo it.
+    review, done = _undo(panel, change_id)
+    assert review.status_code == 200 and done.status_code == 200, done.text
+    assert panel.enabled(flow)
