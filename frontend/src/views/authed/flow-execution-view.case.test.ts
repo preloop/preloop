@@ -533,7 +533,16 @@ describe('FlowExecutionView in the new console', () => {
         stubFetch(
           execution({
             cost_withheld: denial === 'row',
-            result: { summary: 'Done', response: { usage: { cost: 0 } } },
+            result: {
+              summary: 'Done',
+              cost: 'label',
+              response: {
+                usage: { cost: 0 },
+                choices: [
+                  { message: { text: 'OK', usage: { output_tokens: 4 } } },
+                ],
+              },
+            },
           }),
           runCase(denial === 'case' ? { cost: null } : {}),
           undefined,
@@ -554,7 +563,8 @@ describe('FlowExecutionView in the new console', () => {
         expect(text(frame.shadowRoot)).to.include('Calls');
         expect(view['execution']?.result).to.deep.equal({
           summary: 'Done',
-          response: {},
+          cost: 'label',
+          response: { choices: [{ message: { text: 'OK' } }] },
         });
         if (denial === 'row')
           expect(

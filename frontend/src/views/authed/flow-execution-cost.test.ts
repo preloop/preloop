@@ -2,6 +2,7 @@ import { expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import { invalidateApiCaches } from '../../api';
+import { visibleEvent } from './execution-cost';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -526,6 +527,84 @@ describe('execution cost access', () => {
         expect(result).to.deep.equal(source);
       }
     );
+  }
+
+  it('filters metering on an older status envelope without changing its input', () => {
+    const event = {
+      type: 'status_update',
+      seq: 5,
+      estimated_cost: 0.1,
+      payload: {
+        tool_calls_count: 7,
+        result: { cost: '0.10', response: { cost: '0.10', text: 'Done' } },
+      },
+    };
+    const original = structuredClone(event);
+    expect(visibleEvent(event, false)).to.deep.equal({
+      type: event.type,
+      seq: 5,
+      payload: { tool_calls_count: 7, result: { response: { text: 'Done' } } },
+    });
+    expect(visibleEvent(event, true)).to.deep.equal(original);
+  });
+
+  for (const allowed of [false, true]) {
+    it(`projects legacy detail, stored and live status results (cost access=${allowed})`, async () => {
+      session(allowed ? full : ['view_flows']);
+      const ordinary = {
+        cost: 'label',
+        text: 'The cost is an input',
+        tool_calls: [{ arguments: { cost: 23 } }],
+      };
+      const result = {
+        ...ordinary,
+        response: {
+          choices: [
+            {
+              message: { text: 'OK', usage: { total_tokens: 110, cost: 0.45 } },
+            },
+          ],
+          stream_events: [
+            {
+              data: { delta: { text: 'part', output_tokens: 4, cost_usd: 0 } },
+            },
+          ],
+        },
+      };
+      const status = {
+        status: 'STOPPED',
+        tool_calls_count: 3,
+        fleet_context: { parent_execution_id: 'parent' },
+      };
+      const event = {
+        execution_id: run.id,
+        type: 'status_update',
+        timestamp: run.end_time,
+        payload: { ...status, result, estimated_cost: 0 },
+      };
+      const original = structuredClone(event);
+      row.result = result;
+      logs = [event];
+      await mount();
+      const view = element as FlowExecutionView;
+      await waitUntil(() => view['logs'].length === 1);
+      const visible = allowed
+        ? result
+        : {
+            ...ordinary,
+            response: {
+              choices: [{ message: { text: 'OK' } }],
+              stream_events: [{ data: { delta: { text: 'part' } } }],
+            },
+          };
+      const payload = allowed ? event.payload : { ...status, result: visible };
+      expect(view['execution']?.result).to.deep.equal(visible);
+      expect(view['logs'][0]).to.deep.equal({ ...event, payload });
+      view['handleWebSocketMessage']({ ...event, seq: 1 });
+      expect(view['logs'][1]).to.deep.equal({ ...event, seq: 1, payload });
+      expect(view['execution']?.result).to.deep.equal(visible);
+      expect(event).to.deep.equal(original);
+    });
   }
 
   it('keeps spend hidden through live updates and a legacy delegated response', async () => {

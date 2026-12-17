@@ -25,7 +25,7 @@ export function visibleExecution<T extends PricedRun>(
     token_usage: null,
     resume_totals: null,
   };
-  if (row.result != null) projected.result = withoutUsage(row.result);
+  if (row.result != null) projected.result = withoutUsage(row.result, 'result');
   if (details && (details._stop_coverage || details._children)) {
     const clean = { ...details };
     if (details._stop_coverage)
@@ -60,14 +60,15 @@ export function visibleExecution<T extends PricedRun>(
 
 const usageKeys = new Set([
   'estimated_cost',
-  'estimated_cost_usd',
   'cost',
-  'cost_usd',
   'cost_details',
   'api_equivalent_cost',
-  'api_equivalent_cost_usd',
   'budget',
   'budget_used',
+  'budget_limit',
+  'budget_remaining',
+  'total_estimated_cost',
+  'unpriced_requests',
   'cost_priced_at',
   'cost_is_partial',
   'pricing_available',
@@ -80,12 +81,16 @@ const usageKeys = new Set([
   'usage_details',
   'usageMetadata',
   'usage_warnings',
-  'tree_cost_usd',
-  'own_cost_usd',
+  'resume_totals',
 ]);
 const envelopes = new Set([
   'stream_events',
   'response',
+  'choices',
+  'execution_limits',
+  'limits',
+  'limit_sources',
+  'limit_status',
   'result',
   'message',
   'delta',
@@ -94,19 +99,30 @@ const envelopes = new Set([
   '_stop_coverage',
 ]);
 
-function withoutUsage(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutUsage);
+function withoutUsage(value: unknown, source?: 'status' | 'result'): unknown {
+  if (Array.isArray(value)) return value.map((item) => withoutUsage(item));
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(
     Object.entries(value)
       .filter(
-        ([key]) =>
-          !usageKeys.has(key) &&
-          (key.startsWith('max_') || !/_tokens(_details|_reported)?$/.test(key))
+        ([key, item]) =>
+          (source === 'result' &&
+            key === 'cost' &&
+            typeof item === 'string' &&
+            Number.isNaN(Number(item))) ||
+          (!usageKeys.has(key) &&
+            !key.endsWith('_usd') &&
+            (key.startsWith('max_') ||
+              !/_tokens(_details|_reported)?$/.test(key)))
       )
       .map(([key, item]) => [
         key,
-        envelopes.has(key) ? withoutUsage(item) : item,
+        envelopes.has(key)
+          ? withoutUsage(
+              item,
+              source === 'status' && key === 'result' ? 'result' : undefined
+            )
+          : item,
       ])
   );
 }
@@ -117,11 +133,30 @@ export function visibleEvent<T extends { type: string; payload: unknown }>(
   allowed: boolean
 ): T {
   if (allowed) return event;
+  const usageOnly = [
+    'token_usage_update',
+    'budget_update',
+    'budget_health_updated',
+  ].includes(event.type);
+  if (
+    !usageOnly &&
+    ![
+      'model_gateway_call',
+      'model_gateway_request_started',
+      'status_update',
+      'milestone',
+    ].includes(event.type)
+  )
+    return event;
+
+  // Older frames can carry metering beside the payload as well as inside it.
+  const projected = withoutUsage(event) as T;
+  if (usageOnly) return { ...projected, payload: {} };
   const payload = event.payload as Record<string, unknown> | undefined;
   if (event.type === 'milestone' && payload?.milestone === 'tree_stopped') {
     const message = payload.message;
     return {
-      ...event,
+      ...projected,
       payload: withoutUsage({
         ...payload,
         message:
@@ -131,13 +166,11 @@ export function visibleEvent<T extends { type: string; payload: unknown }>(
       }),
     };
   }
-  if (
-    ['token_usage_update', 'budget_update', 'budget_health_updated'].includes(
-      event.type
-    )
-  )
-    return { ...event, payload: {} };
-  if (event.type !== 'model_gateway_call' && event.type !== 'status_update')
-    return event;
-  return { ...event, payload: withoutUsage(event.payload) };
+  return {
+    ...projected,
+    payload: withoutUsage(
+      event.payload,
+      event.type === 'status_update' ? 'status' : undefined
+    ),
+  };
 }

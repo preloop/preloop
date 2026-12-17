@@ -24,7 +24,10 @@ from preloop.services.execution_event_cost import (
     Delivery,
     ExecutionRecipient,
 )
-from preloop.services.execution_visibility import without_live_usage
+from preloop.services.execution_visibility import (
+    without_event_usage,
+    without_live_usage,
+)
 from preloop.services.websocket_manager import SessionStreamFilter, WebSocketManager
 from preloop.utils import permissions
 
@@ -209,6 +212,81 @@ async def test_current_role_and_own_work_scope(
 
 
 @pytest.mark.asyncio
+async def test_nested_status_requires_current_membership(
+    db_session: Session,
+    manager: WebSocketManager,
+    test_user: models.User,
+    event: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A result-only update still needs a scoped run and an active reader."""
+    monkeypatch.setattr(auth_revocation, "publish_realtime", MagicMock())
+    monkeypatch.setattr(permissions, "_plugin_require_permission", None)
+    _, sink = await _connect(manager, test_user)
+    usage = {"total_tokens": 23, "cost": "0.42"}
+    frame = {
+        **event,
+        "type": "status_update",
+        "payload": {"result": {"response": {"usage": usage}}},
+    }
+    account = event["account_id"]
+    for fields in ({"execution_id": None}, {"flow_execution_id": str(uuid4())}):
+        await manager.broadcast_json({**frame, **fields}, account)
+    sink.send_text.assert_not_awaited()
+    await manager.broadcast_json(frame, account)
+    assert _last(sink) == frame
+    crud.crud_user.deactivate(db_session, user_id=test_user.id)
+    await manager.broadcast_json(frame, account)
+    sink.send_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["membership", "credential", "recipient"])
+async def test_nested_copy_after_wait(
+    change: str,
+    manager: WebSocketManager,
+    test_user: models.User,
+    viewer: models.User,
+    db_session: Session,
+    event: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later recipient can lose access while another delivery is pending."""
+    monkeypatch.setattr(auth_revocation, "publish_realtime", MagicMock())
+    _, first = await _connect(manager, test_user)
+    connection, later = await _connect(manager, viewer)
+    frame = {
+        **event,
+        "type": "status_update",
+        "payload": {"result": {"choices": [{"delta": {"cost_usd": 0.0}}]}},
+    }
+    original = deepcopy(frame)
+    await manager.broadcast_json(frame, event["account_id"])
+    assert _last(later)["payload"] == {"result": {"choices": [{"delta": {}}]}}
+    waiting, resume = asyncio.Event(), asyncio.Event()
+
+    async def hold(_: str) -> None:
+        waiting.set()
+        await resume.wait()
+
+    first.send_text.side_effect = hold
+    pending = asyncio.create_task(manager.broadcast_json(frame, event["account_id"]))
+    await asyncio.wait_for(waiting.wait(), 3)
+    try:
+        if change == "membership":
+            crud.crud_user.deactivate(db_session, user_id=viewer.id)
+        elif change == "credential":
+            crud.crud_user.bump_auth_generation(db_session, viewer.id)
+        else:
+            await ws._set_topic_visibility(connection, test_user)
+    finally:
+        resume.set()
+        await pending
+    later.send_text.assert_awaited_once()
+    assert _last(first) == frame == original
+
+
+@pytest.mark.asyncio
 async def test_delayed_account_denial_and_lookup_failure(
     manager: WebSocketManager,
     event: dict[str, Any],
@@ -316,8 +394,13 @@ async def test_revoked_claims_before_watcher_notification(
     ("payload", "public"),
     [
         (
-            {"status": "STOPPED", "total_tokens": 12, "estimated_cost": 1.5},
-            {"status": "STOPPED"},
+            {
+                "status": "STOPPED",
+                "total_tokens": 12,
+                "estimated_cost": 1.5,
+                "result": {"usage": {"cost": 1.5, "total_tokens": 12}},
+            },
+            {"status": "STOPPED", "result": {}},
         ),
         (
             {
@@ -501,6 +584,36 @@ def test_projection_preserves_ordinary_fields(
     frame = {"type": kind, "seq": 4, "payload": {**private, **ordinary}}
     assert without_live_usage(frame) == {**frame, "payload": ordinary}
     assert frame["payload"] == {**private, **ordinary}
+
+
+def test_status_metering_in_provider_envelopes() -> None:
+    """Keep counters and tool input on the stored and live projections."""
+    calls = [{"function": {"arguments": {"cost": 3}}}]
+    usage = {"total_tokens": 23}
+    priced = {**usage, "cost_usd": 0.0, "has_pricing": True}
+    frame = {
+        "type": "status_update",
+        "seq": 7,
+        "payload": {
+            "token_usage": priced,
+            "cost_priced_at": "2026-01-01T12:00:00Z",
+            "response": {"usageMetadata": priced},
+            "result": {
+                "cost": "0.00",
+                "choices": [{"message": {"usage": priced, "tool_calls": calls}}],
+                "estimated_cost": 0,
+            },
+        },
+    }
+    for project in (without_event_usage, without_live_usage):
+        assert project(frame) == {
+            "type": "status_update",
+            "seq": 7,
+            "payload": {
+                "response": {},
+                "result": {"choices": [{"message": {"tool_calls": calls}}]},
+            },
+        }
 
 
 def test_tree_stop_keeps_outcomes() -> None:
@@ -737,6 +850,36 @@ async def test_account_notice_distinguished_by_resolved_links(
             assert _last(granted) == frame
             assert "estimated_cost" not in _last(sink)["payload"]
     assert sink.send_text.await_count == granted.send_text.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [True, False])
+async def test_nested_only_account_copies(
+    manager: WebSocketManager,
+    test_user: models.User,
+    viewer: models.User,
+    db_session: Session,
+    event: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    linked: bool,
+) -> None:
+    """Check compact gateway and budget copies even without a top-level amount."""
+    _, denied = await _connect(manager, viewer)
+    _, allowed = await _connect(manager, test_user)
+    run = event["execution_id"] if linked else None
+    for copy in _account_copies(db_session, test_user, monkeypatch, run=run):
+        message = {"text": "OK", "usage": {"cost": "0", "output_tokens": 1}}
+        frame = {
+            **copy,
+            "payload": {"response": {"choices": [{"message": message}]}},
+        }
+        original = deepcopy(frame)
+        await manager.broadcast_json(frame, event["account_id"])
+        assert _last(allowed) == original == frame
+        expected = {"response": {"choices": [{"message": {"text": "OK"}}]}}
+        if frame["topic"] == "budget_health":
+            expected = {}
+        assert _last(denied) == {**frame, "payload": expected}
 
 
 def _account_copies(

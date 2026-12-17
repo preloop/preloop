@@ -1,6 +1,6 @@
 """Project execution records and events for readers without view_cost."""
 
-from typing import Any
+from typing import Any, Literal
 
 from preloop.models import schemas
 from preloop.models.models.flow_execution import STOP_COVERAGE_KEY
@@ -78,7 +78,7 @@ def mask_execution_usage(
         item.total_tokens = None
         item.cost_is_partial = False
         if isinstance(item, schemas.FlowExecutionResponse):
-            item.result = _without_metering(item.result)
+            item.result = without_result_usage(item.result)
             _mask_delegation_usage(item)
 
 
@@ -87,16 +87,20 @@ _METERING_FIELDS = frozenset(
         "api_equivalent_cost",
         "budget",
         "budget_used",
+        "budget_limit",
+        "budget_remaining",
+        "total_estimated_cost",
+        "unpriced_requests",
+        "resume_totals",
         "cost_details",
         "has_pricing",
         "pricing_available",
         "estimated_cost",
-        "estimated_cost_usd",
         "cost",
-        "cost_usd",
         "cost_is_partial",
         "cost_priced_at",
-        "api_equivalent_cost_usd",
+        "preloop.ai/cost",
+        "preloop.ai/tokens",
         "token_usage",
         "usage",
         "usage_details",
@@ -107,43 +111,56 @@ _METERING_FIELDS = frozenset(
 )
 
 
-_ENVELOPES = {"response", "stream_events", "result", "message", "delta", "data"}
-_LIVE_ENVELOPES = _ENVELOPES | {
+_ENVELOPES = {
+    "response",
+    "stream_events",
+    "result",
+    "message",
+    "delta",
+    "data",
     "choices",
     "execution_limits",
     "limits",
     "limit_sources",
     "limit_status",
 }
-_LIVE_METERING = _METERING_FIELDS | {
-    "budget_limit",
-    "budget_remaining",
-    "total_estimated_cost",
-    "unpriced_requests",
-    "resume_totals",
-}
 
 
-def _without_metering(value: Any, *, live: bool = False) -> Any:
-    """Remove structured usage, including provider replies and stream chunks."""
+def without_result_usage(result: Any) -> Any:
+    """Hide provider metering in a result without changing the captured artifact."""
+    return _without_metering(result, source="result")
+
+
+def _without_metering(
+    value: Any, *, source: Literal["status", "result"] | None = None
+) -> Any:
+    """Follow provider envelopes, leaving tool arguments and requests alone."""
     if isinstance(value, list):
-        return [_without_metering(item, live=live) for item in value]
+        return [_without_metering(item) for item in value]
     if not isinstance(value, dict):
         return value
-    # Only descend through provider envelopes. Request settings and tool
-    # arguments can legitimately contain fields named max_tokens or cost.
-    envelopes = _LIVE_ENVELOPES if live else _ENVELOPES
-    fields = _LIVE_METERING if live else _METERING_FIELDS
-    return {
-        key: _without_metering(item, live=live) if key in envelopes else item
-        for key, item in value.items()
-        if key not in fields
-        and not (live and key.endswith("_usd"))
-        and (
-            key.startswith("max_")
-            or not key.endswith(("_tokens", "_tokens_details", "_tokens_reported"))
-        )
-    }
+    public: dict[str, Any] = {}
+    for key, item in value.items():
+        # A report can label its own cost. Provider fields with this name
+        # are charges even when the provider encoded them as strings.
+        if source == "result" and key == "cost" and isinstance(item, str):
+            try:
+                float(item)
+            except ValueError:
+                public[key] = item
+        elif key in _METERING_FIELDS or key.endswith("_usd"):
+            continue
+        elif not key.startswith("max_") and key.endswith(
+            ("_tokens", "_tokens_details", "_tokens_reported")
+        ):
+            continue
+        elif source == "status" and key == "result":
+            public[key] = without_result_usage(item)
+        elif key in _ENVELOPES:
+            public[key] = _without_metering(item)
+        else:
+            public[key] = item
+    return public
 
 
 def without_event_usage(event: dict[str, Any]) -> dict[str, Any]:
@@ -157,28 +174,6 @@ def without_event_usage(event: dict[str, Any]) -> dict[str, Any]:
         updates carry an empty payload so a client does not miss a cursor.
     """
     kind = event.get("type")
-    if kind in ("token_usage_update", "budget_update", "budget_health_updated"):
-        return {**event, "payload": {}}
-    if kind in ("model_gateway_call", "status_update"):
-        return {**event, "payload": _without_metering(event.get("payload"))}
-    if kind == "milestone":
-        payload = event.get("payload")
-        if isinstance(payload, dict) and payload.get("milestone") == "tree_stopped":
-            public = _without_stop_cost(payload)
-            message = public.get("message")
-            if isinstance(message, str):
-                public = {**public, "message": message.partition("; tree cost ")[0]}
-            return {**event, "payload": public}
-    return event
-
-
-def without_live_usage(event: dict[str, Any]) -> dict[str, Any]:
-    """Project the wire envelope and the full, unslimmed provider payload.
-
-    Preserve the stored reader's empty usage frames and tree-stop summary.
-    Return the original object when there is no metering to authorize.
-    """
-    kind = event.get("type")
     if kind not in LIFECYCLE_TYPES and kind not in (
         "model_gateway_call",
         "model_gateway_request_started",
@@ -188,14 +183,27 @@ def without_live_usage(event: dict[str, Any]) -> dict[str, Any]:
         "budget_health_updated",
     ):
         return event
-    public = _without_metering(event, live=True)
-    if kind in (
-        "milestone",
-        "token_usage_update",
-        "budget_update",
-        "budget_health_updated",
-    ):
-        public = without_event_usage(public)
-    if "payload" in public:
-        public["payload"] = _without_metering(public["payload"], live=True)
+    public: dict[str, Any] = _without_metering(event)
+    if kind in ("token_usage_update", "budget_update", "budget_health_updated"):
+        public["payload"] = {}
+    elif "payload" in event:
+        payload = _without_metering(
+            event["payload"], source="status" if kind == "status_update" else None
+        )
+        if (
+            kind == "milestone"
+            and isinstance(payload, dict)
+            and payload.get("milestone") == "tree_stopped"
+        ):
+            payload = _without_stop_cost(payload)
+            message = payload.get("message")
+            if isinstance(message, str):
+                payload["message"] = message.partition("; tree cost ")[0]
+        public["payload"] = payload
+    return public
+
+
+def without_live_usage(event: dict[str, Any]) -> dict[str, Any]:
+    """Reuse the original wire copy only when projection changes nothing."""
+    public = without_event_usage(event)
     return event if public == event else public
