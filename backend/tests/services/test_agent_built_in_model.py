@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from preloop.models import models
-from preloop.models.crud import crud_api_key, crud_flow
+from preloop.models.crud import crud_ai_model, crud_api_key, crud_flow
 from preloop.models.crud import agent_reservation as ledger
 from preloop.plugins.base import get_plugin_manager
 from preloop.services import builtin_conversation as agent
@@ -43,11 +43,15 @@ def set_aside_ambient_defaults(db: Session) -> int:
     Returns:
         How many pre-existing defaults were set aside.
     """
-    rows = (
-        db.query(models.AIModel)
-        .filter(models.AIModel.account_id.is_(None), models.AIModel.is_default)
-        .all()
-    )
+    # The agent reads defaults through this CRUD call; a synthetic account
+    # owns nothing, so only deployment rows come back.
+    rows = [
+        row
+        for row in crud_ai_model.get_selectable_for_account(
+            db, account_id=uuid4(), include_built_in=True
+        )
+        if row.account_id is None and row.is_default
+    ]
     for row in rows:
         row.is_default = False
     db.flush()
