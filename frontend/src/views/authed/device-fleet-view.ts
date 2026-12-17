@@ -310,6 +310,9 @@ export class DeviceFleetView extends LitElement {
   /**
    * The rebuilt Devices list, behind the per-person switch. Roster, coverage
    * settings, the map, a fleet device and `?classic=1` keep today's page.
+   * So does an explicit `sort=last_seen`: only this list sorts by the latest
+   * fleet signal (runner heartbeats included), so that request stays here
+   * rather than being read as the rebuilt list's last inventory report.
    */
   private get coverageList(): boolean {
     const params = new URLSearchParams(this.routeSearch);
@@ -319,7 +322,8 @@ export class DeviceFleetView extends LitElement {
       this.tab === 'devices' &&
       !params.get('device') &&
       params.get('view') !== 'canvas' &&
-      params.get('classic') !== '1'
+      params.get('classic') !== '1' &&
+      params.get('sort') !== 'last_seen'
     );
   }
   private restoreList(search: string): void {
