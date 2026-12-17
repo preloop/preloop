@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
 import { invalidateApiCaches } from '../api';
@@ -126,6 +127,33 @@ describe('Home Activity and Delivery bodies', () => {
       items,
       ...extra,
     }) as unknown as BriefingSection;
+
+  it('gives Activity rows readable height without touching Delivery rows', async () => {
+    await loadShoelaceTokens();
+    fetch.callsFake(async () => json(activity([item({}), item({ id: 'e2' })])));
+    const el = await fixture<BriefingActivity>(
+      html`<briefing-activity
+        .data=${activity([item({}), item({ id: 'e2' })])}
+      ></briefing-activity>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('.item'), 'rows');
+    const row = el.shadowRoot!.querySelector<HTMLElement>('.item')!;
+    expect(row.getBoundingClientRect().height).to.be.at.least(40);
+    const bar = getComputedStyle(el.shadowRoot!.querySelector('.bar')!);
+    expect(parseFloat(bar.marginBottom)).to.be.greaterThan(
+      parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75
+    );
+    const delivery = document.createElement('briefing-delivery');
+    document.body.append(delivery);
+    await (delivery as BriefingDelivery).updateComplete;
+    const styles = (
+      delivery.constructor as typeof BriefingDelivery
+    ).elementStyles
+      .map((s) => String(s))
+      .join('');
+    expect(styles).not.to.contain('min-height: 2.5rem');
+    delivery.remove();
+  });
 
   it('reads audit facts in the preview and preserves the actual outcome in evidence', async () => {
     const el = await fixture<BriefingActivity>(

@@ -177,13 +177,31 @@ describe('Home Usage and Gateway bodies', () => {
     );
     await el.updateComplete;
     expect(root.querySelectorAll('polyline')).to.have.length(2);
-    expect(root.querySelectorAll('li')[0].textContent).to.include(
-      '$0.00 est. spent'
-    );
-    expect(root.querySelectorAll('li')[1].textContent).to.include(
-      'Spend not recorded yet'
-    );
+    const budgetRows = root.querySelectorAll('ul.budgets > li');
+    expect(budgetRows[0].textContent).to.include('$0.00 est. spent');
+    expect(budgetRows[1].textContent).to.include('Spend not recorded yet');
     expect(text()).to.match(/Monthly.+compared separately/);
+  });
+
+  it('groups the token split as separate facts with room under the bar', async () => {
+    const el = await fixture<BriefingUsage>(
+      html`<briefing-usage
+        .data=${usage({ current: facts, tool_calls: 13800 })}
+      ></briefing-usage>`
+    );
+    const list = el.shadowRoot!.querySelector('ul.line')!;
+    const facts_ = [...list.querySelectorAll('li')].map((li) =>
+      li.textContent!.replace(/\s+/g, ' ').trim()
+    );
+    expect(facts_).to.include.members([
+      '36.1M input',
+      '12.1M output',
+      '41 failed',
+      '13.8K tool calls',
+    ]);
+    // No dotted run: each fact is its own item, none carries a separator.
+    expect(list.textContent).not.to.contain('·');
+    expect(list.getAttribute('aria-label')).to.equal('Usage facts');
   });
 
   it('names unpriced requests and links the price editor', async () => {

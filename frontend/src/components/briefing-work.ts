@@ -517,7 +517,30 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
   }
 
   private restore?: { trail: string[]; offset: number; open: string };
-  static styles = [unsafeCSS(consoleStyles), briefingBodyStyles, listStyles];
+  static styles = [
+    unsafeCSS(consoleStyles),
+    briefingBodyStyles,
+    listStyles,
+    // Activity only (Delivery keeps its own rhythm): room between the
+    // filters, the histogram and the feed, and readable row height.
+    css`
+      .bar {
+        margin-bottom: var(--sl-spacing-medium);
+      }
+      pulse-histogram {
+        margin-bottom: var(--sl-spacing-large);
+      }
+      .item {
+        min-height: 2.5rem;
+        padding-block: var(--sl-spacing-2x-small);
+        align-items: center;
+      }
+      .evidence {
+        padding: 0 0 var(--sl-spacing-medium) var(--sl-spacing-large);
+        line-height: var(--sl-line-height-normal);
+      }
+    `,
+  ];
 
   connectedCallback(): void {
     super.connectedCallback();
