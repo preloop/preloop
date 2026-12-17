@@ -12048,6 +12048,89 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/machines:
+    get:
+      tags:
+      - Upstream connections
+      summary: List Machines
+      description: Show every eligible caller, including unassigned agents and keys.
+      operationId: list_machines_api_v1_upstream_connections__server_id__machines_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                title: Response List Machines Api V1 Upstream Connections  Server
+                  Id  Machines Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/mode-change:
+    get:
+      tags:
+      - Upstream connections
+      summary: Preview Mode Change
+      description: Explain a switch to the other connection mode without changing
+        it.
+      operationId: preview_mode_change_api_v1_upstream_connections__server_id__mode_change_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Mode Change Api V1 Upstream Connections  Server
+                  Id  Mode Change Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/upstream-connections/{server_id}/authorize-token:
     post:
       tags:
@@ -12174,6 +12257,61 @@ paths:
                   type: string
                 title: Response Authorize Service Api V1 Upstream Connections  Server
                   Id  Assignments  Kind   Principal Id  Authorize Token Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/confirm:
+    post:
+      tags:
+      - Upstream connections
+      summary: Confirm Service
+      description: Enable only the reviewed OAuth grant, under the server lock.
+      operationId: confirm_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__confirm_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - agent
+          - key
+          type: string
+          title: Kind
+      - name: principal_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Principal Id
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirmation'
+      responses:
+        '204':
+          description: Successful Response
         '422':
           description: Validation Error
           content:
@@ -49816,6 +49954,17 @@ components:
       - revision
       title: ConfigurationSelection
       description: A distinct definition used during one stage of this execution.
+    Confirmation:
+      properties:
+        authorization_id:
+          type: string
+          format: uuid
+          title: Authorization Id
+      type: object
+      required:
+      - authorization_id
+      title: Confirmation
+      description: The specific provider account the administrator has just reviewed.
     ConfirmedEnrollment:
       properties:
         recovery_codes:

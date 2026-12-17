@@ -1,5 +1,7 @@
 import { REST_API_PREFIX } from '../api-path';
-import { LitElement, html, css } from 'lit';
+import { confirmDialog } from './confirm-dialog';
+import { setupLink } from './upstream-connections';
+import { LitElement, html, css, render } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import * as api from '../api';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -9,7 +11,6 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
-import './upstream-connections';
 import { incompleteSignIn, isConnected } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import { serverLocation } from '../utils/tools-organisation';
@@ -27,6 +28,18 @@ import { rememberRuleSuggestions } from '../utils/pending-rule-suggestions';
  */
 export function normalizeToolPrefix(prefix: string): string {
   return prefix.trim().replace(/_+$/, '');
+}
+
+interface ModeChange {
+  grants: number;
+  assignments: number;
+  pending: number;
+  callers: Array<{
+    name: string;
+    kind: 'member' | 'agent' | 'key' | 'client';
+    principal_id: string;
+    state: string;
+  }>;
 }
 
 @customElement('mcp-server-form')
@@ -294,7 +307,9 @@ export class MCPServerForm extends LitElement {
                         <h3>Discovery connection</h3>
                         <p>
                           The discovery connection lists tools for the account.
-                          Each member connects separately to call them.
+                          Each member connects separately to call them. Agents
+                          and keys need their own connection or a member’s
+                          consent.
                         </p>`
                     : ''
                 }
@@ -798,6 +813,66 @@ export class MCPServerForm extends LitElement {
       ${this.server ? 'Changing it renames the tools agents see.' : ''}`;
   }
 
+  private async confirmModeChange(serverId: string): Promise<boolean> {
+    const response = await this._api.fetchWithAuth(
+      REST_API_PREFIX + '/upstream-connections/' + serverId + '/mode-change',
+      { cache: 'no-store' }
+    );
+    if (!response.ok)
+      throw new Error(
+        'Unable to check affected callers. Try again before changing mode.'
+      );
+    const { callers, grants, assignments, pending }: ModeChange =
+      await response.json();
+    const shared = this.connectionMode === 'shared';
+    const content = document.createElement('div');
+    render(
+      html`
+        <p>
+          Switching modes deletes ${grants} individual connections,
+          ${assignments} assignments and ${pending} pending sign-ins.
+        </p>
+        <strong>Affected callers (${callers.length})</strong>
+        <ul
+          style="max-height:35vh;overflow:auto;overflow-wrap:anywhere;padding-left:1.2rem"
+        >
+          ${callers.map((c) => {
+            const machine = c.kind === 'agent' || c.kind === 'key';
+            const effect = shared
+              ? c.state === 'connected'
+                ? 'Switches to shared'
+                : 'Gains shared access'
+              : machine
+                ? 'Blocked until connected or assigned'
+                : 'Blocked until member signs in';
+            return html`<li>
+              ${c.kind === 'key' ? 'API key' : c.kind} · ${c.name} — ${effect}
+              ${machine ? html`<a style="color:var(--sl-color-primary-600)" href=${setupLink(c.kind, c.principal_id, serverId)} target="_blank" rel="noopener">${shared ? 'Review connection' : 'Set up connection'}</a>` : ''}
+            </li>`;
+          })}
+        </ul>
+        <small
+          >Tool rules and provider permissions still apply.
+          ${shared ? '' : 'Set up individual connections after applying this change.'}</small
+        >
+      `,
+      content
+    );
+    return confirmDialog({
+      title: 'Change connection mode?',
+      message: shared
+        ? 'Everyone with access to ' +
+          this.serverName +
+          ' will use the shared credential. This can increase their permissions.'
+        : 'The shared credential for ' +
+          this.serverName +
+          ' will only be used for discovery.',
+      content,
+      variant: 'danger',
+      confirmLabel: 'Apply changes',
+    });
+  }
+
   async handleSave(connect = false) {
     if (this.isLoading || this.oauthConnecting || this.probing) return;
     const connectRequested = connect === true;
@@ -892,6 +967,11 @@ export class MCPServerForm extends LitElement {
 
     try {
       if (this.server) {
+        if (
+          (this.server.connection_mode || 'shared') !== this.connectionMode &&
+          !(await this.confirmModeChange(this.server.id))
+        )
+          return;
         const switchWithOAuth =
           this.server.connection_mode === 'per_member' &&
           this.connectionMode === 'shared' &&

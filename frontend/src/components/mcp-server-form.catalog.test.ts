@@ -62,6 +62,28 @@ describe('MCPServerForm catalog', () => {
         const method = (init?.method || 'GET').toUpperCase();
         const body = init?.body ? JSON.parse(String(init.body)) : null;
         requests.push({ url, method, body });
+        if (url.endsWith('/mode-change'))
+          return Response.json({
+            grants: 2,
+            assignments: 1,
+            pending: 1,
+            callers: [
+              {
+                kind: 'agent',
+                principal_id: 'worker',
+                name: 'Runner',
+                state: 'disconnected',
+              },
+              {
+                kind: 'key',
+                principal_id: 'key',
+                name: 'Automation',
+                state: 'disconnected',
+              },
+              { kind: 'client', name: 'Editor', state: 'disconnected' },
+              { kind: 'member', name: 'Operator', state: 'disconnected' },
+            ],
+          });
         if (url.endsWith('/mcp-servers/catalog')) {
           return new Response(JSON.stringify([STRIPE, TOKEN_SERVER]), {
             status: 200,
@@ -83,6 +105,68 @@ describe('MCPServerForm catalog', () => {
     fetchStub.restore();
     localStorage.clear();
     sessionStorage.clear();
+  });
+
+  for (const mode of ['shared', 'per_member']) {
+    it(`warns before switching from ${mode} and supports cancellation and apply`, async () => {
+      const el = await fixture<MCPServerForm>(
+        html`<mcp-server-form
+          .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', connection_mode: mode }}
+        ></mcp-server-form>`
+      );
+      (el as any).connectionMode = mode === 'shared' ? 'per_member' : 'shared';
+      (el as any).bearerToken = 'synthetic';
+      for (const action of ['cancel', 'confirm']) {
+        const save = el.handleSave();
+        await waitUntil(
+          () =>
+            !!document
+              .querySelector('confirm-dialog')
+              ?.shadowRoot?.querySelector('sl-dialog[open]')
+        );
+        const dialog = document.querySelector('confirm-dialog')!.shadowRoot!;
+        for (const label of [
+          'Operator',
+          'Runner',
+          'Automation',
+          'Editor',
+          '2 individual connections',
+        ])
+          expect(dialog.textContent).to.include(label);
+        expect(
+          dialog.querySelector('a[href*="agents/worker"]')?.getAttribute('href')
+        ).to.include('assign=reports');
+        expect(dialog.querySelector('a[href*="api-keys/key"]')).to.exist;
+        expect(requests.some((r) => r.method === 'PUT')).to.equal(false);
+        dialog
+          .querySelector<HTMLElement>(
+            action === 'cancel'
+              ? 'sl-button.cancel'
+              : '[data-testid=confirm-dialog-confirm]'
+          )!
+          .click();
+        await save;
+      }
+      expect(requests.filter((r) => r.method === 'PUT')).to.have.length(1);
+    });
+  }
+
+  it('keeps the existing mode when the caller list cannot load', async () => {
+    fetchStub
+      .withArgs('/api/v1/upstream-connections/reports/mode-change')
+      .resolves(new Response(null, { status: 503 }));
+    const el = await fixture<MCPServerForm>(
+      html`<mcp-server-form
+        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', connection_mode: 'shared' }}
+      ></mcp-server-form>`
+    );
+    (el as any).connectionMode = 'per_member';
+    (el as any).bearerToken = 'synthetic';
+    await el.handleSave();
+    expect((el as any).errorMessage).to.include(
+      'Unable to check affected callers'
+    );
+    expect(requests.some((r) => r.method === 'PUT')).to.be.false;
   });
 
   async function form(): Promise<MCPServerForm> {
