@@ -739,4 +739,145 @@ describe('Devices coverage (new console)', () => {
     litRender(notGoverned({ not_governed: 0 }), none);
     expect(none.textContent?.trim()).to.equal('');
   });
+
+  const fleetCounts = {
+    runner_states: {
+      online: 20,
+      busy: 0,
+      idle: 0,
+      asleep: 1,
+      offline: 3,
+      never: 7,
+      with_offline: 4,
+    },
+    open_findings: 2,
+    open_finding_total: 5,
+  };
+  const params = (key: string) =>
+    api!
+      .callsTo(progress)
+      .map((c) => new URLSearchParams(c.search))
+      .filter((q) => q.has(key));
+
+  it('filters by runner state and open findings together, in the address, page and count', async () => {
+    session.permissions = [...session.permissions, 'view_flows'];
+    api = mockApi({ routes: routes({ counts: fleetCounts }) });
+    const root = await mount();
+    await waitUntil(() => root.querySelector('[data-testid=fleet-counts]'));
+    const counts = text(root.querySelector('[data-testid=fleet-counts]')!);
+    expect(counts).to.contain('Runner offline 3');
+    expect(counts).to.contain('2 machines have open findings');
+    root.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click();
+    await waitUntil(() => root.querySelector('select[aria-label="Runner"]'));
+    const runner = root.querySelector<HTMLSelectElement>(
+      'select[aria-label="Runner"]'
+    )!;
+    expect([...runner.options].map((o) => o.textContent)).to.include(
+      'Runner offline · 3'
+    );
+    runner.value = 'offline';
+    runner.dispatchEvent(new Event('change'));
+    await waitUntil(() => params('runner').length >= 2);
+    const findings = root.querySelector<HTMLSelectElement>(
+      'select[aria-label="Findings"]'
+    )!;
+    findings.value = 'open';
+    findings.dispatchEvent(new Event('change'));
+    await waitUntil(() => params('findings').length >= 2);
+    const both = params('findings');
+    // The first page and the filtered count carry both filters.
+    expect(both.some((q) => q.get('count') === 'true')).to.equal(true);
+    expect(both.some((q) => q.get('count') !== 'true')).to.equal(true);
+    for (const q of both) expect(q.get('runner')).to.equal('offline');
+    const address = new URLSearchParams(location.search);
+    expect(address.get('runner')).to.equal('offline');
+    expect(address.get('findings')).to.equal('open');
+    expect(text(root)).to.contain('Clear filters');
+  });
+
+  it('keeps the classic attention links on the new list', async () => {
+    session.permissions = [...session.permissions, 'view_flows'];
+    history.replaceState(null, '', '/console/devices?attention=open');
+    api = mockApi({ routes: routes({ counts: fleetCounts }) });
+    await mount();
+    await waitUntil(() => params('findings').length >= 1);
+    const page = params('findings').find((q) => q.get('count') !== 'true')!;
+    expect(page.get('findings')).to.equal('open');
+    expect(page.has('attention')).to.equal(false);
+    const address = new URLSearchParams(location.search);
+    expect(address.get('findings')).to.equal('open');
+    expect(address.has('attention')).to.equal(false);
+  });
+
+  it('names a runner filter this person cannot use and never sends it', async () => {
+    history.replaceState(null, '', '/console/devices?runner=offline');
+    api = mockApi({ routes: routes({ counts: fleetCounts }) });
+    const root = await mount();
+    await waitUntil(() =>
+      root.querySelector('[data-testid=filters-unavailable]')
+    );
+    expect(
+      text(root.querySelector('[data-testid=filters-unavailable]')!)
+    ).to.contain('Runner filter is not available to you here');
+    expect(params('runner')).to.have.length(0);
+    expect(new URLSearchParams(location.search).has('runner')).to.equal(false);
+    expect(root.querySelector('select[aria-label="Runner"]')).to.equal(null);
+    expect(session.cache.disposed).to.equal(false);
+  });
+
+  it('waits for the account count before a findings filter and drops it when the server hides findings', async () => {
+    history.replaceState(null, '', '/console/devices?findings=open');
+    api = mockApi({
+      routes: routes({ counts: { open_findings: null, runner_states: null } }),
+    });
+    const root = await mount();
+    await waitUntil(() =>
+      root.querySelector('[data-testid=filters-unavailable]')
+    );
+    expect(params('findings')).to.have.length(0);
+    // Pages only start after the account answer arrived.
+    const first = api!.callsTo(progress)[0];
+    expect(new URLSearchParams(first.search).get('count')).to.equal('true');
+    expect(root.querySelector('[data-testid=fleet-counts]')).to.equal(null);
+  });
+
+  it('shows runner presence and links open findings to the device page', async () => {
+    session.permissions = [...session.permissions, 'view_flows'];
+    api = mockApi({
+      routes: routes({
+        counts: fleetCounts,
+        pages: [
+          [
+            row(1, { runners: 2, runner_state: 'online', open_findings: 2 }),
+            row(2, { runner_state: null, open_findings: null }),
+          ],
+        ],
+      }),
+    });
+    const root = await mount();
+    const list = root.querySelector('console-windowed-list')!;
+    await waitUntil(() => list.shadowRoot?.querySelectorAll('tr.data').length);
+    const inner = list.shadowRoot!;
+    const rows = [...inner.querySelectorAll('tr.data')].map((r) =>
+      r.textContent!.replace(/\s+/g, ' ')
+    );
+    expect(rows[0]).to.contain('2 open findings');
+    expect(rows[1]).not.to.contain('open finding');
+    inner.querySelectorAll<HTMLButtonElement>('td.action button')[0].click();
+    await waitUntil(() => inner.querySelector('td.details'));
+    expect((inner.textContent ?? '').replace(/\s+/g, ' ')).to.contain(
+      'Runners · 2 · Runner online'
+    );
+    const link = [...inner.querySelectorAll('a')].find(
+      (a) => a.textContent!.trim() === 'Findings'
+    )!;
+    expect(link.getAttribute('href')).to.equal(
+      '/console/devices/' + fp(1) + '?tab=findings'
+    );
+    expect(
+      [...inner.querySelectorAll('a')].some((a) =>
+        a.textContent!.includes('Fleet detail and findings')
+      )
+    ).to.equal(false);
+  });
 });

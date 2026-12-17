@@ -4,7 +4,22 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, case, false, func, null, or_, select, true, union
+from sqlalchemy import (
+    Boolean,
+    Integer,
+    String,
+    and_,
+    case,
+    cast,
+    false,
+    func,
+    literal,
+    null,
+    or_,
+    select,
+    true,
+    union,
+)
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -347,6 +362,58 @@ def _with_settings(
     )
 
 
+RUNNER_STATES = ("online", "busy", "idle", "asleep", "offline", "never")
+
+
+def _with_fleet(
+    account: UUID,
+    devices: Any,
+    runner_state: dict[str, str] | None,
+    runner_offline: set[str] | None,
+    findings: bool,
+) -> Any:
+    """Add runner presence and open findings only where the caller may see them.
+
+    Unauthorized columns stay null so a filter or count never reads as zero.
+    """
+    fp = devices.c.id
+    if runner_state is None:
+        state: Any = cast(null(), String)
+        offline: Any = cast(null(), Boolean)
+    else:
+        by_state: dict[str, list[str]] = {}
+        for key, value in runner_state.items():
+            by_state.setdefault(value, []).append(key)
+        state = (
+            case(
+                *[(fp.in_(keys), name) for name, keys in sorted(by_state.items())],
+                else_="never",
+            )
+            if by_state
+            else literal("never")
+        )
+        offline = fp.in_(sorted(runner_offline or ())) if runner_offline else false()
+    f = models.FleetFinding
+    open_findings: Any = (
+        select(func.count(f.id))
+        .where(
+            f.account_id == account,
+            f.state == "open",
+            f.device_key == func.concat("fp:", fp),
+        )
+        .correlate(devices)
+        .scalar_subquery()
+        if findings
+        else cast(null(), Integer)
+    )
+    return select(
+        devices,
+        state.label("runner_state"),
+        offline.label("runner_offline"),
+        open_findings.label("open_findings"),
+    ).cte()
+
+
 def device_facts(
     db: Session,
     user: models.User,
@@ -461,6 +528,32 @@ def _totals(
     )
 
 
+def _fleet_totals(
+    db: Session, source: Any, *, runners: bool, findings: bool
+) -> dict[str, Any]:
+    """Count runner presence and open findings in the filtered scope.
+
+    Null, not zero, when the caller may not see the underlying records.
+    """
+    s = source.c
+    row = db.execute(
+        select(
+            *(func.count().filter(s.runner_state == name) for name in RUNNER_STATES),
+            func.count().filter(s.runner_offline),
+            func.count().filter(s.open_findings > 0),
+            func.coalesce(func.sum(s.open_findings), 0),
+        ).select_from(source)
+    ).one()
+    states = dict(zip(RUNNER_STATES, row[: len(RUNNER_STATES)], strict=True))
+    if runners:
+        states["with_offline"] = row[len(RUNNER_STATES)]
+    return dict(
+        runner_states=states if runners else None,
+        open_findings=row[-2] if findings else None,
+        open_finding_total=int(row[-1]) if findings else None,
+    )
+
+
 def progress(
     db: Session,
     user: models.User,
@@ -471,14 +564,30 @@ def progress(
     channels: dict[str, str],
     since: datetime,
     q: ProgressQuery,
+    runner_state: dict[str, str] | None = None,
+    runner_offline: set[str] | None = None,
+    findings: bool = False,
 ) -> dict[str, Any]:
-    """Return one bounded page or independent totals in the same scope."""
+    """Return one bounded page or independent totals in the same scope.
+
+    ``runner_state`` is None when the caller may not see runners, and
+    ``findings`` is False when fleet findings are not visible; their filters
+    are then refused rather than read as empty.
+    """
     account = user.account_id
-    source = _with_settings(
+    if (q.runner and runner_state is None) or (q.findings and not findings):
+        raise PermissionError("Filter unavailable.")
+    source = _with_fleet(
         account,
-        _devices(db, user, roster=roster, since=since, channels=channels),
-        hashes,
-        blocked,
+        _with_settings(
+            account,
+            _devices(db, user, roster=roster, since=since, channels=channels),
+            hashes,
+            blocked,
+        ),
+        runner_state,
+        runner_offline,
+        findings,
     )
     s = source.c
     filters = []
@@ -495,6 +604,12 @@ def progress(
         filters.append(s.owners == 0)
     elif q.governance:
         filters.append(s[q.governance] > 0)
+    if q.runner == "with_offline":
+        filters.append(s.runner_offline)
+    elif q.runner:
+        filters.append(s.runner_state == q.runner)
+    if q.findings:
+        filters.append(s.open_findings > 0)
     if q.query:
         criteria = [
             s.label.icontains(q.query, autoescape=True),
@@ -524,6 +639,11 @@ def progress(
     if q.count:
         scoped = select(source).where(*filters).cte()
         result = _totals(db, scoped, user=user, roster=roster)
+        result.update(
+            _fleet_totals(
+                db, scoped, runners=runner_state is not None, findings=findings
+            )
+        )
         if q.installation_id:
             result["decision_receipt"] = decision_for_installation(
                 db,

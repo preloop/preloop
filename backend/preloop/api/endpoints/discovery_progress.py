@@ -26,7 +26,11 @@ from preloop.schemas.discovery_progress import (
     PendingKeyChange,
     ProgressQuery,
 )
-from preloop.services.discovery_coverage import FleetCoverage, fleet_coverage
+from preloop.services.discovery_coverage import (
+    FleetCoverage,
+    fleet_coverage,
+    runner_presence,
+)
 from preloop.services.member_scope import ensure_can_manage_agent
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
@@ -47,6 +51,16 @@ def _read(
             422, "Select a reviewed installation and request its count."
         )
     roster = discovery_rule.can_view_roster(db, user)
+    # Runner presence follows the runner list's own permission; findings follow
+    # the fleet's. Either filter without it is refused, never read as empty.
+    runners = (
+        runner_presence(db, user)
+        if discovery_rule.eligible(db, user, "view_flows")
+        else None
+    )
+    findings = roster
+    if (q.runner and runners is None) or (q.findings and not findings):
+        raise HTTPException(403, "This filter is unavailable.")
     fleet = fleet_coverage(db, user) if roster else FleetCoverage()
     roster = roster and not fleet.unavailable
     if not roster and q.scope != "all":
@@ -80,6 +94,9 @@ def _read(
             channels=fleet.channels,
             since=since,
             q=q,
+            runner_state=runners.state if runners else None,
+            runner_offline=runners.with_offline if runners else None,
+            findings=findings,
         )
     except LookupError as exc:
         raise HTTPException(404, "Installation not found.") from exc

@@ -2379,6 +2379,32 @@ paths:
           type: string
           default: ''
           title: Governance
+      - name: runner
+        in: query
+        required: false
+        schema:
+          enum:
+          - online
+          - busy
+          - idle
+          - asleep
+          - offline
+          - never
+          - with_offline
+          - ''
+          type: string
+          default: ''
+          title: Runner
+      - name: findings
+        in: query
+        required: false
+        schema:
+          enum:
+          - open
+          - ''
+          type: string
+          default: ''
+          title: Findings
       - name: query
         in: query
         required: false
