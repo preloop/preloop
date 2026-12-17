@@ -21,6 +21,7 @@ import uvicorn
 import websockets
 from fastapi import FastAPI
 from sqlalchemy import Engine, create_engine, event, text
+from sqlalchemy.engine import ExceptionContext, ExecutionContext
 from sqlalchemy.orm import Session
 from unittest.mock import AsyncMock
 
@@ -30,6 +31,7 @@ from preloop.api.endpoints import agent_control as control, health
 from preloop.models import models
 from preloop.models.crud import crud_agent_control_command, crud_managed_agent
 from preloop.models.crud import agent_control_connection as ownership
+from preloop.models.crud.audit_chain import postgres_sqlstate
 from preloop.models.db.session import get_db_session
 from preloop.schemas.agent_control import AgentControlInboundEnvelope
 
@@ -276,6 +278,8 @@ async def test_independent_row_lock_is_bounded_and_other_socket_http_progress(
     command_id = persist_command(db_engine, principal[0])
     requested_lock = threading.Event()
     release_query = threading.Event()
+    lock_request: ExecutionContext | None = None
+    lock_sqlstate: str | None = None
 
     def before_execute(
         conn: Any,
@@ -285,21 +289,36 @@ async def test_independent_row_lock_is_bounded_and_other_socket_http_progress(
         context: Any,
         executemany: bool,
     ) -> None:
+        nonlocal lock_request
+        # The visibility guard can put WITH RECURSIVE before the ACK update.
+        # Match the compiled write to this command, skipping the receipt read.
         waits_for_lock = (
             message_kind == "heartbeat"
             and "FROM managed_agent" in statement
             and "FOR UPDATE" in statement
         ) or (
             message_kind == "ack"
-            and statement.lower().startswith("update agent_control_command")
+            and context.isupdate
+            and context.compiled.statement.table.compare(
+                models.AgentControlCommand.__table__
+            )
+            and command_id in parameters.values()
         )
         if waits_for_lock and not requested_lock.is_set():
+            lock_request = context
             requested_lock.set()
             # Hold just the first worker here, before PostgreSQL starts its
             # lock_timeout. Other requests must progress while it is parked.
             assert release_query.wait(10), "Control worker was not released"
 
+    def record_lock_error(context: ExceptionContext) -> None:
+        """Check the parked statement itself since any DB error can close with 1013."""
+        nonlocal lock_sqlstate
+        if lock_request is not None and context.execution_context is lock_request:
+            lock_sqlstate = postgres_sqlstate(context.original_exception)
+
     event.listen(control_server.engine, "before_cursor_execute", before_execute)
+    event.listen(control_server.engine, "handle_error", record_lock_error)
     try:
         with Session(db_engine) as blocker:
             if message_kind == "heartbeat":
@@ -308,7 +327,9 @@ async def test_independent_row_lock_is_bounded_and_other_socket_http_progress(
                 ).with_for_update().one()
             else:
                 blocker.query(models.AgentControlCommand).filter_by(
-                    command_id=command_id
+                    account_id=principal[0].connection.account_id,
+                    managed_agent_id=principal[0].connection.managed_agent_id,
+                    command_id=command_id,
                 ).with_for_update().one()
             await ws.send(
                 json.dumps(
@@ -357,6 +378,7 @@ async def test_independent_row_lock_is_bounded_and_other_socket_http_progress(
                 await asyncio.wait_for(ws.recv(), 4)
             assert closed.value.rcvd.code == 1013
             assert time.monotonic() - start < 3
+            assert lock_sqlstate == "55P03"  # PostgreSQL lock_not_available
         await pool_idle(control_server.engine)
         with control_server.engine.connect() as conn:
             assert conn.execute(text("SHOW lock_timeout")).scalar() == "0"
@@ -368,6 +390,7 @@ async def test_independent_row_lock_is_bounded_and_other_socket_http_progress(
     finally:
         release_query.set()
         event.remove(control_server.engine, "before_cursor_execute", before_execute)
+        event.remove(control_server.engine, "handle_error", record_lock_error)
         await ws.close()
         await other.close()
 

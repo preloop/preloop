@@ -245,6 +245,67 @@ def test_search_counts_and_lookahead(
     ).items
 
 
+def test_customer_window_checks_keys_and_earlier_session_conflicts(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """An ordinary flow cannot override another protected source on either page."""
+    account = history["account"]
+    model = history["model"]
+    run = history["visible"]
+    db = db_session
+    ordinary, private = [
+        CRUDBase(models.ApiKey).create(
+            db,
+            obj_in=dict(
+                account_id=account.id,
+                name=name,
+                context_data={"builtin_agent": protected},
+            ),
+        )
+        for name, protected in (("Ordinary", False), ("Private", True))
+    ]
+    linked = dict(ai_model_id=model.id, flow_id=run.flow_id)
+    visible = _usage(
+        db,
+        account.id,
+        4,
+        **linked,
+        api_key_id=ordinary.id,
+        runtime_principal_type="flow_execution",
+        runtime_principal_id=f"{str(run.id).upper()}:client",
+        estimated_cost=0.0,
+    )
+    _usage(db, account.id, 3, **linked, api_key_id=private.id)
+    _usage(db, account.id, 2, **linked, runtime_principal_type="flow_execution")
+    # An older row doesn't contribute to the window, but its private key
+    # still disqualifies the otherwise ordinary session in that window.
+    _usage(
+        db,
+        account.id,
+        120,
+        runtime_session_id=history["plain"].id,
+        api_key_id=private.id,
+    )
+    totals = crud.crud_api_usage.get_gateway_usage_by_flow(
+        db, account_id=str(account.id), start_date=START, end_date=END
+    )
+    assert [
+        (r["flow_id"], r["request_count"], r["estimated_cost"]) for r in totals
+    ] == [(str(run.flow_id), 2, 1.25)]
+    page = ModelGatewayUsageService(db).search_account_interactions(
+        account=account,
+        ai_model_id=str(model.id),
+        start_date=START,
+        end_date=END,
+        limit=2,
+    )
+    assert [row.api_usage_id for row in page.items] == [
+        str(visible.id),
+        str(history["first"].id),
+    ]
+    assert not page.has_more and page.total == 2
+
+
 def test_cost_and_rate_limit_breakdowns(
     db_session: Session, history: dict[str, Any]
 ) -> None:

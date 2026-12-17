@@ -526,6 +526,81 @@ describe('FlowExecutionView in the new console', () => {
     ).to.equal(false);
   });
 
+  for (const allowed of [false, true]) {
+    for (const delivery of [false, true]) {
+      const kind = delivery ? 'delivery' : 'portfolio';
+      it(`renders ${kind} output with current cost access=${allowed}`, async () => {
+        history.replaceState(null, '', '/console/runs/exec-1?tab=output');
+        const ordinary = {
+          invoice_usd: 12,
+          cost: 'label',
+          data: [{ usage: 'indoor', refund_usd: 2 }],
+          usage: { hours: 5 },
+          tool_calls: [{ arguments: { total_tokens: 4, cost_usd: 3 } }],
+        };
+        const content = delivery
+          ? {
+              schema: 'preloop.delivery_report/v1',
+              budget: { hours: 4 },
+              spend: { source: 'gateway', skipped_for_budget: [] },
+            }
+          : {
+              schema: 'preloop.review.portfolio/v1',
+              budget: { stopped_after: 'module', ceiling_hit: true },
+              projects: [{ lenses: [{ child: { state: 'SUCCEEDED' } }] }],
+            };
+        const visible = { ...ordinary, ...content };
+        const result = {
+          ...visible,
+          lifetime_cost_usd: 0.1,
+          premium_requests: 2,
+          token_metadata: { total_tokens: 5 },
+          ...(delivery
+            ? {
+                spend: {
+                  ...content.spend,
+                  cost_usd: 0,
+                  total_tokens: 5,
+                  limit_usd: 2,
+                },
+                report_markdown: 'Gateway spend $0.00',
+              }
+            : {
+                budget: { ...content.budget, max_cost_usd: 2, spent_usd: 0 },
+                projects: [
+                  { lenses: [{ child: { state: 'SUCCEEDED', cost_usd: 0 } }] },
+                ],
+              }),
+        };
+        const original = structuredClone(result);
+        stubFetch(
+          execution({ result }),
+          runCase(),
+          undefined,
+          allowed ? ['view_flows', 'view_cost'] : ['view_flows']
+        );
+        const { view } = await mount();
+        const tree = () =>
+          view.shadowRoot!.querySelector('.output-panel json-tree');
+        await waitUntil(tree);
+        const expected = allowed ? original : visible;
+        expect(tree()).to.have.property('data').that.deep.equals(expected);
+        view['handleWebSocketMessage']({
+          execution_id: 'exec-1',
+          type: 'status_update',
+          timestamp: new Date().toISOString(),
+          seq: 1,
+          payload: { result: { ...result, summary: 'Updated' } },
+        });
+        await view.updateComplete;
+        expect(tree())
+          .to.have.property('data')
+          .that.deep.equals({ ...expected, summary: 'Updated' });
+        expect(result).to.deep.equal(original);
+      });
+    }
+  }
+
   for (const denial of ['row', 'metrics', 'case']) {
     it(
       'hides usage across a priced case after denial by ' + denial,

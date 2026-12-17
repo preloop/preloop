@@ -13,7 +13,6 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.sql import ColumnElement, Select
 
 from preloop.models import models
-from preloop.models.crud.agent_settings import execution_ids
 
 # Match the canonical UUID before a runtime suffix. A malformed typed
 # reference has no match and cannot reach the UUID cast as invalid input.
@@ -24,6 +23,8 @@ def _ordinary_run(
     account_id: UUID | str, reference: SQLColumnExpression[UUID | None]
 ) -> ColumnElement[bool]:
     """Look up one execution by its indexed id, including its owning account."""
+    from .agent_settings import execution_ids
+
     return (
         execution_ids(account_id, builtin=False)
         .where(models.FlowExecution.id == reference)
@@ -40,29 +41,51 @@ def _ordinary_source(
     """Ignore unrelated principal namespaces even if a label or id matches."""
     return or_(
         kind.is_distinct_from("flow_execution"),
-        _ordinary_run(account_id, cast(func.substring(key, _SOURCE), Uuid)),
+        and_(
+            key.is_not(None),
+            _ordinary_run(account_id, cast(func.substring(key, _SOURCE), Uuid)),
+        ),
+    )
+
+
+def _ordinary_key(
+    account_id: UUID | str, usage: type[models.ApiUsage]
+) -> ColumnElement[bool]:
+    """A runtime key can be the sole surviving reference to a private host."""
+    key = models.ApiKey
+    return or_(
+        usage.api_key_id.is_(None),
+        select(key.id)
+        .where(
+            key.id == usage.api_key_id,
+            key.account_id == account_id,
+            key.context_data["builtin_agent"].as_string().is_distinct_from("true"),
+        )
+        .correlate_except(key)
+        .exists(),
     )
 
 
 def _direct(
-    account_id: UUID | str, usage: type[models.ApiUsage]
+    account_id: UUID | str, usage: type[models.ApiUsage], *, lookup_key: bool = False
 ) -> ColumnElement[bool]:
-    """Check direct host, execution and principal independently."""
-    flow, key = models.Flow, models.ApiKey
-    # The server also stamps the personal host on runtime keys. Old usage
-    # can retain this association even if its other links are absent.
+    """Check direct host, execution, key and principal independently."""
+    flow = models.Flow
+    visible_key: ColumnElement[bool]
+    if lookup_key:
+        # The flow covering index includes the usage id but not its key.
+        # Keep key authorization in this snapshot, as one primary-key probe.
+        source = aliased(models.ApiUsage)
+        visible_key = (
+            select(_ordinary_key(account_id, source))
+            .where(source.id == usage.id, source.account_id == account_id)
+            .correlate(usage)
+            .scalar_subquery()
+        )
+    else:
+        visible_key = _ordinary_key(account_id, usage)
     return and_(
-        or_(
-            usage.api_key_id.is_(None),
-            select(key.id)
-            .where(
-                key.id == usage.api_key_id,
-                key.account_id == account_id,
-                key.context_data["builtin_agent"].as_string().is_distinct_from("true"),
-            )
-            .correlate_except(key)
-            .exists(),
-        ),
+        visible_key,
         or_(
             usage.flow_id.is_(None),
             select(flow.id)
@@ -85,7 +108,10 @@ def _direct(
 
 
 def ordinary_sessions(
-    account_id: UUID | str, candidates: Select[tuple[UUID | None]]
+    account_id: UUID | str,
+    candidates: Select[tuple[UUID | None]],
+    *,
+    per_request: bool = False,
 ) -> Select[tuple[UUID]]:
     """Resolve only candidate aliases and ancestors, including older evidence.
 
@@ -101,7 +127,7 @@ def ordinary_sessions(
     tree = (
         select(origin.label("origin"), origin.label("id"))
         .distinct()
-        .cte(recursive=True)
+        .cte(recursive=True, nesting=per_request)
     )
     tree = tree.union(
         select(
@@ -127,6 +153,18 @@ def ordinary_sessions(
     )
     from .flow_visibility import ordinary_session_id
 
+    conflict = (
+        select(history.id)
+        .where(
+            history.account_id == account_id,
+            history.runtime_session_id == session.id,
+            ~_direct(account_id, history),
+        )
+        .correlate(session)
+    )
+    if per_request:
+        # Keep this a lookup by session, not a hash of the account's history.
+        conflict = conflict.offset(0)
     ordinary = and_(
         session.id.is_not(None),
         ordinary_session_id(session.id, account_id),
@@ -153,14 +191,7 @@ def ordinary_sessions(
         )
         .correlate(session)
         .exists(),
-        ~select(history.id)
-        .where(
-            history.account_id == account_id,
-            history.runtime_session_id == session.id,
-            ~_direct(account_id, history),
-        )
-        .correlate(session)
-        .exists(),
+        ~conflict.exists(),
     )
     return (
         select(tree.c.origin)
@@ -174,11 +205,31 @@ def ordinary_sessions(
     )
 
 
+def ordinary_interaction(account_id: UUID | str) -> ColumnElement[bool]:
+    """Apply the full visibility predicate to one candidate at a time.
+
+    An ordered interaction probe can stop at the lookahead row. Collecting
+    session ids from all usage before that probe defeats its index bounds.
+    """
+    usage = models.ApiUsage
+    candidate = select(usage.runtime_session_id).correlate(usage)
+    return and_(
+        _direct(account_id, usage),
+        or_(
+            usage.runtime_session_id.is_(None),
+            usage.runtime_session_id.in_(
+                ordinary_sessions(account_id, candidate, per_request=True)
+            ),
+        ),
+    )
+
+
 def ordinary_usage(
     account_id: UUID | str,
     selection: ColumnElement[bool],
     *,
     candidates: Select[tuple[UUID | None]] | None = None,
+    lookup_key: bool = False,
 ) -> ColumnElement[bool]:
     """Restrict identifiable rows, resolving each selected session in bulk."""
     usage = models.ApiUsage
@@ -189,7 +240,7 @@ def ordinary_usage(
             selection,
         )
     return and_(
-        _direct(account_id, usage),
+        _direct(account_id, usage, lookup_key=lookup_key),
         or_(
             usage.runtime_session_id.is_(None),
             usage.runtime_session_id.in_(ordinary_sessions(account_id, candidates)),

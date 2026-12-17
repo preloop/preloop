@@ -145,45 +145,92 @@ async def _blocked_call(db_engine, secret: str):
 
 @pytest.mark.asyncio
 class TestManagedPublicationDecisionPredicate:
-    async def test_mock_managed_key_is_rejected_before_approval_service(self):
-        user = MagicMock()
-        user.id = uuid.uuid4()
-        user.account_id = str(uuid.uuid4())
-        user._auth_api_key = SimpleNamespace(
+    @pytest.mark.parametrize(
+        ("foreign", "scopes"),
+        [(False, []), (False, ["decide_approvals"]), (True, [])],
+        ids=["unscoped", "managed-with-decision-scope", "other-account"],
+    )
+    async def test_mock_managed_key_is_rejected_before_approval_service(
+        self,
+        db_session: Session,
+        test_user: models.User,
+        test_viewer_user: models.User,
+        monkeypatch: pytest.MonkeyPatch,
+        foreign: bool,
+        scopes: list[str],
+    ) -> None:
+        """Hide foreign requests first and refuse managed votes on visible ones."""
+        assert test_user.is_active
+        account_id = test_viewer_user.account_id if foreign else test_user.account_id
+        workflow = crud.crud_approval_workflow.create(
+            db_session,
+            account_id=str(account_id),
+            obj_in={"name": "Example", "approval_type": "standard"},
+        )
+        publication = crud_approval_request.create(
+            db_session,
+            obj_in={
+                "account_id": account_id,
+                "approval_workflow_id": workflow.id,
+                "tool_name": "request_approval",
+                "tool_args": {"action": "isolated_publication"},
+                "status": "pending",
+            },
+            commit=False,
+        )
+        key = models.ApiKey(
             id=uuid.uuid4(),
-            account_id=user.account_id,
-            user_id=user.id,
-            scopes=[],
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            scopes=scopes,
             context_data={"flow_execution_id": str(uuid.uuid4())},
         )
-        request = MagicMock()
-        request.account_id = user.account_id
-        request.status = "pending"
-        request.tool_name = "request_approval"
-        request.tool_args = {"action": "isolated_publication"}
+        monkeypatch.setattr(test_user, "_auth_api_key", key, raising=False)
         service = AsyncMock()
-        service.get_approval_request.return_value = request
+        service.get_approval_request.return_value = publication
         with (
-            patch(
-                "preloop.api.endpoints.approval_requests.get_async_db_session"
-            ) as mock_session,
-            patch(
-                "preloop.api.endpoints.approval_requests.ApprovalService",
-                return_value=service,
-            ),
+            patch.object(approval_requests, "get_async_db_session") as mock_session,
+            patch.object(approval_requests, "ApprovalService", return_value=service),
+            patch.object(crud.crud_audit_log, "log_action") as audit,
+            patch.object(db_session, "commit") as commit,
         ):
-            mock_session.return_value.__aenter__.return_value = AsyncMock()
+            async_db = AsyncMock()
+            mock_session.return_value.__aenter__.return_value = async_db
             with pytest.raises(HTTPException) as exc_info:
                 await approval_requests.approve_request(
-                    request_id=uuid.uuid4(),
-                    decision=ApprovalDecision(approved=True, comment="no"),
+                    request_id=publication.id,
+                    decision=ApprovalDecision.model_validate(
+                        {"approved": True, "comment": "no"}
+                    ),
                     request=_http_request(),
-                    current_user=user,
-                    db=MagicMock(),
+                    current_user=test_user,
+                    db=db_session,
                 )
-        assert exc_info.value.status_code == 403
-        assert exc_info.value.detail["code"] == "api_key_scope_denied"
+
         service.approve_request.assert_not_called()
+        service.decline_request.assert_not_called()
+        commit.assert_not_called()
+        async_db.commit.assert_not_called()
+        assert publication.status == "pending"
+        assert not publication.responses
+        assert publication.resolved_at is None
+        if foreign:
+            assert exc_info.value.status_code == 404
+            service.get_approval_request.assert_not_called()
+            audit.assert_not_called()
+        else:
+            assert exc_info.value.status_code == 403
+            detail: object = exc_info.value.detail
+            assert isinstance(detail, dict)
+            assert detail["code"] == "api_key_scope_denied"
+            service.get_approval_request.assert_awaited_once_with(publication.id)
+            audit.assert_called_once()
+            assert audit.call_args.kwargs["status"] == "denied"
+            assert audit.call_args.kwargs["resource_id"] == str(publication.id)
+            assert (
+                audit.call_args.kwargs["details"]["reason_code"]
+                == "api_key_scope_denied"
+            )
 
 
 @pytest.mark.asyncio

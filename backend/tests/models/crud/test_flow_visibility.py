@@ -223,6 +223,8 @@ def test_runtime_bindings(
     ]
     from preloop.services.artifact_access import bind_reader
 
+    # Internal lifecycle reads and the account reader have different scopes.
+    assert crud_flow_execution.get(db, id=private_run.id) is private_run
     bind_reader(db, account_id=str(aid), user_id=test_user.id)
     assert crud_flow_execution.get(db, id=private_run.id, account_id=str(aid)) is None
     assert (
@@ -438,6 +440,27 @@ def test_model_references(db_session: Session, reserved: models.Flow) -> None:
             commit=False,
         )
     assert crud_flow.get(db_session, id=str(reserved.id), account_id=aid) is None
+    assert (
+        crud_flow.get(db_session, id=reserved.id, account_id=aid, refresh=True) is None
+    )
+    # The internal runner can select a native host. A foreign account
+    # cannot refresh it, even through the execution-only path.
+    assert (
+        crud_flow.get(
+            db_session,
+            id=reserved.id,
+            account_id=uuid4(),
+            refresh=True,
+            for_execution=True,
+        )
+        is None
+    )
+    selected = crud_flow.get(
+        db_session, id=reserved.id, refresh=True, for_execution=True
+    )
+    assert selected is not None and selected is not reserved
+    assert selected.id == reserved.id and selected.builtin_agent
+    assert crud_flow.get(db_session, id=reserved.id, account_id=aid) is None
     assert crud_flow.get(db_session, id=str(shared.id), account_id=aid) is shared
     # Unrelated and ordinary dependencies must never trigger the compatibility veto.
     assert not crud_flow.has_unsupported_dependency(

@@ -10,6 +10,7 @@ from sqlalchemy import String, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.orm import Session, defer
 
 from preloop.models.crud.report_visibility import ordinary_usage
+from preloop.models.crud.spend_visibility import ordinary_interaction
 from ..models.api_usage import ApiUsage
 from ..models.api_key import ApiKey
 from ..models.flow import Flow
@@ -225,7 +226,9 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             .filter(
                 ApiUsage.action_type == "model_gateway",
                 ApiUsage.account_id == account_id,
-                ordinary_usage(account_id),
+                ordinary_interaction(account_id)
+                if api_usage_ids is not None
+                else ordinary_usage(account_id),
             )
         )
 
@@ -434,7 +437,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
                 ApiUsage.action_type == "model_gateway",
                 ApiUsage.timestamp >= start_date,
                 ApiUsage.timestamp < end_date,
-                ordinary_usage(account_id),
+                ordinary_interaction(account_id),
                 has_document,
             )
             .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())

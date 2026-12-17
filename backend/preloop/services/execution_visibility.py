@@ -1,10 +1,11 @@
 """Project execution records and events for readers without view_cost."""
 
-from typing import Any, Literal
+from typing import Any
 
 from preloop.models import schemas
 from preloop.models.models.flow_execution import STOP_COVERAGE_KEY
 from preloop.schemas.run_groups import RunGroupMember
+from preloop.services.delivery_report import REPORT_SCHEMA
 from preloop.services.execution_realtime import LIFECYCLE_TYPES
 
 
@@ -85,6 +86,10 @@ def mask_execution_usage(
 _METERING_FIELDS = frozenset(
     {
         "api_equivalent_cost",
+        "premium_requests",
+        "token_metadata",
+        "lifetime_cost",
+        "lifetime_estimated_cost",
         "budget",
         "budget_used",
         "budget_limit",
@@ -126,15 +131,208 @@ _ENVELOPES = {
 }
 
 
-def without_result_usage(result: Any) -> Any:
-    """Hide provider metering in a result without changing the captured artifact."""
-    return _without_metering(result, source="result")
+# Captured documents can contain ordinary invoices, budgets and usage labels.
+# Only known metering fields are reserved outside the provider event envelope.
+_TOKEN_FIELDS = {
+    "tokens",
+    "input_tokens",
+    "output_tokens",
+    "completion_tokens",
+    "prompt_tokens",
+    "total_tokens",
+    "unpriced_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "cache_miss_input_tokens_reported",
+    "cache_write_tokens",
+    "cache_miss_tokens",
+    "cache_miss_input_tokens",
+    "cached_input_tokens",
+    "cached_prompt_tokens",
+    "uncached_input_tokens",
+    "uncached_prompt_tokens",
+    "prompt_cache_hit_tokens",
+    "prompt_cache_miss_tokens",
+    "audio_tokens",
+    "image_tokens",
+    "vision_tokens",
+    "cached_tokens",
+    "reasoning_tokens",
+    "prompt_tokens_details",
+    "completion_tokens_details",
+    "input_tokens_details",
+    "output_tokens_details",
+    "promptTokenCount",
+    "candidatesTokenCount",
+    "totalTokenCount",
+    "cachedContentTokenCount",
+    "thoughtsTokenCount",
+}
+_RESULT_METERING = (
+    (_METERING_FIELDS - {"budget", "usage"})
+    | _TOKEN_FIELDS
+    | {
+        "cost_usd",
+        "total_cost_usd",
+        "estimated_cost_usd",
+        "total_estimated_cost_usd",
+        "api_equivalent_cost_usd",
+        "own_cost_usd",
+        "tree_cost_usd",
+        "lifetime_cost_usd",
+        "lifetime_estimated_cost_usd",
+    }
+)
+_LIMIT_FIELDS = {
+    "budget",
+    "execution_limits",
+    "limits",
+    "limit_sources",
+    "limit_status",
+}
+_BUDGET_AMOUNTS = {
+    "max_usd",
+    "limit_usd",
+    "max_cost_usd",
+    "spent_usd",
+    "estimated_request_cost_usd",
+    "account_current_spend_usd",
+    "account_estimated_total_usd",
+    "account_limit_usd",
+    "account_soft_limit_usd",
+    "flow_current_spend_usd",
+    "flow_estimated_total_usd",
+    "flow_limit_usd",
+    "flow_soft_limit_usd",
+    "trial_hosted_model_limit_usd",
+    "trial_hosted_model_current_spend_usd",
+    "trial_hosted_model_estimated_total_usd",
+}
+
+
+def _metered_usage(value: Any) -> bool:
+    """Distinguish provider counters from ordinary usage labels and units."""
+    if isinstance(value, list):
+        return any(_metered_usage(entry) for entry in value)
+    return isinstance(value, dict) and not _RESULT_METERING.isdisjoint(value)
+
+
+def _result_value(value: Any, field: str) -> Any:
+    """Follow structured result envelopes, leaving requests and tools intact."""
+    if isinstance(value, list):
+        return [_result_value(item, field) for item in value]
+    if not isinstance(value, dict):
+        return value
+    public: dict[str, Any] = {}
+    for key, item in value.items():
+        if not field and key == "cost" and isinstance(item, str):
+            # Preserve a text label, but never a string-encoded price.
+            try:
+                float(item)
+            except ValueError:
+                public[key] = item
+        elif key in _RESULT_METERING:
+            continue
+        elif field in _LIMIT_FIELDS and key in _BUDGET_AMOUNTS:
+            continue
+        elif key == "usage" and _metered_usage(item):
+            continue
+        elif key in _ENVELOPES or key == "budget":
+            public[key] = _result_value(item, key)
+        else:
+            public[key] = item
+    return public
+
+
+def _without_report_cost(report: dict[str, Any]) -> None:
+    """Remove only the finalized Delivery Report's structured and rendered spend."""
+    spend = report.get("spend")
+    if isinstance(spend, dict):
+        report["spend"] = {
+            k: v
+            for k, v in spend.items()
+            if k not in {"cost_usd", "limit_usd", "total_tokens"}
+        }
+    # The finalizer renders the price and ceiling into this derived copy.
+    report.pop("report_markdown", None)
+    report.pop("reviewer_week", None)
+    delta = report.get("delta")
+    if isinstance(delta, dict) and isinstance(delta.get("previous_report"), dict):
+        previous = delta["previous_report"].copy()
+        previous.pop("spend_usd", None)
+        report["delta"] = {**delta, "previous_report": previous}
+    shipped = report.get("shipped")
+    if isinstance(shipped, list):
+        report["shipped"] = [
+            {
+                k: v
+                for k, v in change.items()
+                if k not in {"cost_usd", "runs", "unpriced"}
+            }
+            if isinstance(change, dict)
+            else change
+            for change in shipped
+        ]
+
+
+def _without_portfolio_cost(report: dict[str, Any]) -> None:
+    """Omit delegated spend and ceilings, including the declared input limits."""
+    for section, amounts in (
+        ("inputs_declared", {"max_cost_usd", "max_cost_usd_per_child"}),
+        ("fan_out", {"max_cost_usd_per_child"}),
+        ("rollup", {"children_cost_usd"}),
+    ):
+        fields = report.get(section)
+        if isinstance(fields, dict):
+            report[section] = {k: v for k, v in fields.items() if k not in amounts}
+
+    projects = report.get("projects")
+    if not isinstance(projects, list):
+        return
+    report["projects"] = projects.copy()
+    for index, project in enumerate(projects):
+        if not isinstance(project, dict):
+            continue
+        row = project.copy()
+        row.pop("cost_usd", None)
+        report["projects"][index] = row
+        lenses = project.get("lenses")
+        if not isinstance(lenses, list):
+            continue
+        row["lenses"] = lenses.copy()
+        for position, lens in enumerate(lenses):
+            if isinstance(lens, dict) and isinstance(lens.get("child"), dict):
+                child = lens["child"].copy()
+                child.pop("cost_usd", None)
+                row["lenses"][position] = {**lens, "child": child}
+
+
+def without_result_usage(result: Any, *, delivery_report: bool = False) -> Any:
+    """Project the reader's copy without changing the captured document.
+
+    Only the dedicated reader verifies the report kind from the owning flow.
+    Ordinary results must carry both finalizer markers to identify a report.
+    """
+    public = _result_value(result, "")
+    if isinstance(public, dict):
+        spend = public.get("spend")
+        if delivery_report or (
+            public.get("schema") == REPORT_SCHEMA
+            and isinstance(spend, dict)
+            and spend.get("source") == "gateway"
+        ):
+            _without_report_cost(public)
+        if public.get("schema") == "preloop.review.portfolio/v1":
+            _without_portfolio_cost(public)
+    return public
 
 
 def _without_metering(
     value: Any,
     *,
-    source: Literal["status", "result"] | None = None,
+    status: bool = False,
     gateway: bool = False,
 ) -> Any:
     """Follow provider envelopes, leaving tool arguments and requests alone."""
@@ -144,20 +342,13 @@ def _without_metering(
         return value
     public: dict[str, Any] = {}
     for key, item in value.items():
-        # A report can label its own cost. Provider fields with this name
-        # are charges even when the provider encoded them as strings.
-        if source == "result" and key == "cost" and isinstance(item, str):
-            try:
-                float(item)
-            except ValueError:
-                public[key] = item
-        elif key in _METERING_FIELDS or key.endswith("_usd"):
+        if key in _METERING_FIELDS or key in _TOKEN_FIELDS or key.endswith("_usd"):
             continue
         elif not key.startswith("max_") and key.endswith(
             ("_tokens", "_tokens_details", "_tokens_reported")
         ):
             continue
-        elif source == "status" and key == "result":
+        elif status and key == "result":
             public[key] = without_result_usage(item)
         elif key in _ENVELOPES or (gateway and key == "meta_data"):
             public[key] = _without_metering(item, gateway=gateway)
@@ -197,7 +388,7 @@ def without_event_usage(event: dict[str, Any]) -> dict[str, Any]:
     elif "payload" in event:
         payload = _without_metering(
             event["payload"],
-            source="status" if kind == "status_update" else None,
+            status=kind == "status_update",
             gateway=gateway,
         )
         if (
@@ -216,4 +407,13 @@ def without_event_usage(event: dict[str, Any]) -> dict[str, Any]:
 def without_live_usage(event: dict[str, Any]) -> dict[str, Any]:
     """Reuse the original wire copy only when projection changes nothing."""
     public = without_event_usage(event)
+    # Both relays use object identity to request a current cost decision.
+    # An application-only result can now be identical for both readers.
+    payload = event.get("payload")
+    if (
+        event.get("type") == "status_update"
+        and isinstance(payload, dict)
+        and "result" in payload
+    ):
+        return public
     return event if public == event else public
