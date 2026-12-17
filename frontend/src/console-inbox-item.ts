@@ -165,7 +165,8 @@ const PRICE_ID_LIMIT = 'price:'.length + 255;
  * exact price notice id up to its own bound, so a link reaches any notice.
  */
 export function inboxSearch(value: string): string {
-  if (value.startsWith('price:') && value.length <= PRICE_ID_LIMIT)
+  // Match the API's character count even for supplementary Unicode characters.
+  if (value.startsWith('price:') && [...value].length <= PRICE_ID_LIMIT)
     return value;
   return value.slice(0, INBOX_SEARCH_LIMIT);
 }

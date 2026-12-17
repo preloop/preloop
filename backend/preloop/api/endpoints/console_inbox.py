@@ -16,6 +16,7 @@ from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
 from preloop.models.crud import console_inbox
 from preloop.models.db.session import get_db_session
+from preloop.models.gateway_usage import PRICE_GAP_ITEM_ID_MAX_LENGTH
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
 from preloop.utils.permissions import members_have_full_access
@@ -122,10 +123,10 @@ def _since(range_: Range) -> datetime:
 #: Longest free-text Inbox search.
 SEARCH_LIMIT = 200
 
-#: Longest exact price notice id: ``price:`` and a model alias of up to 255
-#: characters. Only that exact form may exceed :data:`SEARCH_LIMIT`, so a
-#: link to any price notice can name it.
-PRICE_SEARCH_LIMIT = len("price:") + 255
+# A cursor carries the full item id. Each non-BMP character can take two
+# JSON Unicode escapes (12 bytes, 16 after base64). Allow another 128 for
+# the scope binding, priority, timestamps and separators.
+CURSOR_LIMIT = 128 + 16 * PRICE_GAP_ITEM_ID_MAX_LENGTH
 
 
 def _check_search(q: str | None) -> None:
@@ -149,9 +150,9 @@ def read_inbox(
     kind: Kind | None = None,
     status: HistoryStatus | None = None,
     tool: str | None = Query(None, min_length=1, max_length=255),
-    q: str | None = Query(None, max_length=PRICE_SEARCH_LIMIT),
+    q: str | None = Query(None, max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH),
     range_: Range = Query("30d", alias="range"),
-    cursor: str | None = Query(None, max_length=512),
+    cursor: str | None = Query(None, max_length=CURSOR_LIMIT),
     limit: int = Query(50, ge=1, le=50),
     user: models.User = Depends(get_current_active_user),
     _operator: UUID | None = Depends(operator_id),
@@ -194,7 +195,7 @@ def read_inbox_count(
     kind: Kind | None = None,
     status: HistoryStatus | None = None,
     tool: str | None = Query(None, min_length=1, max_length=255),
-    q: str | None = Query(None, max_length=PRICE_SEARCH_LIMIT),
+    q: str | None = Query(None, max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH),
     range_: Range = Query("30d", alias="range"),
     user: models.User = Depends(get_current_active_user),
     _operator: UUID | None = Depends(operator_id),

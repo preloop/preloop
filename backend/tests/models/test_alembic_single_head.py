@@ -967,6 +967,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "price_gap_dismissal",
         # Nullable unpriced counter on stored agent totals; no history scan.
         "agent_usage_unpriced",
+        "price_gap_item_id_width",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name
