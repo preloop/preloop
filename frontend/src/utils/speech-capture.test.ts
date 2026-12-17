@@ -1,6 +1,8 @@
 import { expect } from '@open-wc/testing';
+import sinon from 'sinon';
 import {
   AudioRecording,
+  audioRecordingAvailable,
   joinDraft,
   mediaFailure,
   SpeechCapture,
@@ -31,7 +33,144 @@ describe('SpeechCapture', () => {
     restore = installFakeRecognition();
     seen = [];
   });
-  afterEach(() => restore());
+  afterEach(() => {
+    sinon.restore();
+    restore();
+  });
+
+  it('waits for permission, then drains a stalled empty capture and releases it', () => {
+    const clock = sinon.useFakeTimers();
+    const c = capture();
+    c.start();
+    const r = FakeRecognition.last!;
+    clock.tick(120_000);
+    expect(c.phase).to.equal('starting');
+    r.onstart!();
+    clock.tick(15_000);
+    r.say('  ', false);
+    expect(c.phase).to.equal('listening');
+    clock.tick(10_000);
+    expect(c.phase).to.equal('failed');
+    expect(c.failure).to.equal('no-speech');
+    expect(r.aborted).to.equal(1);
+    expect(clock.countTimers()).to.equal(0);
+    expect(FakeRecognition.instances).to.have.length(1);
+  });
+
+  it('never times out healthy interim or final words and accepts a final during recovery', () => {
+    const clock = sinon.useFakeTimers();
+    const c = capture();
+    c.start();
+    const r = FakeRecognition.last!;
+    r.onaudiostart!();
+    clock.tick(20_000);
+    expect(c.phase).to.equal('stopping');
+    r.say('late final');
+    clock.tick(20);
+    expect(c.final).to.equal('late final');
+    c.start();
+    FakeRecognition.last!.allow();
+    FakeRecognition.last!.say('in progress', false);
+    clock.tick(120_000);
+    expect(c.phase).to.equal('listening');
+    FakeRecognition.last!.say('final');
+    clock.tick(120_000);
+    expect(c.phase).to.equal('listening');
+    c.abort();
+    expect(clock.countTimers()).to.equal(0);
+  });
+
+  for (const words of ['', 'kept']) {
+    it(`seals the Stop timeout with ${words || 'no words'} against queued events`, () => {
+      const clock = sinon.useFakeTimers();
+      const c = capture();
+      c.start();
+      const r = FakeRecognition.last!;
+      r.allow();
+      const result = r.onresult!;
+      const end = r.onend!;
+      const error = r.onerror!;
+      c.stop();
+      if (words) r.say(words);
+      clock.tick(20);
+      expect(c.phase).to.equal(words ? 'done' : 'failed');
+      expect(c.failure).to.equal(words ? null : 'no-speech');
+      const count = seen.length;
+      result({
+        resultIndex: 0,
+        results: [{ isFinal: true, 0: { transcript: 'late' } }],
+      });
+      error({ error: 'network' });
+      end();
+      clock.tick(60_000);
+      expect(seen).to.have.length(count);
+      expect(c.text).to.equal(words);
+      expect(r.aborted).to.equal(1);
+    });
+  }
+
+  it('reports an unexpected abort without end and ignores it after an explicit abort', () => {
+    const c = capture();
+    c.start();
+    const r = FakeRecognition.last!;
+    r.allow();
+    r.fail('aborted');
+    expect(c.phase).to.equal('failed');
+    c.start();
+    const error = FakeRecognition.last!.onerror!;
+    c.abort();
+    error({ error: 'aborted' });
+    expect(c.phase).to.equal('idle');
+  });
+
+  it('Stop while permission is pending excludes a later grant', () => {
+    const c = capture();
+    c.start();
+    const r = FakeRecognition.last!;
+    c.stop();
+    r.allow();
+    r.say('after Stop');
+    r.end();
+    expect(c.text).to.equal('');
+    expect(c.phase).to.equal('failed');
+    expect(r.aborted).to.equal(1);
+  });
+
+  it('fails closed on a configuration exception before starting', () => {
+    const c = new SpeechCapture({
+      onChange: (s) => seen.push(s),
+      configure: () => {
+        throw new Error('unsupported setting');
+      },
+    });
+    expect(c.start()).to.be.false;
+    expect(c.phase).to.equal('failed');
+    expect(FakeRecognition.last!.started).to.equal(0);
+    expect(FakeRecognition.last!.aborted).to.equal(1);
+  });
+
+  it('handles a read-only recognizer and a denied start without waiting for events', () => {
+    class ReadOnly extends FakeRecognition {
+      constructor() {
+        super();
+        Object.freeze(this);
+      }
+    }
+    class Denied extends FakeRecognition {
+      start(): void {
+        throw new DOMException('synthetic', 'NotAllowedError');
+      }
+    }
+    for (const Recognition of [ReadOnly, Denied]) {
+      const c = new SpeechCapture({
+        Recognition,
+        onChange: (s) => seen.push(s),
+      });
+      expect(c.start()).to.be.false;
+      expect(c.phase).to.equal('failed');
+      expect(c.failure).to.equal(Recognition === Denied ? 'denied' : 'failed');
+    }
+  });
 
   it('waits for the permission, then listens only once audio starts', () => {
     const c = capture();
@@ -69,13 +208,14 @@ describe('SpeechCapture', () => {
     expect(c.final).to.equal('pause the review');
   });
 
-  it('Stop keeps interim words when the browser never ends', async () => {
+  it('Stop keeps interim words when the browser never ends', () => {
+    const clock = sinon.useFakeTimers();
     const c = capture(10);
     c.start();
     FakeRecognition.last!.allow();
     FakeRecognition.last!.say('half said', false);
     c.stop();
-    await new Promise((r) => setTimeout(r, 30));
+    clock.tick(30);
     expect(c.phase).to.equal('done');
     expect(c.final).to.equal('half said');
   });
@@ -198,6 +338,53 @@ describe('SpeechCapture', () => {
 });
 
 describe('AudioRecording', () => {
+  it('checks supported formats before requesting the microphone', async () => {
+    const fake = installFakeRecorder();
+    try {
+      FakeMediaRecorder.supported = [];
+      expect(audioRecordingAvailable()).to.be.false;
+      const rec = new AudioRecording();
+      const error = await rec.start().catch((e: unknown) => e);
+      expect(error).to.be.instanceOf(DOMException);
+      expect(fake.requests()).to.equal(0);
+      FakeMediaRecorder.supported = ['audio/mp4', 'audio/webm;codecs=opus'];
+      await rec.start();
+      expect(FakeMediaRecorder.last!.mimeType).to.equal(
+        'audio/webm;codecs=opus'
+      );
+      expect((await rec.stop())?.type).to.equal('audio/webm;codecs=opus');
+    } finally {
+      fake.restore();
+    }
+  });
+
+  for (const fault of ['throw', 'hang'] as const) {
+    it(`releases once and discards late audio if recorder Stop fails (${fault})`, async () => {
+      const fake = installFakeRecorder();
+      const clock = sinon.useFakeTimers();
+      try {
+        const rec = new AudioRecording();
+        await rec.start();
+        const r = FakeMediaRecorder.last!;
+        r.stop = () => {
+          if (fault === 'throw')
+            throw new DOMException('synthetic', 'InvalidStateError');
+        };
+        const result = rec.stop();
+        clock.tick(10_000);
+        expect(rec.active).to.be.false;
+        expect(await result).to.be.null;
+        r.ondataavailable?.({ data: new Blob(['late']) });
+        r.onstop?.(new Event('stop'));
+        rec.cancel();
+        expect(fake.tracks[0].stops).to.equal(1);
+        expect(await rec.stop()).to.be.null;
+      } finally {
+        clock.restore();
+        fake.restore();
+      }
+    });
+  }
   it('releases the microphone on cancel and hands back no audio', async () => {
     const fake = installFakeRecorder();
     try {

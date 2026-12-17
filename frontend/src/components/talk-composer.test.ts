@@ -2298,7 +2298,7 @@ describe('talk-composer remote control parity', () => {
       FakeRecognition.last!.fail('network');
       await el.updateComplete;
       expect(shown(el)).to.contain('speech service could not be reached');
-      expect(byId(el, 'composer-voice-server')).to.be.null;
+      expect(Boolean(byId(el, 'composer-voice-server'))).to.be.false;
       restoreRecognition();
       restoreRecognition = removeRecognition();
       const bare = await mount(agent());
@@ -2436,6 +2436,53 @@ describe('talk-composer remote control parity', () => {
       expect(message(el)).to.equal('typed');
     });
 
+    it('rejects a late browser grant after pagehide without restarting', async () => {
+      const el = await mount(agent());
+      await type(el, 'typed');
+      mic(el).click();
+      const r = FakeRecognition.last!;
+      window.dispatchEvent(new Event('pagehide'));
+      r.allow();
+      r.say('late');
+      r.end();
+      await el.updateComplete;
+      expect(r.aborted).to.equal(1);
+      expect(message(el)).to.equal('typed');
+      expect(mic(el).getAttribute('aria-pressed')).to.equal('false');
+      expect(recorder.requests()).to.equal(0);
+      expect(uploads().length).to.equal(0);
+    });
+
+    it('respects manual edits during a drain and when a chosen recording is cancelled', async () => {
+      const el = await mount(agent());
+      mic(el).click();
+      const r = FakeRecognition.last!;
+      r.allow();
+      r.say('partial', false);
+      mic(el).click();
+      const edit = (value: string): void => {
+        textarea(el).value = value;
+        textarea(el).dispatchEvent(new Event('sl-input'));
+      };
+      edit('edited');
+      r.say('late');
+      r.end();
+      await el.updateComplete;
+      expect(message(el)).to.equal('edited');
+      mic(el).click();
+      FakeRecognition.last!.fail('network');
+      await el.updateComplete;
+      byId(el, 'composer-voice-server')!.click();
+      await waitUntil(() => byId(el, 'composer-voice-cancel'));
+      edit('edited again');
+      byId(el, 'composer-voice-cancel')!.click();
+      await el.updateComplete;
+      expect(message(el)).to.equal('edited again');
+      expect(recorder.tracks[0].stops).to.equal(1);
+      expect(uploads().length).to.equal(0);
+      expect(controlCalls(fetchStub).length).to.equal(0);
+    });
+
     it('adds spoken words to the typed draft and drains on Stop', async () => {
       const el = await mount(agent());
       await type(el, 'Before merging,');
@@ -2468,6 +2515,80 @@ describe('talk-composer remote control parity', () => {
       expect(byId(el, 'composer-voice-server')).to.exist;
     });
 
+    for (const reason of ['Stop', 'aborted', 'stall']) {
+      it(`recovers from an empty ${reason} without end or an upload`, async () => {
+        const el = await mount(agent());
+        await type(el, 'typed');
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout'],
+        });
+        mic(el).click();
+        const r = FakeRecognition.last!;
+        r.allow();
+        if (reason === 'Stop') mic(el).click();
+        if (reason === 'aborted') r.fail('aborted');
+        clock.tick(reason === 'stall' ? 25_000 : 2050);
+        clock.restore();
+        r.say('late');
+        await el.updateComplete;
+        expect(byId(el, 'composer-voice-reason')).to.exist;
+        expect(mic(el).getAttribute('aria-pressed')).to.equal('false');
+        expect(message(el)).to.equal('typed');
+        expect(recorder.requests()).to.equal(0);
+        expect(uploads().length).to.equal(0);
+        expect(controlCalls(fetchStub).length).to.equal(0);
+      });
+    }
+
+    it('never starts recognition when the browser ignores the on-device setting', async () => {
+      class NonLocal extends FakeRecognition {
+        get processLocally(): boolean {
+          return false;
+        }
+        set processLocally(_value: boolean) {}
+      }
+      (window as unknown as Record<string, unknown>).SpeechRecognition =
+        NonLocal;
+      const el = await mount(agent());
+      mic(el).click();
+      await el.updateComplete;
+      expect(FakeRecognition.last!.started).to.equal(0);
+      expect(byId(el, 'composer-voice-reason')).to.exist;
+      expect(recorder.requests()).to.equal(0);
+    });
+
+    it('drops the server offer when the session changes', async () => {
+      const el = await mount(agent());
+      mic(el).click();
+      FakeRecognition.last!.fail('network');
+      await el.updateComplete;
+      el.sessionId = 'new';
+      await el.updateComplete;
+      expect(Boolean(byId(el, 'composer-voice-server'))).to.be.false;
+      expect(recorder.requests()).to.equal(0);
+    });
+
+    it('discards audio when the session changes while Stop is pending', async () => {
+      const el = await mount(agent());
+      mic(el).click();
+      FakeRecognition.last!.fail('network');
+      await el.updateComplete;
+      byId(el, 'composer-voice-server')!.click();
+      await waitUntil(() => shown(el).includes('Recording.'));
+      const r = FakeMediaRecorder.last!;
+      r.stop = () => {
+        r.state = 'inactive';
+      };
+      mic(el).click();
+      el.sessionId = 'new';
+      await el.updateComplete;
+      r.ondataavailable?.({ data: new Blob(['late'], { type: 'audio/webm' }) });
+      r.onstop?.(new Event('stop'));
+      await el.updateComplete;
+      expect(uploads().length).to.equal(0);
+      expect(recorder.tracks[0].stops).to.equal(1);
+    });
+
     it('without on-device recognition it asks before recording', async () => {
       restoreRecognition();
       restoreRecognition = removeRecognition();
@@ -2475,7 +2596,7 @@ describe('talk-composer remote control parity', () => {
       mic(el).click();
       await el.updateComplete;
       expect(recorder.requests()).to.equal(0);
-      expect(shown(el)).to.contain('speech model configured for this account');
+      expect(shown(el)).to.contain('if this account has a speech model');
       // Audio goes to the account's speech model: no retention promise.
       expect(shown(el)).not.to.match(/keeps no audio/i);
       byId(el, 'composer-voice-server')!.click();
@@ -2486,6 +2607,7 @@ describe('talk-composer remote control parity', () => {
     });
 
     it('Stop sends the chosen recording once and adds the words', async () => {
+      FakeMediaRecorder.supported = ['audio/ogg;codecs=opus'];
       restoreRecognition();
       restoreRecognition = removeRecognition();
       const el = await mount(agent());
@@ -2498,6 +2620,9 @@ describe('talk-composer remote control parity', () => {
       mic(el).click();
       await waitUntil(() => message(el) === 'typed from the server');
       expect(uploads()).to.have.length(1);
+      const file = (uploads()[0].args[1].body as FormData).get('audio') as File;
+      expect(file.name).to.equal('agent-talk.ogg');
+      expect(file.type).to.equal('audio/ogg;codecs=opus');
       expect(recorder.tracks[0]!.stopped).to.be.true;
       expect(controlCalls(fetchStub)).to.have.length(0);
     });
