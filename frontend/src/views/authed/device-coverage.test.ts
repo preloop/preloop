@@ -18,6 +18,8 @@ import {
   classicSort,
   headerSentence,
   lastSeenHref,
+  lastSeenDropped,
+  sectionLink,
   stripParts,
   type DeviceCoverage,
 } from './device-coverage';
@@ -25,6 +27,7 @@ import './device-coverage';
 import './device-fleet-view';
 import { notGoverned } from './agent-inventory';
 import {
+  EMPTY_QUERY,
   nextAction,
   windowLabel,
   type ProgressCounts,
@@ -888,6 +891,79 @@ describe('Devices coverage (new console)', () => {
     expect(lastSeenHref({ inventory: '', findings: '' })).to.equal(
       '/console/devices?sort=last_seen&desc=1'
     );
+  });
+
+  it('opens Map, Roster and Coverage settings with the list filters', () => {
+    const search = '?state=missing&sort=-report&dialog=ask-owners&view=list';
+    expect(
+      sectionLink(
+        { label: 'Map', href: '/console/devices?view=canvas' },
+        search
+      ).href
+    ).to.equal('/console/devices?view=canvas&state=missing&sort=-report');
+    expect(
+      sectionLink(
+        { label: 'Roster', href: '/console/devices?tab=roster' },
+        search
+      ).href
+    ).to.equal('/console/devices?tab=roster&state=missing&sort=-report');
+    const agents = { label: 'Agents', href: '/console/agents' };
+    expect(sectionLink(agents, search)).to.equal(agents);
+    const classic = {
+      label: 'Classic device list',
+      href: '/console/devices?classic=1',
+    };
+    expect(sectionLink(classic, search)).to.equal(classic);
+  });
+
+  it('carries the runner filter to the Last seen list and names what it cannot carry', async () => {
+    const q = { ...EMPTY_QUERY, sort: 'label' };
+    for (const runner of [
+      'online',
+      'busy',
+      'idle',
+      'asleep',
+      'offline',
+      'never',
+    ] as const)
+      expect(lastSeenHref({ ...q, runner })).to.equal(
+        `/console/devices?sort=last_seen&desc=1&runner=${runner}`
+      );
+    expect(lastSeenHref({ ...q, runner: 'with_offline' })).to.equal(
+      '/console/devices?sort=last_seen&desc=1&attention=offline'
+    );
+    // One attention only: open findings is kept, the offline runner named.
+    const both = {
+      ...q,
+      runner: 'with_offline' as const,
+      findings: 'open' as const,
+    };
+    expect(lastSeenHref(both)).to.equal(
+      '/console/devices?sort=last_seen&desc=1&attention=open'
+    );
+    expect(lastSeenDropped(both)).to.deep.equal(['with an offline runner']);
+    expect(lastSeenDropped({ ...q, runner: 'idle' })).to.deep.equal([]);
+    expect(
+      lastSeenDropped(
+        { ...q, query: 'x', state: 'missing', channel: 'cli' },
+        '7d'
+      )
+    ).to.deep.equal(['search', 'coverage', 'source', 'report window']);
+
+    history.replaceState(
+      null,
+      '',
+      '/console/devices?inventory=none&state=missing'
+    );
+    api = mockApi({ routes: routes() });
+    const root = await mount();
+    const link = root.querySelector<HTMLAnchorElement>('p.last-seen a')!;
+    const target = new URL(link.href);
+    expect(target.searchParams.get('inventory')).to.equal('none');
+    expect(target.searchParams.has('state')).to.equal(false);
+    expect(
+      root.querySelector('[data-testid=last-seen-dropped]')!.textContent
+    ).to.match(/cannot filter by coverage/);
   });
 
   it('filters by extensions with counts, intersects, clears and comes back from the address', async () => {

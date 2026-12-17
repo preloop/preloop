@@ -24,7 +24,12 @@ import {
   ciRoute,
 } from './views/authed/agent-routes';
 import { decisionRoute, flowsRoute } from './views/authed/flows-route';
-import { devicesShape, deviceShape } from './views/authed/device-routes';
+import {
+  devicesSection,
+  devicesSectionShape,
+  devicesShape,
+  deviceShape,
+} from './views/authed/device-routes';
 
 export function trackerRoute(path: string): ConsoleRouteShape | undefined {
   const match =
@@ -91,16 +96,22 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
     hasPermission(session.permissions, 'view_agents') &&
     deviceSearch.get('classic') !== '1'
   ) {
-    const devices =
-      path === '/console/devices' &&
-      !['roster', 'settings'].includes(deviceSearch.get('tab') ?? '') &&
-      !deviceSearch.get('device') &&
-      deviceSearch.get('view') !== 'canvas' &&
-      deviceSearch.get('sort') !== 'last_seen';
+    const fleet =
+      path === '/console/devices' ||
+      legacy === '/console/settings/device-fleet';
+    // Roster, settings, Map, Last seen and a fleet device paint their own
+    // heading, not the list's, before the module mounts.
+    const section = fleet ? devicesSection(slot.search ?? '') : null;
+    const devices = path === '/console/devices' && !section;
     const device = /^\/console\/devices\/[0-9a-f]{64}$/.test(path);
-    if (devices || device)
+    if (devices || device || section)
       return consoleLoadingRenderer(
-        () => (devices ? devicesShape(session.permissions) : deviceShape(path)),
+        () =>
+          section
+            ? devicesSectionShape(section, session.permissions)
+            : devices
+              ? devicesShape(session.permissions)
+              : deviceShape(path),
         () => Router.go(path + (slot.search ?? '') + (slot.hash ?? ''))
       );
   }
