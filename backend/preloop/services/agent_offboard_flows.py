@@ -201,6 +201,14 @@ def offboard_flows(
     )
     ids = _affected_models(db, agent, [row for row in catalog if row.account_id])
     fallback_keys = set().union(*offboard_fallback_keys(catalog, ids).values())
+    if crud.crud_flow.has_unsupported_dependency(
+        db,
+        account_id=user.account_id,
+        agent_id=agent.id,
+        model_ids=ids,
+        fallback_keys=fallback_keys,
+    ):
+        raise HTTPException(409, "The agent or one of its models is still in use.")
     flows = crud.crud_flow.list_offboard_dependencies(
         db,
         account_id=user.account_id,
