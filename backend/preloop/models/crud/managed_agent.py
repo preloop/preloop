@@ -369,6 +369,52 @@ def _latest_gateway_usage_for_principal(
     return q.order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc()).first()
 
 
+def _mcp_usage(
+    db: Session,
+    account_id: str,
+    agent_ids: Sequence[str],
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+) -> dict[str, Any]:
+    """Batch tool traffic by authenticated agent, independent of model metering."""
+    if not agent_ids:
+        return {}
+    query = select(
+        ApiUsage.runtime_principal_id,
+        func.count().label("calls"),
+        func.count().filter(ApiUsage.status_code == 200).label("successful"),
+        func.max(ApiUsage.timestamp).label("latest"),
+    ).where(
+        ApiUsage.account_id == account_id,
+        ApiUsage.runtime_principal_type == "managed_agent",
+        ApiUsage.runtime_principal_id.in_(agent_ids),
+        ApiUsage.action_type == "mcp_tool_call",
+    )
+    if start_date:
+        query = query.where(ApiUsage.timestamp >= start_date)
+    if end_date:
+        query = query.where(ApiUsage.timestamp <= end_date)
+    return {
+        str(row.runtime_principal_id): row
+        for row in db.execute(query.group_by(ApiUsage.runtime_principal_id))
+    }
+
+
+def _with_mcp_usage(aggregate: dict[str, Any], activity: Any) -> dict[str, Any]:
+    """Keep cost, token counts and the most recent model strictly model-only."""
+    if not activity:
+        return aggregate
+    return {
+        **aggregate,
+        "total_requests": aggregate["total_requests"] + activity.calls,
+        "successful_requests": aggregate["successful_requests"] + activity.successful,
+        "failed_requests": aggregate["failed_requests"]
+        + activity.calls
+        - activity.successful,
+        "last_request_at": _later(aggregate["last_request_at"], activity.latest),
+    }
+
+
 def _empty_usage_aggregate() -> dict[str, Any]:
     """Return a zeroed principal usage aggregate."""
     return {
@@ -420,6 +466,12 @@ def normalize_reachable_session_ids(values: Sequence[Any]) -> list[str]:
 
 class _PageRow:
     """One listed agent: the page columns plus its model request count."""
+
+    id: UUID
+    session_source_type: str
+    session_source_id: str
+    request_count: int
+    last_request_at: datetime | None
 
     def __init__(self, **values: Any) -> None:
         """Expose every column as an attribute, like the SQL row it replaces.
@@ -1358,6 +1410,45 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         )
         return {row.owner_user_id for row in rows if row.owner_user_id is not None}
 
+    def record_mcp_call(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        agent_id: str,
+        api_key_id: str | None,
+        succeeded: bool,
+        elapsed_ms: int | None,
+    ) -> None:
+        """Record one completed MCP request without retaining arguments or results."""
+        now = _utc_now()
+        if api_key_id:
+            key = models.ApiKey
+            db.query(key).filter(
+                key.id == api_key_id,
+                key.account_id == account_id,
+                or_(
+                    key.last_used_at.is_(None),
+                    key.last_used_at < now.replace(tzinfo=None),
+                ),
+            ).update(
+                {key.last_used_at: now.replace(tzinfo=None)}, synchronize_session=False
+            )
+        db.add(
+            ApiUsage(
+                account_id=UUID(account_id),
+                api_key_id=UUID(api_key_id) if api_key_id else None,
+                action_type="mcp_tool_call",
+                endpoint="/mcp",
+                method="POST",
+                runtime_principal_type="managed_agent",
+                runtime_principal_id=agent_id,
+                status_code=200 if succeeded else 502,
+                duration=(elapsed_ms or 0) / 1000,
+                timestamp=now,
+            )
+        )
+
     def has_recorded_usage(self, db: Session, *, agent: ManagedAgent) -> bool:
         """Tell whether any request was ever recorded for the agent.
 
@@ -1785,6 +1876,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 db_obj.control_last_heartbeat_at = None
                 db_obj.control_session_mode = None
             if lifecycle_state == "decommissioned":
+                from .upstream_connections import clear_machine
+
+                clear_machine(db, agent_id=db_obj.id)
                 db_obj.runtime_session_id = None
         db.add(db_obj)
         if commit:
@@ -2386,11 +2480,15 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             use_stored_totals=stored_ready,
         )
 
+        activity = _mcp_usage(db, account_id, [str(r.id) for r in page])
         items = []
         for row in rows:
-            aggregate = aggregates.get(
-                (row.session_source_type, row.session_source_id),
-                _empty_usage_aggregate(),
+            aggregate = _with_mcp_usage(
+                aggregates.get(
+                    (row.session_source_type, row.session_source_id),
+                    _empty_usage_aggregate(),
+                ),
+                activity.get(str(row.id)),
             )
             # Status reads the agent's traffic in every session it owns, not
             # only the bound one the page query ranked (B-02).
@@ -2412,10 +2510,6 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 )
                 items.append(public.model_dump(mode="json"))
                 continue
-            aggregate = aggregates.get(
-                (row.session_source_type, row.session_source_id),
-                _empty_usage_aggregate(),
-            )
             summary["total_requests"] = aggregate["total_requests"]
             summary["successful_requests"] = aggregate["successful_requests"]
             summary["failed_requests"] = aggregate["failed_requests"]
@@ -2624,10 +2718,21 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 ).get(principal, (None, None))
                 latest_fields["latest_model_alias"] = alias
                 latest_fields["latest_provider_name"] = provider
+            latest_tool = db.scalar(
+                select(func.max(ApiUsage.timestamp)).where(
+                    ApiUsage.account_id == account_id,
+                    ApiUsage.runtime_principal_type == "managed_agent",
+                    ApiUsage.runtime_principal_id == str(agent_id),
+                    ApiUsage.action_type == "mcp_tool_call",
+                )
+            )
+            latest_fields["last_request_at"] = _later(
+                latest_fields.get("last_request_at"), latest_tool
+            )
             identity = _PageRow(
                 **{
                     **row._asdict(),
-                    "request_count": int(latest is not None),
+                    "request_count": int(latest is not None or latest_tool is not None),
                     **latest_fields,
                 }
             )
@@ -2645,6 +2750,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             # All-time figures: the stored counters replace a live scan of
             # every api_usage row the agent ever wrote.
             use_stored_totals=_stored_totals_ready(db),
+        )
+        aggregate = _with_mcp_usage(
+            aggregate, _mcp_usage(db, account_id, [agent_id]).get(agent_id)
         )
         row = _PageRow(
             **{
@@ -2685,7 +2793,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         if agent is None:
             return None
 
-        return _usage_aggregate_for_principal(
+        aggregate = _usage_aggregate_for_principal(
             db,
             account_id=account_id,
             principal_type=agent.session_source_type,
@@ -2697,6 +2805,11 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             use_stored_totals=(
                 start_date is None and end_date is None and _stored_totals_ready(db)
             ),
+        )
+
+        return _with_mcp_usage(
+            aggregate,
+            _mcp_usage(db, account_id, [agent_id], start_date, end_date).get(agent_id),
         )
 
     def get_usage_by_agent_for_account(
@@ -2747,10 +2860,17 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 start_date is None and end_date is None and _stored_totals_ready(db)
             ),
         )
+        activity = _mcp_usage(
+            db, account_id, [str(agent.id) for agent in agents], start_date, end_date
+        )
         rows: list[dict[str, Any]] = []
         for agent in agents:
-            aggregate = aggregates.get(
-                (agent.session_source_type, agent.session_source_id)
+            aggregate = _with_mcp_usage(
+                aggregates.get(
+                    (agent.session_source_type, agent.session_source_id),
+                    _empty_usage_aggregate(),
+                ),
+                activity.get(str(agent.id)),
             )
             if not aggregate or not aggregate["total_requests"]:
                 continue

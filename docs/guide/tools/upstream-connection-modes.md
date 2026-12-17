@@ -17,28 +17,30 @@ Choose **Revoke** to remove a member's provider credential and assignments.
 
 ## Agents and API keys
 
-Open the agent's **Credentials** tab, or the API key's detail page, and select
-**Assign connection** for the relevant server.
+As an administrator, open **Agents → Credentials → Upstream connections** or
+select a key under **Settings → API keys**. Each server lists the current
+choice, connection state and last use. **Tools → Connection** lists both
+members and machines for that server.
 
-| Selection | Authority used by the provider |
-| --- | --- |
-| Unassigned | Calls are refused. |
-| Owner | The current owner's connected provider account. |
-| Named member | The chosen member's grant after they allow this assignment in **Your connections**. |
-| Dedicated service connection | A separate credential supplied for this machine and server. |
+- **Use own connection** with a restricted API key or scoped bearer token
+  issued for this caller. For OAuth, sign in with a dedicated provider account.
+  Check the provider-reported identity and confirm the account before use.
+  **Identity unverified** means the provider supplied no username.
+- **Assign member** to act on a member’s behalf. That member must sign in and
+  allow the request under **Tools → Your connections**. Reassigning requires
+  fresh consent. A legacy owner assignment works only for the same active owner.
+- **Replace** changes the selection. **Disconnect** removes the assignment and
+  any dedicated credential from Preloop. Revoke reusable credentials at the
+  provider too. A member’s own sign-in remains available to that member.
 
-An OAuth client or a key created during interactive MCP client setup uses the
-signed-in member's connection. The key detail page shows that read-only binding.
+Anyone who can run the caller can exercise the selected provider permissions.
+An unassigned agent or ordinary key cannot use its creator’s sign-in or the
+discovery credential. A bound agent uses the agent’s selection. Interactive
+client keys and personal OAuth clients use the signed-in member’s connection.
 
-A key created from **Settings → API keys** needs an explicit assignment, even
-if its owner has connected. A refused call links to the key's **Upstream
-connections** section. An administrator can select **Owner** to use the owner's
-connection. Older keys without a recorded interactive binding also need an
-assignment. Flow execution keys also need an assignment unless they carry an
-authenticated managed-agent binding with its own assignment.
-
-Audit events and approval details identify the upstream mode and grant. Policy
-exports carry the mode. Provider tokens, service grants and consent are local
-to the instance. Switching back to **Shared connection** requires a new shared
-credential or a fresh administrator OAuth sign-in. Switching modes clears member
-and service grants.
+Tool-call audit events show the upstream identity separately from the caller.
+Policy exports carry the mode. Provider tokens, service grants and consent are
+local to the instance. Before switching modes, review the affected callers.
+Changing modes removes individual grants, assignments and pending sign-ins.
+Switching to **Shared connection** requires a new shared credential or a fresh
+administrator OAuth sign-in.

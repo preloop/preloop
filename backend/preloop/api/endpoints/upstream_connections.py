@@ -175,17 +175,37 @@ def get_assignment(
 ) -> dict[str, Any]:
     """Show the assignment for one machine."""
     require_admin(db, current_user)
-    selector = {"agent_id" if kind == "agent" else "api_key_id": principal_id}
+    rows = connections.machine_roster(
+        db, server, current_user, kind=kind, principal_id=principal_id
+    )
+    if not rows:
+        raise HTTPException(404, "Caller unavailable.")
+    return rows[0]
+
+
+@router.get("/upstream-connections/{server_id}/machines")
+def list_machines(
+    server: models.MCPServer = Depends(server_for_member),
+    current_user: models.User = Depends(interactive),
+    db: Session = Depends(get_db_session),
+) -> list[dict[str, Any]]:
+    """Show every eligible caller, including unassigned agents and keys."""
+    require_admin(db, current_user)
+    return connections.machine_roster(db, server, current_user)
+
+
+@router.get("/upstream-connections/{server_id}/mode-change")
+def preview_mode_change(
+    server_id: UUID,
+    current_user: models.User = Depends(interactive),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Explain a switch to the other connection mode without changing it."""
+    require_admin(db, current_user)
     try:
-        _, owner_id, personal_key = connections.principal(
-            db, server, selector.get("agent_id"), selector.get("api_key_id")
-        )
+        return connections.mode_change(db, server_id, current_user)
     except connections.ConnectionUnavailableError as error:
         raise HTTPException(404, str(error)) from None
-    if personal_key:
-        return {"mode": "personal", "user_id": owner_id}
-    rows = connections.assignments(db, server, **selector)
-    return rows[0] if rows else {"mode": "unassigned"}
 
 
 @router.put(
@@ -202,6 +222,10 @@ def set_assignment(
 ) -> None:
     """Assign a member or dedicated service connection to one machine."""
     require_admin(db, current_user)
+    if kind == "agent" and not connections.visible_agent(
+        db, current_user, principal_id
+    ):
+        raise HTTPException(404, "Caller unavailable.")
     try:
         connections.assign(
             db,
@@ -258,6 +282,9 @@ def authorize_service(
     from .mcp_servers import mint_authorize_token
 
     require_admin(db, current_user)
+    assignment = get_assignment(kind, principal_id, server, current_user, db)
+    if assignment["mode"] != "service":
+        raise HTTPException(404, "Service connection unavailable.")
     selector = {"agent_id" if kind == "agent" else "api_key_id": principal_id}
     row = connections.owned(db, server, selector)
     if row is None:
@@ -265,3 +292,42 @@ def authorize_service(
     return mint_authorize_token(
         request, current_user, str(server.id), "service", row.id
     )
+
+
+class Confirmation(BaseModel):
+    """The specific provider account the administrator has just reviewed."""
+
+    authorization_id: UUID
+
+
+@router.post(
+    "/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/confirm",
+    status_code=204,
+)
+def confirm_service(
+    payload: Confirmation,
+    kind: Literal["agent", "key"],
+    principal_id: UUID,
+    server: models.MCPServer = Depends(server_for_member),
+    current_user: models.User = Depends(interactive),
+    db: Session = Depends(get_db_session),
+) -> None:
+    """Enable only the reviewed OAuth grant, under the server lock."""
+    assignment = get_assignment(kind, principal_id, server, current_user, db)
+    if (
+        assignment["mode"] != "service"
+        or assignment["authorization_id"] != payload.authorization_id
+    ):
+        raise HTTPException(
+            422, "Review the current provider account before confirming."
+        )
+    selector = {"agent_id" if kind == "agent" else "api_key_id": principal_id}
+    row = connections.owned(db, server, selector)
+    if (
+        not row
+        or row.state != "confirmation_required"
+        or row.authorization_id != payload.authorization_id
+    ):
+        raise HTTPException(422, "Provider sign-in unavailable.")
+    row.state = "connected"
+    db.commit()

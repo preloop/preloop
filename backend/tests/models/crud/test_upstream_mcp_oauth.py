@@ -880,8 +880,39 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
         assert store.complete(
             db,
             callback,
-            {**CONFIG, "access_token": "service", "expires_at": time.time() + 3600},
+            {
+                **CONFIG,
+                "access_token": "service",
+                "provider_identity": "Operator",
+                "expires_at": time.time() + 3600,
+            },
         )
+        from fastapi import HTTPException
+        from preloop.api.endpoints.upstream_connections import (
+            Confirmation,
+            confirm_service,
+        )
+
+        assert service is not None and server is not None
+        assert service.state == "confirmation_required"
+        assert service.provider_identity == "Operator"
+        with pytest.raises(OAuthContextError):
+            store.prepare(db, server_id, connection_id=service.id)
+        admin = crud.crud_user.get(db, id=user_id)
+        assert admin is not None
+        with pytest.raises(HTTPException):
+            confirm_service(
+                Confirmation(authorization_id=uuid4()), "key", key.id, server, admin, db
+            )
+        confirm_service(
+            Confirmation(authorization_id=service.authorization_id),
+            "key",
+            key.id,
+            server,
+            admin,
+            db,
+        )
+        assert service.state == "connected"
         assert (
             store.prepare(db, server_id, connection_id=service.id).config[
                 "access_token"

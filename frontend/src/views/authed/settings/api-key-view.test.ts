@@ -125,6 +125,29 @@ describe('ApiKeyView', () => {
     resetConfirmDialogForTests();
   });
 
+  it('opens the assignment link without loading creator-only key data', async () => {
+    const url = location.href;
+    try {
+      history.replaceState({}, '', '?assign=reports');
+      fetchStub = sinon.stub(window, 'fetch').resolves(json([]));
+      const el = await fixture<ApiKeyView>(
+        html`<api-key-view
+          .location=${{ params: { keyId: 'key-1' } }}
+        ></api-key-view>`
+      );
+      await waitUntil(
+        () => !!el.shadowRoot!.querySelector('upstream-connections')
+      );
+      expect(
+        fetchStub
+          .getCalls()
+          .some((c) => String(c.args[0]).includes('/auth/api-keys/'))
+      ).to.be.false;
+    } finally {
+      history.replaceState({}, '', url);
+    }
+  });
+
   async function mount(): Promise<ApiKeyView> {
     const element = (await fixture(
       html`<api-key-view

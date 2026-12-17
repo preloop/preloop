@@ -1664,6 +1664,10 @@ return to Tools and start sign-in again.</p>
     )
     if snapshot.connection_id is not None:
         location = f"/console/tools?connect={snapshot.server_id}&result={'connected' if success else 'failed'}"
+    if snapshot.agent_id:
+        location = f"/console/agents/{snapshot.agent_id}?tab=credentials&assign={snapshot.server_id}"
+    elif snapshot.api_key_id:
+        location = f"/console/settings/api-keys/{snapshot.api_key_id}?assign={snapshot.server_id}"
     response: Response
     if error is not None:
         # Provider text belongs only to the browser that proved the binding.

@@ -754,7 +754,16 @@ def test_list_skips_subscription_metadata_reads(
         and "WHERE api_usage.id IN" in statement
     ]
     assert len(latest_row_checks) <= 1
-    assert usage_reads == latest_row_checks
+    # MCP requests have no subscription metadata. Check that their counts
+    # are batched by page and never fetch historical model payloads.
+    tool_counts = [
+        statement for statement in usage_reads if "count(*) AS calls" in statement
+    ]
+    assert len(tool_counts) == 1
+    assert "api_usage.runtime_principal_id IN" in tool_counts[0]
+    assert "api_usage.action_type =" in tool_counts[0]
+    assert "meta_data" not in tool_counts[0]
+    assert usage_reads == latest_row_checks + tool_counts
     assert any("agent_usage_total" in statement for statement in statements)
 
 

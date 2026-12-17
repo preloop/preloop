@@ -2,6 +2,8 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { UpstreamConnections } from './upstream-connections';
 import './upstream-connections';
+import { answerConfirmDialog } from '../utils/test-confirm-dialog';
+import { resetConfirmDialogForTests } from './confirm-dialog';
 
 describe('Your connections', () => {
   afterEach(() => {
@@ -111,7 +113,7 @@ describe('Your connections', () => {
         expect(panel.shadowRoot!.textContent).to.contain(
           'No connection assigned to this key'
         );
-        expect(panel.shadowRoot!.textContent).to.contain('Assign connection');
+        expect(panel.shadowRoot!.textContent).to.contain('Use own connection');
         if (target === 'example') {
           expect(scroll.calledOnce).to.equal(true);
           expect(scroll.firstCall.thisValue).to.equal(
@@ -125,4 +127,146 @@ describe('Your connections', () => {
       }
     });
   }
+});
+
+describe('Machine connection choices', () => {
+  afterEach(() => {
+    resetConfirmDialogForTests();
+    sinon.restore();
+    localStorage.clear();
+  });
+  async function load(
+    state: string,
+    mode: string,
+    server = false,
+    auth = 'oauth',
+    identity = 'Provider account'
+  ) {
+    localStorage.setItem('accessToken', 'synthetic');
+    const machine = {
+      mode,
+      state,
+      principal_name: 'Worker',
+      kind: 'agent',
+      principal_id: 'worker',
+      user_id: mode === 'service' ? undefined : 'member',
+      provider_identity: identity,
+      last_used_at: '2026-01-01T00:00:00Z',
+      authorization_id: 'revision',
+    };
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+      if (init?.method === 'POST' || init?.method === 'PUT')
+        return new Response(null, { status: 204 });
+      if (String(url).endsWith('/members'))
+        return Response.json([
+          { user_id: 'member', username: 'Operator', state: 'connected' },
+        ]);
+      if (String(url).endsWith('/machines')) return Response.json([machine]);
+      if (String(url).includes('/assignments/')) return Response.json(machine);
+      return Response.json([
+        {
+          server_id: 'example',
+          name: 'Reports',
+          auth_type: auth,
+          can_administer: true,
+          state: 'disconnected',
+          assignments: [],
+        },
+      ]);
+    });
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections
+        .serverId=${server ? 'example' : ''}
+        .principalId=${server ? '' : 'worker'}
+      ></upstream-connections>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => root.textContent?.includes('Reports') === true);
+    return { root, fetch };
+  }
+
+  for (const [state, mode, ...expected] of [
+    ['disconnected', 'unassigned', 'Use own connection', 'Assign member'],
+    ['connected', 'service', 'Replace', 'Disconnect', 'Provider account'],
+    ['connecting', 'service', 'Sign-in in progress'],
+    ['reconnect_required', 'service', 'Reconnect', 'expired or was rejected'],
+    ['consent_required', 'member', 'Operator', 'Awaiting consent'],
+    ['member_unavailable', 'member', 'Refused', 'no longer active'],
+    ['connected', 'owner', 'Legacy owner', 'no recorded consent'],
+    ['confirmation_required', 'service', 'Confirm account', 'Provider account'],
+  ])
+    it(`renders ${mode} in ${state}`, async () => {
+      const { root } = await load(state, mode);
+      for (const text of expected) expect(root.textContent).to.include(text);
+      if (state === 'disconnected')
+        expect(root.querySelector('sl-button')!.textContent).to.include(
+          'Use own connection'
+        );
+    });
+
+  for (const auth of ['api_key', 'bearer'])
+    it(`writes only a fresh ${auth} to the agent assignment`, async () => {
+      const { root, fetch } = await load(
+        'disconnected',
+        'unassigned',
+        false,
+        auth
+      );
+      root.querySelector<HTMLElement>('sl-button')!.click();
+      await waitUntil(() => !!root.querySelector('input'));
+      const input = root.querySelector('input')!;
+      expect(input.type).to.equal('password');
+      input.value = 'restricted';
+      root.querySelector('form')!.requestSubmit();
+      await waitUntil(() =>
+        fetch.getCalls().some((c) => c.args[1]?.method === 'PUT')
+      );
+      const request = fetch
+        .getCalls()
+        .find((c) => c.args[1]?.method === 'PUT')!;
+      expect(String(request.args[0])).to.include('/assignments/agent/worker');
+      expect(JSON.parse(request.args[1]!.body as string)).to.deep.equal({
+        mode: 'service',
+        user_id: null,
+        token: 'restricted',
+      });
+      expect(input.value).to.equal('');
+    });
+
+  it('asks before enabling an unverified provider account and confirms only the reviewed revision', async () => {
+    const { root, fetch } = await load(
+      'confirmation_required',
+      'service',
+      false,
+      'oauth',
+      ''
+    );
+    const confirm = root.querySelector<HTMLElement>('sl-button')!;
+    confirm.click();
+    expect(await answerConfirmDialog(false)).to.include('Identity unverified');
+    expect(fetch.getCalls().some((c) => c.args[1]?.method === 'POST')).to.equal(
+      false
+    );
+    confirm.click();
+    await answerConfirmDialog(true);
+    await waitUntil(() =>
+      fetch.getCalls().some((c) => c.args[1]?.method === 'POST')
+    );
+    const request = fetch.getCalls().find((c) => c.args[1]?.method === 'POST')!;
+    expect(String(request.args[0])).to.include(
+      '/assignments/agent/worker/confirm'
+    );
+    expect(JSON.parse(request.args[1]!.body as string)).to.deep.equal({
+      authorization_id: 'revision',
+    });
+  });
+
+  it('lists callers separately and links to the agent credential row', async () => {
+    const { root } = await load('connected', 'service', true);
+    expect(root.textContent).to.include('Members');
+    expect(root.textContent).to.include('Agents and keys');
+    expect(
+      root.querySelector('a[href*="agents/worker"]')?.getAttribute('href')
+    ).to.include('tab=credentials&assign=example');
+  });
 });
