@@ -24908,7 +24908,7 @@ paths:
         schema:
           anyOf:
           - type: string
-            maxLength: 512
+            maxLength: 4304
           - type: 'null'
           title: Cursor
       - name: limit
@@ -25458,7 +25458,7 @@ paths:
         schema:
           type: string
           minLength: 7
-          maxLength: 255
+          maxLength: 261
           pattern: '^price:'
           title: Item Id
       requestBody:
@@ -25507,7 +25507,7 @@ paths:
         schema:
           type: string
           minLength: 7
-          maxLength: 255
+          maxLength: 261
           pattern: '^price:'
           title: Item Id
       responses:

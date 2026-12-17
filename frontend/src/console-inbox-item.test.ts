@@ -74,6 +74,8 @@ describe('Inbox source contract', () => {
     const at = (q: string) =>
       inboxFilters('/console/inbox', '?' + new URLSearchParams({ q })).q;
     expect(at('price:' + alias)).to.equal('price:' + alias);
+    const unicode = 'price:' + '🚀'.repeat(255);
+    expect(at(unicode)).to.equal(unicode);
     // Free text and anything longer keep the 200-character search.
     expect(at('x'.repeat(261))).to.have.length(200);
     expect(at('price:' + alias + 'x')).to.have.length(200);
