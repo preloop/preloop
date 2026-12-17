@@ -2208,6 +2208,10 @@ class OpenAIGatewayService:
         from preloop.services.account_realtime import ACCOUNT_TOPIC_GATEWAY_ACTIVITY
 
         self._live_request_id = str(uuid4())
+        # No usage row exists at request start. Keep the execution link
+        # available for routing even if session resolution failed.
+        key = self.auth_context.api_key
+        context = (key.context_data or {}) if key else {}
         runtime_session_id = self._resolve_runtime_session()
         managed_agent_id = self._resolve_managed_agent_id()
 
@@ -2235,8 +2239,8 @@ class OpenAIGatewayService:
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 },
                 runtime_session_id=runtime_session_id,
-                execution_id=None,
-                flow_id=None,
+                execution_id=context.get("flow_execution_id"),
+                flow_id=context.get("flow_id"),
             )
         )
 

@@ -598,8 +598,8 @@ class TestWebSocketManager:
         """Test broadcasting complex JSON data."""
         await manager.connect(mock_websocket)
         data = {
-            "type": "execution_update",
-            "execution_id": "exec_123",
+            "type": "update",
+            "request_id": "request_123",
             "status": "running",
             "logs": [{"message": "Step 1 complete"}, {"message": "Step 2 started"}],
         }
