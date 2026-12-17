@@ -8,6 +8,7 @@ not in an edit to these assertions.
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from sqlalchemy.orm import Session
@@ -252,21 +253,24 @@ def completion_run(
 
 def test_session_ended_envelope(db_session, account, make_endpoint, completion_run):
     make_endpoint()
-    session = models.RuntimeSession(
+    execution_id = uuid.uuid4()
+    session = SimpleNamespace(
         id=uuid.uuid4(),
         account_id=account.id,
         session_source_type="flow_execution",
-        session_source_id=str(completion_run.id),
+        session_source_id=str(execution_id),
         runtime_principal_type="flow_execution",
         runtime_principal_name="Nightly audit",
-        runtime_principal_id=str(completion_run.id),
+        runtime_principal_id=str(execution_id),
         started_at=datetime(2026, 9, 8, 10, 0, 0),
         ended_at=datetime(2026, 9, 8, 10, 30, 0),
     )
 
-    db_session.add(session)
-    db_session.flush()
-    emitters.emit_session_ended(db_session, session, reason="execution_finished")
+    with patch(
+        "preloop.models.crud.realtime_visibility.execution_scope",
+        return_value=(account.id, uuid.uuid4()),
+    ):
+        emitters.emit_session_ended(db_session, session, reason="execution_finished")
 
     payload = _only_payload(db_session, account.id)
     _assert_envelope(payload, event_type=EVENT_SESSION_ENDED, account_id=account.id)
@@ -392,8 +396,12 @@ def test_flow_execution_finished_envelope(
         },
     )
     flow = SimpleNamespace(
-        id=completion_run.flow_id, account_id=account.id, name="Nightly audit"
+        id=uuid.uuid4(),
+        account_id=account.id,
+        name="Nightly audit",
+        builtin_agent=False,
     )
+    execution.flow_id = flow.id
 
     emitters.emit_flow_execution_finished(
         db_session, execution, flow, status="completed"
@@ -429,8 +437,9 @@ def test_flow_execution_without_a_receipt_says_none(
         evidence_receipt=None,
     )
     flow = SimpleNamespace(
-        id=completion_run.flow_id, account_id=account.id, name="Ad hoc"
+        id=uuid.uuid4(), account_id=account.id, name="Ad hoc", builtin_agent=False
     )
+    execution.flow_id = flow.id
 
     emitters.emit_flow_execution_finished(db_session, execution, flow, status="failed")
 
@@ -516,8 +525,9 @@ def test_flow_execution_finished_carries_result_schema_valid(
         result_schema_validation=validation,
     )
     flow = SimpleNamespace(
-        id=completion_run.flow_id, account_id=account.id, name="Analysis"
+        id=uuid.uuid4(), account_id=account.id, name="Analysis", builtin_agent=False
     )
+    execution.flow_id = flow.id
 
     emitters.emit_flow_execution_finished(
         db_session,

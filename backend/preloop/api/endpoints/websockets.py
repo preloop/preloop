@@ -406,6 +406,8 @@ async def flow_execution_websocket(
         flow = crud_flow.get(db, id=flow_id)
         if not flow:
             return "missing_flow"
+        if flow.builtin_agent is not False:
+            return None
         if flow.account_id == user.account_id and _execution_hidden(
             db, user, execution_id
         ):
@@ -468,10 +470,9 @@ async def flow_execution_websocket(
             try:
                 data = json.loads(msg.data.decode())
                 async with send_lock:
-                    if stopped or not snapshot_sent or snapshot is None:
-                        return
                     if data.get("type") == "agent_log_line" and (
-                        data.get("account_id") != str(user.account_id)
+                        not snapshot_sent
+                        or data.get("account_id") != str(flow_account_id)
                         or data.get("execution_id") != str(execution_id)
                         or data.get("flow_id") != snapshot["flow_id"]
                     ):
@@ -1183,7 +1184,8 @@ def _authorize_session_attach(
     Returns a dict with ``error`` (an HTTP-like status) on refusal, otherwise
     the session's identity and whether approvals may be shown.
     """
-    from preloop.models.crud import crud_runtime_session
+    from preloop.models.crud import crud_runtime_session, realtime_visibility
+    from preloop.services.realtime_visibility import ordinary_session
 
     try:
         _session_read_allowed(current_user=user, db=db)
@@ -1201,7 +1203,7 @@ def _authorize_session_attach(
     session = crud_runtime_session.get_account_session(
         db, account_id=str(user.account_id), runtime_session_id=runtime_session_id
     )
-    if session is None:
+    if session is None or not ordinary_session(db, user.account_id, session.id):
         return {"error": 404, "detail": "Runtime session not found"}
     if execution_id is not None:
         try:
@@ -1211,7 +1213,9 @@ def _authorize_session_attach(
         execution = crud_flow_execution.get_without_workspace(
             db, execution_id, account_id=str(user.account_id)
         )
-        if execution is None:
+        if execution is None or realtime_visibility.execution_scope(
+            db, execution.id
+        ) != (user.account_id, execution.flow_id):
             return {"error": 404, "detail": "Flow execution not found"}
     from preloop.services.member_scope import (
         ensure_execution_visible,

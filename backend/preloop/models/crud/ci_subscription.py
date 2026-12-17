@@ -489,10 +489,13 @@ class CRUDCiSubscription:
             execution_id = UUID(str(subject_id))
             execution = (
                 db.query(models.FlowExecution)
+                .join(models.Flow, models.Flow.id == models.FlowExecution.flow_id)
                 .populate_existing()
                 .filter(
                     models.FlowExecution.id == execution_id,
                     models.FlowExecution.ci_principal_id == binding.principal_id,
+                    models.Flow.account_id == binding.account_id,
+                    models.Flow.builtin_agent.is_(False),
                 )
                 .first()
             )
