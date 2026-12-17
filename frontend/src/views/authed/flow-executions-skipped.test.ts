@@ -41,6 +41,12 @@ describe('SKIPPED executions in the lists', () => {
     requested = [];
     sinon.stub(window, 'fetch').callsFake(async (input) => {
       const url = String(input);
+      if (url.endsWith('/auth/users/me'))
+        return Response.json({
+          id: 'member',
+          account_id: 'a',
+          permissions: null,
+        });
       requested.push(url);
       if (url.includes('/flows/executions')) {
         return new Response(JSON.stringify(rows), { status: 200 });

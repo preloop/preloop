@@ -1,5 +1,7 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import '../../components/view-header.ts';
 import './flow-executions-view';
 import { FlowExecutionsView, RANGE_OPTIONS } from './flow-executions-view';
@@ -67,12 +69,24 @@ describe('FlowExecutionsView', () => {
   let fetchStub: sinon.SinonStub;
 
   beforeEach(() => {
+    setConsoleSession({
+      enabled: false,
+      permissions: null,
+      cache: new ConsoleReadCache({
+        account: 'account',
+        person: 'member',
+        effectivePerson: 'member',
+        scope: 'scope',
+        accessRevision: '1',
+      }),
+    });
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
     window.history.replaceState({}, '', '/console/flows/executions');
   });
 
   afterEach(async () => {
+    setConsoleSession(null);
     for (const alert of document.body.querySelectorAll('sl-alert')) {
       await waitUntil(
         () => alert.open || !alert.isConnected,
