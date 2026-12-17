@@ -524,3 +524,39 @@ async def test_mixed_relay_and_persistence(database: MagicMock) -> None:
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("lineage", ["parent_session_id", "root_session_id"])
+@pytest.mark.parametrize("ordinary", [True, False])
+def test_session_ancestry_is_part_of_delivery_scope(
+    database: MagicMock, lineage: str, ordinary: bool
+) -> None:
+    """An ordinary-looking child can be attached to a protected execution."""
+    parent = uuid4()
+    links = {
+        SESSION: {lineage: parent},
+        parent: {"root_session_id": parent, "execution_id": RUN},
+    }
+    database.execute.return_value.one_or_none.return_value = (
+        (ACCOUNT, FLOW) if ordinary else None
+    )
+    with patch.object(
+        crud, "runtime_links", side_effect=lambda db, account, key: links[key]
+    ) as lookup:
+        assert visibility.ordinary_session(database, ACCOUNT, SESSION) is ordinary
+        assert (
+            visibility.ordinary_session_end(
+                database, ACCOUNT, SESSION, {"reason": "idle"}
+            )
+            is ordinary
+        )
+        assert lookup.call_count == 4
+
+
+def test_runtime_projection_checks_indirect_run_sources(database: MagicMock) -> None:
+    """A usage principal or command may be the only recorded association."""
+    crud.runtime_links(database, ACCOUNT, SESSION)
+    sql = str(database.execute.call_args.args[0])
+    assert "api_usage.runtime_principal_type" in sql
+    assert "api_usage.runtime_principal_id" in sql
+    assert "agent_control_command.flow_execution_id" in sql

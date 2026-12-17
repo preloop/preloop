@@ -33,6 +33,7 @@ from preloop.services.event_webhooks.events import (
     deterministic_event_id,
     endpoint_wants,
 )
+from preloop.services.event_webhooks.visibility import completion_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -474,6 +475,8 @@ def replay_event(
         if delivery.endpoint_id in seen:
             continue
         seen.add(delivery.endpoint_id)
+        if not completion_allowed(db, delivery, account_id):
+            continue
         rows.append(
             {
                 "id": uuid.uuid4(),

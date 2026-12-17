@@ -2205,8 +2205,15 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             flow_execution_finished_data,
         )
         from preloop.services.event_webhooks.events import EVENT_FLOW_EXECUTION_FINISHED
+        from preloop.services.event_webhooks.visibility import completion_allowed
         from preloop.services.review_completion_evidence import result_availability
 
+        if not completion_allowed(db, delivery, endpoint.account_id):
+            # Keep history and deduplication intact. No receiver was contacted.
+            delivery.status = "dead"
+            delivery.claimed_at = None
+            delivery.last_error = "Delivery unavailable"
+            return False
         if delivery.event_type != EVENT_FLOW_EXECUTION_FINISHED:
             return True
         row = (
