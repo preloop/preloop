@@ -11,8 +11,10 @@ import {
 } from '../../utils/console-preferences';
 import {
   beginConsoleSession,
+  setConsoleSession,
   settleConsoleSession,
 } from '../../console-session';
+import { ConsoleReadCache } from '../../console-read-cache';
 import './cost-view';
 import './api-usage-view';
 import type { CostView } from './cost-view';
@@ -68,6 +70,44 @@ describe('Spend and Gateway traffic frames', () => {
     more.open = true;
     await waitUntil(() => more.querySelector('.toolbar') !== null);
     expect(more.querySelector('summary')!.textContent).to.contain('More');
+  });
+
+  it('settles a denied direct link on one message, not a loading page', async () => {
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/auth/users/me'))
+        return json({ permissions: ['view_agents'] });
+      if (url.pathname.includes('/cost/spend/'))
+        return json({ detail: 'Permission denied: view_cost required' }, 403);
+      return json({ detail: 'not in this test' }, 500);
+    });
+    history.replaceState({}, '', '/console/spend');
+    setNewConsoleForTest(true);
+    const cache = new ConsoleReadCache({
+      person: 'self',
+      effectivePerson: 'self',
+      scope: 'scope',
+      accessRevision: '1',
+      account: 'account',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    try {
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      const body = element.shadowRoot!.querySelector('spend-console')!;
+      await waitUntil(
+        () =>
+          body.shadowRoot!.textContent!.includes(
+            'An admin can grant the required access.'
+          ),
+        'denied message'
+      );
+      await element.updateComplete;
+      const status = element.shadowRoot!.querySelector('[data-console-status]');
+      expect(status!.textContent).not.to.equal('Loading updates.');
+      expect(body.shadowRoot!.querySelector('tr.group')).to.equal(null);
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   it('waits for the frame on cold entry before starting old breakdowns', async () => {
