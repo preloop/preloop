@@ -20,7 +20,8 @@ import type { ResourceAction } from '../../components/resource-actions';
 import type { ConsoleRow } from '../../components/console-windowed-list';
 import { request } from '../../components/tool-directory';
 import { agentKindLabel } from '../../utils/agent-kinds';
-import { formatUsd } from '../../utils/money';
+import { agentSpendOf, spendWords } from '../../utils/agent-spend';
+import { formatUsd, formatUsdExact } from '../../utils/money';
 import type { ManagedAgentSummary } from '../../types';
 import {
   AgentCollection,
@@ -368,6 +369,9 @@ export class AgentInventory extends AgentCollection<AgentRow> {
   }
   private row = (r: AgentRow): ConsoleRow => {
     const a = r.agent;
+    const usage = a?.is_shared || a?.usage_computed === false ? undefined : a;
+    const spend = agentSpendOf(usage, this.can('view_cost'));
+    const cost = spendWords(spend, formatUsd, formatUsdExact);
     const groups = (this.directory?.totals as unknown as Options)?.groups;
     const active = r.connections.filter((key) => key.state === 'active');
     const linked = active[0];
@@ -422,7 +426,11 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         html`${r.owner || 'Unassigned'}${a?.owner_claimed ? ' (claimed)' : ''} ·
         ${r.device || 'Unknown device'}`,
         when(r.seen),
-        a?.estimated_cost != null ? formatUsd(a.estimated_cost) + ' est.' : '—',
+        a
+          ? html`<span title=${cost.title}
+              >${cost.text}${spend.kind === 'amount' ? ' est.' : ''}</span
+            >`
+          : '—',
       ],
       actions: html`<section>
         <span class="full"
@@ -457,14 +465,17 @@ export class AgentInventory extends AgentCollection<AgentRow> {
                         ></sl-copy-button>`
                     : nothing
                 }`
-            : html` <span class="full"
-                  >All time · ${a.total_requests ?? 0} requests ·
-                  ${a.token_usage?.total_tokens ?? 0} tokens ·
-                  ${a.latest_model_alias || 'No model recorded'} ·
-                  ${Object.entries(a.tags || {})
-                    .map(([k, v]) => k + '=' + v)
-                    .join(', ')}</span
-                >
+            : html` ${
+                  a.is_shared
+                    ? nothing
+                    : html`<span class="full"
+                        >${usage ? html`All time · ${usage.total_requests ?? '—'} requests · ${usage.token_usage?.total_tokens ?? '—'} tokens · ` : nothing}
+                        ${a.latest_model_alias || 'No model recorded'} ·
+                        ${Object.entries(a.tags || {})
+                          .map(([k, v]) => k + '=' + v)
+                          .join(', ')}</span
+                      >`
+                }
                 ${
                   total
                     ? html`<span class="full">

@@ -1709,6 +1709,48 @@ describe('AgentsView', () => {
     expect(names).to.deep.equal([false, true]);
   });
 
+  it('keeps absent and null spend distinct from priced zero on a mixed page', async () => {
+    profilePermissions = ['view_agents', 'view_cost'];
+    agentItems = [
+      {
+        id: 'shared',
+        resource_type: 'managed_agent',
+        name: 'Shared',
+        display_name: 'Shared',
+        owner_name: 'Parent account',
+        agent_kind: 'runtime',
+        is_shared: true,
+        read_only: true,
+      },
+      {
+        ...makeAgent('missing', 'Missing amount', 'runtime'),
+        estimated_cost: undefined,
+        cost_unpriced_requests: 1,
+      },
+      {
+        ...makeAgent('null', 'Null amount', 'runtime'),
+        estimated_cost: null,
+        cost_unpriced_requests: 1,
+      },
+      {
+        ...makeAgent('zero', 'Priced zero', 'runtime'),
+        estimated_cost: 0,
+        cost_unpriced_requests: 0,
+      },
+    ];
+    const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    await waitForAgents(el);
+    const rows = Array.from(el.shadowRoot!.querySelectorAll('tbody tr'));
+    const text = (name: string) =>
+      rows.find((row) => row.textContent?.includes(name))!.textContent;
+    expect(text('Shared')).to.contain('No spend recorded');
+    for (const name of ['Missing amount', 'Null amount']) {
+      expect(text(name)).to.contain('Unpriced');
+      expect(text(name)).not.to.contain('$');
+    }
+    expect(text('Priced zero')).to.contain('$0.00');
+  });
+
   it('hides supplied spend from a profile without view_cost, list and narrow cards', async () => {
     profilePermissions = ['view_agents'];
     agentItems = [
