@@ -159,6 +159,15 @@ describe('New flow', () => {
             }
           );
         if (path.endsWith('/presets/summary')) return json(rows);
+        if (path.endsWith('/presets/limits'))
+          return json({
+            ...trackerPreset,
+            id: 'limits',
+            trigger_config: {
+              gitlab_project_id: 123,
+              filter_conditions: { gitlab_project_id: 456, labels: ['ready'] },
+            },
+          });
         if (path.includes('/presets/'))
           return json(rows.find((r) => path.endsWith('/' + r.id)));
         if (path.endsWith('/schedule/preview'))
@@ -174,6 +183,13 @@ describe('New flow', () => {
               id: 'tracker',
               tracker_type: 'github',
               name: 'Development',
+              is_valid: true,
+              is_active: true,
+            },
+            {
+              id: 'gitlab',
+              tracker_type: 'gitlab',
+              name: 'GitLab',
               is_valid: true,
               is_active: true,
             },
@@ -377,6 +393,80 @@ describe('New flow', () => {
     });
     expect(drafts[0].trigger_project_ids).deep.equal(['repo']);
     expect(drafts[0]).not.to.have.property('schedule_config');
+  });
+  it('reviews the exact GitLab event filter by keyboard and creates the same draft', async () => {
+    const wizard = await start(
+      '?preset_id=triage&trackerId=gitlab&project=repo'
+    );
+    const form = await editor(wizard);
+    const ids = q(form, '[data-field=gitlab_project_id]');
+    expect(ids).to.exist;
+    q(form, '[data-field=events]').focus();
+    await sendKeys({ press: 'Tab' });
+    expect(form.shadowRoot!.activeElement).equal(ids);
+    const textarea = ids.shadowRoot!.querySelector('textarea')!;
+    expect(textarea.getAttribute('aria-describedby')).equal('help-text');
+    expect(ids.textContent).matches(/Preloop\s+UUIDs/);
+    await sendKeys({ type: '123,,456' });
+    next(wizard);
+    await nextFrame();
+    expect(drafts).empty;
+    expect(form.shadowRoot!.activeElement).equal(ids);
+    expect(ids.textContent).contains('positive');
+    textarea.select();
+    await sendKeys({ type: '123, 456' });
+    expect((ids as HTMLTextAreaElement).value).equal('123, 456');
+    await review(wizard);
+    expect(drafts[0].trigger_project_ids).deep.equal(['repo']);
+    expect(drafts[0].trigger_config).deep.equal({
+      gitlab_project_id: [123, 456],
+    });
+    expect(q(wizard, 'dl').textContent).contains('GitLab project IDs');
+    expect(q(wizard, 'dl').textContent).contains('123, 456');
+    next(wizard);
+    await waitUntil(() => writes.length === 1);
+    expect(writes[0].flow).deep.equal(drafts[0]);
+  });
+  it('restores a partial list without falling back to an earlier ID or an unfiltered draft', async () => {
+    const url = '?preset_id=triage&trackerId=gitlab&project=repo';
+    const wizard = await start(url);
+    const form = await editor(wizard);
+    const field = '[data-field=gitlab_project_id]';
+    input(q(form, field), '123');
+    input(q(form, field), '123,');
+    await form.updateComplete;
+    wizard.remove();
+    const restored = await start(url);
+    await waitUntil(
+      () => !!q(restored, 'preloop-flow-form')?.shadowRoot?.querySelector(field)
+    );
+    const draft = q(restored, 'preloop-flow-form');
+    const ids = q(draft, field);
+    expect((ids as HTMLTextAreaElement).value).equal('123,');
+    next(restored);
+    await nextFrame();
+    expect(drafts).empty;
+    input(ids, '');
+    await review(restored);
+    expect(drafts[0]).not.to.have.property('trigger_config');
+    expect(drafts[0].trigger_project_ids).deep.equal(['repo']);
+  });
+  it('requires an explicit choice between conflicting preset IDs and keeps the nested labels', async () => {
+    const wizard = await start(
+      '?preset_id=limits&trackerId=gitlab&project=repo'
+    );
+    const form = await editor(wizard);
+    const field = q(form, '[data-field=gitlab_project_id]');
+    expect(field.textContent).contains('Conflicting filters');
+    next(wizard);
+    await nextFrame();
+    expect(drafts).empty;
+    input(field, '456');
+    await review(wizard);
+    expect(drafts[0].trigger_config).deep.equal({
+      gitlab_project_id: 456,
+      filter_conditions: { labels: ['ready'] },
+    });
   });
   it('rechecks enablement, reconciles a lost response and links only the first actual case', async () => {
     const wizard = await start('?preset_id=weekly');
