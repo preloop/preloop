@@ -1,4 +1,12 @@
-import { currentConsoleSession } from '../../../console-session';
+import {
+  SectionRefused,
+  type ConsoleReadCache,
+} from '../../../console-read-cache';
+import {
+  consoleSessionReady,
+  consoleSessionResolving,
+  currentConsoleSession,
+} from '../../../console-session';
 import { subscribeConsolePreferences } from '../../../utils/console-preferences';
 import { hasPermission } from '../../../permissions';
 import { keyed } from 'lit/directives/keyed.js';
@@ -87,7 +95,6 @@ import {
   ApiError,
   onApiCachesInvalidated,
   getAIModel,
-  getAIModelPricing,
   getAIModelGatewayUsageSearch,
   getAIModelGatewayUsageSummary,
   getAIModelRuntimeSessions,
@@ -148,6 +155,19 @@ const DATE_RANGE_OPTIONS: Array<{ value: TimeRangeKey; label: string }> = [
 
 type PriceField =
   'input' | 'output' | 'cachedInput' | 'request' | 'effectiveFrom';
+
+interface PriceTarget {
+  cache?: ConsoleReadCache;
+  id: string;
+  alias: string;
+  gatewayAlias: string;
+  modelAlias?: string;
+  owner?: string | null;
+  identifier: string;
+  provider: string | null;
+  currency: string;
+  overrideId: string | null;
+}
 
 /** How a price got its numbers, said in the words the console uses elsewhere. */
 const PRICING_SOURCE_LABEL: Record<string, string> = {
@@ -958,6 +978,12 @@ export class AIModelDetailView extends LitElement {
 
   protected willUpdate(): void {
     this.toggleAttribute('data-model-console', this.redesigned);
+    if (this.priceTarget) this.activePriceTarget(this.priceTarget);
+    // In Classic the profile can resolve after the independent price read.
+    if (!this.redesigned && this.pendingPricingEdit && this.canEditPrice) {
+      this.pendingPricingEdit = false;
+      this.openPriceEditor();
+    }
   }
 
   private get redesigned(): boolean {
@@ -979,12 +1005,11 @@ export class AIModelDetailView extends LitElement {
   private unsubscribePreferences?: () => void;
   private historyVersion = 0;
   private resetDetail(): void {
-    // A price fetch or save still pending belongs to the detail being left.
-    // Moving the context on drops its reply, even if the same model returns.
-    this.priceContext++;
-    this.priceEditSession++;
-    this.pricingFetching = this.pricingSaving = false;
-    this.releaseFirstRate?.();
+    this.discardPriceEditor();
+    this.priceRead?.abort();
+    this.refreshInFlight = false;
+    this.pendingReload = null;
+    this.updating = false;
     ++this.loadGeneration;
     this.controller?.abort();
     this.controller = undefined;
@@ -1004,20 +1029,14 @@ export class AIModelDetailView extends LitElement {
       this.interactionQuery =
       this.validationResponse =
         '';
-    this.pricingNotice =
-      this.pricingError =
-      this.repriceSince =
-      this.validationError =
-        null;
+    this.repriceSince = this.validationError = null;
     this.priceOverridesEnabled = false;
     this.deleteRefusal = null;
     this.ownerReview = undefined;
     this.isDeleteConfirmOpen =
       this.isEditModalOpen =
-      this.pricingEditOpen =
       this.overrideRemoveOpen =
         false;
-    this.resetPriceDraft();
     this.dismissals = [];
   }
   private readRoute(search: string): void {
@@ -1064,6 +1083,18 @@ export class AIModelDetailView extends LitElement {
     if (session?.enabled) invalidateModels(session.cache);
   }
 
+  private async readDetailModel(
+    id: string,
+    signal: AbortSignal
+  ): Promise<AIModel> {
+    const model = await readModel<AIModel>(
+      '/' + encodeURIComponent(id),
+      signal
+    );
+    if (model.id !== id) throw new SectionRefused('Could not load this model.');
+    return model;
+  }
+
   /** Cache only the title, prices and aggregate usage. Credentials stay on the page. */
   private async loadDetail(): Promise<void> {
     const cache = currentConsoleSession()?.cache;
@@ -1072,21 +1103,14 @@ export class AIModelDetailView extends LitElement {
       return;
     }
     const id = this.modelId;
-    if (this.model?.id !== id) this.resetDetail();
     const generation = ++this.loadGeneration;
     const current = () => generation === this.loadGeneration && !cache.disposed;
     this.controller?.abort();
     this.controller = new AbortController();
     const signal = this.controller.signal;
-    this.release?.();
-    this.release = cache.onDispose(() => {
-      this.resetDetail();
-      this.denied = true;
-    });
     this.lastLoadStartedAt = Date.now();
     this.denied = false;
     this.error = null;
-    this.priceIssue = '';
     this.sessionsError = this.interactionsError = null;
     this.summaryLoading = this.loading = true;
     const path = '/' + encodeURIComponent(id);
@@ -1104,15 +1128,20 @@ export class AIModelDetailView extends LitElement {
     const title = cache.read(
       { resource: 'model.title', filters: { id } },
       async (s) => {
-        const model = await readModel<AIModel>(path, s);
+        const model = await this.readDetailModel(id, s);
         if (current()) this.model = model;
         return model.name;
       },
       signal
     );
     this.cachedTitle = title.hit?.value || '';
-    const price = cache.read(priceQuery(id), (s) => readPrice(id, s), signal);
-    if (price.hit) this.pricing = price.hit.value;
+    const priceSignal = this.startPriceRead();
+    const price = cache.read(
+      priceQuery(id),
+      (s) => readPrice(id, s),
+      priceSignal
+    );
+    if (price.hit?.value.ai_model_id === id) this.pricing = price.hit.value;
     const summary = cache.read(
       { resource: 'model.usage', filters: { id }, range: this.selectedRange },
       async (s) => {
@@ -1137,7 +1166,7 @@ export class AIModelDetailView extends LitElement {
         if (!current()) return;
         this.cachedTitle = name;
         if (!this.model) {
-          const fresh = await readModel<AIModel>(path, signal);
+          const fresh = await this.readDetailModel(id, signal);
           if (!current()) return;
           this.model = fresh;
         }
@@ -1147,28 +1176,35 @@ export class AIModelDetailView extends LitElement {
         void this.loadUsedBy(id);
         void this.loadOwnerFlowUse(id);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (current()) {
+          if (error instanceof SectionRefused) {
+            this.model = null;
+            this.cachedTitle = '';
+          }
           this.error = 'Could not load this model.';
           this.loading = false;
         }
       });
     const rates = price.refresh
       .then((p) => {
-        if (current()) this.pricing = p;
+        if (!current() || priceSignal.aborted) return;
+        this.pricing = p;
+        this.priceIssue = '';
       })
-      .catch(() => {
-        if (current())
-          this.priceIssue =
-            'Could not load this model’s price.' +
-            (price.hit
-              ? ' Showing the result from ' +
-                this.formatDateTime(new Date(price.hit.savedAt).toISOString()) +
-                '.'
-              : '');
+      .catch((error: unknown) => {
+        if (!current() || priceSignal.aborted) return;
+        if (error instanceof SectionRefused) this.pricing = null;
+        this.priceIssue =
+          'Could not load this model’s price.' +
+          (this.pricing && price.hit
+            ? ' Showing the result from ' +
+              this.formatDateTime(new Date(price.hit.savedAt).toISOString()) +
+              '.'
+            : '');
       });
     void Promise.all([ready, rates, capabilities]).then(([, , enabled]) => {
-      if (!current()) return;
+      if (!current() || priceSignal.aborted) return;
       this.priceOverridesEnabled = enabled;
       if (
         this.pendingPricingEdit &&
@@ -1522,12 +1558,15 @@ export class AIModelDetailView extends LitElement {
     </div>`;
   }
 
-  onBeforeEnter(location: { params: { modelId?: string }; search?: string }) {
+  onBeforeEnter(location: {
+    params: { modelId?: string };
+    search?: string;
+  }): void {
     const nextModelId = location.params.modelId ?? '';
     const changed = this.modelId !== nextModelId;
     this.modelId = nextModelId;
+    if (changed) this.resetDetail();
     if (this.redesigned) {
-      if (changed) this.resetDetail();
       this.readRoute(location.search ?? '');
       if (this.initialized) void this.loadData();
       return;
@@ -1536,24 +1575,21 @@ export class AIModelDetailView extends LitElement {
     if (this.initialized) {
       this.pendingPricingEdit =
         new URLSearchParams(location.search).get('pricing') === 'edit';
-      if (
-        !changed &&
-        this.pendingPricingEdit &&
-        this.pricing &&
-        this.canEditPrice
-      ) {
-        this.pendingPricingEdit = false;
-        this.openPriceEditor();
-      }
-    }
-    if (this.initialized && changed) {
-      ++this.loadGeneration;
-      void this.loadData();
+      if (changed || this.denied) void this.loadData();
+      else if (this.pendingPricingEdit) this.requestUpdate();
     }
   }
 
-  connectedCallback() {
+  connectedCallback(): void {
     super.connectedCallback();
+    if (consoleSessionResolving()) {
+      void consoleSessionReady().then(() => this.connectDetail());
+    } else this.connectDetail();
+  }
+
+  private connectDetail(): void {
+    if (!this.isConnected || this.initialized) return;
+    this.initialized = true;
     this.connectRealtime();
     let redesigned = this.redesigned;
     this.unsubscribePreferences = subscribeConsolePreferences(() => {
@@ -1570,17 +1606,11 @@ export class AIModelDetailView extends LitElement {
     this.pendingPricingEdit =
       new URLSearchParams(window.location.search).get('pricing') === 'edit';
 
-    if (!this.initialized) {
-      this.initialized = true;
-      if (this.modelId) {
-        void this.loadData();
-      }
-    }
+    if (this.modelId) void this.loadData();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.releaseFirstRate?.();
     this.unsubscribePreferences?.();
     this.resetDetail();
     this.initialized = false;
@@ -1666,14 +1696,24 @@ export class AIModelDetailView extends LitElement {
 
   private async loadData(
     options: { preserveLoadingState?: boolean; markUpdating?: boolean } = {}
-  ) {
+  ): Promise<void> {
     if (!this.modelId) {
       this.error = 'Missing AI model id.';
       this.loading = false;
       return;
     }
 
+    if (this.model && this.model.id !== this.modelId) this.resetDetail();
+    // Both frames share the shell's lifetime for identity, account and access.
+    const cache = currentConsoleSession()?.cache;
+    this.release?.();
+    this.release = cache?.onDispose(() => {
+      this.resetDetail();
+      this.denied = true;
+    });
     if (this.redesigned) return this.loadDetail();
+    if (this.denied && !cache) return;
+    this.denied = false;
     if (this.refreshInFlight) {
       this.pendingReload = {
         // The latest caller decides whether a spinner is wanted; a queued
@@ -1720,21 +1760,14 @@ export class AIModelDetailView extends LitElement {
     this.error = null;
 
     try {
-      const model = await getAIModel(modelId);
-      if (!isCurrent()) {
-        this.refreshInFlight = false;
-        this.runPendingReload();
-        return;
-      }
+      this.controller = new AbortController();
+      const model = await this.readDetailModel(modelId, this.controller.signal);
+      if (!isCurrent()) return;
       this.model = model;
       void this.loadUsedBy(modelId);
       void this.loadOwnerFlowUse(modelId);
     } catch (error) {
-      if (!isCurrent()) {
-        this.refreshInFlight = false;
-        this.runPendingReload();
-        return;
-      }
+      if (!isCurrent()) return;
       this.error =
         error instanceof Error ? error.message : 'Failed to fetch AI model';
       this.model = null;
@@ -1821,17 +1854,18 @@ export class AIModelDetailView extends LitElement {
       ]);
       if (isCurrent()) await this.loadFailuresSinceMarker();
     } catch (error) {
-      this.error =
-        error instanceof Error
-          ? error.message
-          : 'Failed to fetch AI model observability data';
+      if (isCurrent())
+        this.error =
+          error instanceof Error
+            ? error.message
+            : 'Failed to fetch AI model observability data';
     } finally {
       if (isCurrent()) {
         this.loading = false;
         this.updating = false;
+        this.refreshInFlight = false;
+        this.runPendingReload();
       }
-      this.refreshInFlight = false;
-      this.runPendingReload();
     }
   }
 
@@ -2453,35 +2487,35 @@ export class AIModelDetailView extends LitElement {
     return typeof value === 'number' ? formatCount(value) : '0';
   }
 
-  /**
-   * The price is loaded on its own: it comes from a different endpoint than
-   * the usage numbers, and a model with no price is still worth reading about.
-   */
+  // A return visit needs a fresh read even when the previous visit to the
+  // same URL is still in flight. A signal also keeps those GETs independent.
+  private priceRead?: AbortController;
+
+  private startPriceRead(): AbortSignal {
+    this.priceRead?.abort();
+    this.priceRead = new AbortController();
+    return this.priceRead.signal;
+  }
+
   private async loadPricing(): Promise<void> {
-    if (!this.modelId) {
-      return;
-    }
+    const id = this.modelId;
+    if (!id || this.denied) return;
+    const signal = this.startPriceRead();
+    const current = () =>
+      !signal.aborted && this.isConnected && this.modelId === id;
     try {
-      const id = this.modelId;
       const [pricing, features] = await Promise.all([
-        getAIModelPricing(this.modelId),
+        readPrice(id, signal),
         getFeatures().catch(() => ({ features: {} })),
       ]);
-      if (id !== this.modelId || !this.isConnected) return;
+      if (!current()) return;
       this.pricing = pricing;
+      this.priceIssue = '';
       this.priceOverridesEnabled =
         ((features.features || {}) as Record<string, unknown>)
           .model_price_overrides === true;
-      if (!this.pricingEditOpen) {
-        this.resetPriceDraft();
-      }
-      if (this.pendingPricingEdit) {
-        this.pendingPricingEdit = false;
-        if (this.canEditPrice) {
-          this.openPriceEditor();
-        }
-      }
     } catch {
+      if (!current()) return;
       if (this.redesigned)
         this.priceIssue = 'Could not confirm the current price.';
       this.pricing = null;
@@ -2489,20 +2523,79 @@ export class AIModelDetailView extends LitElement {
   }
 
   private get canEditPrice(): boolean {
+    const session = currentConsoleSession();
     return (
-      !this.model?.is_built_in &&
-      (!this.redesigned ||
-        (!!this.model && !this.model.read_only && !this.model.is_shared)) &&
+      !this.denied &&
+      this.model?.id === this.modelId &&
+      this.pricing?.ai_model_id === this.modelId &&
+      !this.model.is_built_in &&
+      (!this.redesigned || (!this.model.read_only && !this.model.is_shared)) &&
       this.priceOverridesEnabled &&
-      (this.redesigned
-        ? this.allowed('edit_ai_models')
-        : this.editPermissions.allows('edit_ai_models'))
+      (!session ||
+        (this.allowed('edit_ai_models') && this.allowed('view_ai_models'))) &&
+      (this.redesigned || this.editPermissions.allows('edit_ai_models'))
     );
   }
 
+  // Capture the write destination once. The object also identifies this
+  // particular opening, even if a later visit has identical model data.
+  private priceTarget: PriceTarget | null = null;
+
+  private currentPriceTarget(): PriceTarget | null {
+    if (!this.isConnected || !this.canEditPrice || !this.pricing || !this.model)
+      return null;
+    return {
+      cache: currentConsoleSession()?.cache,
+      id: this.modelId,
+      alias:
+        this.pricing.model_alias || this.gatewayModelAlias || this.model.name,
+      gatewayAlias: this.gatewayModelAlias,
+      modelAlias: this.model.alias,
+      owner: this.model.account_id,
+      identifier: this.model.model_identifier,
+      provider: this.model.provider_name || null,
+      currency: this.pricing.currency || 'USD',
+      overrideId: this.pricing.override_id || null,
+    };
+  }
+
+  private matchesPriceTarget(target: PriceTarget): boolean {
+    const current = this.currentPriceTarget();
+    return (
+      !!current &&
+      current.cache === target.cache &&
+      current.id === target.id &&
+      current.alias === target.alias &&
+      current.gatewayAlias === target.gatewayAlias &&
+      current.modelAlias === target.modelAlias &&
+      current.owner === target.owner &&
+      current.identifier === target.identifier &&
+      current.provider === target.provider &&
+      current.currency === target.currency &&
+      // The confirmed read after a create can carry a new override id.
+      (current.overrideId === target.overrideId ||
+        (this.pricingSaving && !this.pricingEditOpen))
+    );
+  }
+
+  private activePriceTarget(target: PriceTarget): boolean {
+    if (this.priceTarget !== target) return false;
+    if (this.matchesPriceTarget(target)) return true;
+    this.discardPriceEditor();
+    return false;
+  }
+
+  private discardPriceEditor(): void {
+    this.releaseFirstRate?.();
+    this.priceTarget = null;
+    this.pendingPricingEdit = false;
+    this.pricingEditOpen = this.pricingFetching = this.pricingSaving = false;
+    this.pricingError = this.pricingNotice = null;
+    this.resetPriceDraft();
+  }
+
   /** Fill the form from the price in force, so editing starts from today. */
-  private resetPriceDraft(): void {
-    const price = this.pricing?.price;
+  private resetPriceDraft(price?: AIModelPricingResponse['price']): void {
     this.priceDraft = {
       input: this.priceInputValue(price?.input_per_1m),
       output: this.priceInputValue(price?.output_per_1m),
@@ -2521,7 +2614,11 @@ export class AIModelDetailView extends LitElement {
    * the control that opened the form, and, for an arrival from a Set price
    * link (no trigger), the page title the frame focuses on arrival.
    */
-  private async focusFirstRate(trigger: Element | null): Promise<void> {
+  private async focusFirstRate(
+    trigger: Element | null,
+    target: PriceTarget
+  ): Promise<void> {
+    await this.updateComplete;
     const input = this.renderRoot.querySelector<
       HTMLElement & { updateComplete?: Promise<unknown> }
     >('[data-testid=price-input]');
@@ -2536,7 +2633,13 @@ export class AIModelDetailView extends LitElement {
       active === document.body ||
       (trigger !== null && (active === trigger || host === trigger)) ||
       (trigger === null && active.localName === 'h1');
-    if (!free || !input.isConnected || !this.pricingEditOpen) return;
+    if (
+      !free ||
+      !input.isConnected ||
+      !this.pricingEditOpen ||
+      this.priceTarget !== target
+    )
+      return;
     input.focus();
     if (trigger === null) this.holdFirstRate(input);
   }
@@ -2573,36 +2676,29 @@ export class AIModelDetailView extends LitElement {
     return typeof value === 'number' ? String(value) : '';
   }
 
-  private openPriceEditor = (event?: Event) => {
+  private openPriceEditor = (event?: Event): void => {
+    const target = this.currentPriceTarget();
+    if (
+      !target ||
+      this.pricingSaving ||
+      this.pricingEditOpen ||
+      this.priceIssue
+    )
+      return;
     if (this.redesigned) {
-      if (!this.canEditPrice) return;
       this.tab = 'pricing';
       this.showActivity();
       replaceListFilters({ tab: 'pricing', pricing: 'edit' });
-      const trigger = (event?.currentTarget as Element | null) ?? null;
-      void this.updateComplete.then(() => this.focusFirstRate(trigger));
     }
-    this.priceEditSession++;
+    this.priceTarget = target;
     this.pricingFetching = false;
-    this.resetPriceDraft();
+    this.resetPriceDraft(this.pricing?.price);
     this.pricingError = null;
     this.pricingNotice = null;
     this.pricingEditOpen = true;
+    const trigger = (event?.currentTarget as Element | null) ?? null;
+    void this.focusFirstRate(trigger, target);
   };
-
-  /**
-   * Counts edit sessions of the current price form. Opening, closing and each
-   * provider fetch move it on, so a reply that arrives later than any of these
-   * is recognised as stale and dropped.
-   */
-  private priceEditSession = 0;
-
-  /**
-   * Counts detail contexts. Every reset (route change, frame reset,
-   * disconnect) moves it on, so a pending save cannot report, navigate or
-   * clear a newer pending state in a detail it no longer belongs to.
-   */
-  private priceContext = 0;
 
   /**
    * Close the current price form without writing anything. While a save is in
@@ -2612,11 +2708,8 @@ export class AIModelDetailView extends LitElement {
   private closePriceEditor = () => {
     if (this.pricingSaving) return;
     const hadFocus = this.priceFormHasFocus();
-    this.priceEditSession++;
-    this.pricingFetching = false;
     if (this.redesigned) replaceListFilters({ pricing: null });
-    this.pricingEditOpen = false;
-    this.pricingError = null;
+    this.discardPriceEditor();
     if (hadFocus) void this.returnPriceFocus();
   };
 
@@ -2683,29 +2776,31 @@ export class AIModelDetailView extends LitElement {
 
   /** Ask the provider what it charges. The answer fills the form, unsaved. */
   private async fetchProviderPrice(): Promise<void> {
-    if (!this.canEditPrice) return;
-    if (!this.modelId) {
+    if (
+      this.pricingFetching ||
+      this.pricingSaving ||
+      !this.pricing?.fetch_supported ||
+      this.priceIssue
+    )
       return;
-    }
-    if (this.redesigned && !this.pricing?.fetch_supported) return;
-    if (this.pricingFetching || this.pricingSaving) return;
-    const id = this.modelId;
-    const session = ++this.priceEditSession;
-    const stale = () =>
-      session !== this.priceEditSession ||
-      this.modelId !== id ||
-      !this.isConnected ||
-      this.denied ||
-      !this.canEditPrice;
+    const target = this.priceTarget ?? this.currentPriceTarget();
+    if (!target) return;
+    this.priceTarget = target;
+    if (!this.activePriceTarget(target)) return;
     const draft = this.priceDraft;
     this.pricingFetching = true;
     this.pricingError = null;
     this.pricingNotice = null;
     try {
       const quote: AIModelPriceQuote = await fetchAIModelPricingFromProvider(
-        this.modelId
+        target.id
       );
-      if (stale()) return;
+      if (!this.activePriceTarget(target)) return;
+      if (quote.ai_model_id !== target.id) {
+        this.pricingError =
+          'Could not confirm the provider price for this model.';
+        return;
+      }
       const label =
         this.pricing?.fetch_provider_label ||
         quote.provider_name ||
@@ -2716,7 +2811,7 @@ export class AIModelDetailView extends LitElement {
         return;
       }
       if (!this.pricingEditOpen) {
-        this.resetPriceDraft();
+        this.resetPriceDraft(this.pricing?.price);
         this.pricingEditOpen = true;
       }
       this.priceDraft = {
@@ -2728,13 +2823,16 @@ export class AIModelDetailView extends LitElement {
       };
       this.pricingNotice = `${label} lists ${quote.model_key}. Check the numbers and save to use them.`;
     } catch (error) {
-      if (stale()) return;
+      if (!this.activePriceTarget(target)) return;
       this.pricingError =
         error instanceof Error
           ? error.message
           : 'Could not read a price from the provider.';
     } finally {
-      if (session === this.priceEditSession) this.pricingFetching = false;
+      if (this.priceTarget === target) {
+        this.pricingFetching = false;
+        if (!this.pricingEditOpen) this.priceTarget = null;
+      }
     }
   }
 
@@ -2743,9 +2841,13 @@ export class AIModelDetailView extends LitElement {
    * is updated in place; anything else creates one, so history is not rewritten
    * by accident.
    */
-  private async savePrice(): Promise<void> {
+  private async savePrice(
+    target: PriceTarget | null = this.priceTarget
+  ): Promise<void> {
     if (
-      !this.canEditPrice ||
+      !target ||
+      !this.pricingEditOpen ||
+      !this.activePriceTarget(target) ||
       this.pricingSaving ||
       this.pricingFetching ||
       this.priceIssue
@@ -2779,8 +2881,7 @@ export class AIModelDetailView extends LitElement {
       this.pricingError = 'That is not a date Preloop can read.';
       return;
     }
-    const modelAlias =
-      this.pricing?.model_alias || this.gatewayModelAlias || this.model?.name;
+    const modelAlias = target.alias;
     if (!modelAlias) {
       this.pricingError = 'This model has no gateway alias to price.';
       return;
@@ -2789,18 +2890,14 @@ export class AIModelDetailView extends LitElement {
     const perThousand = (value: number | null): number | null =>
       value === null ? null : value / PER_1K_TO_PER_1M;
 
-    const id = this.modelId;
-    const context = this.priceContext;
-    const left = () =>
-      context !== this.priceContext || this.modelId !== id || !this.isConnected;
     this.pricingSaving = true;
     this.pricingError = null;
     try {
       const payload = {
-        ai_model_id: this.modelId,
-        provider_name: this.model?.provider_name || null,
+        ai_model_id: target.id,
+        provider_name: target.provider,
         model_alias: modelAlias,
-        currency: this.pricing?.currency || 'USD',
+        currency: target.currency,
         input_price_per_1k: perThousand(input),
         output_price_per_1k: perThousand(output),
         cache_read_input_price_per_1k: perThousand(cached),
@@ -2815,24 +2912,30 @@ export class AIModelDetailView extends LitElement {
         is_active: true,
         notes: null,
       };
-      if (this.pricing?.override_id) {
-        await updateModelPriceOverride(this.pricing.override_id, payload);
-      } else {
-        await createModelPriceOverride(payload);
-      }
+      const saved = target.overrideId
+        ? await updateModelPriceOverride(target.overrideId, payload)
+        : await createModelPriceOverride(payload);
+      // Invalidating this cache aborts its pending reads, which may now
+      // belong to the next model on a reused view.
+      if (!this.activePriceTarget(target)) return;
       this.invalidate();
-      if (left()) {
-        // The write was accepted for a detail since left. If the same model
-        // is open again, show the price now in force; report nothing else.
-        if (this.modelId === id && this.isConnected && !this.denied)
-          void this.loadPricing();
+      if (
+        saved.ai_model_id !== target.id ||
+        saved.model_alias !== target.alias ||
+        (target.cache &&
+          saved.account_id &&
+          saved.account_id !== target.cache.scope.account) ||
+        (target.overrideId && saved.id !== target.overrideId)
+      ) {
+        this.discardPriceEditor();
+        this.pricingError =
+          'Could not confirm the saved price for this model. Refresh to check the price in force.';
         return;
       }
-      if (this.denied) return;
       this.historyVersion++;
       if (this.redesigned) replaceListFilters({ pricing: null });
       const hadFocus = this.priceFormHasFocus();
-      this.priceEditSession++;
+      this.releaseFirstRate?.();
       this.pricingEditOpen = false;
       if (hadFocus) void this.returnPriceFocus();
       this.pricingNotice = this.redesigned
@@ -2849,15 +2952,18 @@ export class AIModelDetailView extends LitElement {
       this.repriceNotice = null;
       this.repriceError = null;
       await this.loadPricing();
-      if (left() || this.denied) return;
+      if (!this.activePriceTarget(target) || this.priceIssue) return;
       const handoff = this.spendHandoff(this.repriceSince, modelAlias);
       if (handoff) Router.go(handoff);
     } catch (error) {
-      if (left()) return;
+      if (!this.activePriceTarget(target)) return;
       this.pricingError =
         error instanceof Error ? error.message : 'Failed to save the price.';
     } finally {
-      if (context === this.priceContext) this.pricingSaving = false;
+      if (this.priceTarget === target) {
+        this.pricingSaving = false;
+        if (!this.pricingEditOpen) this.priceTarget = null;
+      }
     }
   }
 
@@ -4151,7 +4257,14 @@ export class AIModelDetailView extends LitElement {
     return `${parts.join(', ')}.`;
   }
 
-  private renderPriceForm() {
+  private renderPriceForm(): ReturnType<typeof html> {
+    const target = this.priceTarget;
+    const setField =
+      (field: PriceField) =>
+      (event: Event): void => {
+        if (target && this.activePriceTarget(target))
+          this.setPriceField(field, (event.target as HTMLInputElement).value);
+      };
     return html`
       <div
         class="price-form"
@@ -4164,55 +4277,35 @@ export class AIModelDetailView extends LitElement {
             inputmode="decimal"
             data-testid="price-input"
             value=${this.priceDraft.input}
-            @sl-input=${(event: Event) =>
-              this.setPriceField(
-                'input',
-                (event.target as HTMLInputElement).value
-              )}
+            @sl-input=${setField('input')}
           ></sl-input>
           <sl-input
             label="Output per 1M tokens"
             inputmode="decimal"
             data-testid="price-output"
             value=${this.priceDraft.output}
-            @sl-input=${(event: Event) =>
-              this.setPriceField(
-                'output',
-                (event.target as HTMLInputElement).value
-              )}
+            @sl-input=${setField('output')}
           ></sl-input>
           <sl-input
             label="Cached input per 1M tokens"
             inputmode="decimal"
             data-testid="price-cached"
             value=${this.priceDraft.cachedInput}
-            @sl-input=${(event: Event) =>
-              this.setPriceField(
-                'cachedInput',
-                (event.target as HTMLInputElement).value
-              )}
+            @sl-input=${setField('cachedInput')}
           ></sl-input>
           <sl-input
             label="Per request"
             inputmode="decimal"
             data-testid="price-request"
             value=${this.priceDraft.request}
-            @sl-input=${(event: Event) =>
-              this.setPriceField(
-                'request',
-                (event.target as HTMLInputElement).value
-              )}
+            @sl-input=${setField('request')}
           ></sl-input>
           <sl-input
             type="date"
             label="In force from"
             data-testid="price-effective-from"
             value=${this.priceDraft.effectiveFrom}
-            @sl-input=${(event: Event) =>
-              this.setPriceField(
-                'effectiveFrom',
-                (event.target as HTMLInputElement).value
-              )}
+            @sl-input=${setField('effectiveFrom')}
           ></sl-input>
         </div>
         <div class="meta-line">
@@ -4223,10 +4316,10 @@ export class AIModelDetailView extends LitElement {
             variant="primary"
             size="small"
             data-testid="save-price"
-            ?disabled=${!this.canEditPrice || this.pricingFetching}
+            ?disabled=${!this.canEditPrice || this.pricingFetching || !!this.priceIssue}
             title=${!this.priceOverridesEnabled ? 'Price overrides are part of Preloop Cloud and Enterprise' : !this.editPermissions.allows('edit_ai_models') ? 'Requires edit_ai_models' : ''}
             ?loading=${this.pricingSaving}
-            @click=${() => void this.savePrice()}
+            @click=${() => void this.savePrice(target)}
             >Save price</sl-button
           >
           <sl-button

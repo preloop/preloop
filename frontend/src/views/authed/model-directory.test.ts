@@ -180,6 +180,7 @@ describe('Scoped model directory and budgets', () => {
       if (path.endsWith('/pricing') && pricingGate) await pricingGate;
       if (path.endsWith('/pricing'))
         return json({
+          ai_model_id: model.id,
           source: 'model_config',
           price: { input_per_1m: 0, output_per_1m: 3 },
           currency: 'USD',
@@ -216,6 +217,8 @@ describe('Scoped model directory and budgets', () => {
                 ],
         });
       if (path.endsWith('/interactions')) return json({ total: 0, items: [] });
+      if (path.endsWith('/pricing-overrides'))
+        return json({ id: 'override', ...data });
       if (path.endsWith('/reprice'))
         return data.dry_run
           ? json({
