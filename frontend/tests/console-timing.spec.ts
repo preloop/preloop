@@ -6,6 +6,7 @@ import {
   type CDPSession,
   type Page,
   type Response,
+  type Request,
   type Locator,
   type TestInfo,
 } from '@playwright/test';
@@ -13,8 +14,6 @@ import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { arch, cpus, totalmem } from 'node:os';
 import {
-  assessTimings,
-  readSize,
   observe,
   measureFrames,
   projectTrace,
@@ -23,6 +22,21 @@ import {
   type Sample,
   type Tick,
 } from '../src/console-timing';
+
+import {
+  auditReads,
+  ListVisit,
+  orders,
+  projectRead,
+  type Boundary,
+  type Read,
+} from './console-timing-reads';
+import {
+  frameReport,
+  visitReport,
+  type Attempt,
+  type GroupSummary,
+} from './console-timing-report';
 
 process.env.PRELOOP_DISABLE_TELEMETRY = 'true';
 const origin = new URL(process.env.CONSOLE_URL ?? 'http://127.0.0.1:4173');
@@ -62,17 +76,39 @@ const journeys = (frame: Frame): Journey[] => {
         : '.attention-chip-link,.gateway-card .header-action-link,.welcome-content a',
       // The scale owner can read these sections. Do not infer this list
       // from the subset that happened to finish rendering.
+      sectionHosts: modern
+        ? { plan: 'plan-card' }
+        : {
+            usage: '.slot-usage usage-card',
+            plan: '.slot-next next-steps-card',
+            activity: '.slot-fleet fleet-activity-card',
+            inventory: '.slot-inventory inventory-card',
+            compliance: '.slot-compliance compliance-card',
+            delivery: '.slot-delivery delivery-card',
+          },
       sections: {
         attention: modern ? 'article[data-id] .title' : '.attention-chip-link',
-        usage: '.slot-usage > *',
+        usage: modern
+          ? '[data-section="usage"] .head .figure'
+          : '.primary-value,.budget-row-value',
         plan: modern
-          ? 'section[aria-label="Your plan"], a.start[href="/console/plan"], .slot-next > *'
-          : '.slot-next > *',
-        inventory: '.slot-inventory > *',
-        gateway: '.slot-gateway .header-action-link',
-        activity: '.slot-fleet > *',
-        delivery: '.slot-delivery > *',
-        compliance: '.slot-compliance > *',
+          ? 'section[aria-label="Your plan"] .summary'
+          : '.next-step[data-step] .next-step-link .next-step-label',
+        inventory: modern
+          ? '[data-section="inventory"] .head .figure'
+          : '.tab-count',
+        gateway: modern
+          ? '[data-section="gateway"] .head .figure'
+          : '.slot-gateway .header-action-link',
+        activity: modern
+          ? '[data-section="activity"] .head .figure'
+          : '[data-testid=fleet-figures],[data-testid=fleet-quiet]',
+        delivery: modern
+          ? '[data-section="delivery"] .head .figure, [data-section="delivery"] .manage a'
+          : '[data-testid=delivery-total],[data-testid=delivery-empty],[data-testid=delivery-no-source]',
+        compliance: modern
+          ? '[data-section="compliance"] .head .figure'
+          : '[data-testid=compliance-clear],[data-testid=compliance-summary],[data-testid=compliance-no-policies]',
       },
     },
     {
@@ -120,6 +156,18 @@ const journeys = (frame: Frame): Journey[] => {
       list: '.flow-identity,.flow-card,tr.data[data-id]',
       api: /^flows(\/summary)?$/,
     },
+    ...(modern
+      ? [
+          {
+            name: 'Grouped Flows',
+            link: 'a[href="/console/flows"]',
+            leaf: 'flows-view',
+            useful: '.group[data-anchor] .name',
+            list: '.group[data-anchor],.members .member[data-anchor]',
+            api: /^flows\/groups$/,
+          },
+        ]
+      : []),
     {
       name: 'Flow detail',
       source: '/flows',
@@ -136,7 +184,7 @@ const journeys = (frame: Frame): Journey[] => {
       leaf: 'flow-executions-view',
       useful: modern ? '.group .name' : '.row-link',
       list: modern
-        ? '.group[data-anchor]'
+        ? '.group[data-anchor],.members .member[data-anchor]'
         : '.execution-row,.execution-summary',
       api: modern ? /^runs(?:\/groups)?$/ : /^flows\/executions$/,
     },
@@ -386,11 +434,20 @@ async function control(
 async function prime(
   page: Page,
   journey: Journey,
-  frame: Frame
+  frame: Frame,
+  visit?: ListVisit
 ): Promise<void> {
   const link = await control(page, journey, frame);
+  if (journey.serverTools && visit)
+    visit.server = new URL(
+      (await link.getAttribute('href')) ?? '',
+      baseURL
+    ).searchParams.get('server');
+  await visit?.mark('prime');
   await link.tap();
   await page.locator(journey.leaf).locator(journey.useful).first().waitFor();
+  await visit?.settle();
+  await visit?.mark('back');
   if (journey.name === 'Tool detail' && journey.link.includes('aria-label'))
     await page.keyboard.press('Escape');
   else if (
@@ -407,33 +464,307 @@ async function prime(
     .waitFor({ state: 'hidden' });
 }
 
-async function exercise(page: Page, journey: Journey) {
-  const leaf = page.locator(journey.leaf);
-  const rows = leaf.locator(journey.list!);
-  await rows.last().scrollIntoViewIfNeeded();
-  const next = leaf
-    .locator('table-pagination .next,button,sl-button')
-    .filter({ hasText: /^(Next|Load more|Show 50 more|Show more groups)/i })
-    .or(leaf.locator('table-pagination .next'))
-    .filter({ visible: true })
-    .first();
-  if ((await next.isVisible()) && (await next.isEnabled())) {
-    await next.click();
-    await page.waitForTimeout(300);
-  }
-  const sort = leaf
-    .locator('th .sort-button,th.sortable,button[aria-label^="Sort"]')
-    .filter({ visible: true })
-    .first();
-  if (await sort.isVisible()) await sort.click();
-  await page.mouse.wheel(0, 600);
-  await page.waitForTimeout(300);
-  await page.evaluate(() => (window.consoleObservation.returning = true));
-  await page.goBack();
-  await page.waitForTimeout(300);
+/** Observe a real first-page hit on the same live shell cache at activation.
+ * A cold miss, priming, count-only hit or unrelated hover is not evidence. */
+async function watchCache(page: Page, journey: Journey) {
+  const resource: Record<string, string> = {
+    Inbox: 'console.inbox',
+    Approvals: 'console.inbox',
+    Flows: 'flows',
+    'Grouped Flows': 'flows.groups',
+    Runs: 'runs.groups',
+    Sessions: 'sessions',
+    Tools: '/mcp-servers/inventory',
+    'Server tools': '/mcp-servers/inventory',
+    Audit: 'audit.events',
+    Artifacts: 'audit.files',
+    Budgets: 'budgets',
+  };
+  return page.locator('console-shell').evaluateHandle((shell, name) => {
+    type Cache = import('../src/console-read-cache').ConsoleReadCache;
+    const host = shell as Element & { _actionCache?: Cache };
+    const cache = host._actionCache;
+    if (!cache || cache.disposed || !name) return () => false;
+    const original = cache.peek;
+    const hits = new Set<string>();
+    const scope = cache.scope;
+    cache.peek = function <T>(
+      this: Cache,
+      query: import('../src/console-read-cache').ConsoleQuery
+    ) {
+      const hit = original.call(this, query) as
+        import('../src/console-read-cache').SavedRead<T> | undefined;
+      if (
+        query.resource === name &&
+        !query.cursor &&
+        hit &&
+        performance.getEntriesByName('console-input').length
+      ) {
+        const row = (hit.value as { items?: { id?: string; key?: string }[] })
+          .items?.[0];
+        const id = row?.id ?? row?.key;
+        if (id && hits.size < 4) hits.add(id);
+      }
+      return hit;
+    };
+    return (id: string) => {
+      cache.peek = original;
+      return (
+        host._actionCache === cache &&
+        !cache.disposed &&
+        scope === cache.scope &&
+        hits.has(id)
+      );
+    };
+  }, resource[journey.name]);
 }
 
-/** Only successful reads of the measured list contribute paging metadata. */
+async function sortList(leaf: Locator, name: string): Promise<boolean> {
+  const order = orders[name];
+  const session = name === 'Sessions';
+  const narrow = leaf
+    .locator(
+      '[part=narrow-sort] select,.flow-sort select,.members .sort select'
+    )
+    .filter({ visible: true })
+    .first();
+  const header = leaf
+    .locator(
+      session
+        ? 'th[aria-sort] button[title="Sort by last activity"]'
+        : name === 'Flows'
+          ? 'th button[data-sort-key="flow"]'
+          : name === 'Runs'
+            ? 'th button[data-sort-key="started"]'
+            : 'th[aria-sort] button[part=sort]'
+    )
+    .filter({ visible: true })
+    .first();
+  if (await narrow.isVisible()) {
+    if ((await narrow.inputValue()) === order) return false;
+    await narrow.selectOption(order);
+    return (await narrow.inputValue()) === order;
+  }
+  if (await header.isVisible()) {
+    await header.click();
+    const cell = header.locator('xpath=ancestor::th');
+    return (
+      (await cell.getAttribute('aria-sort')) ===
+      (order.startsWith('-') || session ? 'descending' : 'ascending')
+    );
+  }
+  if (session) {
+    const filters = leaf.getByRole('button', { name: 'Filters', exact: true });
+    if (!(await filters.isVisible())) return false;
+    await filters.click();
+    await leaf.locator('select[name=sort]').selectOption(order);
+    await leaf.getByRole('button', { name: 'Apply filters' }).click();
+    return true;
+  }
+  return false;
+}
+
+async function continueList(
+  leaf: Locator,
+  visit: ListVisit,
+  phase: 'page' | 'members' | 'sort'
+) {
+  const scope =
+    phase === 'members' || (phase === 'sort' && visit.pages('members').length)
+      ? leaf.locator('.members')
+      : leaf;
+  const before =
+    phase === 'page' ? visit.pages('visit', 'page') : visit.pages(phase);
+  const next = scope
+    .locator('table-pagination .next,button,sl-button')
+    .filter({ hasText: /^\s*(Next|Load more|Show 50 more|Show more)/i })
+    .or(scope.locator('table-pagination .next'))
+    .filter({ visible: true })
+    .first();
+  if (before.length > 1) return;
+  if ((await next.isVisible()) && (await next.isEnabled())) await next.click();
+  else if (before[0]?.next) {
+    const body = scope.locator('tbody').filter({ visible: true }).first();
+    if (await body.isVisible())
+      await body.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  } else return;
+  await leaf.page().waitForTimeout(300);
+  await visit.settle();
+  if (!visit.pages(phase).some((p) => p.cursor))
+    visit.issues.add('continuation not used');
+}
+
+/** Compare the mounted window with the server order without retaining IDs. */
+async function renderedOrder(
+  leaf: Locator,
+  journey: Journey,
+  pages: Read[]
+): Promise<boolean> {
+  const selector =
+    journey.name === 'Runs'
+      ? '.members .member[data-window]'
+      : journey.name === 'Flows'
+        ? 'flow-windowed-list tr.data[data-id]'
+        : journey.list!;
+  const expected = pages.flatMap((p) => p.ids);
+  return leaf.locator(selector).evaluateAll((rows, ids) => {
+    if (!rows.length || !ids.length || (rows.length < 2 && ids.length > 1))
+      return false;
+    let last = -1;
+    return rows.every((row) => {
+      const id = row.getAttribute('data-window') ?? row.getAttribute('data-id');
+      const index = id ? ids.indexOf(id) : -1;
+      if (index <= last) return false;
+      last = index;
+      const position = row.getAttribute('aria-posinset');
+      const table = row.getAttribute('aria-rowindex');
+      return (
+        (!position || Number(position) === index + 1) &&
+        (!table || Number(table) === index + 2)
+      );
+    });
+  }, expected);
+}
+
+async function verifyBack(
+  page: Page,
+  leaf: Locator,
+  journey: Journey,
+  visit: ListVisit
+) {
+  const runs = journey.name === 'Runs';
+  const groups = journey.name === 'Grouped Flows';
+  const sessions = journey.name === 'Sessions';
+  const selector = runs
+    ? '.member a.case'
+    : groups
+      ? '.members a.name'
+      : sessions
+        ? 'session-table .subject'
+        : 'flow-windowed-list tr.data[data-id] .name a';
+  const links = leaf.locator(selector);
+  const n = await links.count();
+  if (!n) {
+    visit.issues.add('missing Back target');
+    return;
+  }
+  const target = links.nth(Math.floor(n / 2));
+  await target.scrollIntoViewIfNeeded();
+  await target.focus();
+  const active = leaf.locator(selector + ':focus');
+  if (!(await active.count())) {
+    visit.issues.add('missing row focus');
+    return;
+  }
+  const href = await active.getAttribute('href');
+  const body =
+    runs || groups
+      ? page.locator('console-shell .main-content').first()
+      : leaf.locator(
+          sessions ? 'session-table tbody' : 'flow-windowed-list tbody'
+        );
+  const offset = await body.evaluate((el) => el.scrollTop);
+  const here = page.url();
+  await visit.mark('return');
+  await page.evaluate(() => (window.consoleObservation.returning = true));
+  await page.keyboard.press('Enter');
+  await page
+    .locator(
+      runs
+        ? 'flow-execution-view work-case'
+        : sessions
+          ? 'session-case-view'
+          : 'flow-view'
+    )
+    .first()
+    .waitFor();
+  await page.goBack();
+  const restored = leaf.locator(selector + ':focus');
+  await restored.waitFor({ timeout: 3000 }).catch(() => {});
+  await page.waitForTimeout(300);
+  if (page.url() !== here)
+    visit.issues.add('Back did not restore the list address');
+  if (
+    !href ||
+    !(await restored.count()) ||
+    (await restored.getAttribute('href')) !== href
+  )
+    visit.issues.add('Back did not restore row focus');
+  if (Math.abs((await body.evaluate((el) => el.scrollTop)) - offset) > 0.5)
+    visit.issues.add('Back did not restore the scroll offset');
+}
+
+async function exercise(
+  page: Page,
+  journey: Journey,
+  visit: ListVisit | undefined,
+  modern: boolean
+) {
+  const leaf = page.locator(journey.leaf);
+  const rows = leaf.locator(journey.list!);
+  await visit?.settle();
+  await visit?.mark('page');
+  await rows.last().scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  if (visit) {
+    await visit.settle();
+    await continueList(leaf, visit, 'page');
+    if (modern && ['Grouped Flows', 'Runs'].includes(journey.name)) {
+      // Paging can move the first busy group outside the mounted window.
+      await page
+        .locator('console-shell .main-content')
+        .first()
+        .evaluate((el) => (el.scrollTop = 0));
+      await page.waitForTimeout(300);
+      await visit.mark('members');
+      const toggle = leaf.locator('.group button.toggle').first();
+      await toggle.click();
+      await leaf
+        .locator('.members .member:not(.placeholder)')
+        .first()
+        .waitFor();
+      await visit.settle();
+      await continueList(leaf, visit, 'members');
+    }
+    if (!modern) {
+      const legacySort = leaf
+        .locator('th .sort-button,th.sortable,button[aria-label^="Sort"]')
+        .filter({ visible: true })
+        .first();
+      if (await legacySort.isVisible()) await legacySort.click();
+    }
+    const order = modern && orders[journey.name];
+    if (order) {
+      await visit.mark('sort');
+      if (!(await sortList(leaf, journey.name)))
+        visit.issues.add('missing or unchanged sort control');
+      await page.waitForTimeout(300);
+      await visit.settle();
+      if (!(await renderedOrder(leaf, journey, visit.pages('sort'))))
+        visit.issues.add('sorted rows did not reset in view');
+      await continueList(leaf, visit, 'sort');
+      if (!(await renderedOrder(leaf, journey, visit.pages('sort'))))
+        visit.issues.add('rendered order mismatch');
+    }
+  }
+  await page.mouse.wheel(0, 600);
+  await page.waitForTimeout(300);
+  await visit?.settle();
+  if (
+    visit &&
+    modern &&
+    ['Flows', 'Grouped Flows', 'Runs', 'Sessions'].includes(journey.name)
+  )
+    await verifyBack(page, leaf, journey, visit);
+  else {
+    await visit?.mark('return');
+    await page.evaluate(() => (window.consoleObservation.returning = true));
+    await page.goBack();
+    await page.waitForTimeout(300);
+  }
+}
+
+/** Compatibility with the held-import and request classification controls. */
 function listRead(
   api: RegExp,
   response: Response,
@@ -441,69 +772,22 @@ function listRead(
   server?: string | null
 ): string | undefined {
   if (!response.ok()) return;
-  const url = new URL(response.url());
-  if (!url.pathname.startsWith('/api/v1/')) return;
-  const resource = url.pathname.slice('/api/v1/'.length).replace(/\/$/, '');
-  const request = response.request();
-  // This page's frame can already have an unfiltered count in flight when
-  // the observer attaches. Inbox and Approvals share that exact GET.
+  const read = projectRead(
+    api,
+    response.request(),
+    server,
+    response.headers()['x-total-count'],
+    {},
+    0
+  );
   if (
-    request.timing().startTime < started &&
-    !(
-      request.method() === 'GET' &&
-      response.url() === baseURL + '/api/v1/console/inbox/count' &&
-      api.test('console/inbox')
-    )
+    !read ||
+    read.member ||
+    (read.at < started && !read.shared) ||
+    read.size === '0'
   )
     return;
-  if (
-    request.method() === 'POST' &&
-    resource === 'sessions/query' &&
-    api.test(resource)
-  ) {
-    // Keep only count intent and page size, never the query or filters.
-    const { limit, count_only } = request.postDataJSON();
-    return count_only === true ? 'count' : String(limit);
-  }
-  if (request.method() !== 'GET') return;
-  if (resource === 'mcp-servers/inventory' && api.test(resource)) {
-    const params = url.searchParams;
-    if (server !== undefined) {
-      // The server detail also reads the server itself in parallel. Only
-      // its unfiltered tools directory may supply this page and count.
-      if (
-        !server ||
-        params.get('server_id') !== server ||
-        params.getAll('server_id').length !== 1 ||
-        params.get('tools') !== 'true' ||
-        params.getAll('tools').length !== 1 ||
-        [...params.keys()].some(
-          (key) =>
-            ![
-              'server_id',
-              'tools',
-              'sort',
-              'limit',
-              'cursor',
-              'count',
-            ].includes(key)
-        )
-      )
-        return;
-    } else if (params.has('server_id') || params.get('tools') === 'true')
-      return;
-    if (params.get('count') === 'true') return 'count';
-  } else if (server !== undefined) return;
-  if (
-    /\/counts?$/.test(resource) &&
-    api.test(resource.replace(/\/counts?$/, ''))
-  )
-    return 'count';
-  if (!api.test(resource)) return;
-  const size = readSize(resource, url, response.headers()['x-total-count']);
-  // A zero-row response with a missing total is neither a page nor a count.
-  if (/^flows(\/summary)?$/.test(resource) && size === '0') return;
-  return size;
+  return read.size;
 }
 
 // A native document navigation destroys the observer along with the shell.
@@ -543,6 +827,41 @@ async function collectFrames(
   }
 }
 
+/** Leave first paint and useful content untouched, then expose below-fold facts. */
+async function presentHome(page: Page, home: Journey): Promise<void> {
+  const leaf = page.locator(home.leaf);
+  for (const [name, selector] of Object.entries(home.sections!)) {
+    if (
+      await page.evaluate(
+        (key) => performance.getEntriesByName('console-' + key).length > 0,
+        name
+      )
+    )
+      continue;
+    const host = home.sectionHosts?.[name];
+    const section = (host ? leaf.locator(host) : leaf)
+      .locator(selector)
+      .filter({ visible: true })
+      .first();
+    // A missing region must not suppress observations of later sections.
+    if (
+      !(await section.waitFor({ timeout: 1500 }).then(
+        () => true,
+        () => false
+      ))
+    )
+      continue;
+    await section.scrollIntoViewIfNeeded();
+    await page
+      .waitForFunction(
+        (key) => performance.getEntriesByName('console-' + key).length > 0,
+        name,
+        { timeout: 1500 }
+      )
+      .catch(() => {});
+  }
+}
+
 async function measure(
   page: Page,
   frame: Frame,
@@ -550,6 +869,15 @@ async function measure(
   mode: Mode,
   ticks: Tick[]
 ): Promise<Sample | { issues: string[] }> {
+  if (frame === 'new' && journey.name === 'Flows') {
+    // Exercise the saved flat choice separately from the large-account default.
+    await page.addInitScript(() =>
+      localStorage.setItem('preloop.console.flows.group', 'none')
+    );
+  }
+  const visit = journey.api
+    ? new ListVisit(page, journey.api, journey.serverTools)
+    : undefined;
   await page.goto('/console' + (journey.source ?? '/settings/profile'));
   await page.locator('console-shell').waitFor();
   await page
@@ -560,27 +888,22 @@ async function measure(
       .locator('.server-link,table[aria-label="Servers"] .name a')
       .first()
       .tap();
-  const reads: { at: number; size: string }[] = [];
-  let server: string | null | undefined = journey.serverTools
-    ? null
-    : undefined;
-  let started = Date.now();
-  page.on('response', (response) => {
-    const at = response.request().timing().startTime;
-    if (!journey.api) return;
-    const size = listRead(journey.api, response, started, server);
-    if (size !== undefined) reads.push({ at, size });
-  });
-  if (mode !== 'cold') await prime(page, journey, frame);
+  if (mode !== 'cold') await prime(page, journey, frame, visit);
   const link = await control(page, journey, frame);
-  if (journey.serverTools) {
-    // Match the exact activated anchor. Never persist its ID or query.
-    server = new URL(
+  if (journey.serverTools && visit) {
+    const selected = new URL(
       (await link.getAttribute('href')) ?? '',
       baseURL
     ).searchParams.get('server');
-    started = Date.now();
+    if (!selected || (mode !== 'cold' && selected !== visit.server))
+      visit.issues.add('missing selected server');
+    visit.server = selected;
   }
+  const cache =
+    visit && mode !== 'cold' && frame === 'new'
+      ? await watchCache(page, journey)
+      : undefined;
+  if (mode !== 'cold') await visit?.mark('intent');
   if (mode === 'pointer') await link.hover();
   if (mode === 'focus') await link.focus();
   if (mode !== 'cold') await page.waitForTimeout(250);
@@ -611,16 +934,23 @@ async function measure(
       .catch(() => {});
     await page.waitForTimeout(300);
     const issues: string[] = [];
-    if (api) {
+    if (journey.list && !api) issues.push('missing list API coverage');
+    let hit = false;
+    if (api && visit) {
+      await visit.mark('visit');
+      const id = visit.pages('prime')[0]?.ids[0];
+      if (
+        cache &&
+        id &&
+        (await page.evaluate(() => !!window.consoleObservation))
+      )
+        hit = await cache.evaluate((test, key) => test(key), id);
       if (
         journey.serverTools &&
-        (!server || new URL(page.url()).searchParams.get('server') !== server)
+        (!visit.server ||
+          new URL(page.url()).searchParams.get('server') !== visit.server)
       )
         issues.push('missing selected server');
-      const sizes = reads.sort((a, b) => a.at - b.at).map((read) => read.size);
-      if (sizes.find((x) => x !== 'count') !== '50')
-        issues.push('first request did not ask for 50 rows');
-      if (!sizes.includes('count')) issues.push('missing independent count');
       if (
         journey.leaf === 'inbox-view' &&
         !(await page
@@ -634,7 +964,28 @@ async function measure(
       journey.list &&
       (await page.evaluate(() => window.consoleObservation?.ready))
     )
-      await exercise(page, journey);
+      await exercise(page, journey, visit, frame === 'new');
+    if (
+      journey.sections &&
+      (await page.evaluate(() => window.consoleObservation?.ready))
+    )
+      await presentHome(page, journey);
+    if (visit) {
+      await visit.settle();
+      const modern = frame === 'new';
+      issues.push(
+        ...visit.issues,
+        ...auditReads(
+          journey.name,
+          visit.reads,
+          visit.boundaries,
+          mode !== 'cold',
+          hit,
+          modern,
+          modern ? orders[journey.name] : undefined
+        )
+      );
+    }
     const state = await page.evaluate(finishObservation);
     const complete = await collectFrames(client, ticks);
     if (!state) {
@@ -650,7 +1001,10 @@ async function measure(
       !complete
     );
     sample.issues.push(...issues);
-    return sample;
+    return Object.assign(
+      sample,
+      visit ? { list: visit.evidence(mode !== 'cold' ? hit : undefined) } : {}
+    );
   } finally {
     await client.detach();
   }
@@ -974,7 +1328,12 @@ test('Home requires the permitted section itself, excluding unrelated actions an
     </console-shell>`);
   await page.evaluate(observe, {
     target: await page.locator('a[href="#home"]').elementHandle(),
-    destination: { leaf: home.leaf, useful: home.useful, sections },
+    destination: {
+      leaf: home.leaf,
+      useful: home.useful,
+      sectionHosts: home.sectionHosts,
+      sections,
+    },
     keyboard: false,
   });
   await page.locator('a[href="#home"]').click();
@@ -990,7 +1349,7 @@ test('Home requires the permitted section itself, excluding unrelated actions an
     document
       .querySelector('plan-card')!
       .attachShadow({ mode: 'open' }).innerHTML =
-      '<section aria-label="Your plan"><a href="/console/plan">Open plan</a></section>';
+      '<section aria-label="Your plan"><span class="summary">1 verified · 0 skipped</span><a href="/console/plan">Open plan</a></section>';
   });
   await page.waitForFunction(
     () => performance.getEntriesByName('console-plan').length
@@ -1227,78 +1586,105 @@ for (const frame of ['old', 'new'] as const)
       // again for every route. Report all failures after the last group.
       const failures: string[] = [];
       const match = new RegExp(process.env.CONSOLE_GROUP ?? '.');
-      let state = await signIn(browser, 'northwind-scale', frame);
-      let signedIn = Date.now();
-      let groups = 0;
+      let state: Awaited<ReturnType<typeof signIn>> | undefined;
+      let signedIn = 0;
+      const inventory: GroupSummary[] = [];
+      const modes = ['cold', 'pointer', 'focus'] as const;
+      const plannedGroups =
+        widths.length * journeys(frame).length * modes.length;
+      const revision = execFileSync('git', ['rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).trim();
+      const seed = process.env.CONSOLE_SEED ?? '3238';
+      if (!/^-?\d{1,16}$/.test(seed)) throw Error('Invalid seed label');
       for (const width of widths)
         for (const journey of journeys(frame))
-          for (const mode of ['cold', 'pointer', 'focus'] as const) {
+          for (const mode of modes) {
             const group = `${width} ${journey.name} ${mode}`;
             if (!match.test(group)) continue;
-            groups++;
             await test.step(group, async () => {
               const prefix = group.replaceAll(' ', '-');
-              if (Date.now() - signedIn > 10 * 60_000) {
-                state = await signIn(browser, 'northwind-scale', frame);
-                signedIn = Date.now();
-              }
-              const samples: Sample[] = [];
-              const lost: { index: number; issues: string[] }[] = [];
+              const attempts: Attempt[] = Array.from(
+                { length: repetitions },
+                () => ({ status: 'unattempted' })
+              );
               const traces: Tick[][] = [];
               const metadata = {
                 frame,
                 width,
                 route: journey.name,
                 mode,
-                seed: process.env.CONSOLE_SEED ?? '3238',
-                revision: execFileSync('git', ['rev-parse', 'HEAD'], {
-                  encoding: 'utf8',
-                }).trim(),
+                seed,
+                revision,
                 hardware: [arch(), cpus()[0].model, cpus().length, totalmem()],
                 browser: browser.version(),
               };
               for (let i = 0; i < repetitions; i++) {
-                const context = await browser.newContext({
-                  baseURL,
-                  storageState: state,
-                  viewport: { width, height: width === 390 ? 844 : 900 },
-                  hasTouch: true,
-                  reducedMotion: mode === 'focus' ? 'reduce' : 'no-preference',
-                });
                 const ticks: Tick[] = [];
                 traces.push(ticks);
+                let stage = 'sign-in';
                 try {
-                  await localOnly(context);
-                  const sample = await measure(
-                    await context.newPage(),
-                    frame,
-                    journey,
-                    mode,
-                    ticks
-                  );
-                  if ('sections' in sample) samples.push(sample);
-                  else lost.push({ index: i, issues: sample.issues });
-                } catch (error) {
-                  console.log(
-                    'Missing sample',
-                    i,
-                    error instanceof Error
-                      ? error.message.split(':')[0].slice(0, 50)
-                      : 'unknown'
-                  );
+                  if (!state || Date.now() - signedIn > 10 * 60_000) {
+                    state = await signIn(browser, 'northwind-scale', frame);
+                    signedIn = Date.now();
+                  }
+                  stage = 'context';
+                  const context = await browser.newContext({
+                    baseURL,
+                    storageState: state,
+                    viewport: { width, height: width === 390 ? 844 : 900 },
+                    hasTouch: true,
+                    reducedMotion:
+                      mode === 'focus' ? 'reduce' : 'no-preference',
+                  });
+                  try {
+                    await localOnly(context);
+                    stage = 'measurement';
+                    const sample = await measure(
+                      await context.newPage(),
+                      frame,
+                      journey,
+                      mode,
+                      ticks
+                    );
+                    attempts[i] =
+                      'sections' in sample
+                        ? { status: 'measured', sample }
+                        : { status: 'missing', issues: sample.issues };
+                    stage = 'close';
+                  } finally {
+                    await context.close();
+                  }
+                } catch {
+                  // Error messages, call logs and page URLs may contain private data.
+                  const prior = attempts[i];
+                  const issues = [stage + ' exception'];
+                  if (prior.status === 'measured')
+                    attempts[i] = {
+                      status: 'exception',
+                      issues,
+                      sample: prior.sample,
+                    };
+                  else
+                    attempts[i] = {
+                      status: 'exception',
+                      issues:
+                        prior.status === 'missing'
+                          ? [...prior.issues, ...issues]
+                          : issues,
+                    };
                   break;
-                } finally {
-                  await context.close();
                 }
               }
-              const result = assessTimings(samples, repetitions, mode);
-              for (const { issues } of lost)
-                for (const issue of issues)
-                  if (!result.issues.includes(issue)) result.issues.push(issue);
-              const report = { ...metadata, ...result, samples, lost };
+              const result = visitReport(
+                attempts,
+                mode,
+                Object.keys(journey.sections ?? {})
+              );
+              const { samples, visits, lost, ...summary } = result;
               await writeFile(
                 info.outputPath(prefix + '-timings.json'),
-                JSON.stringify(report)
+                JSON.stringify({ ...metadata, ...result })
               );
               if (
                 result.issues.length ||
@@ -1308,18 +1694,628 @@ for (const frame of ['old', 'new'] as const)
                   info.outputPath(prefix + '-frames.json'),
                   JSON.stringify(traces)
                 );
-              console.log(
-                JSON.stringify({
-                  ...metadata,
-                  ...result,
-                  measured: samples.length,
-                })
-              );
+              inventory.push({ group, mode, ...summary });
+              console.log(JSON.stringify({ ...metadata, ...summary }));
               if (result.issues.length)
                 failures.push(group + ' — ' + result.issues.join(', '));
             });
           }
-      expect(groups, 'no matching groups').toBeGreaterThan(0);
+      await writeFile(
+        info.outputPath(frame + '-inventory.json'),
+        JSON.stringify({
+          frame,
+          revision,
+          ...frameReport(inventory, plannedGroups),
+          groups: inventory,
+        })
+      );
+      expect(inventory.length, 'no matching groups').toBeGreaterThan(0);
       expect(failures).toEqual([]);
     });
   });
+
+test('probe preserves independent precision, missing marks and exceptional slots', () => {
+  const sample: Sample = {
+    paint: 1,
+    feedback: 49,
+    content: 373.012345,
+    sections: { plan: 1 },
+    raw: { paint: 2, feedback: 50.00001, sections: {} },
+    issues: [],
+    unverified: ['unverified TouchStart'],
+    longest: 0,
+    shift: 0,
+    rows: 1,
+  };
+  const report = visitReport(
+    [
+      { status: 'measured', sample },
+      { status: 'missing', issues: ['remounted shell'] },
+      { status: 'exception', issues: ['measurement exception'] },
+      { status: 'unattempted' },
+    ],
+    'cold',
+    ['plan']
+  );
+  expect(report.expected).toBe(4);
+  expect(report.verified.p95).toEqual(373.012345);
+  expect(report.verified.issues).not.toContain(
+    'tap feedback missing or over 50 ms'
+  );
+  expect(report.verified.issues).toContain('unverified TouchStart');
+  expect(report.raw.issues).toContain('tap feedback missing or over 50 ms');
+  expect(report.raw.issues).not.toContain('unverified TouchStart');
+  expect(report.verified.totals).toMatchObject({
+    content: 1,
+    sections: { plan: 1 },
+  });
+  expect(report.raw.totals).toMatchObject({
+    content: 0,
+    sections: { plan: 0 },
+  });
+  for (const stream of [report.verified, report.raw]) {
+    expect(stream.complete).toBe(false);
+    expect(stream.issues).toEqual(
+      expect.arrayContaining([
+        'remounted shell',
+        'measurement exception',
+        'unattempted visit',
+      ])
+    );
+  }
+  expect(report.visits.map((v) => v.status)).toEqual([
+    'measured',
+    'missing',
+    'exception',
+    'unattempted',
+  ]);
+  expect(report.lost.map((v) => v.index)).toEqual([1, 2]);
+});
+
+for (const narrow of [false, true])
+  test(
+    'probe requires the real sort and changed order ' +
+      (narrow ? 'narrow' : 'wide'),
+    async ({ page }) => {
+      const root = page.locator('main');
+      await page.setContent(
+        '<main><button aria-label="Sort unrelated">Other</button></main>'
+      );
+      expect(await sortList(root, 'Tools')).toBe(false);
+      await root.evaluate((el, narrow) => {
+        el.innerHTML = narrow
+          ? '<label part="narrow-sort"><select><option value="name">Name</option><option value="-name">Descending</option></select></label>'
+          : '<table><thead><tr><th aria-sort="ascending"><button part="sort">Server</button></th></tr></thead></table>';
+        el.querySelector('button')?.addEventListener('click', () =>
+          el.querySelector('th')!.setAttribute('aria-sort', 'descending')
+        );
+      }, narrow);
+      expect(await sortList(root, 'Tools')).toBe(true);
+      if (narrow)
+        expect(await root.locator('select').inputValue()).toBe('-name');
+      else
+        await expect(root.locator('th')).toHaveAttribute(
+          'aria-sort',
+          'descending'
+        );
+    }
+  );
+
+for (const frame of ['old', 'new'] as const)
+  test(
+    'Home checks clipped, busy and missing sections in the ' + frame + ' frame',
+    async ({ page }) => {
+      const home = journeys(frame)[0];
+      const modern = frame === 'new';
+      const markup = modern
+        ? '<plan-card><section aria-label="Your plan"><span class="summary">1 verified · 0 skipped</span><a href="/console/plan">Open plan</a></section></plan-card>'
+        : '<div class="slot-next"><next-steps-card><div class="next-step" data-step="step"><button class="next-step-link"><span class="next-step-label">Connect a tool</span></button></div></next-steps-card></div>';
+      await page.setContent(`<console-shell><a href="#home">Home</a>
+    <${home.leaf}><h1>Home</h1><div style="overflow:auto;height:80px">
+    <div style="height:200px"></div><div id="pending" aria-busy="true">${markup}</div>
+    </div></${home.leaf}></console-shell>`);
+      const sections = {
+        plan: home.sections!.plan,
+        inventory: home.sections!.inventory,
+      };
+      await page.evaluate(observe, {
+        target: await page.locator('a').first().elementHandle(),
+        destination: { ...home, sections },
+        keyboard: false,
+      });
+      await page.locator('a').first().click();
+      const marks = () =>
+        page.evaluate(
+          () => performance.getEntriesByName('console-plan').length
+        );
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      expect(await marks()).toBe(0);
+      await page
+        .locator('#pending')
+        .evaluate((el) => el.removeAttribute('aria-busy'));
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      expect(await marks()).toBe(0);
+      await presentHome(page, { ...home, sections: { plan: sections.plan } });
+      await page.evaluate(finishObservation);
+      expect(await marks()).toBe(1);
+      expect(
+        await page.evaluate(
+          () => performance.getEntriesByName('console-inventory').length
+        )
+      ).toBe(0);
+    }
+  );
+
+test('Home without a plan offers Start and next steps without a plan mark', async ({
+  page,
+}) => {
+  const home = journeys('new')[0];
+  await page.setContent(`<console-shell><a href="#home">Home</a><briefing-view>
+    <h1>Home</h1><a class="start" href="/console/start">Start something new</a>
+    <dashboard-view briefing steps-only><next-steps-card>Next steps</next-steps-card></dashboard-view>
+    <plan-card><section aria-label="Your plan"><span class="summary">Loading</span><sl-skeleton></sl-skeleton></section></plan-card>
+    </briefing-view></console-shell>`);
+  await page.evaluate(observe, {
+    target: await page.locator('a').first().elementHandle(),
+    destination: home,
+    keyboard: false,
+  });
+  await page.locator('a').first().click();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.evaluate(finishObservation);
+  expect(
+    await page.evaluate(
+      () => performance.getEntriesByName('console-plan').length
+    )
+  ).toBe(0);
+});
+
+const boundaries: Boundary[] = [
+  { phase: 'prime', at: 1 },
+  { phase: 'back', at: 5 },
+  { phase: 'intent', at: 8 },
+  { phase: 'visit', at: 10 },
+  { phase: 'page', at: 15 },
+  { phase: 'sort', at: 20 },
+];
+
+function syntheticRead(
+  name: string,
+  path: string,
+  at: number,
+  payload: unknown = { items: [{ id: 'row' }] },
+  body?: unknown,
+  total?: string
+) {
+  const request = {
+    url: () => baseURL + '/api/v1/' + path,
+    method: () => (body ? 'POST' : 'GET'),
+    headers: () => ({}),
+    timing: () => ({ startTime: at, responseEnd: 1 }),
+    postDataJSON: () => body,
+  } as Request;
+  return projectRead(
+    journeys('new').find((j) => j.name === name)!.api!,
+    request,
+    undefined,
+    total,
+    payload,
+    1
+  )!;
+}
+
+test('probe partitions late prime, Back, intent and actual refresh by start', () => {
+  const name = 'Grouped Flows';
+  const page = syntheticRead(name, 'flows/groups?by=preset&limit=50', 2);
+  const count = syntheticRead(name, 'flows/count', 3, { matched: 1 });
+  const prime = [page, count, { ...count, at: 6, end: 13 }];
+  const check = (reads: Read[], hit = true) =>
+    auditReads(name, [...prime, ...reads], boundaries, true, hit, false);
+  const visit = { ...page, at: 11, end: 13 };
+  const fresh = { ...count, at: 12 };
+  expect(check([{ ...visit, size: '10' }])).toEqual(
+    expect.arrayContaining([
+      'visit first request did not ask for 50 rows',
+      'visit missing independent count',
+    ])
+  );
+  expect(check([{ ...page, at: 8, end: 9 }, fresh])).toContain(
+    'visit missing page refresh'
+  );
+  expect(check([{ ...page, at: 8, end: 12 }, fresh])).toEqual([]);
+  expect(check([visit, fresh], false)).toContain('missing scoped cache hit');
+  expect(check([visit, fresh])).toEqual([]);
+  expect(check([visit, { ...fresh, scope: 'other' }])).toContain(
+    'visit missing independent count'
+  );
+  expect(check([visit, { ...fresh, at: 16 }])).toContain(
+    'visit missing independent count'
+  );
+  expect(
+    check([visit, { ...fresh, scope: 'other' }, { ...fresh, at: 16 }])
+  ).toContain('visit count predicate mismatch');
+  expect(check([visit, visit, fresh])).toContain('visit broken cursor chain');
+});
+
+test('probe compares effective filters, POST bodies and scope without persisting values', () => {
+  const name = 'Grouped Flows';
+  const page = syntheticRead(
+    name,
+    'flows/groups?by=preset&search=alpha&status=a&status=b&limit=50',
+    11
+  );
+  const count = (query: string) =>
+    syntheticRead(name, 'flows/count?' + query, 12, { matched: 1 });
+  const check = (reads: Read[]) =>
+    auditReads(name, reads, boundaries, false, false, false);
+  expect(check([page, count('status=b&search=alpha&status=a')])).toEqual([]);
+  const mismatch = check([page, count('status=a&status=b&search=beta')]);
+  expect(mismatch).toContain('visit count predicate mismatch');
+  expect(JSON.stringify(mismatch)).not.toMatch(/alpha|beta|status|search/);
+  const sessions = syntheticRead('Sessions', 'sessions/query', 12, undefined, {
+    limit: 50,
+    query: 'test',
+    filters: { version: 2, state: 'live' },
+  });
+  const total = syntheticRead(
+    'Sessions',
+    'sessions/query',
+    11,
+    { total: 1 },
+    { filters: { state: 'live', version: 2 }, query: 'test', count_only: true }
+  );
+  const all = syntheticRead(
+    'Sessions',
+    'sessions/query',
+    12,
+    { total: 5 },
+    { filters: { version: 2 }, count_only: true }
+  );
+  expect(check([sessions, total])).toContain('visit missing overall count');
+  expect(check([sessions, total, all])).toEqual([]);
+  expect(check([sessions, { ...total, scope: 'different' }])).toContain(
+    'visit count predicate mismatch'
+  );
+  const other = syntheticRead(
+    'Sessions',
+    'sessions/query',
+    11,
+    { total: 1 },
+    { filters: { state: 'ended', version: 2 }, query: 'test', count_only: true }
+  );
+  expect(check([sessions, other])).toContain('visit count predicate mismatch');
+  const audit = (kind: string, actor: string) =>
+    syntheticRead(
+      'Audit',
+      'audit-logs/events/' + kind,
+      12,
+      kind === 'count' ? { matched: 1 } : undefined,
+      { selection: { actor } }
+    );
+  expect(check([audit('page?limit=50', 'a'), audit('count', 'b')])).toContain(
+    'visit count predicate mismatch'
+  );
+});
+
+test('probe follows the offered cursor and checks every page through sort', () => {
+  const name = 'Flows';
+  const items = Array.from({ length: 50 }, (_, i) => ({
+    id: String(i),
+    name: 'row' + String(i).padStart(2, '0'),
+  }));
+  const first = syntheticRead(
+    name,
+    'flows/summary?limit=50&skip=0&sort=-last_run',
+    11,
+    items,
+    undefined,
+    '51'
+  );
+  const count = syntheticRead(
+    name,
+    'flows?limit=0',
+    11,
+    undefined,
+    undefined,
+    '51'
+  );
+  const next = syntheticRead(
+    name,
+    'flows/summary?skip=50&limit=50&sort=-last_run',
+    16,
+    [{ id: '50', name: 'row50' }],
+    undefined,
+    '51'
+  );
+  const check = (reads: Read[], sort?: string) =>
+    auditReads(
+      name,
+      [first, count, ...reads],
+      boundaries,
+      false,
+      false,
+      true,
+      sort
+    );
+  expect(check([])).toContain('visit continuation not used');
+  expect(check([{ ...next, size: '10' }])).toContain(
+    'visit page size is not 50'
+  );
+  expect(check([{ ...next, cursor: '100' }])).toContain(
+    'visit broken cursor chain'
+  );
+  expect(check([{ ...next, filter: 'other' }])).toContain(
+    'visit page predicate changed'
+  );
+  expect(check([next])).toEqual([]);
+  const sorted = [
+    next,
+    { ...count, at: 21 },
+    { ...first, at: 21, sort: 'flow' },
+    { ...next, at: 22, sort: 'flow' },
+  ];
+  expect(check(sorted, 'flow')).toEqual([]);
+  expect(
+    check(
+      sorted.filter((r) => r.size !== 'count'),
+      'flow'
+    )
+  ).toContain('sort missing independent count');
+  expect(check(sorted.slice(0, -1), 'flow')).toContain(
+    'sort continuation not used'
+  );
+  expect(
+    check(
+      sorted.map((r) => (r.at === 21 ? { ...r, cursor: '50' } : r)),
+      'flow'
+    )
+  ).toContain('sort cursor did not reset');
+  expect(
+    check(
+      sorted.map((r) => (r.at === 22 ? { ...r, keys: ['row00'] } : r)),
+      'flow'
+    )
+  ).toContain('wrong sorted order');
+  expect(
+    check(
+      sorted.map((r) => (r.at === 22 ? { ...r, size: '10' } : r)),
+      'flow'
+    )
+  ).toContain('sort page size is not 50');
+  expect(
+    auditReads(
+      name,
+      [first, next, { ...count, matched: undefined }],
+      boundaries,
+      false,
+      false,
+      true
+    )
+  ).toContain('visit missing independent count');
+});
+
+test('probe admits only the exact waiting aggregate and its routed breakdown', () => {
+  const name = 'Approvals';
+  const page = syntheticRead(
+    name,
+    'console/inbox?kind=approvals&state=waiting&range=30d&limit=50',
+    11,
+    { scope: 'a', items: [{ id: 'row' }] }
+  );
+  const aggregate = {
+    scope: 'a',
+    waiting: 5,
+    mine: 0,
+    by_kind: { approvals: 1 },
+  };
+  const count = syntheticRead(name, 'console/inbox/count', 0, aggregate);
+  const check = (read: Read) =>
+    auditReads(name, [page, read], boundaries, false, false, true);
+  expect(check(count)).toEqual([]);
+  for (const other of [
+    { ...count, scope: 'b' },
+    { ...count, byKind: undefined },
+    syntheticRead(name, 'console/inbox/count?q=test', 0, aggregate),
+  ])
+    expect(check(other)).toContain('visit missing independent count');
+});
+
+test('probe observes only a scoped first-page cache hit after activation', async ({
+  page,
+}) => {
+  const journey = journeys('new').find((j) => j.name === 'Flows')!;
+  await page.setContent('<console-shell></console-shell>');
+  for (const scenario of [
+    'prime',
+    'count',
+    'cursor',
+    'wrong row',
+    'disposed',
+    'replaced',
+    'hit',
+  ]) {
+    await page.evaluate(() => {
+      const cache = {
+        scope: {},
+        disposed: false,
+        peek: () => ({ value: { items: [{ id: 'row' }] } }),
+      };
+      Object.assign(document.querySelector('console-shell')!, {
+        _actionCache: cache,
+      });
+      performance.clearMarks();
+    });
+    const check = await watchCache(page, journey);
+    await page.evaluate((kind) => {
+      if (kind !== 'prime') performance.mark('console-input');
+      const host = document.querySelector('console-shell') as Element & {
+        _actionCache: { disposed: boolean; peek: (query: unknown) => unknown };
+      };
+      host._actionCache.peek({
+        resource: kind === 'count' ? 'flows.count' : 'flows',
+        cursor: kind === 'cursor' ? 'next' : null,
+      });
+      if (kind === 'disposed') host._actionCache.disposed = true;
+      if (kind === 'replaced') host._actionCache = { ...host._actionCache };
+    }, scenario);
+    expect(
+      await check.evaluate(
+        (test, id) => test(id),
+        scenario === 'wrong row' ? 'other' : 'row'
+      )
+    ).toBe(scenario === 'hit');
+  }
+});
+
+test('probe rejects a stale or reordered visible sort window', async ({
+  page,
+}) => {
+  const journey = journeys('new').find((j) => j.name === 'Tools')!;
+  const leaf = page.locator('tools-view');
+  await page.setContent(
+    '<tools-view><table aria-label="Servers"><tr class="data" data-id="b" aria-rowindex="2"></tr><tr class="data" data-id="a" aria-rowindex="3"></tr></table></tools-view>'
+  );
+  const read = syntheticRead(
+    'Tools',
+    'mcp-servers/inventory?limit=50&sort=-name',
+    21,
+    {
+      items: [
+        { id: 'b', name: 'b' },
+        { id: 'a', name: 'a' },
+      ],
+    }
+  );
+  expect(await renderedOrder(leaf, journey, [read])).toBe(true);
+  expect(
+    await renderedOrder(leaf, journey, [{ ...read, ids: ['a', 'b'] }])
+  ).toBe(false);
+  await leaf
+    .locator('tr')
+    .first()
+    .evaluate((row) => row.setAttribute('aria-rowindex', '52'));
+  expect(await renderedOrder(leaf, journey, [read])).toBe(false);
+});
+
+test('probe requires the full inventory and keeps simultaneous stream failures', () => {
+  const sample: Sample = {
+    paint: 1,
+    content: 1,
+    feedback: 10,
+    sections: { plan: 1 },
+    raw: { paint: 1, content: 1, feedback: 10, sections: { plan: 1 } },
+    issues: [],
+    longest: 0,
+    shift: 0,
+    rows: 1,
+  };
+  const group = (n: number) => ({
+    ...visitReport(
+      Array.from({ length: n }, () => ({ status: 'measured', sample })),
+      'cold',
+      ['plan']
+    ),
+    mode: 'cold' as const,
+    group: 'Home',
+  });
+  expect(frameReport([group(1)], 1).complete).toBe(false);
+  expect(frameReport([group(30), group(30)], 2).complete).toBe(false);
+  const full = frameReport([group(30)], 1);
+  expect(full.complete).toBe(true);
+  expect(full.verified).toMatchObject({
+    paint: 30,
+    content: 30,
+    coldFeedback: 30,
+    sections: 30,
+  });
+  expect(full.raw).toEqual(full.verified);
+  sample.raw!.feedback = sample.feedback = 50.00001;
+  const failed = group(30);
+  for (const stream of [failed.verified, failed.raw])
+    expect(stream.issues).toContain('tap feedback missing or over 50 ms');
+});
+
+test('probe keeps only bounded read outcomes in evidence', async ({ page }) => {
+  const visit = new ListVisit(page, /^flows\/groups$/);
+  await page.route(baseURL + '/**', (route) =>
+    route.fulfill({
+      json: {
+        items: [{ key: 'synthetic-key' }],
+        next_cursor: 'synthetic-next',
+      },
+    })
+  );
+  await page.goto(baseURL);
+  await visit.mark('page');
+  await page.evaluate(() =>
+    fetch(
+      '/api/v1/flows/groups?search=synthetic-filter&cursor=synthetic-cursor&limit=synthetic-limit'
+    ).then((r) => r.json())
+  );
+  await visit.settle();
+  const result = visit.evidence();
+  expect(result.reads).toEqual([
+    {
+      phase: 'page',
+      size: 'other',
+      continuation: true,
+      more: false,
+      member: false,
+      shared: false,
+    },
+  ]);
+  expect(JSON.stringify(result)).not.toContain('synthetic');
+});
+
+test('Briefing with setup and no outcome keeps Next steps separate from the plan', async ({
+  browser,
+}) => {
+  const storageState = await signIn(browser, 'northwind-scale', 'new');
+  const context = await browser.newContext({
+    baseURL,
+    storageState,
+    viewport: { width: 1280, height: 900 },
+  });
+  try {
+    await localOnly(context);
+    const page = await context.newPage();
+    // Only this untimed control uses the API shape of an editing owner who
+    // has setup but no choices. Never change the comparison owner's selection.
+    await page.route(baseURL + '/api/v1/console/plan', (route) =>
+      route.fulfill({
+        json: {
+          can_edit: true,
+          kind: 'none',
+          outcomes: [],
+          rails: [],
+          team: null,
+          personal: null,
+        },
+      })
+    );
+    await page.route(baseURL + '/api/v1/console/outcomes', (route) =>
+      route.fulfill({
+        json: {
+          can_edit: true,
+          landing: 'briefing',
+          plan: false,
+          choices: [],
+          welcome_dismissed: false,
+          revision: '1',
+          legacy_intent: null,
+        },
+      })
+    );
+    await page.goto('/console');
+    const home = page.locator('briefing-view');
+    await expect(
+      home
+        .locator('dashboard-view[steps-only] next-steps-card .next-step-label')
+        .first()
+    ).toBeVisible();
+    await expect(home.locator('a.start[href="/console/start"]')).toBeVisible();
+    await expect(home.locator('plan-card')).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
