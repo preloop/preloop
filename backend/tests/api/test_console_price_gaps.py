@@ -1113,3 +1113,271 @@ def test_inbox_link_respects_dismissal_and_access(db_session, test_user) -> None
         db_session, test_user, no_cost, kind="limits", search=search
     )
     assert page == []
+
+
+# --- Subscription usage is paid for, not a missing rate (04d) -------------
+
+
+def _mixed_alias(db: Session, user: models.User) -> None:
+    """One alias with subscription, paid and genuinely unpriced requests."""
+    for minute in range(3):
+        unpriced(
+            db,
+            user,
+            TAIL,
+            at=DAY + timedelta(minutes=minute),
+            cost_source="subscription",
+        )
+    unpriced(db, user, TAIL, at=DAY + timedelta(minutes=5), cost=0.25)
+    unpriced(db, user, TAIL, at=DAY + timedelta(minutes=7))
+    # Covered only: never a price gap anywhere.
+    unpriced(db, user, "example/covered", cost_source="subscription")
+
+
+def test_spend_reads_never_count_subscription_usage_as_unpriced(
+    db_session, test_user
+) -> None:
+    from preloop.models.crud import spend_groups
+
+    _mixed_alias(db_session, test_user)
+    account = str(test_user.account_id)
+    start, end = DAY - timedelta(days=1), DAY + timedelta(days=1)
+    coverage = spend_groups.traffic_coverage(
+        db_session, account_id=account, start=start, end=end
+    )
+    assert (coverage["unpriced"], coverage["unpriced_models"]) == (1, 1)
+    assert coverage["requests"] == 6
+    [row] = spend_groups.unpriced_models(
+        db_session, account_id=account, start=start, end=end
+    )
+    assert (row["model_alias"], row["requests"]) == (TAIL, 1)
+    assert row["first_at"] == row["last_at"]
+    groups = spend_groups.spend_groups(
+        db_session,
+        account_id=account,
+        dimension="model",
+        start=start,
+        end=end,
+        prior_start=start - timedelta(days=2),
+    )
+    assert {g["key"]: g["unpriced"] for g in groups} == {
+        TAIL: 1,
+        "example/covered": 0,
+    }
+    [day] = spend_groups.daily_spend(
+        db_session, account_id=account, start=start, end=end
+    ).values()
+    assert (day["requests"], day["unpriced"]) == (6, 1)
+    work, _ = spend_groups.group_work(
+        db_session,
+        account_id=account,
+        dimension="model",
+        key=TAIL,
+        start=start,
+        end=end,
+        limit=50,
+        offset=0,
+    )
+    assert sum(unit["unpriced"] for unit in work) == 1
+    listed, _ = spend_groups.list_traffic(
+        db_session, account_id=account, start=start, end=end, result="unpriced"
+    )
+    assert [r["model_alias"] for r in listed] == [TAIL]
+    assert (
+        spend_groups.count_traffic(
+            db_session, account_id=account, start=start, end=end, result="unpriced"
+        )
+        == 1
+    )
+    # Subscription usage stays visible on its own, never flagged unpriced.
+    everything, _ = spend_groups.list_traffic(
+        db_session, account_id=account, start=start, end=end
+    )
+    covered = [r for r in everything if r["rate_source"] == "subscription"]
+    assert len(covered) == 4
+    assert not any(r["unpriced"] for r in covered)
+    assert all(r["estimated_cost"] is None for r in covered)
+
+
+def test_price_gap_and_inbox_agree_on_a_mixed_alias(db_session, test_user) -> None:
+    _mixed_alias(db_session, test_user)
+    [gap] = gaps(db_session, test_user)
+    assert (gap.alias, gap.requests) == (TAIL, 1)
+    assert inbox_ids(db_session, test_user) == [f"price:{TAIL}"]
+
+
+# --- Every personal dismissal is listed, however many (04d) ----------------
+
+
+def _stale_dismissals(
+    db: Session, user: models.User, count: int, newest: datetime
+) -> None:
+    """``count`` dismissals of gaps that since changed, all newer than ``newest``."""
+    db.add_all(
+        models.PriceGapDismissal(
+            account_id=user.account_id,
+            user_id=user.id,
+            item_id=f"price:example/changed-{n:05d}",
+            fingerprint="0" * 64,
+            dismissed_through=DAY.replace(tzinfo=None),
+            created_at=(newest + timedelta(seconds=n + 1)).replace(tzinfo=None),
+            updated_at=(newest + timedelta(seconds=n + 1)).replace(tzinfo=None),
+        )
+        for n in range(count)
+    )
+    db.flush()
+
+
+def _hidden(db: Session, user: models.User, aliases: list[str]) -> datetime:
+    """Dismiss these aliases' gaps a day ago, oldest first; return the time."""
+    for alias in aliases:
+        unpriced(db, user, alias)
+    then = datetime.now(UTC) - timedelta(days=1)
+    seen = model_access(db, user)
+    found = [
+        gap
+        for start in range(0, len(aliases), price_gap.ALIAS_LIMIT)
+        for gap in price_gap.diagnosed_gaps(
+            db,
+            account_id=user.account_id,
+            readable=seen.readable,
+            editable=seen.editable,
+            aliases=aliases[start : start + price_gap.ALIAS_LIMIT],
+        )
+    ]
+    found.sort(key=lambda gap: gap.alias)
+    for n, gap in enumerate(found):
+        stored = price_gap.dismiss(
+            db, account_id=user.account_id, user_id=user.id, gap=gap, commit=False
+        )
+        stored.updated_at = (then + timedelta(milliseconds=n)).replace(tzinfo=None)
+    db.flush()
+    return then
+
+
+def test_active_dismissal_behind_many_newer_changed_ones_is_listed(
+    client: TestClient, db_session, test_user
+) -> None:
+    then = _hidden(db_session, test_user, [TAIL])
+    _stale_dismissals(db_session, test_user, 2000, then)
+    count = client.get(URL, params={"dismissed": "only", "limit": 0}).json()
+    assert (count["total"], count["items"]) == (1, [])
+    [row] = client.get(URL, params={"dismissed": "only"}).json()["items"]
+    assert row["id"] == f"price:{TAIL}"
+    assert client.delete(f"{URL}/dismissals/price:{TAIL}").status_code == 204
+    assert client.get(URL, params={"dismissed": "only"}).json()["total"] == 0
+
+
+@pytest.mark.parametrize("hidden", [0, 1, 50, 51, 501])
+def test_personal_list_counts_and_pages_exactly_past_the_chunk(
+    db_session, test_user, hidden: int
+) -> None:
+    aliases = [f"example/hidden-{n:04d}" for n in range(hidden)]
+    then = _hidden(db_session, test_user, aliases) if aliases else datetime.now(UTC)
+    _stale_dismissals(db_session, test_user, price_gap.DISMISSAL_CHUNK + 7, then)
+    seen: list[str] = []
+    offset = 0
+    while True:
+        page, total = price_gap.dismissed_page(
+            db_session,
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            offset=offset,
+            limit=price_gap.ALIAS_LIMIT,
+        )
+        assert total == hidden
+        seen.extend(gap.alias for gap in page)
+        if len(page) < price_gap.ALIAS_LIMIT:
+            break
+        offset += price_gap.ALIAS_LIMIT
+    # Most recently dismissed first, each once, none lost.
+    assert seen == list(reversed(aliases))
+
+
+def test_personal_list_reads_in_bounded_steps(db_session, test_user) -> None:
+    from sqlalchemy import event
+
+    then = _hidden(db_session, test_user, [TAIL, "example/other"])
+    _stale_dismissals(db_session, test_user, 2 * price_gap.DISMISSAL_CHUNK, then)
+    statements: list[str] = []
+
+    def record(*args: Any) -> None:
+        statements.append(args[2])
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        page, total = price_gap.dismissed_page(
+            db_session,
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            limit=1,
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert total == 2 and [gap.alias for gap in page] == [TAIL]
+    # Three chunks of dismissals, each with one grouped read and the model
+    # lookups: a fixed number of statements per chunk, never one per row.
+    assert len(statements) <= 3 * 4
+
+
+def test_personal_list_is_per_person_and_per_account_past_the_chunk(
+    client: TestClient, db_session, test_user
+) -> None:
+    other = colleague(db_session, test_user)
+    then = _hidden(db_session, other, [TAIL])
+    _stale_dismissals(db_session, other, price_gap.DISMISSAL_CHUNK + 1, then)
+    assert client.get(URL, params={"dismissed": "only"}).json()["total"] == 0
+
+
+# --- The Inbox never presents a clipped price list as complete (04d) -------
+
+
+@pytest.mark.parametrize(("extra", "partial"), [(0, False), (1, True)])
+def test_inbox_count_is_partial_beyond_the_price_bound(
+    db_session, test_user, extra: int, partial: bool
+) -> None:
+    crowd(db_session, test_user, price_gap.GAP_LIMIT + extra)
+    counts = console_inbox.read_counts(db_session, test_user, EVERYTHING)
+    assert counts["partial"] is partial
+    # An exact link still reaches a single notice and counts it exactly.
+    linked = console_inbox.read_counts(
+        db_session, test_user, EVERYTHING, search="price:example/busy-0000"
+    )
+    assert linked["by_kind"]["limits"] == 1
+
+
+# --- A link reaches a price notice at any alias length (04d) --------------
+
+INBOX = "/api/v1/console/inbox"
+LONG = "example/" + "l" * (255 - len("example/"))
+
+
+def test_inbox_link_reaches_the_longest_alias(
+    client: TestClient, db_session, test_user
+) -> None:
+    unpriced(db_session, test_user, LONG)
+    q = f"price:{LONG}"
+    assert len(q) == 261
+    page = client.get(INBOX, params={"kind": "limits", "q": q})
+    assert page.status_code == 200
+    assert [item["id"] for item in page.json()["items"]] == [q]
+    count = client.get(f"{INBOX}/count", params={"q": q})
+    assert count.status_code == 200 and count.json()["by_kind"]["limits"] == 1
+
+
+@pytest.mark.parametrize(
+    "q", ["x" * 201, "price:" + "a" * 256, "approval:" + "a" * 200]
+)
+def test_inbox_search_length_is_enforced(client: TestClient, q: str) -> None:
+    assert client.get(INBOX, params={"q": q}).status_code == 422
+    assert client.get(f"{INBOX}/count", params={"q": q}).status_code == 422
+
+
+def test_long_price_link_needs_spend_access(db_session, test_user) -> None:
+    unpriced(db_session, test_user, LONG)
+    no_cost = console_inbox.InboxAccess(view_cost=False, manage_budgets=False)
+    page, _ = console_inbox.read_page(
+        db_session, test_user, no_cost, kind="limits", search=f"price:{LONG}"
+    )
+    assert page == []

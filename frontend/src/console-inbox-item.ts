@@ -157,6 +157,22 @@ export interface InboxFilters {
 const INBOX = REST_API_PREFIX + '/console/inbox';
 const KIND_KEYS = new Set<string>(INBOX_KINDS.map(([kind]) => kind));
 
+/** Longest free-text Inbox search, as the server accepts it. */
+export const INBOX_SEARCH_LIMIT = 200;
+
+/** Longest exact price notice id: `price:` and an alias of up to 255. */
+const PRICE_ID_LIMIT = 'price:'.length + 255;
+
+/**
+ * A search as the server accepts it: free text up to 200 characters, or one
+ * exact price notice id up to its own bound, so a link reaches any notice.
+ */
+export function inboxSearch(value: string): string {
+  if (value.startsWith('price:') && value.length <= PRICE_ID_LIMIT)
+    return value;
+  return value.slice(0, INBOX_SEARCH_LIMIT);
+}
+
 /** Read filters from a location. The approvals paths imply their kind. */
 export function inboxFilters(pathname: string, search: string): InboxFilters {
   const params = new URLSearchParams(search);
@@ -192,7 +208,7 @@ export function inboxFilters(pathname: string, search: string): InboxFilters {
         : approvalsPath
           ? 'approvals'
           : null,
-    q: (params.get('q') ?? '').slice(0, 200),
+    q: inboxSearch(params.get('q') ?? ''),
     range: range && INBOX_RANGES.includes(range) ? range : '30d',
   };
 }

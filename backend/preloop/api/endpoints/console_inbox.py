@@ -122,13 +122,37 @@ def _since(range_: Range) -> datetime:
     return datetime.now(UTC) - RANGES[range_]
 
 
+#: Longest free-text Inbox search.
+SEARCH_LIMIT = 200
+
+#: Longest exact price notice id: ``price:`` and a model alias of up to 255
+#: characters. Only that exact form may exceed :data:`SEARCH_LIMIT`, so a
+#: link to any price notice can name it.
+PRICE_SEARCH_LIMIT = len("price:") + 255
+
+
+def _check_search(q: str | None) -> None:
+    """Refuse a search longer than free text allows unless it is a price id.
+
+    Args:
+        q: The search as sent.
+
+    Raises:
+        HTTPException: 422 when the search is too long for its form.
+    """
+    if q is None or len(q) <= SEARCH_LIMIT:
+        return
+    if not q.startswith("price:"):
+        raise HTTPException(422, f"Search is limited to {SEARCH_LIMIT} characters")
+
+
 @router.get("/inbox")
 def read_inbox(
     state: Literal["waiting", "decided"] = "waiting",
     kind: Kind | None = None,
     status: HistoryStatus | None = None,
     tool: str | None = Query(None, min_length=1, max_length=255),
-    q: str | None = Query(None, max_length=200),
+    q: str | None = Query(None, max_length=PRICE_SEARCH_LIMIT),
     range_: Range = Query("30d", alias="range"),
     cursor: str | None = Query(None, max_length=512),
     limit: int = Query(50, ge=1, le=50),
@@ -140,6 +164,7 @@ def read_inbox(
 
     Authorization and routing apply before sorting, counting and paging.
     """
+    _check_search(q)
     try:
         items, next_cursor = console_inbox.read_page(
             db,
@@ -172,13 +197,14 @@ def read_inbox_count(
     kind: Kind | None = None,
     status: HistoryStatus | None = None,
     tool: str | None = Query(None, min_length=1, max_length=255),
-    q: str | None = Query(None, max_length=200),
+    q: str | None = Query(None, max_length=PRICE_SEARCH_LIMIT),
     range_: Range = Query("30d", alias="range"),
     user: models.User = Depends(get_current_active_user),
     _operator: UUID | None = Depends(operator_id),
     db: Session = Depends(get_db_session),
 ) -> InboxCount:
     """Count waiting and decided items with the same routing as the list."""
+    _check_search(q)
     counts = console_inbox.read_counts(
         db,
         user,

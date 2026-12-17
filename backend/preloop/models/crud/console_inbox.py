@@ -1021,7 +1021,7 @@ def _limit_entries(
                 fingerprint=revision,
             )
         )
-    entries.extend(price_gap_entries(db, user, access))
+    entries.extend(price_gap_entries(db, user, access, coverage=coverage))
     return entries
 
 
@@ -1030,11 +1030,15 @@ def price_gap_entries(
     user: models.User,
     access: InboxAccess,
     aliases: list[str] | None = None,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Aliases with unpriced past requests this person has not dismissed.
 
     ``aliases`` reads only those exact aliases, wherever they rank among the
-    account's gaps (see :func:`_linked_price_gap`).
+    account's gaps (see :func:`_linked_price_gap`). Without them the read
+    stops at :data:`price_gap.GAP_LIMIT` aliases and marks ``coverage``
+    partial when more exist, so the Inbox never presents its count as
+    complete.
 
     A missing rate survives a period change and cannot be snoozed. A
     zero-priced request already has a rate and never enters this list. The
@@ -1049,17 +1053,18 @@ def price_gap_entries(
 
     # Name a model only when this person could open it on Models.
     seen = model_access(db, user)
-    gaps = price_gap.visible_gaps(
+    read = price_gap.diagnosed_gaps(
         db,
         account_id=user.account_id,
-        user_id=user.id,
-        gaps=price_gap.diagnosed_gaps(
-            db,
-            account_id=user.account_id,
-            readable=seen.readable,
-            editable=seen.editable,
-            aliases=aliases,
-        ),
+        readable=seen.readable,
+        editable=seen.editable,
+        aliases=aliases,
+        limit=price_gap.GAP_LIMIT + 1,
+    )
+    if aliases is None:
+        read = list(bounded(read, price_gap.GAP_LIMIT, coverage))
+    gaps = price_gap.visible_gaps(
+        db, account_id=user.account_id, user_id=user.id, gaps=read
     )
     return [
         InboxEntry(
