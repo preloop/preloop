@@ -293,6 +293,7 @@ class PolicyGenerationService:
                 workflows=workflows,
                 include_current_config=include_current_config,
                 scope_mcp_server_name=scope_mcp_server_name,
+                scope_tool_name=scope_tool_name,
             )
         schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
         context_block = ""
@@ -417,6 +418,15 @@ class PolicyGenerationService:
             plan.current if plan.include_current_config else None,
             plan.prompt,
         )
+        # A scoped editor can revise a generated Hold or Deny to Allow.
+        # Keep this evidence separate from warnings about the original action.
+        if plan.scope_mcp_server_name and plan.scope_tool_name:
+            server = plan.inventory.servers.get(plan.scope_mcp_server_name)
+            tool = server.tools.get(plan.scope_tool_name) if server else None
+            if server and tool:
+                for match in result["tool_matches"]:
+                    if match["server"] == server.name and match["tool"] == tool.name:
+                        match["allow_warning"] = tool.access.warning
         return result
 
     @staticmethod
@@ -606,6 +616,15 @@ class PolicyGenerationService:
                 )
             try:
                 proposal = parse_proposal(self._extract_yaml(raw), scope)
+                if plan.scope_tool_name:
+                    # This editor can submit one condition, never a tool default.
+                    for rule in proposal.rules:
+                        destination = rule.approval_workflow
+                        rule.approval_workflow = None
+                        if destination and rule.condition.action == "require_approval":
+                            if destination not in plan.workflows:
+                                raise RuleEditError("Unknown approval workflow.")
+                            rule.condition.approval_workflow = destination
                 result = assemble(current, scope, proposal, plan.workflows)
                 problems = find_reference_problems(
                     result.document, current, plan.inventory

@@ -480,6 +480,37 @@ describe('api', () => {
       expect(routerGoStub).to.have.been.calledWith('/login');
     });
 
+    it('never sends review controls to fetch or replays a guarded submission', async () => {
+      fetchStub.callsFake(async () =>
+        Response.json({ detail: { code: 'step_up_required' } }, { status: 401 })
+      );
+      const result = await fetchWithAuth('/api/v1/test', {
+        method: 'POST',
+        isCurrent: () => true,
+        retryAuth: false,
+        passive: false,
+      });
+      expect(result.status).to.equal(401);
+      expect(fetchStub.callCount).to.equal(1);
+      const init = fetchStub.firstCall.args[1];
+      for (const key of ['passive', 'retryAuth', 'isCurrent']) {
+        expect(init).not.to.have.property(key);
+      }
+    });
+
+    it('does not refresh an obsolete scoped read', async () => {
+      let current = true;
+      fetchStub.callsFake(async () => {
+        current = false;
+        return Response.json({}, { status: 401 });
+      });
+      const result = await fetchWithAuth('/api/v1/test', {
+        isCurrent: () => current,
+      });
+      expect(result.status).to.equal(401);
+      expect(fetchStub.callCount).to.equal(1);
+    });
+
     it('refreshes token and retries on 401', async () => {
       const successResponse = new Response(JSON.stringify({ data: 'ok' }), {
         status: 200,
