@@ -8,7 +8,13 @@ import pytest
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import budget_notice, console_inbox, crud_ai_model
+from preloop.models.crud import (
+    budget_notice,
+    console_inbox,
+    console_preference,
+    crud_ai_model,
+    crud_user,
+)
 from preloop.models.crud.budget import (
     crud_budget_policy,
     crud_budget_spend,
@@ -29,6 +35,187 @@ ROOT = "/api/v1/budget"
 def draft(**fields: Any) -> dict[str, Any]:
     """Build an account policy with editable amounts."""
     return dict(subject_type="account", period="monthly") | fields
+
+
+@pytest.mark.parametrize("choice", [None, False])
+@pytest.mark.parametrize("soft,hard", [(0, 5), (5, 5), (0, 0), (0, None)])
+def test_classic_limit_round_trip(
+    budget_client: Any,
+    db_session: Session,
+    choice: bool | None,
+    soft: float,
+    hard: float | None,
+) -> None:
+    """Classic accepts zero and equal amounts before and after choosing Classic."""
+    client, _, user = budget_client
+    prefs = console_preference.get(db_session, user)
+    assert prefs.frame is None
+    if choice is not None:
+        console_preference.update(
+            db_session, user, revision=prefs.revision, changes={"new_console": choice}
+        )
+    fields = dict(
+        soft_limit_usd=soft,
+        hard_limit_usd=hard,
+        notify_on_soft=False,
+        notify_on_hard=False,
+        notification_user_ids=None,
+        notification_team_ids=None,
+        notification_emails=None,
+    )
+    created = client.post(
+        ROOT + "/policies",
+        json=draft(
+            subject_type="global", subject_id="global", model_alias=None, **fields
+        ),
+    )
+    assert created.status_code == 200, created.text
+    assert fields.items() <= created.json().items()
+    path = ROOT + "/policies/" + created.json()["id"]
+    fields.update(soft_limit_usd=5 if soft == 0 else 0, hard_limit_usd=5)
+    changed = client.put(path, json=fields)
+    assert changed.status_code == 200, changed.text
+    assert fields.items() <= client.get(ROOT + "/policies").json()[0].items()
+
+
+@pytest.mark.parametrize("soft", [0, 5, 6])
+def test_existing_legacy_limit_partial_edit_and_retirement(
+    budget_client: Any, db_session: Session, soft: float
+) -> None:
+    """Editing recipients or removing thresholds preserves independent flags."""
+    client, account, user = budget_client
+    register_configuration_authorizer(lambda *_: None)
+    policy = crud_budget_policy.create(
+        db_session,
+        obj_in=draft(
+            account_id=account.id,
+            soft_limit_usd=soft,
+            hard_limit_usd=5,
+            notify_on_soft=True,
+            notify_on_hard=True,
+        ),
+    )
+    path = ROOT + "/policies/" + str(policy.id)
+    recipients = [str(user.id)]
+    changed = client.put(path, json={"notification_user_ids": recipients})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["soft_limit_usd"] == soft
+    assert changed.json()["hard_limit_usd"] == 5
+    assert not policy.reviewed_delivery
+    for field in ("soft_limit_usd", "hard_limit_usd"):
+        retired = client.put(path, json={field: None})
+        assert retired.status_code == 200, retired.text
+        assert retired.json()[field] is None
+        assert retired.json()["notify_on_soft"] and retired.json()["notify_on_hard"]
+        assert retired.json()["notification_user_ids"] == recipients
+    assert retired.json()["soft_limit_usd"] is None
+    assert client.delete(path).status_code == 200
+
+
+def test_classic_alert_switches_and_recipient_access(budget_client: Any) -> None:
+    """Classic can save independent switches but still checks explicit recipients."""
+    client, _, user = budget_client
+    body = draft(hard_limit_usd=5, notify_on_hard=True)
+    assert client.post(ROOT + "/policies", json=body).status_code == 402
+    register_configuration_authorizer(lambda *_: None)
+    # The session form enables hard alerts with no explicit recipients.
+    created = client.post(ROOT + "/policies", json=body)
+    assert created.status_code == 200, created.text
+    assert created.json()["notify_on_hard"]
+    assert created.json()["notification_user_ids"] is None
+    path = ROOT + "/policies/" + created.json()["id"]
+    for field in ("notification_user_ids", "notification_team_ids"):
+        assert client.put(path, json={field: [str(uuid4())]}).status_code == 400
+    assert (
+        client.put(path, json={"notification_emails": ["invalid"]}).status_code == 422
+    )
+    changed = client.put(
+        path, json={"notify_on_soft": True, "notification_user_ids": [str(user.id)]}
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["notify_on_soft"] and changed.json()["soft_limit_usd"] is None
+    review = client.post(ROOT + "/review", json=dict(body, without_warning=True))
+    assert review.status_code == 422
+    register_configuration_authorizer(None)
+    assert client.put(path, json={"hard_limit_usd": 6}).status_code == 402
+
+
+@pytest.mark.parametrize("activation", [{"hard_limit_usd": 0}, {"soft_limit_usd": 5}])
+def test_classic_rechecks_dormant_alerts_on_activation(
+    budget_client: Any, db_session: Session, activation: dict[str, int]
+) -> None:
+    """An inactive recipient blocks reactivation but permits retirement."""
+    client, account, _ = budget_client
+    register_configuration_authorizer(lambda *_: None)
+    inactive = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=account.id,
+            username="inactive-" + uuid4().hex,
+            email=uuid4().hex + "@example.com",
+            hashed_password="test",
+            is_active=False,
+        ),
+    )
+    unreachable = draft(
+        soft_limit_usd=0,
+        notify_on_soft=True,
+        notify_on_hard=True,
+        notification_user_ids=[str(inactive.id)],
+    )
+    assert client.post(ROOT + "/policies", json=unreachable).status_code == 422
+    dormant = crud_budget_policy.create(
+        db_session,
+        obj_in=dict(
+            unreachable, account_id=account.id, notification_user_ids=[inactive.id]
+        ),
+    )
+    path = ROOT + "/policies/" + str(dormant.id)
+    assert client.put(path, json=activation).status_code == 422
+    assert client.put(path, json={"soft_limit_usd": None}).status_code == 200
+
+
+@pytest.mark.parametrize("soft", [-1, "NaN", "Infinity", 6])
+def test_classic_checks_new_warning_against_stored_limit(
+    budget_client: Any, soft: float | str
+) -> None:
+    """New amounts must be finite, nonnegative and ordered on either write."""
+    client, _, _ = budget_client
+    body = draft(hard_limit_usd=5)
+    invalid = {"soft_limit_usd": soft}
+    assert client.post(ROOT + "/policies", json=body | invalid).status_code == 422
+    policy = client.post(ROOT + "/policies", json=body).json()
+    path = ROOT + "/policies/" + policy["id"]
+    assert client.put(path, json=invalid).status_code == 422
+    assert client.get(ROOT + "/policies").json()[0]["soft_limit_usd"] is None
+
+
+def test_reviewed_limits_stay_strict_on_both_routes(budget_client: Any) -> None:
+    """Reviewing a legacy policy transfers it to strict validation on confirmation."""
+    client, _, user = budget_client
+    register_configuration_authorizer(lambda *_: None)
+    body = draft(soft_limit_usd=5, hard_limit_usd=5)
+    created = client.post(ROOT + "/policies", json=body)
+    assert created.status_code == 200, created.text
+    row = client.get(ROOT + "/page").json()["items"][0]
+    body.update(policy_id=row["id"], version=row["version"])
+    assert client.post(ROOT + "/review", json=body).status_code == 422
+    body.update(
+        soft_limit_usd=4, notify_on_soft=True, notification_user_ids=[str(user.id)]
+    )
+    token = client.post(ROOT + "/review", json=body).json()["token"]
+    confirmed = client.post(ROOT + "/review", json=dict(body, token=token))
+    assert confirmed.status_code == 200, confirmed.text
+    path = ROOT + "/policies/" + row["id"]
+    invalid_edits: list[dict[str, Any]] = [
+        {"soft_limit_usd": 0},
+        {"soft_limit_usd": 5, "reviewed_delivery": False},
+        {"soft_limit_usd": None},
+        {"notification_user_ids": []},
+    ]
+    for patch in invalid_edits:
+        assert client.put(path, json=patch).status_code == 422
+    assert client.get(ROOT + "/policies").json()[0]["soft_limit_usd"] == 4
 
 
 @pytest.mark.parametrize(
@@ -406,15 +593,22 @@ def test_preview_samples_are_bounded_and_do_not_dispatch(
     assert client.get(ROOT + "/count").json()["total"] == 0
 
 
+@pytest.mark.parametrize("soft,hard", [(8, None), (0, 8), (8, 8)])
 def test_legacy_recipients_keep_one_sender_until_reviewed(
-    budget_client: Any, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    budget_client: Any,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    soft: float,
+    hard: float | None,
 ) -> None:
     """Only confirming a reviewed change transfers delivery from the extension."""
     client, account, user = budget_client
     register_configuration_authorizer(lambda *_: None)
     body = draft(
-        soft_limit_usd=8,
+        soft_limit_usd=soft,
+        hard_limit_usd=hard,
         notify_on_soft=True,
+        notify_on_hard=hard is not None,
         notification_user_ids=[str(user.id)],
     )
     existing = client.post(ROOT + "/policies", json=body)
@@ -423,7 +617,14 @@ def test_legacy_recipients_keep_one_sender_until_reviewed(
     path = ROOT + "/page?policy=" + policy_id
     item = client.get(path).json()["items"][0]
     assert not item["receipts"]
-    proposal = dict(body, policy_id=policy_id, version=item["version"])
+    proposal = dict(
+        body,
+        policy_id=policy_id,
+        version=item["version"],
+        soft_limit_usd=8,
+        hard_limit_usd=None,
+        notify_on_hard=False,
+    )
     review = client.post(ROOT + "/review", json=proposal).json()
     assert review["recipients"] == 1
     assert not client.get(path).json()["items"][0]["receipts"]
@@ -441,18 +642,29 @@ def test_legacy_recipients_keep_one_sender_until_reviewed(
     monkeypatch.setattr(
         enforcer, "_notify_budget_limit", lambda **kw: calls.append(kw["limit_type"])
     )
+    cost = 8
     monkeypatch.setattr(
-        gateway, "_estimate_request_cost_with_optional_override", lambda *_: 9
+        gateway, "_estimate_request_cost_with_optional_override", lambda *_: cost
     )
+    # Legacy alerts fire strictly above a positive soft amount. Equality fits.
     enforcer.enforce_or_raise(db_session, auth, model, {"model": "example"})
-    assert calls == ["soft"]
+    assert not calls
+    cost = 9
+    if hard is not None:
+        with pytest.raises(ModelGatewayAPIError):
+            enforcer.enforce_or_raise(db_session, auth, model, {"model": "example"})
+        assert calls == (["soft", "hard"] if soft else ["hard"])
+    else:
+        enforcer.enforce_or_raise(db_session, auth, model, {"model": "example"})
+        assert calls == ["soft"]
     assert not client.get(path).json()["items"][0]["receipts"]
+    calls.clear()
     confirmed = client.post(
         ROOT + "/review", json=dict(proposal, token=review["token"])
     )
     assert confirmed.status_code == 200
     for _ in range(2):
         enforcer.enforce_or_raise(db_session, auth, model, {"model": "example"})
-    assert calls == ["soft"]
+    assert not calls
     receipts = client.get(path).json()["items"][0]["receipts"]
     assert [row["kind"] for row in receipts] == ["warning"]
