@@ -142,6 +142,14 @@ export function unavailableCopy(access: AgentAccess): {
         title: 'You’ve reached your daily limit.',
         body: 'It resets at midnight UTC.',
       };
+    case 'allowance':
+      return {
+        title: 'The account’s built-in model allowance is used up.',
+        body: 'Add credit, or set your own default model. Find still works.',
+        action: access.can_models
+          ? { label: 'Open Models', href: '/console/models' }
+          : undefined,
+      };
     case 'no_model':
       return {
         title: 'Find or ask',

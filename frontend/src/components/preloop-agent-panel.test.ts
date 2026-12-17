@@ -17,6 +17,8 @@ import {
   panelLayout,
   type PreloopAgentActivity,
   type PreloopAgentPanel,
+  type AgentAccess,
+  unavailableCopy,
 } from './preloop-agent-panel';
 import './preloop-agent-panel';
 import type { AgentApproval } from './agent-approval';
@@ -1155,5 +1157,31 @@ describe('Find or ask', () => {
     expect(el.shadowRoot!.querySelector('[data-testid="find-ask"]')).to.equal(
       null
     );
+  });
+});
+
+describe('unavailable reasons', () => {
+  const access = (over: Partial<AgentAccess>): AgentAccess => ({
+    account: 'Example',
+    available: false,
+    reason: 'available',
+    enabled: true,
+    can_manage: false,
+    can_models: false,
+    can_audit: false,
+    daily_usd: null,
+    remaining_usd: null,
+    ...over,
+  });
+
+  it('names a spent built-in allowance instead of a generic outage', () => {
+    const copy = unavailableCopy(access({ reason: 'allowance' }));
+    expect(copy.title).to.contain('allowance');
+    expect(copy.title).not.to.contain('unavailable right now');
+    expect(copy.action).to.equal(undefined);
+    const admin = unavailableCopy(
+      access({ reason: 'allowance', can_models: true })
+    );
+    expect(admin.action?.href).to.equal('/console/models');
   });
 });
