@@ -6,7 +6,14 @@
 // network stack) and handed to the page as received: same status, headers and
 // body, no redirects followed, no retries, nothing cached or synthesised.
 // Every other request (documents, API stubs, application fetches, websockets,
-// other origins) is left to Chromium untouched.
+// URLs with credentials, other origins) is left to Chromium untouched, and that
+// decision is made before any relay attempt.
+//
+// Once a relay fetch has been attempted the request is never handed back to
+// Chromium: the fetch may already have reached the test server, so a fallback
+// would send it a second time. A fetch that throws aborts the request instead,
+// and the page sees an ordinary network failure. Every status the server
+// answers (including 3xx, 4xx and 5xx) is passed on unchanged.
 
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
 
@@ -38,26 +45,32 @@ export function isRelayedRequest(request, origin) {
   } catch {
     return false;
   }
-  return url.origin === origin && !url.pathname.startsWith('/api/');
+  if (url.username || url.password) return false;
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return false;
+  return url.origin === origin;
 }
 
 /**
- * Relay the test server's module scripts on one page; other requests fall back.
+ * Decide one intercepted request: fall back before relaying, or relay once.
  *
- * A relay fetch error also falls back, so Chromium makes the request itself
- * and any failure surfaces exactly as it would without the relay.
+ * Excluded requests fall back without a fetch. A relayed request is fetched
+ * exactly once; its response is fulfilled as received, and a fetch error
+ * aborts the request rather than letting Chromium repeat it.
  */
+export async function relayRoute(route, origin) {
+  if (!isRelayedRequest(route.request(), origin)) return route.fallback();
+  let response;
+  try {
+    response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+  } catch {
+    return route.abort('failed');
+  }
+  return route.fulfill({ response });
+}
+
+/** Relay the test server's module scripts on one page; see relayRoute. */
 export async function relayTestModules(page, origin) {
   if (!origin) return page;
-  await page.route(url => url.origin === origin, async route => {
-    if (!isRelayedRequest(route.request(), origin)) return route.fallback();
-    let response;
-    try {
-      response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
-    } catch {
-      return route.fallback();
-    }
-    return route.fulfill({ response });
-  });
+  await page.route(url => url.origin === origin, route => relayRoute(route, origin));
   return page;
 }
