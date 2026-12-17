@@ -827,15 +827,15 @@ async def _prepare_grant_dispatch(
             }
             version = None
             per_member = getattr(server, "connection_mode", "shared") == "per_member"
-            auth_type = server.auth_type
             if per_member:
                 auth, identity, version = select_connection(db, server, caller)
-                if identity.get("credential_kind") == "key":
-                    auth_type = "api_key" if "api_key" in auth else "bearer"
             if check_justification and caller is not None:
                 _check_proxy_justification(db, caller, tool_name, server)
             if not per_member:
                 auth = deepcopy(server.auth_config)
+            auth_type = server.auth_type
+            if identity.get("credential_kind") == "key":
+                auth_type = "api_key" if "api_key" in auth else "bearer"
             return GrantDispatchSnapshot(
                 identity=identity,
                 connection_version=version,
