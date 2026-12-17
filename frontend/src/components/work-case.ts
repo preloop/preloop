@@ -92,6 +92,13 @@ export class WorkCase extends LitElement {
   @property() error = '';
   @property() empty = '';
   @property() noAccess = '';
+  /** What the person can do instead; the same for hidden and missing cases. */
+  @property() noAccessHelp = 'Ask an admin for access.';
+  /**
+   * A plain way out of the no-access state, which a compact window needs
+   * because it has no breadcrumb. Never names the refused case.
+   */
+  @property({ attribute: false }) noAccessLink?: { href: string; label: string };
   @property({ attribute: false }) retry?: () => void;
   /**
    * A session window: no breadcrumb, no "In this case" column and a compact
@@ -192,6 +199,9 @@ export class WorkCase extends LitElement {
         .title-toggle {
           min-height: 44px;
         }
+      }
+      .no-access-link {
+        color: var(--console-link-color);
       }
       .facts {
         display: flex;
@@ -421,10 +431,12 @@ export class WorkCase extends LitElement {
         details.side > summary,
         nav.tabs button,
         .notice button,
-        .crumb a {
+        .crumb a,
+        .no-access-link {
           min-height: 44px;
         }
-        .crumb a {
+        .crumb a,
+        .no-access-link {
           display: inline-flex;
           align-items: center;
         }
@@ -669,7 +681,19 @@ export class WorkCase extends LitElement {
         <header>
           <div>
             <h1 tabindex="-1">${this.noAccess}</h1>
-            <div class="facts">Ask an admin for access.</div>
+            <div class="facts" data-testid="no-access-help">${this.noAccessHelp}</div>
+            ${
+              this.noAccessLink
+                ? html`<p>
+                    <a
+                      class="no-access-link"
+                      data-testid="no-access-link"
+                      href=${this.noAccessLink.href}
+                      >${this.noAccessLink.label}</a
+                    >
+                  </p>`
+                : nothing
+            }
           </div>
         </header>`;
     const timeline = !this.tabs.length || this.tab === this.tabs[0]?.id;
