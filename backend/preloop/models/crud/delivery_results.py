@@ -4,7 +4,20 @@ from collections import Counter, defaultdict
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, and_, case, func, literal, or_, select, tuple_, union_all
+from sqlalchemy import (
+    Numeric,
+    String,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    null,
+    or_,
+    select,
+    tuple_,
+    union_all,
+)
 
 from preloop.models import models
 from preloop.models.crud import console_inbox
@@ -257,7 +270,8 @@ def results(read: Read, definition: Definition, kind: str | None = None) -> Resu
         r.get("kind") in ("artifact", "session") for r in definition.rules
     ):
         prices = _costs(read, source)
-    cost = prices.c.cost if prices is not None else literal(None)
+    # A typed NULL: PostgreSQL cannot infer count($n) for an untyped one.
+    cost = prices.c.cost if prices is not None else cast(null(), Numeric())
     table = (
         source.outerjoin(prices, prices.c.session == source.c.session)
         if prices is not None
@@ -273,7 +287,7 @@ def results(read: Read, definition: Definition, kind: str | None = None) -> Resu
             bucket,
             func.count(),
             func.count(cost),
-            func.sum(cost) if prices is not None else literal(None),
+            func.sum(cost) if prices is not None else cast(null(), Numeric()),
             func.bool_or(source.c.action == ESTIMATED_CLOSE),
         )
         .select_from(table)
