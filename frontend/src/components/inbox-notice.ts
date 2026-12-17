@@ -206,7 +206,8 @@ export class InboxNotice extends LitElement {
         outline: 2px solid var(--sl-color-primary-600);
         outline-offset: 2px;
       }
-      button.link[disabled] {
+      button.link[disabled],
+      button.link[aria-disabled='true'] {
         opacity: 0.6;
         cursor: default;
       }
@@ -228,6 +229,9 @@ export class InboxNotice extends LitElement {
       [role='alert'] {
         font-size: var(--console-text-meta);
         color: var(--sl-color-danger-700);
+      }
+      .undo-error {
+        margin: var(--sl-spacing-x-small) 0 0;
       }
       /* Home: title and links share one line on wide, one meta sentence
          below; on narrow the links stack under the sentence. */
@@ -675,6 +679,11 @@ export class InboxNotice extends LitElement {
   private async undoDismiss(): Promise<void> {
     const row = this.row;
     if (this.busy) return;
+    const cache = currentConsoleSession()?.cache;
+    const current = () =>
+      this.isConnected &&
+      this.row === row &&
+      currentConsoleSession()?.cache === cache;
     this.busy = true;
     this.error = '';
     // Undo leaves with its receipt: when it held focus, hand focus to the
@@ -682,16 +691,16 @@ export class InboxNotice extends LitElement {
     const held = !!this.shadowRoot?.activeElement;
     try {
       await restorePriceGap(row.id);
-      if (this.row !== row) return;
+      if (!current()) return;
       this.dismissed = false;
-      currentConsoleSession()?.cache?.invalidate(
+      cache?.invalidate(
         'console.inbox',
         'console.inbox.count',
         'console.home.inbox'
       );
       refreshInboxCount();
     } catch {
-      if (this.row === row) this.error = 'Could not restore this notice.';
+      if (current()) this.error = 'Could not restore this notice.';
     } finally {
       this.busy = false;
     }
@@ -719,7 +728,13 @@ export class InboxNotice extends LitElement {
           >Done</sl-button
         >
       </div>
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+      ${this.undoError()}`;
+  }
+
+  private undoError(): unknown {
+    return this.error
+      ? html`<p class="undo-error" role="alert">${this.error}</p>`
+      : nothing;
   }
 
   private priceActions(): unknown {
@@ -766,21 +781,22 @@ export class InboxNotice extends LitElement {
   private renderPriceGapCompact(): unknown {
     if (this.dismissed)
       return html`<div class="head">
-        <slot name="title"></slot>
-        <nav class="actions" aria-label=${`${this.row.title}: actions`}>
-          <span class="dismissed" tabindex="-1" role="status"
-            >Dismissed for you</span
-          >
-          <button
-            class="link"
-            type="button"
-            ?disabled=${this.busy}
-            @click=${() => void this.undoDismiss()}
-          >
-            Undo
-          </button>
-        </nav>
-      </div>`;
+          <slot name="title"></slot>
+          <nav class="actions" aria-label=${`${this.row.title}: actions`}>
+            <span class="dismissed" tabindex="-1" role="status"
+              >Dismissed for you</span
+            >
+            <button
+              class="link"
+              type="button"
+              aria-disabled=${this.busy}
+              @click=${() => void this.undoDismiss()}
+            >
+              Undo
+            </button>
+          </nav>
+        </div>
+        ${this.undoError()}`;
     const editor = this.priceEditor();
     const inbox = '/console/inbox?item=' + encodeURIComponent(this.row.id);
     return html`<div class="head">
