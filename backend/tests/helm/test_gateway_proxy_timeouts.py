@@ -197,6 +197,15 @@ def test_ingress_annotations_match_the_console_timeout() -> None:
     )
 
 
+def test_console_ingress_accepts_large_oauth_redirects() -> None:
+    """The outer nginx must accept the same response headers as the console."""
+    annotations = _render_console_ingress()["metadata"]["annotations"]
+    prefix = "nginx.ingress.kubernetes.io/"
+    assert annotations[prefix + "proxy-buffer-size"] == "32k"
+    assert annotations[prefix + "proxy-buffers-number"] == "4"
+    assert annotations[prefix + "proxy-busy-buffers-size"] == "64k"
+
+
 def test_ingress_annotations_stay_overridable() -> None:
     """An operator's own annotation value must win over the chart default."""
     rendered = _render_console_ingress(

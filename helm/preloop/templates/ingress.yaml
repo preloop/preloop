@@ -34,7 +34,11 @@ metadata:
     configuration snippet. Operator-supplied `ingress.annotations` are merged
     last and therefore win.
   */}}
+  {{- /* Match console nginx for OAuth redirects with long scope lists. */}}
   {{- $annotations := dict
+        "nginx.ingress.kubernetes.io/proxy-buffer-size" "32k"
+        "nginx.ingress.kubernetes.io/proxy-buffers-number" "4"
+        "nginx.ingress.kubernetes.io/proxy-busy-buffers-size" "64k"
         "nginx.ingress.kubernetes.io/proxy-read-timeout" (include "preloop.gatewayReadTimeout" .)
         "nginx.ingress.kubernetes.io/proxy-send-timeout" (include "preloop.gatewaySendTimeout" .)
         "nginx.ingress.kubernetes.io/proxy-connect-timeout" $proxy.connectTimeout

@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from http.client import HTTPConnection
 from pathlib import Path
 from typing import Dict, Iterator, List, Tuple
 
@@ -51,9 +52,17 @@ SECURITY = {
     ),
     "content-security-policy": LEGACY_CSP,
 }
+# Keep each nginx directive below its parser's 4 KiB limit.
+SCOPE_CHUNK = "resource%3Aread+" * 64
 STUB_API_CONF = """
 server {
     listen 80;
+    location = /api/v1/mcp-servers/example/oauth/authorize {
+        set $chunk "SCOPE_CHUNK";
+        set $scopes "$chunk$chunk$chunk$chunk$chunk";
+        add_header Set-Cookie "binding=example; HttpOnly; SameSite=Lax";
+        return 302 "https://example.com/authorize?scope=$scopes$scopes";
+    }
     location /api/v1/oauth-callback {
         add_header Strict-Transport-Security "max-age=5" always;
         add_header Referrer-Policy "no-referrer" always;
@@ -66,7 +75,7 @@ server {
         return 200 '{"status":"ok"}';
     }
 }
-"""
+""".replace("SCOPE_CHUNK", SCOPE_CHUNK)
 
 
 def _nginx_image() -> str:
@@ -221,6 +230,23 @@ def test_security_headers_on_every_route_class(
     for name, value in SECURITY.items():
         assert _values(headers, name) == [value], f"{path}: {name}"
     assert _values(headers, "x-xss-protection") == []
+
+
+def test_long_oauth_redirect_through_nginx(stack: Dict[str, int]) -> None:
+    """Forward a large provider redirect intact without following it."""
+    connection = HTTPConnection("127.0.0.1", stack["default"], timeout=5)
+    try:
+        connection.request("GET", "/api/v1/mcp-servers/example/oauth/authorize")
+        response = connection.getresponse()
+        assert response.status == 302
+        expected = "https://example.com/authorize?scope=" + SCOPE_CHUNK * 10
+        assert response.getheader("Location") == expected
+        assert (
+            response.getheader("Set-Cookie")
+            == "binding=example; HttpOnly; SameSite=Lax"
+        )
+    finally:
+        connection.close()
 
 
 def test_cache_and_cors_headers_unchanged(stack: Dict[str, int]) -> None:
