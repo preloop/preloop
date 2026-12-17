@@ -83,3 +83,78 @@ export function deviceShape(path: string): ConsoleRouteShape {
     ],
   };
 }
+
+/** Devices sections that keep today's fleet body inside the new frame. */
+export type DevicesSection = 'roster' | 'settings' | 'map';
+
+const SECTION_COPY: Record<DevicesSection, [string, string]> = {
+  roster: ['Roster', 'The machines you expect, compared with what reports.'],
+  settings: [
+    'Coverage settings',
+    'Which fleet rules run, their thresholds and where alerts go.',
+  ],
+  map: ['Map', 'People, machines, agents and providers seen recently.'],
+};
+
+/**
+ * The section of Devices a fleet address names, when it opens in the frame.
+ *
+ * @param search - The address query.
+ * @returns The section, or null for the device list, a fleet device or Classic.
+ */
+export function devicesSection(search: string): DevicesSection | null {
+  const params = new URLSearchParams(search);
+  if (params.get('device') || params.get('classic') === '1') return null;
+  const tab = params.get('tab');
+  if (tab === 'roster' || tab === 'settings') return tab;
+  if ((!tab || tab === 'devices') && params.get('view') === 'canvas')
+    return 'map';
+  return null;
+}
+
+/**
+ * Roster, coverage settings or Map in the Devices frame: the same page menu
+ * as the list, without the section shown, and no list toolbar.
+ */
+export function devicesSectionShape(
+  section: DevicesSection,
+  permissions: string[] | null,
+  manageFleet = false
+): ConsoleRouteShape {
+  const base = devicesShape(permissions, manageFleet);
+  const [heading, state] = SECTION_COPY[section];
+  return {
+    heading,
+    state,
+    action: base.action,
+    more: base.more?.filter((link) => link.label !== heading),
+    reader: true,
+  };
+}
+
+/**
+ * Where a classic fleet finding link opens in the new console.
+ *
+ * ``?device=fp:<fingerprint>&finding=<id>`` names one finding on a
+ * discovered machine, so it opens that machine's Findings tab with the
+ * finding selected. Other fleet keys have no device page and stay on the
+ * fleet detail, as does an explicit ``classic=1``.
+ *
+ * @param search - The fleet address query.
+ * @returns The device page address, or null to keep today's page.
+ */
+export function findingDeviceHref(search: string): string | null {
+  const params = new URLSearchParams(search);
+  const key = params.get('device') ?? '';
+  const finding = params.get('finding') ?? '';
+  const match = /^fp:([0-9a-f]{64})$/.exec(key);
+  if (!match || !finding || params.get('classic') === '1') return null;
+  return (
+    `/console/devices/${match[1]}?tab=findings&finding=` +
+    encodeURIComponent(finding)
+  );
+}
+
+/** Coverage settings at the rule a finding came from. */
+export const ruleSettingsHref = (rule: string): string =>
+  '/console/devices?tab=settings#rule-' + encodeURIComponent(rule);

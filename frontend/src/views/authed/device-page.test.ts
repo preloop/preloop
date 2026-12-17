@@ -502,6 +502,82 @@ describe('Device page (new console)', () => {
     ).to.equal(false);
   });
 
+  it('selects a linked finding and links it to its extension, rule and alerts', async () => {
+    serve({ body: summary({ open_findings: 2 }) });
+    const findings = sinon.stub().resolves([
+      finding('f-1', 'open', '2026-12-15T00:00:00Z'),
+      finding('f-2', 'open', '2026-12-14T00:00:00Z', {
+        rule: 'unapproved_extension',
+        evidence: {
+          extension_id: 'tools/review helper',
+          kind: 'skill',
+          agent_kind: 'claude_code',
+        },
+      }),
+    ]);
+    const { page } = await mount(
+      '?tab=findings&finding=f-2',
+      deps({ findings, fleet: async () => ({ view: true, manage: true }) })
+    );
+    await waitUntil(() => page().querySelector('[data-finding="f-2"]'));
+    const root = page();
+    const row = root.querySelector<HTMLElement>('[data-finding="f-2"]')!;
+    await waitUntil(() => root.activeElement === row);
+    expect(row.getAttribute('aria-current')).to.equal('true');
+    expect(
+      root.querySelector('[data-finding="f-1"]')!.hasAttribute('aria-current')
+    ).to.equal(false);
+    const links = Object.fromEntries(
+      [...row.querySelectorAll<HTMLAnchorElement>('.finding-links a')].map(
+        (a) => [a.textContent!.trim(), a.getAttribute('href')]
+      )
+    );
+    expect(links['Review extension']).to.equal(
+      '/console/agents/extensions/claude_code/skill/tools%2Freview%20helper?fingerprint=' +
+        FP
+    );
+    expect(links['Rule settings']).to.equal(
+      '/console/devices?tab=settings#rule-unapproved_extension'
+    );
+    expect(links['Alert channels']).to.equal(
+      '/console/devices?tab=settings#rule-unapproved_extension-channels'
+    );
+    // The classic per-finding evidence stays reachable, collapsed.
+    expect(
+      row.querySelector('details.finding-evidence pre')!.textContent
+    ).to.contain('tools/review helper');
+    // No classic detour.
+    for (const href of Object.values(links))
+      expect(href).not.to.contain('classic=1');
+  });
+
+  it('hides rule and alert links without fleet management and names a gone finding', async () => {
+    serve({ body: summary({ open_findings: 1 }) });
+    const findings = sinon.stub().resolves([
+      finding('f-1', 'open', '2026-12-15T00:00:00Z', {
+        rule: 'unapproved_extension',
+        evidence: {
+          extension_id: 'helper',
+          kind: 'skill',
+          agent_kind: 'claude_code',
+        },
+      }),
+    ]);
+    const { page } = await mount(
+      '?tab=findings&finding=f-9',
+      deps({ findings })
+    );
+    await waitUntil(() => page().querySelector('[data-finding="f-1"]'));
+    const root = page();
+    const labels = [...root.querySelectorAll('.finding-links a')].map((a) =>
+      a.textContent!.trim()
+    );
+    expect(labels).to.deep.equal(['Review extension']);
+    expect(text(root.querySelector('[data-testid=finding-gone]')!)).to.contain(
+      'no longer recorded'
+    );
+  });
+
   it('keeps a refused findings read inside the tab and the page scope alive', async () => {
     serve();
     const { DirectoryError } = await import('../../components/tool-directory');
