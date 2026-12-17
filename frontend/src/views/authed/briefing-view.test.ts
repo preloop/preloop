@@ -5,7 +5,7 @@ import {
   loadNavigation,
 } from '../../utils/console-preferences';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
-import { setViewport } from '@web/test-runner-commands';
+import { sendMouse, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import type { ConsolePlan } from '../../console-plan-api';
@@ -31,6 +31,7 @@ import {
   pinsFitBeside,
   PINS_BESIDE_MIN_WIDTH,
   type BriefingView,
+  PLAN_HOLD_MS,
 } from './briefing-view';
 import './briefing-view';
 
@@ -144,9 +145,12 @@ describe('Home in the new frame', () => {
 
   it('orders Needs you, Your plan, then the operator sections', async () => {
     const view = await mount();
-    const order = [...view.shadowRoot!.querySelector('.stack')!.children].map(
-      (el) => el.localName
-    );
+    // The plan's holder is layout-neutral: its parts are items of the stack.
+    const order = [...view.shadowRoot!.querySelector('.stack')!.children]
+      .flatMap((el) =>
+        el.classList.contains('plan-hold') ? [...el.children] : [el]
+      )
+      .map((el) => el.localName);
     // Next steps and its dialogs follow the sections once they settle.
     expect(order).to.deep.equal([
       'inbox-needs-you',
@@ -160,6 +164,157 @@ describe('Home in the new frame', () => {
       )
     ).to.deep.equal(['briefing-sections', 'pinned-views']);
     expect(view.shadowRoot!.querySelector('h1')!.textContent).to.equal('Home');
+  });
+
+  describe('a plan that arrives before the queue above it', () => {
+    let finishInbox: () => void;
+    let inbox: Promise<void>;
+    let inboxBody: () => Response;
+    const rows = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        id: `failure:flow-${i}:tool_error`,
+        kind: 'failures',
+        priority: 4,
+        deadline: null,
+        requested_at: asOf,
+        decided_at: null,
+        revision: '1',
+        eligible: true,
+        title: `Example flow ${i} failed with a title long enough to wrap`,
+        detail: 'Tool error',
+        evidence: {},
+        case_id: null,
+        fingerprint: null,
+        state: 'waiting',
+      }));
+
+    beforeEach(() => {
+      inbox = new Promise((resolve) => (finishInbox = resolve));
+      inboxBody = () =>
+        json({ items: rows(3), next_cursor: null, waiting: 3, by_kind: {} });
+    });
+
+    const mountEarly = async (): Promise<BriefingView> => {
+      const fetch = window.fetch as sinon.SinonStub;
+      fetch.withArgs(sinon.match(/console\/inbox/)).callsFake(async () => {
+        await inbox;
+        return inboxBody();
+      });
+      const view = await fixture<BriefingView>(
+        html`<briefing-view></briefing-view>`
+      );
+      await waitUntil(() => view.shadowRoot!.querySelector('outcome-rail'));
+      return view;
+    };
+    const hold = (view: BriefingView) =>
+      view.shadowRoot!.querySelector<HTMLElement>('.plan-hold')!;
+    // Layout position below the page header: the page's shared entrance
+    // moves the whole page together and is not a shift of the plan.
+    const railTop = (view: BriefingView) => {
+      const root = view.shadowRoot!;
+      return (
+        root.querySelector<HTMLElement>('outcome-rail')!.offsetTop -
+        root.querySelector<HTMLElement>('.head')!.offsetTop
+      );
+    };
+
+    for (const width of [390, 820, 1280, 1440])
+      it(`keeps its controls inert until the queue has rows at ${width}`, async () => {
+        await setViewport({ width, height: 900 });
+        const view = await mountEarly();
+        expect(hold(view).inert).to.equal(true);
+        expect(hold(view).getAttribute('aria-busy')).to.equal('true');
+        // The plan keeps its place in the order and its real size.
+        expect(
+          view.shadowRoot!.querySelector('outcome-rail')!.offsetHeight
+        ).to.be.greaterThan(0);
+        finishInbox();
+        await waitUntil(() => !hold(view).inert);
+        expect(hold(view).hasAttribute('aria-busy')).to.equal(false);
+        const settled = railTop(view);
+        await new Promise((r) => setTimeout(r, 150));
+        // Released only after the queue's last move: the controls stay put.
+        expect(railTop(view)).to.equal(settled);
+      });
+
+    it('turns away a real click on the held plan, then accepts it', async () => {
+      await setViewport({ width: 1280, height: 900 });
+      const view = await mountEarly();
+      const rail = view.shadowRoot!.querySelector('outcome-rail')!;
+      let clicks = 0;
+      rail.addEventListener('click', () => clicks++);
+      const at = (): [number, number] => {
+        const box = rail.getBoundingClientRect();
+        return [Math.round(box.left + 12), Math.round(box.top + 12)];
+      };
+      await sendMouse({ type: 'click', position: at() });
+      expect(clicks).to.equal(0);
+      expect(rail.matches(':focus-within')).to.equal(false);
+      finishInbox();
+      await waitUntil(() => !hold(view).inert);
+      await new Promise((r) => setTimeout(r, 150));
+      await sendMouse({ type: 'click', position: at() });
+      expect(clicks).to.equal(1);
+    });
+
+    it('never holds or dims the plan on a warm return', async () => {
+      const cache = new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      });
+      setConsoleSession({ enabled: true, permissions: [], cache });
+      finishInbox();
+      const first = await mountEarly();
+      await waitUntil(() => !hold(first).inert);
+      first.remove();
+      // The second visit's reads hang: only the saved reads paint it.
+      inbox = new Promise(() => undefined);
+      const view = await fixture<BriefingView>(
+        html`<briefing-view></briefing-view>`
+      );
+      await waitUntil(() => view.shadowRoot!.querySelector('outcome-rail'));
+      await waitUntil(() => !hold(view).inert, 'held on a warm return', {
+        timeout: 100,
+      });
+      await new Promise((r) => setTimeout(r, 200));
+      const rail = view.shadowRoot!.querySelector('outcome-rail')!;
+      expect(getComputedStyle(rail).opacity).to.equal('1');
+      cache.dispose();
+    });
+
+    it('releases at once when nothing waits, and Home takes the space', async () => {
+      inboxBody = () =>
+        json({ items: [], next_cursor: null, waiting: 0, by_kind: {} });
+      const view = await mountEarly();
+      finishInbox();
+      await waitUntil(() => !hold(view).inert);
+      expect(
+        view.shadowRoot!.querySelector('inbox-needs-you')!.hidden
+      ).to.equal(true);
+    });
+
+    it('releases when the queue fails, keeping its Retry', async () => {
+      inboxBody = () => json({ detail: 'unavailable' }, 500);
+      const view = await mountEarly();
+      finishInbox();
+      await waitUntil(() => !hold(view).inert);
+      const strip = view.shadowRoot!.querySelector('inbox-needs-you')!;
+      expect(strip.shadowRoot!.textContent).to.contain('Retry');
+    });
+
+    it('releases after a bounded wait when the queue read hangs', async () => {
+      const view = await mountEarly();
+      const started = performance.now();
+      expect(hold(view).inert).to.equal(true);
+      await waitUntil(() => !hold(view).inert, 'still held', {
+        timeout: PLAN_HOLD_MS + 1500,
+      });
+      expect(performance.now() - started).to.be.lessThan(PLAN_HOLD_MS + 1000);
+      finishInbox();
+    });
   });
 
   it('keeps operator sections in place while checking an empty plan', async () => {
