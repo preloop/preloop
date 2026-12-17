@@ -513,6 +513,42 @@ describe('Device page (new console)', () => {
     expect(session.cache.disposed).to.equal(false);
   });
 
+  it('drops warm findings after a refusal and does not show them on the next visit', async () => {
+    serve();
+    const { DirectoryError } = await import('../../components/tool-directory');
+    const findings = sinon.stub();
+    findings
+      .onFirstCall()
+      .resolves([finding('warm', 'open', '2026-12-14T00:00:00Z')]);
+    findings.rejects(new DirectoryError('No.', 403));
+    const first = await mount('?tab=findings', deps({ findings }));
+    await waitUntil(() => first.page().querySelector('[data-finding]'));
+    // The refresh on the next visit is refused: the warm row goes away.
+    const second = await mount('?tab=findings', deps({ findings }));
+    await waitUntil(() =>
+      text(second.page()).includes('You cannot see fleet findings here.')
+    );
+    expect(second.page().querySelector('[data-finding]')).to.equal(null);
+    expect(text(second.page())).not.to.contain('Agent quiet warm');
+    // A third visit starts cold: nothing cached is shown before the reply.
+    let release!: () => void;
+    findings.callsFake(
+      () =>
+        new Promise((_, reject) => {
+          release = () => reject(new DirectoryError('No.', 403));
+        })
+    );
+    const third = await mount('?tab=findings', deps({ findings }));
+    await waitUntil(() => findings.callCount === 3);
+    expect(third.page().querySelector('[data-finding]')).to.equal(null);
+    expect(text(third.page())).not.to.contain('Agent quiet warm');
+    release();
+    await waitUntil(() =>
+      text(third.page()).includes('You cannot see fleet findings here.')
+    );
+    expect(session.cache.disposed).to.equal(false);
+  });
+
   it('says when findings are unavailable and when the read fails, with Retry', async () => {
     serve();
     const { DirectoryError } = await import('../../components/tool-directory');

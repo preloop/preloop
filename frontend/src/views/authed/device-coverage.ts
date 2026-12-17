@@ -1306,7 +1306,11 @@ export class DeviceCoverage extends LitElement {
     const generation = this.askGeneration;
     return html`<dialog
       aria-labelledby="ask-title"
-      @close=${() => {
+      @close=${(e: Event) => {
+        // Lit rebinds this listener on the same element, so a close queued
+        // before a reopen arrives with the new generation: the dialog being
+        // open again marks it as stale.
+        if ((e.currentTarget as HTMLDialogElement).open) return;
         if (generation === this.askGeneration) this.asking = null;
       }}
       @cancel=${() => (this.asking = null)}
