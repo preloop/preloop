@@ -17,6 +17,7 @@ import {
   hostedReadOnlyReason,
   hostedTalkPath,
   NO_ACCESS,
+  NO_ACCESS_HELP,
   readOnlyReason,
   sessionFacts,
   sessionTabs,
@@ -601,6 +602,121 @@ describe('session-case-view', () => {
     expect(frame(el)!.noAccess).to.equal(NO_ACCESS);
     expect(shadow(el, 'preloop-session-observer')).to.equal(null);
     expect(document.title).to.contain(NO_ACCESS);
+  });
+
+  describe('no access', () => {
+    const accessCalls = (): string[] =>
+      (window.fetch as sinon.SinonStub).args
+        .map(([input]) => new URL(String(input), location.origin).pathname)
+        .filter((path) => /access-request|effective-access/.test(path));
+    const visibleText = (el: Element): string =>
+      frame(el)!.shadowRoot!.textContent ?? '';
+
+    for (const status of [403, 404]) {
+      it(`gives the same generic guidance and no request action on ${status}`, async () => {
+        summary = () => json({ detail: 'Not found' }, status);
+        const el = await mount();
+        await frame(el)!.updateComplete;
+        const root = frame(el)!.shadowRoot!;
+        expect(root.querySelector('h1')!.textContent!.trim()).to.equal(
+          NO_ACCESS
+        );
+        expect(
+          root.querySelector('[data-testid="no-access-help"]')!.textContent
+        ).to.equal(NO_ACCESS_HELP);
+        const link = root.querySelector<HTMLAnchorElement>(
+          '[data-testid="no-access-link"]'
+        )!;
+        expect(link.getAttribute('href')).to.equal('/console/sessions');
+        expect(link.textContent!.trim()).to.equal('Go to Sessions');
+        expect(root.querySelector('button,sl-button')).to.equal(null);
+        expect(
+          el.shadowRoot!.querySelector('access-request-dialog')
+        ).to.equal(null);
+        expect(visibleText(el)).not.to.contain(ID);
+        expect(visibleText(el)).not.to.contain('Check refund retries');
+        expect(accessCalls()).to.deep.equal([]);
+      });
+    }
+
+    it('keeps a way out of a session window that is unavailable', async () => {
+      summary = () => json({ detail: 'Not found' }, 404);
+      const el = await mount('?window=1&mode=live');
+      await frame(el)!.updateComplete;
+      await setViewport({ width: 390, height: 844 });
+      expect(frame(el)!.compact).to.equal(true);
+      const root = frame(el)!.shadowRoot!;
+      expect(root.querySelector('.crumb')).to.equal(null);
+      expect(
+        root
+          .querySelector('[data-testid="no-access-link"]')!
+          .getAttribute('href')
+      ).to.equal('/console/sessions');
+      const target = root
+        .querySelector('[data-testid="no-access-link"]')!
+        .getBoundingClientRect();
+      expect(target.height).to.be.at.least(44);
+    });
+
+    it('focuses the heading, then the link is next by keyboard', async () => {
+      summary = () => json({ detail: 'Not found' }, 404);
+      const el = await mount();
+      await frame(el)!.updateComplete;
+      const root = frame(el)!.shadowRoot!;
+      await waitUntil(() => root.activeElement?.tagName === 'H1');
+      await sendKeys({ press: 'Tab' });
+      expect(root.activeElement?.getAttribute('data-testid')).to.equal(
+        'no-access-link'
+      );
+    });
+
+    it('clears a loaded session on scope loss and stops reading', async () => {
+      const el = await mount();
+      expect(frame(el)!.heading).to.contain('Check refund retries');
+      expect(shadow(el, '[data-testid="no-access-link"]')).to.equal(null);
+      summary = () => json({}, 403);
+      el['refresh']();
+      await waitUntil(() => !!frame(el)?.noAccess);
+      await frame(el)!.updateComplete;
+      expect(frame(el)!.heading).to.equal('');
+      expect(visibleText(el)).not.to.contain('Check refund retries');
+      const reads = resolves;
+      el['refresh']();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(resolves).to.equal(reads);
+      expect(accessCalls()).to.deep.equal([]);
+    });
+
+    it('shows no guidance while a delayed read is pending or once authorized', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const original = summary;
+      summary = () => original();
+      (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+        const url = new URL(String(input), location.origin);
+        if (url.pathname === '/api/v1/sessions/resolve') {
+          resolves++;
+          await gate;
+          return summary();
+        }
+        return json({ items: [], total: 0 }, 404);
+      });
+      history.replaceState(null, '', `/console/sessions/${ID}?mode=live`);
+      setConsoleSession({ enabled: true, permissions: null, cache });
+      const el = await fixture<SessionCaseView>(
+        html`<session-case-view></session-case-view>`
+      );
+      await waitUntil(() => !!frame(el));
+      expect(frame(el)!.noAccess).to.equal('');
+      expect(
+        frame(el)!.shadowRoot!.querySelector('[data-testid="no-access-help"]')
+      ).to.equal(null);
+      release();
+      await waitUntil(() => frame(el)!.heading !== '');
+      expect(
+        frame(el)!.shadowRoot!.querySelector('[data-testid="no-access-help"]')
+      ).to.equal(null);
+    });
   });
 
   it('defaults ended sessions to Replay with days and known control facts only', async () => {
