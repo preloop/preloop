@@ -286,6 +286,20 @@ describe('inbox-notice: unpriced models', () => {
     dismiss.click();
     await waitUntil(() => text(element).includes('Dismissed for you'));
     expect(text(element)).to.contain('Undo');
+    // Undo by keyboard hands focus back to Dismiss for me, not the page.
+    fetchStub.resolves(json(null, 204));
+    const undo = [
+      ...element.shadowRoot!.querySelectorAll<HTMLButtonElement>('button.link'),
+    ].find((b) => b.textContent!.trim() === 'Undo')!;
+    undo.focus();
+    undo.click();
+    await waitUntil(() => text(element).includes('Dismiss for me'));
+    await waitUntil(
+      () =>
+        element.shadowRoot!.activeElement?.textContent?.trim() ===
+        'Dismiss for me',
+      'focus returns to Dismiss for me'
+    );
     const missing = await mount(gapRow(), null, true);
     expect(hrefs(missing).map((a) => a.href)).to.include(
       '/console/inbox?item=' + encodeURIComponent(`price:${ALIAS}`)
