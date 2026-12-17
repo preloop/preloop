@@ -56,6 +56,23 @@ export interface Proposal {
   rolled_back?: boolean;
 }
 
+/** Neutral sentences for a refused receipt; neither confirms that it exists. */
+export const RECEIPT_UNAVAILABLE =
+  'The Preloop agent is unavailable, so this contribution cannot be shown.';
+export const RECEIPT_PRIVATE =
+  'Only the requester can read the private submission.';
+
+/**
+ * A 403 or 404 on this optional read refuses the receipt, not the session that
+ * hosts it. Carry the status under another key so the shared cache keeps the
+ * session (it disposes on any 401 or 403). A 401 passes through unchanged.
+ */
+class ReceiptRefused extends Error {
+  constructor(readonly refused: 403 | 404) {
+    super('Contribution receipt refused');
+  }
+}
+
 export const proposalPath = (id: string): string =>
   '/contribution/' + encodeURIComponent(id);
 
@@ -246,11 +263,11 @@ export class ContributionResult extends LitElement {
       void this.load();
   }
 
-  private revoke(): void {
+  private revoke(reason = RECEIPT_PRIVATE): void {
     this.generation++;
     this.receipt = undefined;
     this.denied = true;
-    this.error = 'Only the requester can read the private submission.';
+    this.error = reason;
   }
 
   private async load(check = false): Promise<void> {
@@ -267,8 +284,18 @@ export class ContributionResult extends LitElement {
         await recordRead(path + '/check', undefined, {});
         if (generation !== this.generation) return;
       }
-      const { hit, refresh } = cache.read<Proposal>({ resource }, (signal) =>
-        recordRead<Proposal>(path, signal)
+      const { hit, refresh } = cache.read<Proposal>(
+        { resource },
+        async (signal) => {
+          try {
+            return await recordRead<Proposal>(path, signal);
+          } catch (error) {
+            const status = readStatus(error);
+            if (status === 403 || status === 404)
+              throw new ReceiptRefused(status);
+            throw error;
+          }
+        }
       );
       if (
         hit &&
@@ -293,9 +320,11 @@ export class ContributionResult extends LitElement {
       this.error = '';
     } catch (error) {
       if (generation !== this.generation) return;
-      if ([401, 403, 404].includes(readStatus(error) ?? 0)) {
+      const status =
+        error instanceof ReceiptRefused ? error.refused : readStatus(error);
+      if ([401, 403, 404].includes(status ?? 0)) {
         cache.invalidate(resource);
-        this.revoke();
+        this.revoke(status === 403 ? RECEIPT_UNAVAILABLE : RECEIPT_PRIVATE);
       } else this.error = 'Could not verify yet. Check again.';
     } finally {
       if (generation === this.generation) this.busy = false;
@@ -313,7 +342,10 @@ export class ContributionResult extends LitElement {
 
   render(): unknown {
     const row = this.receipt;
-    if (this.denied) return html`<p role="alert">${this.error}</p>`;
+    if (this.denied)
+      return html`<section tabindex="-1" aria-label="Preloop contribution">
+        <p role="alert">${this.error}</p>
+      </section>`;
     if (!row && !this.error)
       return html`<section aria-busy="true">
         Preloop contribution<sl-skeleton></sl-skeleton
