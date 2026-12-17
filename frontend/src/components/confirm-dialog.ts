@@ -11,6 +11,8 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 export interface ConfirmDialogOptions {
   title: string;
   message: string;
+  /** Dismiss this question when its owner goes away. */
+  signal?: AbortSignal;
   /** Extra muted line under the message, for consequences worth spelling out. */
   detail?: string;
   content?: HTMLElement;
@@ -35,6 +37,10 @@ export class ConfirmDialog extends LitElement {
   @state() private isOpen = false;
 
   private readonly remembered = new Set<string>();
+  private readonly dismiss = (): void => {
+    this.cancel();
+    this.options = null;
+  };
   private readonly clearRemembered = () => {
     this.remembered.clear();
     if (this.options?.rememberKey && this.isOpen) this.cancel();
@@ -47,6 +53,7 @@ export class ConfirmDialog extends LitElement {
 
   disconnectedCallback(): void {
     window.removeEventListener('auth-change', this.clearRemembered);
+    this.options?.signal?.removeEventListener('abort', this.dismiss);
     this.clearRemembered();
     super.disconnectedCallback();
   }
@@ -85,13 +92,16 @@ export class ConfirmDialog extends LitElement {
 
   /** Opens the dialog and resolves once the operator answers. */
   ask(options: ConfirmDialogOptions): Promise<boolean> {
+    if (options.signal?.aborted) return Promise.resolve(false);
     if (options.rememberKey && this.remembered.has(options.rememberKey))
       return Promise.resolve(true);
     this.remember = false;
     // A second ask while one is pending cancels the first rather than
     // stranding its caller in a promise that never settles.
     this.settle(false);
+    this.options?.signal?.removeEventListener('abort', this.dismiss);
     this.options = options;
+    options.signal?.addEventListener('abort', this.dismiss, { once: true });
     this.settled = false;
     const promise = new Promise<boolean>((resolve) => {
       this.resolver = resolve;

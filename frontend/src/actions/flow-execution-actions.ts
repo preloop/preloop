@@ -90,10 +90,12 @@ export function canStopExecution(
  * Stopping destroys work in progress and cannot be undone from the console,
  * so every surface that offers it asks the same question in the same words.
  */
-export function confirmStopExecution(execution: {
-  flow_name?: string | null;
-}): Promise<boolean> {
+export function confirmStopExecution(
+  execution: { flow_name?: string | null },
+  signal?: AbortSignal
+): Promise<boolean> {
   return confirmDialog({
+    signal,
     title: 'Cancel run',
     message: `Stop the run of "${execution.flow_name || 'this flow'}"?`,
     detail:
@@ -149,10 +151,12 @@ export function retryConfirmDetail(options: RetryConfirmOptions): string {
 }
 
 export function confirmRetryExecution(
-  options: RetryConfirmOptions
+  options: RetryConfirmOptions,
+  signal?: AbortSignal
 ): Promise<boolean> {
   const label = retryLabel(options.status);
   return confirmDialog({
+    signal,
     title: label,
     message: executionSucceeded(options.status)
       ? `Run "${options.flow_name || 'this flow'}" again?`
