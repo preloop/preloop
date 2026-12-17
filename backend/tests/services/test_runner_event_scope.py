@@ -62,6 +62,7 @@ async def test_runner_scopes_before_publish_and_preserves_stamp(
         RUN, {**FRAME, "account_id": OTHER, "flow_id": OTHER}
     )
     stamp.assert_awaited_once_with(FRAME)
+    assert publish.await_args is not None
     subject, encoded = publish.await_args.args
     assert subject == f"flow-updates.{RUN}"
     assert json.loads(encoded) == {**FRAME, "seq": 7}

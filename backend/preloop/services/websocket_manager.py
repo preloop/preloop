@@ -21,7 +21,7 @@ from sqlalchemy.exc import (
 from preloop.sync.services.event_bus import get_task_publisher
 from preloop.sync.services.realtime_publisher import PERSISTED_FLAG
 from preloop.models.db.session import get_db_session as get_db
-from preloop.services.realtime_visibility import execution_scope
+from preloop.services.realtime_visibility import can_share_event
 from preloop.services.account_realtime import (
     ACCOUNT_REALTIME_TOPICS,
     ACCOUNT_TOPIC_PRESENCE,
@@ -366,25 +366,9 @@ async def persist_execution_log(execution_id: str, log_data: dict) -> None:
     NATS runs each subscription's callbacks in its own worker. Waiting here
     pauses only the persister, not the client reader or realtime subscriptions.
     """
-    persistence_id = str(uuid.uuid4())
-    payload = log_data.get("payload") or {}
-    container_id, ordinal = (
-        payload.get("docker_container_id"),
-        payload.get("docker_log_ordinal"),
-    )
-    if (
-        log_data.get("type") == "agent_log_line"
-        and isinstance(container_id, str)
-        and len(container_id) == 64
-        and type(ordinal) is int
-        and ordinal > 0
-    ):
-        from preloop.models.crud.flow_execution_log import docker_log_id
+    from preloop.services.execution_realtime import log_entry
 
-        persistence_id = docker_log_id(execution_id, container_id, ordinal)
-    await get_log_queue().put(
-        (execution_id, {**log_data, "_persistence_id": persistence_id})
-    )
+    await get_log_queue().put(log_entry(execution_id, log_data))
 
 
 @dataclass(frozen=True)
@@ -806,23 +790,21 @@ class WebSocketManager:
                         f"Broadcasting {msg_type} to account_id={account_id}, "
                         f"matching_connections=0"
                     )
+                    return
         else:
             logger.info(
                 f"Broadcasting {msg_type} to all {len(self.active_connections)} connections"
             )
 
-        if msg_type == "agent_log_line":
-            if not account_id or data.get("account_id") != account_id:
-                return
-            execution_id, flow_id = data.get("execution_id"), data.get("flow_id")
-            if not execution_id or not flow_id or not self.active_connections:
-                return
-            if await execution_scope(execution_id) != (account_id, flow_id):
-                return
+        if not self.active_connections:
+            return
 
         topic = self.resolve_topic(data)
-        sent_count = 0
         encoded = json.dumps(data)
+        if not await can_share_event(data, account_id):
+            return
+
+        sent_count = 0
         for connection_id, connection in list(self.active_connections.items()):
             if account_id is not None:
                 conn_account = self.connection_accounts.get(connection_id)

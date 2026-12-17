@@ -2377,6 +2377,20 @@ class FlowExecutionOrchestrator:
                     )
                     return
 
+            from preloop.services.realtime_visibility import can_share_event
+
+            if not await can_share_event(message, message.get("account_id")):
+                # The shared subject also feeds the log persister. When
+                # withholding the live copy, keep that write local instead.
+                if not stored_log_id:
+                    from preloop.services.db_executor import run_db_async
+                    from preloop.services.execution_realtime import log_entry
+
+                    entry = log_entry(str(self.execution_log.id), message)
+                    await run_db_async(
+                        lambda db: crud_flow_execution_log.append_logs(db, [entry])
+                    )
+                return
             await self.nats_client.publish(subject, encoded_message)
             logger.debug(f"Published {message_type} to NATS subject '{subject}'")
         except Exception as e:
