@@ -20,6 +20,7 @@ export interface MCPServer {
   status: string;
   last_error?: string | null;
   added_by?: string | null;
+  owner_user_id?: string | null;
   connection_state?:
     'disconnected' | 'connecting' | 'connected' | 'reconnect_required';
   created_at: string;

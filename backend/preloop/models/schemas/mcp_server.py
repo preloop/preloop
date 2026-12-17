@@ -319,6 +319,7 @@ class MCPServerResponse(MCPServerBase):
     last_error: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+    owner_user_id: UUID | None = None
     added_by: str | None = Field(None, description="Recorded server creator")
     connection_state: (
         Literal["disconnected", "connecting", "connected", "reconnect_required"] | None

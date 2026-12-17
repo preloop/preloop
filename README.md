@@ -180,7 +180,7 @@ Governance itself is open source: the firewall, the gateway, every model provide
 |---|:---:|:---:|
 | Firewall, gateway, flows, runners, approvals, budgets, audit trail | Yes | Yes |
 | Several users, invitations and teams on one account | Yes | Yes |
-| Roles, RBAC/ABAC and resource access rules | No | Yes |
+| Custom roles, RBAC/ABAC and resource access rules | No | Yes |
 | Single sign-on (OIDC, SAML) with IdP group mapping | No | Yes |
 | Budgets per user or team; multi-approver routing, quorum and escalations | No | Yes |
 | Subaccounts, pooled billing, governance reviews, advanced reporting | No | Yes |

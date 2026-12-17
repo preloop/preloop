@@ -214,6 +214,7 @@ from preloop.services.member_scope import (
     own_work_user_id,
     restrict_session_list,
     ensure_can_manage_agent,
+    ensure_rules_preserved,
     ensure_can_manage_agents,
 )
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
@@ -3627,6 +3628,9 @@ async def delete_account_managed_agent(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
 
+    await run_db_off_loop(
+        lambda: ensure_rules_preserved(db, current_user, agent_id=agent.id)
+    )
     subscriptions = crud_ai_model.agent_subscription_models(
         db, account_id=account.id, agent_id=agent.id, for_update=detach_subscriptions
     )

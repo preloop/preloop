@@ -161,6 +161,7 @@ export class ToolRulePage extends LitElement {
     describe = false
   ): void {
     this.scoped = true;
+    this.proposing = false;
     const version = ++this.loadVersion;
     this.canSimulate = false;
     void Promise.all([getUserProfile(), getFeatures()])
@@ -241,6 +242,7 @@ export class ToolRulePage extends LitElement {
   private models: ModelIORule[] = [];
   @state() private canWorkflows = false;
   private canTools = false;
+  private proposing = false;
   private canModels = false;
   private mcpDefault: McpDefault | null = null;
   private nativeDefault: boolean | null = null;
@@ -311,15 +313,21 @@ export class ToolRulePage extends LitElement {
       !id ||
       this.saving ||
       !(await confirmDialog({
-        title: 'Delete rule',
-        message: 'Delete this rule? This cannot be undone.',
-        confirmLabel: 'Delete rule',
+        title: this.proposing ? 'Propose removal' : 'Delete rule',
+        message: this.proposing
+          ? 'This rule will stay active until a policy manager approves its removal.'
+          : 'Delete this rule? This cannot be undone.',
+        confirmLabel: this.proposing ? 'Propose removal' : 'Delete rule',
         variant: 'danger',
       }))
     )
       return;
     this.saving = true;
     try {
+      if (this.proposing) {
+        await this.submitProposal(true);
+        return;
+      }
       if (this.editing) await deleteAccessRule(id);
       else await deleteModelIORule(id);
       this.finish('Rule deleted.');
@@ -402,10 +410,17 @@ export class ToolRulePage extends LitElement {
         profile.permissions,
         'manage_approval_workflows'
       );
-      this.canTools = hasPermission(profile.permissions, 'manage_tools');
+      this.proposing =
+        features?.features?.rbac === true &&
+        hasPermission(profile.permissions, 'view_policies') &&
+        !hasPermission(profile.permissions, 'manage_policies');
+      this.canTools = this.proposing
+        ? hasPermission(profile.permissions, 'view_tools')
+        : hasPermission(profile.permissions, 'manage_tools');
       this.canModels =
-        hasPermission(profile.permissions, 'manage_policies') &&
-        hasPermission(profile.permissions, 'view_policies');
+        this.proposing ||
+        (hasPermission(profile.permissions, 'manage_policies') &&
+          hasPermission(profile.permissions, 'view_policies'));
       if (
         [approvalId, activityId, modelId, name].filter(Boolean).length > 1 ||
         (ruleId && !name)
@@ -424,8 +439,16 @@ export class ToolRulePage extends LitElement {
       const [tools, servers, flows, defaults, request, models] =
         await Promise.all([
           this.canTools && !modelId ? (getTools() as Promise<Tool[]>) : [],
-          this.canTools && !modelId ? getMCPServers() : [],
-          getApprovalWorkflows(),
+          this.canTools && !modelId
+            ? getMCPServers().catch((error) => {
+                if (this.proposing) return [];
+                throw error;
+              })
+            : [],
+          this.proposing &&
+          !hasPermission(profile.permissions, 'view_approvals')
+            ? []
+            : getApprovalWorkflows(),
           this.canTools
             ? getAccountGovernanceDefaults().catch(() => null)
             : null,
@@ -1114,6 +1137,76 @@ export class ToolRulePage extends LitElement {
       this.storedModel
     );
   }
+  private async submitProposal(
+    remove: boolean,
+    description?: string | null
+  ): Promise<void> {
+    const d = this.draft;
+    const op = remove
+      ? 'remove'
+      : this.editing || this.storedModel
+        ? 'replace'
+        : 'add';
+    const body = this.model
+      ? {
+          op,
+          model_id: this.storedModel?.id ?? this.modelRule.id,
+          rule: remove ? undefined : this.modelRule,
+        }
+      : {
+          operations: this.tools.map((tool) => {
+            const target = this.editing ?? this.anchor;
+            const index = target
+              ? (tool.access_rules ?? []).findIndex(
+                  (rule) => rule.id === target.id
+                )
+              : undefined;
+            if (index === -1)
+              throw new Error('The original rule is unavailable.');
+            const expression = this.expression || 'true';
+            return {
+              op,
+              tool: tool.name,
+              server: tool.source === 'agent' ? 'agent' : apiServer(tool),
+              index,
+              rule: remove
+                ? undefined
+                : {
+                    action: d.action,
+                    expression,
+                    enabled: d.enabled,
+                    description,
+                    condition_type:
+                      (this.editing?.condition_expression === expression &&
+                        this.editing.condition_type) ||
+                      conditionTypeFor(expression),
+                    approval_workflow:
+                      d.action === 'require_approval'
+                        ? this.workflow?.name
+                        : null,
+                  },
+            };
+          }),
+        };
+    const response = await fetchWithAuth(
+      REST_API_PREFIX + '/policies/proposals',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }
+    );
+    if (!response.ok) {
+      const detail = (await response.json().catch(() => ({}))).detail;
+      throw new Error(
+        typeof detail === 'string'
+          ? detail
+          : 'Could not submit this proposal. Check the rule and try again.'
+      );
+    }
+    this.finish('Proposal sent to the Inbox for review.');
+  }
+
   private async save(): Promise<void> {
     if (this.saving || this.invalid) return;
     const d = this.draft;
@@ -1130,6 +1223,10 @@ export class ToolRulePage extends LitElement {
     this.saving = true;
     this.error = '';
     try {
+      if (this.proposing) {
+        await this.submitProposal(false, description);
+        return;
+      }
       if (d.target !== 'tool') {
         if (this.storedModel)
           await updateModelIORule(this.storedModel.id, this.modelRule);
@@ -2107,13 +2204,14 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       <div class="layout">
         <section class="editor">
           <h2 tabindex="-1" data-motion=${active}>${titles[active]}</h2>
+          ${this.proposing ? html`<p class="help">A policy manager must approve your proposal in the Inbox before the rule changes.</p>` : nothing}
           <fieldset ?disabled=${this.saving}>
             ${active === 'scope' ? this.scope() : active === 'when' ? this.when() : active === 'decision' ? this.decision() : this.check()}
           </fieldset>
           ${this.storageWarning ? html`<p role="status">${this.storageWarning}</p>` : nothing}
           ${this.error ? html`<p role="alert">${this.error} ${this.duplicate ? html`<a href=${this.duplicate.href}>Open existing rule</a>` : nothing}</p>` : nothing}
           ${invalid && steps.indexOf(invalid) < steps.indexOf(active) ? html`<button class="link" @click=${() => this.navigate(invalid)}>${this.problem(invalid)} Review ${invalid}</button>` : nothing}
-          ${!this.scoped && (this.editing || this.storedModel) ? html`<button class="link deny" ?disabled=${this.saving} @click=${this.removeRule}>Delete rule</button>` : nothing}
+          ${!this.scoped && (this.editing || this.storedModel) ? html`<button class="link deny" ?disabled=${this.saving} @click=${this.removeRule}>${this.proposing ? 'Propose removal' : 'Delete rule'}</button>` : nothing}
           <footer>
             <button
               class="link"
@@ -2127,7 +2225,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
               ?disabled=${this.busy || this.saving}
               @click=${this.next}
             >
-              ${this.saving ? 'Saving…' : active === 'check' ? (!this.model && this.tools.length > 1 ? 'Save ' + this.tools.length + ' rules' : 'Save rule') : active === 'decision' ? 'Check rule' : 'Continue'}
+              ${this.saving ? 'Saving…' : active === 'check' ? (this.proposing ? 'Propose change' : !this.model && this.tools.length > 1 ? 'Save ' + this.tools.length + ' rules' : 'Save rule') : active === 'decision' ? 'Check rule' : 'Continue'}
               ${active === 'check' ? nothing : html`<sl-icon name="arrow-right"></sl-icon>`}
             </button>
           </footer>

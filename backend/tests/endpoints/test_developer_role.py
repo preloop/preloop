@@ -927,3 +927,49 @@ def test_session_owners_resolve_in_a_bounded_number_of_queries(
     assert set(owners.values()) == {people.dev.id}
     # One read for the sessions, a couple for their one agent: not per row.
     assert len(statements) <= 4, len(statements)
+
+
+def test_restricted_delete_preserves_rules(people: People, db_session: Session) -> None:
+    """An owner cannot erase attached rules through a cascading delete."""
+    from fastapi import HTTPException
+
+    from preloop.models import schemas
+    from preloop.models.crud import (
+        crud_mcp_server,
+        crud_tool_access_rule,
+        crud_tool_configuration,
+    )
+
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "account_id": people.dev.account_id,
+            "owner_user_id": people.dev.id,
+            "name": "Example",
+            "url": "https://example.com/mcp",
+        },
+    )
+    member_scope.ensure_rules_preserved(db_session, people.dev, server_id=server.id)
+    config = crud_tool_configuration.create(
+        db_session,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=str(people.dev.account_id),
+            tool_name="example",
+            tool_source="mcp",
+            mcp_server_id=str(server.id),
+        ),
+    )
+    crud_tool_access_rule.create(
+        db_session,
+        obj_in={
+            "account_id": people.dev.account_id,
+            "tool_configuration_id": config.id,
+            "action": "deny",
+            "condition_expression": "true",
+            "priority": 0,
+        },
+    )
+    with pytest.raises(HTTPException) as exc:
+        member_scope.ensure_rules_preserved(db_session, people.dev, server_id=server.id)
+    assert exc.value.status_code == 409
+    member_scope.ensure_rules_preserved(db_session, people.admin, server_id=server.id)

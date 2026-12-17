@@ -76,3 +76,20 @@ export function humanizePermission(permission: string): string {
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(' ');
 }
+
+/** A server creator may connect, scan, edit and delete only their own rows. */
+export function canManageServer(
+  permissions: UserPermissions,
+  memberId: string | undefined,
+  server: { owner_user_id?: string | null } | undefined,
+  permission: 'edit_mcp_servers' | 'delete_mcp_servers' | 'manage_mcp_servers'
+): boolean {
+  return (
+    hasPermission(permissions, permission) ||
+    Boolean(
+      memberId &&
+      server?.owner_user_id === memberId &&
+      hasPermission(permissions, 'manage_own_mcp_servers')
+    )
+  );
+}

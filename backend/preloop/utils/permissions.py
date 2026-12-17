@@ -357,47 +357,16 @@ def require_permission(
     return decorator
 
 
-def _held_role_ids(user_id: object, account_id: object) -> Any:
-    """Role ids assigned directly or through a team in the user's account.
-
-    Roles granted by a team in another account are excluded here. Callers
-    still drop roles whose own ``account_id`` belongs to a different account,
-    so a system role (``account_id`` is null) can be held and a custom role
-    from elsewhere cannot.
-    """
-    from sqlalchemy import select, union
-
-    from preloop.models.models.permission import TeamRole, UserRole
-    from preloop.models.models.team import Team, TeamMembership
-
-    direct_role_ids = select(UserRole.role_id).where(UserRole.user_id == user_id)
-    team_role_ids = (
-        select(TeamRole.role_id)
-        .join(TeamMembership, TeamMembership.team_id == TeamRole.team_id)
-        .join(Team, Team.id == TeamRole.team_id)
-        .where(TeamMembership.user_id == user_id, Team.account_id == account_id)
-    )
-    return union(direct_role_ids, team_role_ids)
-
-
 def _scoped_held_roles(user_id: object, account_id: object) -> Any:
-    """Roles the user holds that belong to their account.
+    """Keep the shared predicate available to account hierarchy plugins."""
+    from preloop.models.crud.permission import _scoped_held_roles as scoped_roles
 
-    System roles (``account_id`` is null) count. A custom role scoped to
-    another account does not. Shared by the boolean check and the listing
-    so the two cannot drift.
-    """
-    from sqlalchemy import and_, or_
-
-    from preloop.models.models.permission import Role
-
-    return and_(
-        Role.id.in_(_held_role_ids(user_id, account_id)),
-        or_(Role.account_id.is_(None), Role.account_id == account_id),
-    )
+    return scoped_roles(user_id, account_id)
 
 
-def user_holds_permission(db, current_user, permission_name: str) -> bool:
+def user_holds_permission(
+    db: Session, current_user: User, permission_name: str
+) -> bool:
     """Whether one of a user's roles grants ``permission_name``.
 
     This is the single resolver for "which roles does this user hold in
@@ -420,30 +389,9 @@ def user_holds_permission(db, current_user, permission_name: str) -> bool:
     """
     if members_have_full_access():
         return True
-    from sqlalchemy import and_, or_, select, true
+    from preloop.models.crud.permission import holds_permission
 
-    from preloop.models.models.permission import Permission, Role, RolePermission
-
-    user_id = current_user.id
-    account_id = current_user.account_id
-
-    role_grants_permission = (
-        select(RolePermission.id)
-        .join(Permission, Permission.id == RolePermission.permission_id)
-        .where(
-            RolePermission.role_id == Role.id,
-            Permission.name == permission_name,
-        )
-        .exists()
-    )
-    held_role = select(Role.id).where(
-        _scoped_held_roles(user_id, account_id),
-        or_(
-            and_(Role.name == "owner", Role.is_system_role == true()),
-            role_grants_permission,
-        ),
-    )
-    return bool(db.scalar(select(held_role.exists())))
+    return holds_permission(db, current_user, permission_name)
 
 
 def user_permission_names(db: Session, current_user: User) -> list[str]:
@@ -462,34 +410,9 @@ def user_permission_names(db: Session, current_user: User) -> list[str]:
     Returns:
         Permission names. Order is not significant.
     """
-    from sqlalchemy import or_, select, true
+    from preloop.models.crud.permission import permission_names
 
-    from preloop.models.models.permission import Permission, Role, RolePermission
-
-    if members_have_full_access():
-        return list(db.scalars(select(Permission.name)).all())
-
-    user_id = current_user.id
-    account_id = current_user.account_id
-
-    system_owner_held = (
-        select(Role.id)
-        .where(
-            _scoped_held_roles(user_id, account_id),
-            Role.name == "owner",
-            Role.is_system_role == true(),
-        )
-        .exists()
-    )
-    granted_permission_ids = (
-        select(RolePermission.permission_id)
-        .join(Role, Role.id == RolePermission.role_id)
-        .where(_scoped_held_roles(user_id, account_id))
-    )
-    names = select(Permission.name).where(
-        or_(system_owner_held, Permission.id.in_(granted_permission_ids))
-    )
-    return list(db.scalars(names).all())
+    return permission_names(db, current_user, unrestricted=members_have_full_access())
 
 
 def ensure_permission_in_oss(db, current_user, permission_name: str) -> None:

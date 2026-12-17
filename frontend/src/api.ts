@@ -9514,8 +9514,14 @@ export async function cancelInvitation(invitationId: string): Promise<void> {
 // Role Management API Functions
 // ============================================================================
 
-export async function getRoles(): Promise<import('./types').RoleListResponse> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/roles');
+export async function getRoles(
+  includePermissions = false
+): Promise<import('./types').RoleListResponse> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX +
+      '/roles' +
+      (includePermissions ? '?include_permissions=true' : '')
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch roles');
   }

@@ -1,10 +1,11 @@
 """Human review of management-tool policy proposals."""
 
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -16,10 +17,11 @@ from preloop.models import models
 from preloop.models.crud import policy_proposal as queue
 from preloop.models.crud import tool_sets
 from preloop.models.db.session import get_db_session
-from preloop.schemas.management_tools import Change
+from preloop.schemas.management_tools import Change, RuleOperation
 from preloop.services.policy import PolicyApplier, export_current_policy
 from preloop.services.policy_changes import base_digest, canonical, prepare
-from preloop.services.policy_proposals import display
+from preloop.services.policy.schema import ModelIORule
+from preloop.services.policy_proposals import display, review_change
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -60,6 +62,61 @@ def human(
 
 
 Human = Annotated[models.User, Depends(human)]
+
+
+class ToolEdits(BaseModel, extra="forbid"):
+    """Limit the rule editor to individual tool conditions."""
+
+    operations: list[RuleOperation] = Field(min_length=1, max_length=100)
+
+
+class ModelEdit(BaseModel, extra="forbid"):
+    """A single model rule edit against the current account document."""
+
+    op: Literal["add", "replace", "remove"]
+    model_id: str = Field(min_length=1)
+    rule: ModelIORule | None = None
+
+
+@router.post("", status_code=201)
+@require_permission("view_policies")
+def propose(body: ToolEdits | ModelEdit, db: Db, current_user: Human) -> dict[str, str]:
+    """Queue an editor change without giving the submitter audit replay data."""
+    ensure_permission_in_oss(db, current_user, "view_policies")
+    account = current_user.account_id
+    if isinstance(body, ToolEdits):
+        if not user_holds_permission(db, current_user, "view_tools"):
+            raise HTTPException(403, "Permission to view tools required")
+        if any(not op.tool or op.tool_set or op.defaults for op in body.operations):
+            raise HTTPException(422, "Choose an individual tool rule")
+    live = export_current_policy(db, account_id=account, include_credentials=False)
+    if isinstance(body, ModelEdit):
+        rules = {rule.id: rule for rule in live.model_io or []}
+        if (body.op == "add") == (body.model_id in rules):
+            raise HTTPException(409, "Model rule already exists or is missing")
+        if body.op == "remove" and body.rule is None:
+            del rules[body.model_id]
+        elif body.op != "remove" and body.rule and body.rule.id == body.model_id:
+            rules[body.model_id] = body.rule
+        else:
+            raise HTTPException(422, "Invalid model rule edit")
+        updated = live.model_copy(update={"model_io": list(rules.values())})
+        change = Change(
+            yaml=canonical(updated.model_dump(mode="json", exclude_none=True))
+        )
+    else:
+        change = Change(operations=body.operations)
+    try:
+        result = review_change(
+            db,
+            account,
+            {"user_id": str(current_user.id), "source": "console"},
+            live,
+            change,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"id": result["id"], "status": result["status"]}
 
 
 @router.get("")

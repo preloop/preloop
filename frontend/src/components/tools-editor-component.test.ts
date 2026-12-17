@@ -28,6 +28,24 @@ describe('ToolsEditorComponent – MCP server actions', () => {
     access_rules: [],
   };
 
+  it('offers server actions only on a server created by the member', async () => {
+    for (const owner of ['member', 'other', null]) {
+      const el = await fixture<ToolsEditorComponent>(html`
+        <tools-editor-component
+          .memberId=${'member'}
+          .permissions=${['manage_own_mcp_servers']}
+          .mcpServers=${[{ ...server, owner_user_id: owner }]}
+          .tools=${[tool]}
+        ></tools-editor-component>
+      `);
+      for (const action of ['edit', 'refresh', 'delete']) {
+        expect(
+          !!el.shadowRoot!.querySelector('[data-action=' + action + ']')
+        ).to.equal(owner === 'member');
+      }
+    }
+  });
+
   it('shows shared server tools with read-only configuration controls', async () => {
     const el = await fixture<ToolsEditorComponent>(html`
       <tools-editor-component

@@ -6,13 +6,20 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastmcp.exceptions import ToolError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from preloop.api.auth import get_current_active_user
 from preloop.models import models, schemas
-from preloop.models.crud import crud_audit_log, crud_tool_configuration, tool_sets
+from preloop.models.crud import (
+    crud_audit_log,
+    crud_tool_configuration,
+    crud_user,
+    tool_sets,
+)
 from preloop.schemas.management_tools import MANAGEMENT_NAMES, AuditSearch
 from preloop.services import management_tools as mcp
 from preloop.services.dynamic_mcp_server import UserContext
@@ -464,3 +471,104 @@ async def test_busy_policy(
         "status"
     ] == "pending"
     assert client.post(url).status_code == 200
+
+
+@pytest.mark.parametrize("decision", ["apply", "decline"])
+def test_console_proposal(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    decision: str,
+    app: FastAPI,
+) -> None:
+    """A console edit queues an audited diff and changes policy only on approval."""
+    body = {"operations": [ADD]}
+    assert client.post(ROOT, json=body).status_code == 403
+    reader = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "username": "reader",
+            "email": "reader@example.com",
+            "is_active": True,
+        },
+    )
+    vars(reader)["_auth_session_digest"] = "reader-session"
+    app.dependency_overrides[get_current_active_user] = lambda: reader
+    assert client.post(ROOT, json={"yaml": "version: invalid"}).status_code == 422
+    response = client.post(ROOT, json=body)
+    assert response.status_code == 201, response.text
+    pid = response.json()["id"]
+    vars(test_user)["_auth_session_digest"] = "review-session"
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    assert client.get(ROOT).json()[0]["id"] == pid
+    assert not any(
+        t.conditions
+        for t in export_current_policy(
+            db_session, account_id=test_user.account_id
+        ).tools
+        or []
+    )
+    assert client.post(f"{ROOT}/{pid}/{decision}").status_code == 200
+    assert any(
+        t.conditions
+        for t in export_current_policy(
+            db_session, account_id=test_user.account_id
+        ).tools
+        or []
+    ) == (decision == "apply")
+    audit = crud_audit_log.get_by_account(
+        db_session, account_id=test_user.account_id, resource_id=pid
+    )
+    outcome = (
+        "policy_proposal_applied" if decision == "apply" else "policy_proposal_declined"
+    )
+    assert {(row.action, row.user_id) for row in audit} == {
+        ("policy_proposal_proposed", reader.id),
+        (outcome, test_user.id),
+    }
+
+
+def test_console_model_rule(
+    caller: UserContext, client: TestClient, test_user: models.User
+) -> None:
+    """An approved model rule can be removed only with another reviewed diff."""
+    vars(test_user)["_auth_session_digest"] = "session"
+    target = "/api/v1/policies/model-io-rules"
+    rule = {
+        "id": "example",
+        "target": "model.response",
+        "conditions": [{"expression": "true", "action": "deny"}],
+    }
+    for body, count in [
+        ({"op": "add", "model_id": "example", "rule": rule}, 1),
+        ({"op": "remove", "model_id": "example"}, 0),
+    ]:
+        response = client.post(ROOT, json=body)
+        assert response.status_code == 201, response.text
+        assert set(response.json()) == {"id", "status"}
+        assert len(client.get(target).json()["rules"]) == 1 - count
+        result = client.post(f"{ROOT}/{response.json()['id']}/apply")
+        assert result.status_code == 200, result.text
+        assert len(client.get(target).json()["rules"]) == count
+
+
+def test_console_native_condition(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+) -> None:
+    """Preserve the native source when proposing an agent tool condition."""
+    vars(test_user)["_auth_session_digest"] = "session"
+    operation = {**ADD, "server": "agent", "tool": "Bash"}
+    result = client.post(ROOT, json={"operations": [operation]})
+    assert result.status_code == 201, result.text
+    decision = client.post(f"{ROOT}/{result.json()['id']}/apply")
+    assert decision.status_code == 200, decision.text
+    policy = export_current_policy(db_session, account_id=test_user.account_id)
+    assert any(
+        t.source == "agent" and t.name == "Bash" and t.conditions
+        for t in policy.tools or []
+    )

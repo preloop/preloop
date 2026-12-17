@@ -719,6 +719,7 @@ export class UserManagementView extends LitElement {
     return html`
       <view-header headerText="Users" width="narrow">
         <div class="user-actions" slot="main-column">
+          ${this.advancedRolesEnabled && this.editPermissions.allows('view_users') ? html`<a href="/console/settings/roles">Roles</a>` : nothing}
           ${
             this.editPermissions.allows('view_users') ||
             this.editPermissions.allows('invite_users')
