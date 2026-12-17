@@ -11,7 +11,7 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
-import { incompleteSignIn } from '../utils/mcp-sign-in';
+import { incompleteSignIn, isConnected } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import { serverLocation } from '../utils/tools-organisation';
 import '@shoelace-style/shoelace/dist/components/tab-group/tab-group.js';
@@ -265,7 +265,9 @@ export class MCPServerForm extends LitElement {
         ?open=${this.opened}
         @sl-input=${() => (this.errorMessage = '')}
         @sl-change=${() => (this.errorMessage = '')}
-        @sl-request-close=${() => this.closeModal()}
+        @sl-request-close=${(event: Event) => {
+          if (event.target === event.currentTarget) this.closeModal();
+        }}
       >
         ${
           choosing
@@ -299,7 +301,18 @@ export class MCPServerForm extends LitElement {
                   <sl-option value="shared">Shared connection</sl-option>
                   <sl-option value="per_member">Each member signs in</sl-option>
                 </sl-select>
-                ${this.connectionMode === 'per_member' ? html`<p>The discovery connection lists tools for the account. Each member connects separately to call them. Agents and keys need their own connection or a member’s consent.</p>` : ''}
+                ${
+                  this.connectionMode === 'per_member'
+                    ? html` ${this.server?.connection_mode === 'per_member' ? html`<p>Your connection · <upstream-connections .summary=${this.server}></upstream-connections></p>` : ''}
+                        <h3>Discovery connection</h3>
+                        <p>
+                          The discovery connection lists tools for the account.
+                          Each member connects separately to call them. Agents
+                          and keys need their own connection or a member’s
+                          consent.
+                        </p>`
+                    : ''
+                }
                 ${
                   this.guidedConnection
                     ? html`
@@ -489,7 +502,7 @@ export class MCPServerForm extends LitElement {
               ${
                 this.server
                   ? html`<p role="status">
-                      ${this.oauthConnecting ? 'Connecting…' : incompleteSignIn(this.server) || ({ disconnected: 'Disconnected', connecting: 'Connecting…', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[this.server?.connection_state || 'disconnected']}
+                      ${this.connectionMode === 'per_member' ? 'Discovery · ' : ''}${this.oauthConnecting ? 'Connecting…' : incompleteSignIn(this.server) || ({ disconnected: 'Disconnected', connecting: 'Connecting…', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[this.server?.connection_state || 'disconnected']}
                     </p>`
                   : ''
               }
@@ -506,7 +519,7 @@ export class MCPServerForm extends LitElement {
                           slot="prefix"
                           name="box-arrow-up-right"
                         ></sl-icon>
-                        Reconnect account
+                        ${this.connectionMode === 'per_member' ? 'Reconnect discovery' : 'Reconnect account'}
                       </sl-button>
                     `
                   : ''
@@ -587,11 +600,7 @@ export class MCPServerForm extends LitElement {
       `${entry.name} ${entry.description}`.toLowerCase().includes(search)
     );
     const connected = this.existingServers.filter(
-      (server) =>
-        !server.is_shared &&
-        server.status === 'active' &&
-        (server.auth_type !== 'oauth' ||
-          server.connection_state === 'connected')
+      (server) => !server.is_shared && isConnected(server)
     );
     const connectedMatches = connected.filter((server) => {
       const entry = this._catalog.find((item) => item.url === server.url);
@@ -681,7 +690,7 @@ export class MCPServerForm extends LitElement {
                         >
                         <strong>${server.name}</strong>
                         <small
-                          >${server.tool_count == null ? 'Active' : `Active · ${server.tool_count} ${server.tool_count === 1 ? 'tool' : 'tools'}`}</small
+                          >${server.connection_mode === 'per_member' ? 'Connected' : 'Active'}${server.tool_count == null ? '' : ` · ${server.tool_count} ${server.tool_count === 1 ? 'tool' : 'tools'}`}</small
                         >
                       </a>`
                   )}

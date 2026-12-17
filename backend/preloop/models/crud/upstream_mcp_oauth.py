@@ -77,6 +77,7 @@ class OAuthSnapshot:
     switch_shared: bool = False
     agent_id: UUID | None = None
     api_key_id: UUID | None = None
+    discovery_only: bool = False
 
 
 def digest(value: str) -> str:
@@ -597,6 +598,11 @@ class CRUDUpstreamMCPOAuth:
             api_key_id=row.api_key_id
             if isinstance(row, models.UpstreamConnection)
             else None,
+            discovery_only=(
+                server.connection_mode == "per_member"
+                and transaction.connection_id is None
+                and not context.get("switch_shared")
+            ),
         )
         db.delete(transaction)
         self.cleanup(db)

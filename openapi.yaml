@@ -65540,6 +65540,17 @@ components:
           - type: 'null'
           title: Connection State
           description: 'OAuth state: disconnected, connecting, connected, reconnect_required'
+        member_connection_state:
+          anyOf:
+          - type: string
+            enum:
+            - disconnected
+            - connecting
+            - connected
+            - reconnect_required
+          - type: 'null'
+          title: Member Connection State
+          description: Signed-in member's personal state for a per-member server.
         warnings:
           items:
             type: string

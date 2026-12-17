@@ -1221,6 +1221,9 @@ describe('AgentDetailView', () => {
     (el as any).activeTab = 'tools';
     await waitUntil(() => (el as any).editorContextReady);
     expect(calls()).to.have.length(5);
+    expect(
+      el.shadowRoot!.querySelector('upstream-connections')
+    ).to.have.property('principalId', 'agent-1');
     (el as any).activeTab = 'models';
     await el.updateComplete;
     expect(calls()).to.have.length(5);

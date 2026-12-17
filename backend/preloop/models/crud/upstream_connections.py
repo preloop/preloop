@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import case, event, false, inspect, or_, select
@@ -12,6 +12,10 @@ from sqlalchemy.orm import Query, Session, load_only
 
 from preloop.models import models
 from preloop.utils.encryption import decrypt_value, encrypt_value
+
+
+if TYPE_CHECKING:
+    from preloop.models.schemas.mcp_server import ConnectionState
 
 
 class ConnectionUnavailableError(ValueError):
@@ -416,6 +420,22 @@ def _display_state() -> Any:
     )
 
 
+def member_states(
+    db: Session, servers: list[models.MCPServer], user_id: UUID
+) -> dict[UUID, ConnectionState]:
+    """Read one member's display states for visible servers without loading secrets."""
+    states: dict[UUID, ConnectionState] = {
+        s.id: "disconnected" for s in servers if s.connection_mode == "per_member"
+    }
+    if states:
+        connection = models.UpstreamConnection
+        rows = db.query(connection.server_id, _display_state()).filter(
+            connection.server_id.in_(states.keys()), connection.user_id == user_id
+        )
+        states.update({server_id: state for server_id, state in rows})
+    return states
+
+
 def member_metadata(
     db: Session, server: models.MCPServer, user_id: UUID
 ) -> dict[str, Any]:
@@ -598,9 +618,18 @@ def machine_roster(
                 )
             )
     if kind != "agent":
+        from preloop.api.auth.key_scopes import mcp_scope_allowed
+
+        if include_bindings:
+            keys = keys.options(load_only(models.ApiKey.scopes))
         for item in keys:
             context = item.context_data or {}
             if context.get("managed_agent_id"):
+                continue
+            if include_bindings and (
+                context.get("read_only_review") is True
+                or not mcp_scope_allowed(item.scopes, "mcp:write")
+            ):
                 continue
             personal = _personal_key(item)
             callers.append(

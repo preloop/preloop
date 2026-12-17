@@ -9,6 +9,10 @@ import {
   type TemplateResult,
 } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import type { MCPServer } from './mcp-server-card';
+import { memberConnection, type ConnectionState } from '../utils/mcp-sign-in';
 import { fetchWithAuth } from '../api';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/relative-time/relative-time.js';
@@ -34,15 +38,20 @@ interface Connection {
   server_id: string;
   name: string;
   auth_type: string;
-  state: string;
+  state: ConnectionState;
   can_administer: boolean;
   provider_identity?: string;
   assignments: Assignment[];
 }
+type SignInTarget = Pick<
+  Connection,
+  'server_id' | 'name' | 'auth_type' | 'state'
+>;
+
 interface Member {
   user_id: string;
   username: string;
-  state: string;
+  state: ConnectionState;
   last_used_at?: string;
 }
 
@@ -84,6 +93,9 @@ async function request(path: string, method = 'GET', body?: object) {
 
 @customElement('upstream-connections')
 export class UpstreamConnections extends LitElement {
+  /** Inventory summaries need no per-card requests. */
+  @property({ attribute: false }) summary?: MCPServer;
+  @property({ attribute: false }) inventory?: MCPServer[];
   @property() serverId = '';
   @property() principalId = '';
   @property() kind: 'agent' | 'key' = 'agent';
@@ -104,6 +116,12 @@ export class UpstreamConnections extends LitElement {
     css`
       :host {
         display: block;
+      }
+      .summary {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        align-items: center;
       }
       section {
         border: 1px solid var(--console-hairline);
@@ -231,10 +249,21 @@ export class UpstreamConnections extends LitElement {
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {
+    if (this.summary) {
+      if (
+        changed.has('summary') &&
+        changed.get('summary')?.id !== this.summary.id
+      ) {
+        this.editing = '';
+        this.error = '';
+      }
+      return;
+    }
     if (
       changed.has('serverId') ||
       changed.has('principalId') ||
-      changed.has('kind')
+      changed.has('kind') ||
+      (changed.has('inventory') && this.inventoryChanged())
     ) {
       this.editing = '';
       this.rows = [];
@@ -243,7 +272,28 @@ export class UpstreamConnections extends LitElement {
     }
   }
 
-  private path(row: Connection): string {
+  /** Refresh open panels after a mode switch or a sign-in on another card. */
+  private inventoryChanged(): boolean {
+    const servers = this.inventory?.filter(
+      (s) => s.connection_mode === 'per_member' && s.status !== 'disabled'
+    );
+    if (!servers) return false;
+    const rows = new Map(this.rows.map((row) => [row.server_id, row]));
+    return (
+      servers.length !== rows.size ||
+      servers.some((server) => {
+        const row = rows.get(server.id);
+        return (
+          !row ||
+          row.state !== server.member_connection_state ||
+          row.name !== server.name ||
+          row.auth_type !== server.auth_type
+        );
+      })
+    );
+  }
+
+  private path(row: SignInTarget): string {
     return (
       '/' + row.server_id + '/assignments/' + this.kind + '/' + this.principalId
     );
@@ -277,6 +327,7 @@ export class UpstreamConnections extends LitElement {
         })
       );
       if (generation !== this.generation) return;
+      this.error = '';
       this.rows = rows;
       this.machines = machines;
       this.loading = false;
@@ -322,6 +373,18 @@ export class UpstreamConnections extends LitElement {
       if (this.principalId)
         showToast('Connection settings updated.', 'success');
       await this.load();
+      if (!this.principalId && !this.error) {
+        this.dispatchEvent(
+          new CustomEvent('member-connections-changed', {
+            bubbles: true,
+            composed: true,
+            detail: this.rows.map(({ server_id, state }) => ({
+              server_id,
+              state,
+            })),
+          })
+        );
+      }
     } catch (e) {
       this.error = (e as Error).message;
     } finally {
@@ -329,7 +392,7 @@ export class UpstreamConnections extends LitElement {
     }
   }
 
-  private async oauth(row: Connection, scope: string): Promise<void> {
+  private async oauth(row: SignInTarget, scope: string): Promise<void> {
     const { authorize_token } = await request(
       scope + '/authorize-token',
       'POST'
@@ -343,7 +406,7 @@ export class UpstreamConnections extends LitElement {
     );
   }
 
-  private save(row: Connection, form: HTMLFormElement): Promise<void> {
+  private save(row: SignInTarget, form: HTMLFormElement): Promise<void> {
     const data = new FormData(form);
     const token = data.get('token');
     form.reset();
@@ -363,7 +426,7 @@ export class UpstreamConnections extends LitElement {
     );
   }
 
-  private editor(row: Connection): TemplateResult {
+  private editor(row: SignInTarget): TemplateResult {
     return html`<form
       class="row"
       @submit=${(e: SubmitEvent) => {
@@ -563,6 +626,50 @@ export class UpstreamConnections extends LitElement {
       ${!roster && this.editing === row.server_id ? this.editor(row) : nothing}`;
   }
 
+  private action(row: SignInTarget): TemplateResult {
+    return html`<sl-button
+      size="small"
+      ?disabled=${this.busy}
+      @click=${() => {
+        if (row.auth_type === 'oauth')
+          return this.act(() => this.oauth(row, '/' + row.server_id));
+        this.editing = row.server_id;
+      }}
+      >${memberConnection(row.state).action}</sl-button
+    >`;
+  }
+
+  private renderSummary(server: MCPServer): TemplateResult {
+    const row: SignInTarget = {
+      server_id: server.id,
+      name: server.name,
+      auth_type: server.auth_type,
+      state: server.member_connection_state ?? 'disconnected',
+    };
+    const member = memberConnection(row.state);
+    return html`<span
+      class="summary"
+      @click=${(event: Event) => event.stopPropagation()}
+    >
+      <span role="status">${member.label}</span>
+      ${!member.connected && server.status !== 'disabled' ? this.action(row) : nothing}
+      ${
+        this.editing === server.id
+          ? html`<sl-dialog
+              open
+              label=${'Sign in to ' + row.name}
+              @sl-after-hide=${() => (this.editing = '')}
+            >
+              ${this.editor(row)}
+              ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+            </sl-dialog>`
+          : this.error
+            ? html`<span role="alert">${this.error}</span>`
+            : nothing
+      }
+    </span>`;
+  }
+
   private row(row: Connection): TemplateResult {
     if (this.principalId)
       return this.machine(row, this.assigned[row.server_id]);
@@ -570,19 +677,10 @@ export class UpstreamConnections extends LitElement {
         <div class="title">
           <strong>${row.name}</strong>
           <small
-            >${states[row.state] || row.state}${row.provider_identity ? ' as ' + row.provider_identity : ''}</small
+            >${memberConnection(row.state).label}${row.provider_identity ? ' as ' + row.provider_identity : ''}</small
           >
         </div>
-        <sl-button
-          size="small"
-          ?disabled=${this.busy}
-          @click=${() => {
-            if (row.auth_type === 'oauth')
-              return this.act(() => this.oauth(row, '/' + row.server_id));
-            this.editing = row.server_id;
-          }}
-          >${row.state === 'disconnected' ? 'Connect' : 'Reconnect'}</sl-button
-        >
+        ${this.action(row)}
         ${row.state !== 'disconnected' ? html`<sl-button size="small" @click=${() => this.act(() => request('/' + row.server_id, 'DELETE'))}>Disconnect</sl-button>` : nothing}
       </div>
       ${this.editing === row.server_id ? this.editor(row) : nothing}
@@ -635,6 +733,7 @@ export class UpstreamConnections extends LitElement {
   }
 
   render(): TemplateResult | typeof nothing {
+    if (this.summary) return this.renderSummary(this.summary);
     if (
       !this.rows.length &&
       !this.error &&

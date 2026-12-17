@@ -211,6 +211,36 @@ describe('ApiKeyView', () => {
     expect(element.shadowRoot?.querySelector('sl-spinner')).to.exist;
   });
 
+  it('shows a missing key assignment even when the administrator is connected', async () => {
+    fetchStub = createFetchStub();
+    const path = '/api/v1/upstream-connections';
+    fetchStub.withArgs(path).callsFake(async () =>
+      json([
+        {
+          server_id: 'calendar',
+          name: 'Calendar',
+          auth_type: 'oauth',
+          state: 'connected',
+          can_administer: true,
+        },
+      ])
+    );
+    fetchStub
+      .withArgs(path + '/calendar/members')
+      .callsFake(async () => json([]));
+    fetchStub
+      .withArgs(path + '/calendar/assignments/key/key-1')
+      .callsFake(async () => json({ mode: 'unassigned' }));
+    const el = await mount();
+    const panel = el.shadowRoot!.querySelector(
+      'upstream-connections'
+    )!.shadowRoot!;
+    await waitUntil(() => !!panel.querySelector('sl-button'));
+    expect(panel.textContent).to.contain('No connection assigned');
+    expect(panel.textContent).to.contain('Use own connection');
+    expect(panel.textContent).to.contain('Assign member');
+  });
+
   it('loads and renders API key details', async () => {
     fetchStub = createFetchStub();
     const element = (await fixture(

@@ -293,6 +293,21 @@ describe('MCPServerForm catalog', () => {
       { ...base, id: 'one', name: 'stripe', tool_count: 7 },
       { ...base, id: 'two', name: 'Billing' },
       { ...base, id: 'other', name: 'Shared', is_shared: true },
+      {
+        ...base,
+        id: 'missing',
+        name: 'Calendar',
+        connection_mode: 'per_member',
+        member_connection_state: 'disconnected',
+      },
+      {
+        ...base,
+        id: 'personal',
+        name: 'Documents',
+        connection_mode: 'per_member',
+        member_connection_state: 'connected',
+        status: 'error',
+      },
       { ...base, id: 'offline', name: 'Offline', status: 'error' },
     ];
     await el.updateComplete;
@@ -303,7 +318,7 @@ describe('MCPServerForm catalog', () => {
     const links = [...panel.querySelectorAll('a')];
     expect(
       links.map((a) => new URL(a.href).searchParams.get('server'))
-    ).to.deep.equal(['one', 'two']);
+    ).to.deep.equal(['one', 'two', 'personal']);
     pick(el, 'stripe');
     await el.updateComplete;
     expect((el as any).serverName).to.equal('Stripe 2');

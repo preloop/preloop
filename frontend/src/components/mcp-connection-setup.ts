@@ -4,12 +4,10 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
-  fetchWithAuth,
   listConnectedMcpClients,
   type ConnectedMcpClient,
   type UserProfile,
 } from '../api';
-import { REST_API_PREFIX } from '../api-path';
 import { hasPermission } from '../permissions';
 import {
   toolSetRequest,
@@ -19,14 +17,11 @@ import {
 import { auditHref } from '../utils/audit-link';
 import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/ide-configs';
 import type { ToolWithRules } from './tools-editor-component';
-import { incompleteSignIn } from '../utils/mcp-sign-in';
+import { incompleteSignIn, memberConnection } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import './upstream-connections';
 
-interface MemberConnection {
-  server_id: string;
-  state: string;
-}
+type MemberConnection = ReturnType<typeof memberConnection>;
 
 @customElement('mcp-connection-setup')
 export class McpConnectionSetup extends LitElement {
@@ -37,7 +32,6 @@ export class McpConnectionSetup extends LitElement {
   @property({ type: Boolean }) loading = false;
   @property() assignedSlug = '';
   @property() serverId = '';
-  @state() private connections: MemberConnection[] | null = null;
   @state() private sets: ToolSet[] | null = null;
   @state() private setStatus: 'loading' | 'ready' | 'denied' | 'error' =
     'loading';
@@ -151,39 +145,26 @@ export class McpConnectionSetup extends LitElement {
 
   private async refreshAccess(): Promise<void> {
     const generation = ++this.generation;
-    this.connections = null;
     this.sets = null;
     this.setStatus = 'loading';
     if (!this.user || this.user.enroll_only) return;
-    await Promise.all([
-      fetchWithAuth(REST_API_PREFIX + '/upstream-connections', {
-        cache: 'no-store',
+    await toolSetRequest<ToolSet[]>()
+      .then((sets) => {
+        if (generation !== this.generation) return;
+        if (!Array.isArray(sets)) {
+          this.setStatus = 'error';
+          return;
+        }
+        this.sets = sets;
+        this.setStatus = 'ready';
       })
-        .then(async (response) => {
-          if (!response.ok) return;
-          const rows: MemberConnection[] = await response.json();
-          if (generation === this.generation && Array.isArray(rows))
-            this.connections = rows;
-        })
-        .catch(() => undefined),
-      toolSetRequest<ToolSet[]>()
-        .then((sets) => {
-          if (generation !== this.generation) return;
-          if (!Array.isArray(sets)) {
-            this.setStatus = 'error';
-            return;
-          }
-          this.sets = sets;
-          this.setStatus = 'ready';
-        })
-        .catch((error: unknown) => {
-          if (generation !== this.generation) return;
-          this.setStatus =
-            error instanceof ToolSetRequestError && error.status === 403
-              ? 'denied'
-              : 'error';
-        }),
-    ]);
+      .catch((error: unknown) => {
+        if (generation !== this.generation) return;
+        this.setStatus =
+          error instanceof ToolSetRequestError && error.status === 403
+            ? 'denied'
+            : 'error';
+      });
   }
 
   private async checkClient(): Promise<void> {
@@ -295,23 +276,24 @@ export class McpConnectionSetup extends LitElement {
                 : server.status === 'disabled'
                   ? 'Blocked: this service is disabled.'
                   : oauthPending
-                    ? diagnostic ||
+                    ? (member && diagnostic
+                        ? 'Discovery · ' + diagnostic
+                        : diagnostic) ||
                       (server.connection_state === 'connecting'
-                        ? 'Provider sign-in in progress.'
+                        ? member
+                          ? 'Discovery sign-in in progress.'
+                          : 'Provider sign-in in progress.'
                         : 'Blocked: provider sign-in is required before discovery.')
                     : server.status !== 'active'
                       ? 'Blocked: discovery could not connect to this service.'
-                      : server.connection_mode === 'per_member'
-                        ? member?.state === 'connected'
-                          ? 'Discovery connected. Your provider sign-in is authorized.'
-                          : member
-                            ? 'Discovery connected. Your own provider sign-in is needed to use these tools.'
-                            : 'Discovery connected. Your personal authorization status is unavailable.'
+                      : member
+                        ? 'Discovery is active.'
                         : server.auth_type === 'none'
                           ? 'Discovery connected. This service does not use provider sign-in.'
                           : 'Discovery connected using the shared provider identity.'
           }
         </p>
+        ${member && this.inventoryReady ? html`<p role="status">Your connection · ${member.label}</p>` : nothing}
         <div class="actions">
           ${
             this.inventoryReady && this.can('create_mcp_servers')
@@ -360,14 +342,17 @@ export class McpConnectionSetup extends LitElement {
               : nothing
           }
           ${
-            member && server?.status !== 'disabled'
+            this.inventoryReady &&
+            member &&
+            server &&
+            server.status !== 'disabled'
               ? html`<sl-button
                   size="small"
                   @click=${() => {
-                    this.personalServerId = member.server_id;
-                    this.send('setup-personal-action', member.server_id);
+                    this.personalServerId = server.id;
+                    this.send('setup-personal-action', server.id);
                   }}
-                  >Manage my provider sign-in</sl-button
+                  >${member.connected ? 'Manage my provider sign-in' : member.action}</sl-button
                 >`
               : nothing
           }
@@ -477,10 +462,7 @@ export class McpConnectionSetup extends LitElement {
     ) {
       return 'Connect this service for discovery first.';
     }
-    if (
-      server.connection_mode === 'per_member' &&
-      member?.state !== 'connected'
-    )
+    if (server.connection_mode === 'per_member' && !member?.connected)
       return 'Authorize your own provider sign-in first.';
     if (!toolCount)
       return 'Enable or discover at least one tool for this service.';
@@ -620,7 +602,7 @@ export class McpConnectionSetup extends LitElement {
     const set = sets.find((row) => row.slug === this.slug);
     const member =
       server?.connection_mode === 'per_member'
-        ? this.connections?.find((row) => row.server_id === server.id)
+        ? memberConnection(server.member_connection_state)
         : undefined;
     return html`
       <section aria-labelledby="mcp-connection-title">
