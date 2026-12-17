@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import ALGORITHM, SECRET_KEY, decode_token, verify_password
+from preloop.api.auth.observation import AuthObservation
 from preloop.models import models
 from preloop.models.crud import mfa as crud_mfa
 from preloop.services import mfa
@@ -227,7 +228,11 @@ def test_enrollment_encrypted_recovery_and_revocation(
 
 @pytest.mark.parametrize("form", [False, True])
 def test_password_two_step_and_consumed_challenge(
-    api: TestClient, db_session: Session, now: list[float], form: bool
+    auth_observations: list[AuthObservation],
+    api: TestClient,
+    db_session: Session,
+    now: list[float],
+    form: bool,
 ) -> None:
     """protects=both password transports and one-time challenge exchange;
     fails_when=password alone issues tokens or challenge replays; no_claim=none beyond protects."""
@@ -235,10 +240,15 @@ def test_password_two_step_and_consumed_challenge(
     args = {"data" if form else "json": {"username": user.email, "password": PASSWORD}}
     result = api.post("/api/v1/auth/token" + ("" if form else "/json"), **args)
     assert result.status_code == 401
+    assert auth_observations == []
     token = result.json()["detail"]["challenge_token"]
     body = {"challenge_token": token, "code": mfa.totp(secret).at(now[0])}
     result = api.post(BASE + "/verify", json=body)
     assert result.status_code == 200, result.text
+    (observation,) = auth_observations
+    claims = decode_token(result.json()["access_token"]).claims
+    assert observation.user_id == user.id and not observation.registration
+    assert str(observation.login_session_id) == claims["login_session_id"]
     assert decode_token(result.json()["access_token"]).claims["amr"] == [
         "password",
         "otp",

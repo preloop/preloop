@@ -878,13 +878,21 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert proposals.down_revision == set_rules.revision
     set_presets = script.get_revision("20270219_set_presets")
     assert set_presets.down_revision == proposals.revision
+    # protects=main's browser observations stay on main's published parent;
+    # fails_when=the observation revision is rewritten or re-parented.
+    browser_observation = script.get_revision("20270220_browser_observation")
+    assert browser_observation.down_revision == set_presets.revision
     # protects=per-person console preferences extend the published chain;
     # fails_when=the new revision forks the graph or has the wrong parent;
     # no_claim=revision graph only, PostgreSQL DDL is tested separately.
     console_preference = script.get_revision("20270218_console_preference")
-    assert console_preference.down_revision == set_presets.revision
+    assert console_preference.down_revision == browser_observation.revision
     repair = script.get_revision("20270218_console_policy_repair")
     assert repair.down_revision == console_preference.revision
     set_repair = script.get_revision("20270219_console_set_repair")
     assert set_repair.down_revision == repair.revision
-    assert script.get_heads() == [set_repair.revision]
+    # protects=databases already past the console chain gain the observation
+    # table; fails_when=the forward repair is dropped or a second head appears.
+    observation_repair = script.get_revision("20270220_console_obs_repair")
+    assert observation_repair.down_revision == set_repair.revision
+    assert script.get_heads() == [observation_repair.revision]

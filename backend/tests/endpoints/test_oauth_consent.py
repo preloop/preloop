@@ -208,7 +208,7 @@ class TestConsentPageGet:
 class TestConsentPagePost:
     """Tests for the POST consent submission endpoint."""
 
-    def test_successful_login_redirects(self, client):
+    def test_successful_login_redirects(self, client, auth_observations):
         user = MagicMock()
         user.id = uuid4()
         user.account_id = uuid4()
@@ -254,6 +254,13 @@ class TestConsentPagePost:
 
         assert response.status_code == 302
         assert "code=auth_code_xyz" in response.headers["location"]
+        (observation,) = auth_observations
+        assert observation.user_id == user.id and not observation.registration
+        issued = mock_provider.create_authorization_code_for_user.call_args.kwargs
+        assert (
+            str(observation.login_session_id)
+            == issued["auth_context"]["login_session_id"]
+        )
 
     def test_passkey_only_user_gets_no_code_from_the_password_form(self, client):
         """protects=the MCP consent password form is not a way around

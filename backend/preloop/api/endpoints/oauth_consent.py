@@ -24,6 +24,7 @@ from urllib.parse import urlencode
 
 from preloop.models.db.session import get_db_session
 from preloop.api.auth.jwt import get_current_active_user
+from preloop.api.auth.observation import mark_auth_success
 
 logger = logging.getLogger(__name__)
 
@@ -216,6 +217,7 @@ async def api_oauth_authorize(
 
 @router.post("/mcp/authorize/consent")
 async def consent_submit(
+    request: Request,
     client_id: str = Form(...),
     redirect_uri: str = Form(...),
     code_challenge: str = Form(""),
@@ -362,6 +364,7 @@ async def consent_submit(
             auth_context=auth_context,
         )
 
+        mark_auth_success(request, user.id, auth_context)
         # Redirect back to client with authorization code
         logger.info(f"OAuth consent granted: user={user.username}, client={client_id}")
 
