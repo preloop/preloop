@@ -73,6 +73,12 @@ The browser starts a new authorization with fresh state, cookie and PKCE.
 User denials, scope errors and provider pages that never return to the
 callback do not trigger this retry.
 
+Preloop keeps an automatically selected document URL with the grant for
+refresh. A reconnect or a new member sign-in selects the client again.
+Existing saved `client_id` values remain pinned because older grants did
+not record how the ID was chosen. Clear the client ID in Advanced settings
+to enable automatic selection for those connections.
+
 Configure the external HTTPS `PRELOOP_URL` and allow anonymous GET requests to
 `/api/v1/mcp-servers/oauth/client.json` through the reverse proxy. The issuer
 must be able to fetch that URL. Preloop checks that it serves the matching

@@ -970,6 +970,83 @@ def test_rejected_document_restarts_once_with_dcr(
 
 
 @pytest.mark.parametrize("synthetic_oauth", ["document_with_dcr"], indirect=True)
+@pytest.mark.parametrize("personal", [False, True])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_document_selection_survives_successful_setup(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    synthetic_oauth: list[httpx.Request],
+    monkeypatch: pytest.MonkeyPatch,
+    personal: bool,
+    explicit: bool,
+) -> None:
+    """Keep automatic CIMD eligible after discovery without overriding a pinned ID."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.models.crud import crud_mcp_server
+    from preloop.models.crud.upstream_mcp_oauth import crud_upstream_mcp_oauth
+
+    monkeypatch.setenv("PRELOOP_URL", "https://console.example.com")
+    document = "https://console.example.com/api/v1/mcp-servers/oauth/client.json"
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "name": "Example",
+            "account_id": test_user.account_id,
+            "url": "https://ext.example/mcp",
+            "auth_type": "oauth",
+            "auth_config": {"client_id": document} if explicit else {},
+            "connection_mode": "per_member" if personal else "shared",
+            "status": "active",
+        },
+    )
+    base = f"/api/v1/mcp-servers/{server.id}/oauth"
+    callback = "https://testserver/api/v1/mcp-servers/oauth/callback"
+
+    def authorize(path: str) -> str:
+        """Return the state for a fresh browser-bound attempt."""
+        ticket = client.post(path + "/authorize-token").json()["authorize_token"]
+        response = client.get(
+            base + "/authorize", params={"code": ticket}, follow_redirects=False
+        )
+        query = parse_qs(urlsplit(response.headers["location"]).query)
+        assert query["client_id"] == [document]
+        return query["state"][0]
+
+    completed = client.get(
+        callback,
+        params={"state": authorize(base), "code": "fixture"},
+        follow_redirects=False,
+    )
+    assert completed.status_code == 302
+    grant = crud_upstream_mcp_oauth.prepare(db_session, server.id)
+    assert grant and grant.config["client_id"] == document
+    refresh = crud_upstream_mcp_oauth.prepare(
+        db_session, server.id, force_version=grant.version
+    )
+    assert refresh and refresh.lease_id and refresh.config["client_id"] == document
+    assert crud_upstream_mcp_oauth.complete(
+        db_session, refresh, {**refresh.config, "access_token": "refreshed"}
+    )
+    path = f"/api/v1/upstream-connections/{server.id}" if personal else base
+    result = client.get(
+        callback,
+        params={"state": authorize(path), "error": "invalid_client"},
+        follow_redirects=False,
+    )
+    if explicit:
+        assert result.status_code == 400
+        assert all(r.url.path != "/register" for r in synthetic_oauth)
+    else:
+        assert result.status_code == 302
+        assert parse_qs(urlsplit(result.headers["location"]).query)["client_id"] == [
+            "synthetic-public-client"
+        ]
+        assert sum(r.url.path == "/register" for r in synthetic_oauth) == 1
+
+
+@pytest.mark.parametrize("synthetic_oauth", ["document_with_dcr"], indirect=True)
 @pytest.mark.parametrize(
     ("error", "explicit"),
     [("access_denied", False), ("invalid_scope", False), ("invalid_client", True)],

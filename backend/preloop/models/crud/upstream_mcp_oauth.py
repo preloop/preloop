@@ -643,6 +643,18 @@ class CRUDUpstreamMCPOAuth:
         if snapshot.connection_id is None:
             server.status = "active"
             server.last_error = None
+            # Keep the document used for refresh distinct from a pinned client.
+            # Reconnect and member setup must discover the client again.
+            config = dict(config)
+            config.pop("cimd_client_id", None)
+            if (
+                not (server.auth_config or {}).get("client_id")
+                and isinstance(config.get("redirect_uri"), str)
+                and config.get("client_id")
+                == client_metadata_url(config["redirect_uri"])
+                and config.get("token_endpoint_auth_method") == "none"
+            ):
+                config["cimd_client_id"] = config.pop("client_id")
         if snapshot.switch_shared:
             if snapshot.connection_id or server.connection_mode != "per_member":
                 raise OAuthContextError(
@@ -680,6 +692,16 @@ class CRUDUpstreamMCPOAuth:
         row = self._selected(db, server, connection_id)
         now = datetime.now(timezone.utc)
         config = self._config(db, server, row)
+        document = config.pop("cimd_client_id", None)
+        if (
+            connection_id is None
+            and document
+            and not config.get("client_id")
+            and config.get("token_endpoint_auth_method") == "none"
+            and isinstance(config.get("redirect_uri"), str)
+            and document == client_metadata_url(config["redirect_uri"])
+        ):
+            config["client_id"] = document
         if row.lease_id and row.state != "connecting":
             if row.lease_until and row.lease_until > now:
                 db.commit()
