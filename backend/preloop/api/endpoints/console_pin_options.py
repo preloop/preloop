@@ -201,6 +201,7 @@ OPTIONS = {
         "attention": "offline open",
         "sort": "device last_seen",
         "desc": "1",
+        "list": "last_seen",
         "view": "list canvas",
         "window": "5m 1h 24h 7d 30d 90d any",
         "idle": "0 1",

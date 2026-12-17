@@ -13,6 +13,7 @@ import { hasFleetPermission, type FleetFinding } from '../../device-fleet-api';
 import { fleetExtensionFindings } from '../../test-helpers/fleet-extension-findings';
 import { sampleFleetMap } from '../../test-helpers/fleet-map-graph';
 import { matchesExtensionFilter } from './device-fleet-view';
+import { devicesSection } from './device-routes';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 
@@ -2252,6 +2253,85 @@ describe('Device fleet', () => {
       } finally {
         await setViewport({ width: 1280, height: 900 });
       }
+    });
+
+    for (const choice of [
+      'device:asc',
+      'device:desc',
+      'last_seen:desc',
+      'last_seen:asc',
+    ]) {
+      it(`keeps the Last seen list sorted ${choice} across reload, pin and a device`, async () => {
+        newFrame(['view_device_fleet']);
+        history.replaceState(
+          {},
+          '',
+          '/console/devices?sort=last_seen&desc=1&runner=online'
+        );
+        setup(true, ['view_device_fleet']);
+        const view = await mount();
+        await waitUntil(() => view.shadowRoot.querySelector('#sort-filter'));
+        const sort = view.shadowRoot.querySelector('#sort-filter');
+        sort.value = choice;
+        sort.dispatchEvent(new Event('change'));
+        await view.updateComplete;
+        const address = location.search;
+        expect(new URLSearchParams(address).get('runner')).to.equal('online');
+        // Reload, Back and Forward read this address again.
+        expect(devicesSection(address), address).to.equal('last_seen');
+        const reloaded = document.createElement('device-fleet-view') as any;
+        reloaded.routeSearch = address;
+        expect(reloaded.coverageList, address).to.equal(false);
+        reloaded.restoreList(address);
+        expect(
+          `${reloaded.sortKey}:${reloaded.sortDescending ? 'desc' : 'asc'}`
+        ).to.equal(choice);
+        // A pin of this view opens the same list.
+        const pin = view.shadowRoot.querySelector('pin-view')?.pin;
+        expect(pin, 'pin').to.exist;
+        const pinned = new URL(pin.href, location.origin).search;
+        expect(devicesSection(pinned), pinned).to.equal('last_seen');
+        reloaded.restoreList(pinned);
+        expect(
+          `${reloaded.sortKey}:${reloaded.sortDescending ? 'desc' : 'asc'}`
+        ).to.equal(choice);
+        // A device opened from it returns to it, sorted the same way.
+        reloaded.routeSearch = address + '&device=runner%3Aexample-1';
+        const [back, label] = reloaded.sectionBack('fleet_device');
+        expect(label).to.equal('← Last seen');
+        const returned = new URL(back, location.origin).search;
+        expect(devicesSection(returned), returned).to.equal('last_seen');
+      });
+    }
+
+    it("keeps today's address for a device sort in Classic and with the switch off", () => {
+      for (const [on, search] of [
+        [true, '?sort=last_seen&desc=1&classic=1'],
+        [false, '?sort=last_seen&desc=1'],
+      ] as const) {
+        newFrame(['view_device_fleet']);
+        setNewConsoleForTest(on);
+        const view = document.createElement('device-fleet-view') as any;
+        view.routeSearch = search;
+        view.restoreList(search);
+        view.sortKey = 'device';
+        view.sortDescending = false;
+        const next = new URL(view.listHref(), location.origin).searchParams;
+        expect(next.has('list'), search).to.equal(false);
+        expect(next.has('sort'), search).to.equal(false);
+      }
+    });
+
+    it('keeps a legacy device sort on the rebuilt list', () => {
+      for (const legacy of [
+        '?sort=device',
+        '?sort=device&desc=1',
+        '?sort=device&desc=1&view=list',
+      ])
+        expect(devicesSection(legacy), legacy).to.equal(null);
+      expect(devicesSection('?list=last_seen&sort=device&classic=1')).to.equal(
+        null
+      );
     });
 
     it('hosts a fleet device in the frame, named, with Back to Last seen and focus on its name', async () => {
