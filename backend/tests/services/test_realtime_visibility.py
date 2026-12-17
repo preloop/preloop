@@ -346,6 +346,9 @@ async def test_missing_and_failed_lookups_never_widen_delivery(
         await manager.broadcast_json(event, ACCOUNT)
     await manager.broadcast_json({"execution_id": PUBLIC_RUN}, OTHER)
     await manager.broadcast_json({"execution_id": PUBLIC_RUN})
+    encoded = json.dumps({"execution_id": RUN})
+    await manager.broadcast(encoded, ACCOUNT)
+    await manager.broadcast(encoded[:-1], ACCOUNT)
     assert _counts(sinks) == [0, 0, 0]
 
     lookup = AsyncMock(side_effect=RuntimeError())
