@@ -12,6 +12,8 @@ from preloop.services.event_webhooks.events import (
 )
 from preloop.services.realtime_visibility import ordinary_session_end
 
+WITHHELD_REASON = "Delivery unavailable"
+
 
 def completion_allowed(
     db: Session, delivery: models.WebhookDelivery, account_id: UUID
@@ -23,6 +25,10 @@ def completion_allowed(
     guarded = (EVENT_FLOW_EXECUTION_FINISHED, EVENT_SESSION_ENDED)
     if kind not in guarded and stored_kind not in guarded:
         return True
+    # A previously withheld envelope can outlive every indirect association.
+    # Keep ordinary transport failures eligible for historical replay.
+    if delivery.status == "dead" and delivery.last_error == WITHHELD_REASON:
+        return False
     if (
         account_id is None
         or delivery.account_id != account_id

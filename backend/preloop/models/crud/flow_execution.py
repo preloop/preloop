@@ -2239,6 +2239,27 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         }
         db.flush()
 
+    def check_claimed_completion(
+        self,
+        db: Session,
+        *,
+        delivery: models.WebhookDelivery,
+        endpoint: models.WebhookEndpoint,
+    ) -> bool:
+        """Record a denial before a claim can be parked or materialized."""
+        from preloop.services.event_webhooks.visibility import (
+            WITHHELD_REASON,
+            completion_allowed,
+        )
+
+        if completion_allowed(db, delivery, endpoint.account_id):
+            return True
+        # Keep history and deduplication intact. No receiver was contacted.
+        delivery.status = "dead"
+        delivery.claimed_at = None
+        delivery.last_error = WITHHELD_REASON
+        return False
+
     def prepare_completion_delivery(
         self,
         db: Session,
@@ -2274,14 +2295,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             flow_execution_finished_data,
         )
         from preloop.services.event_webhooks.events import EVENT_FLOW_EXECUTION_FINISHED
-        from preloop.services.event_webhooks.visibility import completion_allowed
         from preloop.services.review_completion_evidence import result_availability
 
-        if not completion_allowed(db, delivery, endpoint.account_id):
-            # Keep history and deduplication intact. No receiver was contacted.
-            delivery.status = "dead"
-            delivery.claimed_at = None
-            delivery.last_error = "Delivery unavailable"
+        if not self.check_claimed_completion(db, delivery=delivery, endpoint=endpoint):
             return False
         if delivery.event_type != EVENT_FLOW_EXECUTION_FINISHED:
             return True
