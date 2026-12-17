@@ -403,7 +403,7 @@ describe('Needs you and the Inbox badge', () => {
       page.resolve(json({ items: [], next_cursor: null }));
     });
 
-  it('reserves three compact rows before the count, which only grow', async () => {
+  it('reserves three compact rows that a later count leaves alone', async () => {
     const count = Promise.withResolvers<Response>();
     const page = Promise.withResolvers<Response>();
     (window.fetch as sinon.SinonStub).callsFake((input) =>
@@ -421,15 +421,14 @@ describe('Needs you and the Inbox badge', () => {
     expect(rows.length).to.equal(3);
     const unknown = el.getBoundingClientRect().height;
     count.resolve(json({ waiting: 3, by_kind: { discoveries: 3 } }));
-    await waitUntil(
-      () => el.shadowRoot!.querySelectorAll('article.discovery').length === 3
+    await new Promise((r) => setTimeout(r, 50));
+    await el.updateComplete;
+    // The count says how many, not how tall: no middle stop before the rows.
+    expect(el.getBoundingClientRect().height).to.equal(unknown);
+    expect(el.shadowRoot!.querySelectorAll('article.discovery')).to.have.length(
+      0
     );
-    const counted = el.getBoundingClientRect().height;
     page.resolve(json({ items: [], next_cursor: null }));
-    // The guess is the smallest three-row shape: the count never shrinks it,
-    // and it is less than half the count-based height away.
-    expect(counted).to.be.at.least(unknown);
-    expect(counted - unknown).to.be.below(counted * 0.5);
   });
 
   it('leaves no gap when the first count is zero and the page is pending', async () => {
@@ -1121,35 +1120,73 @@ describe('Needs you: hide and dismiss on Home', () => {
     ).to.deep.equal([]);
   });
 
-  it('still reshapes from the count when the rows are slow', async () => {
+  // A count far ahead of the rows only says how many, not how tall: a
+  // reshape from it is a middle stop the rows then correct. Hold the
+  // placeholder and move once, to the rows.
+  for (const order of ['count first', 'rows first'] as const)
+    it(`moves once from the placeholder to the rows (${order}, slow)`, async () => {
+      let releaseCount!: () => void;
+      let releasePage!: () => void;
+      const countGate = new Promise<void>((r) => (releaseCount = r));
+      const pageGate = new Promise<void>((r) => (releasePage = r));
+      items = [1, 2, 3].map(row);
+      (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+        const url = new URL(String(input), location.origin);
+        if (url.pathname.endsWith('/console/inbox/count')) {
+          await countGate;
+          return json({
+            scope: 'one',
+            waiting: 3,
+            decided: 0,
+            mine: 0,
+            by_kind: { discoveries: 3 },
+          });
+        }
+        await pageGate;
+        return json({ scope: 'one', items, next_cursor: null });
+      });
+      const el = fixtureSync<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      const skeleton = () =>
+        [...root(el).querySelectorAll('[data-skeleton-row]')]
+          .map((a) => a.className)
+          .join();
+      await el.updateComplete;
+      const seen = new Set<string>([skeleton()]);
+      const watch = new MutationObserver(() => seen.add(skeleton()));
+      watch.observe(root(el), {
+        subtree: true,
+        childList: true,
+        attributes: true,
+      });
+      if (order === 'count first') releaseCount();
+      else releasePage();
+      await new Promise((r) => setTimeout(r, 450));
+      expect(skeleton()).to.equal('agent,agent,agent');
+      if (order === 'count first') releasePage();
+      else releaseCount();
+      await waitUntil(() => ids(el).length === 3);
+      watch.disconnect();
+      seen.delete('');
+      expect([...seen]).to.deep.equal(['agent,agent,agent']);
+    });
+
+  it('still clears at once when the count is zero', async () => {
     let releasePage!: () => void;
     const pageGate = new Promise<void>((r) => (releasePage = r));
     (window.fetch as sinon.SinonStub).callsFake(async (input) => {
       const url = new URL(String(input), location.origin);
       if (url.pathname.endsWith('/console/inbox/count'))
-        return json({
-          scope: 'one',
-          waiting: 1,
-          decided: 0,
-          mine: 0,
-          by_kind: { discoveries: 1 },
-        });
+        return json({ scope: 'one', waiting: 0, decided: 0, mine: 0 });
       await pageGate;
-      return json({ scope: 'one', items: [row(1)], next_cursor: null });
+      return json({ scope: 'one', items: [], next_cursor: null });
     });
     const el = fixtureSync<InboxNeedsYou>(
       html`<inbox-needs-you></inbox-needs-you>`
     );
-    await waitUntil(
-      () =>
-        [...root(el).querySelectorAll('[data-skeleton-row]')]
-          .map((a) => a.className)
-          .join() === 'discovery',
-      'reshapes once the close window has passed',
-      { timeout: 1000 }
-    );
+    await waitUntil(() => el.hidden, 'zero releases the placeholder');
     releasePage();
-    await waitUntil(() => ids(el).length === 1);
   });
 });
 

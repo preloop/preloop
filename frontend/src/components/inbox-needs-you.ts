@@ -183,9 +183,6 @@ function saveHidden(
 /** Kinds whose dismissal would read as a decision: they are only hidden. */
 const DECISION_KINDS = ['approvals', 'questions', 'access', 'discoveries'];
 
-/** How long a count may wait for rows close behind it before reshaping. */
-export const CLOSE_MS = 150;
-
 /** Rows read for Home, so hidden items can be backfilled in place. */
 const PAGE = 10;
 
@@ -242,7 +239,6 @@ export class InboxNeedsYou extends LitElement {
   @state() private hiddenSeen = 0;
   @state() private receipt?: Receipt;
   private busy = new Set<string>();
-  private closeTimer?: number;
   @state() private shapes: string[] | undefined;
   @state() private total = 0;
   @state() private partial = false;
@@ -263,7 +259,6 @@ export class InboxNeedsYou extends LitElement {
     this.pool = [];
     this.hiddenSeen = 0;
     this.receipt = undefined;
-    window.clearTimeout(this.closeTimer);
     // Nothing to reserve once the session or access ends: hide, rather
     // than hold a placeholder no read will fill.
     this.shapes = [];
@@ -699,7 +694,6 @@ export class InboxNeedsYou extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    window.clearTimeout(this.closeTimer);
     this.unbind?.();
     this.observer?.disconnect();
     this.clear();
@@ -730,15 +724,19 @@ export class InboxNeedsYou extends LitElement {
       const readBoth = async (signal: AbortSignal) => {
         const [page, counts] = await Promise.all([
           this.readPool(signal).then((page) => {
-            window.clearTimeout(this.closeTimer);
             if (!controller.signal.aborted && !this.loaded) {
-              this.shapes = this.visible(page.rows)
-                .slice(0, NEEDS_YOU_LIMIT)
-                .map((row) => this.shape(row));
-              this.pageShapes = true;
+              const badge = inboxBadge(cache);
+              // With nothing known, a shape guessed from the rows alone is a
+              // stop the rows then correct: keep the placeholder until the
+              // rows can show. Known shapes still follow the page.
+              if (this.shapes !== undefined || badge) {
+                this.shapes = this.visible(page.rows)
+                  .slice(0, NEEDS_YOU_LIMIT)
+                  .map((row) => this.shape(row));
+                this.pageShapes = true;
+              }
               // The shell usually holds the routed count already: show the
               // rows now instead of waiting for a second count read.
-              const badge = inboxBadge(cache);
               if (badge && !cache?.disposed)
                 this.show(page.rows, badge, page.more);
             }
@@ -746,16 +744,12 @@ export class InboxNeedsYou extends LitElement {
           }),
           readInboxCounts({}, signal, cache).then((counts) => {
             if (controller.signal.aborted) return counts;
-            // On a first visit nothing says what the rows look like. When
-            // they follow close behind the count, go from the placeholder
-            // straight to the rows instead of reshaping it in between. A
+            // On a first visit a count says how many rows, not how tall
+            // they are: a reshape from it is a middle stop the rows then
+            // correct. Hold the placeholder and move once, to the rows. A
             // zero count still clears at once.
-            if (this.shapes === undefined && counts.waiting > 0) {
-              window.clearTimeout(this.closeTimer);
-              this.closeTimer = window.setTimeout(() => {
-                if (!controller.signal.aborted) this.reserve(counts);
-              }, CLOSE_MS);
-            } else this.reserve(counts);
+            if (this.shapes !== undefined || counts.waiting <= 0)
+              this.reserve(counts);
             return counts;
           }),
         ]);
@@ -850,7 +844,6 @@ export class InboxNeedsYou extends LitElement {
     badge: { waiting: number; partial?: boolean },
     more = false
   ): void {
-    window.clearTimeout(this.closeTimer);
     this.pool = rows;
     this.more = more;
     // A hide outlives a change only when the revision is the same: forget
