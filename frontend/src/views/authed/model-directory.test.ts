@@ -96,6 +96,7 @@ describe('Scoped model directory and budgets', () => {
   let impactFailed: boolean;
   let detached: boolean;
   let replaced: boolean;
+  let pricingGate: Promise<void> | null;
   function session(permissions: string[] | null = null): void {
     cache = new ConsoleReadCache({
       person: 'operator',
@@ -121,6 +122,7 @@ describe('Scoped model directory and budgets', () => {
     impactFailed = false;
     detached = false;
     replaced = false;
+    pricingGate = null;
     sinon.stub(unifiedWebSocketManager, 'connect').resolves();
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -175,6 +177,7 @@ describe('Scoped model directory and budgets', () => {
           credentials_secret_id: replaced ? 'replacement' : 'previous',
         });
       }
+      if (path.endsWith('/pricing') && pricingGate) await pricingGate;
       if (path.endsWith('/pricing'))
         return json({
           source: 'model_config',
@@ -724,6 +727,93 @@ describe('Scoped model directory and budgets', () => {
     });
     expect(content(view)).to.include('Price saved');
   });
+  describe('arrival focus from Set price', () => {
+    /** The deepest focused element, through shadow roots. */
+    const deepActive = (): Element | null => {
+      let active = document.activeElement;
+      while (active?.shadowRoot?.activeElement)
+        active = active.shadowRoot.activeElement;
+      return active;
+    };
+    const title = (view: Element) =>
+      view
+        .shadowRoot!.querySelector('view-header')!
+        .shadowRoot!.querySelector<HTMLElement>('h1')!;
+    const inRate = (view: Element) => {
+      const input = view.shadowRoot!.querySelector('[data-testid=price-input]');
+      const host = (deepActive()?.getRootNode() as ShadowRoot | null)?.host;
+      return Boolean(input && host === input);
+    };
+    /** What the frame does when the page title announces itself. */
+    const frameFocusesTitle = (view: Element) => {
+      title(view).tabIndex = -1;
+      title(view).focus();
+    };
+    const mount = () =>
+      fixture(
+        html`<ai-model-detail-view modelId="model"></ai-model-detail-view>`
+      );
+
+    it('keeps the first rate when the frame focuses the title after the form', async () => {
+      at('/console/models/model?pricing=edit');
+      const view = await mount();
+      await waitUntil(() => inRate(view), 'first rate not focused');
+      frameFocusesTitle(view);
+      await waitUntil(() => inRate(view), 'title kept arrival focus');
+      expect(writes).to.be.empty;
+    });
+
+    it('keeps the first rate when the frame focused the title before the form', async () => {
+      let answer: () => void = () => {};
+      pricingGate = new Promise((resolve) => (answer = resolve));
+      at('/console/models/model?pricing=edit');
+      const view = await mount();
+      await waitUntil(() => !!view.shadowRoot!.querySelector('view-header'));
+      await (view.shadowRoot!.querySelector('view-header') as LitElement)
+        .updateComplete;
+      frameFocusesTitle(view);
+      answer();
+      await waitUntil(() => inRate(view), 'first rate not focused');
+      expect(writes).to.be.empty;
+    });
+
+    it('leaves the title once the person moved there', async () => {
+      at('/console/models/model?pricing=edit');
+      const view = await mount();
+      await waitUntil(() => inRate(view), 'first rate not focused');
+      title(view).dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, composed: true })
+      );
+      frameFocusesTitle(view);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(deepActive() === title(view), 'focus left the title').to.be.true;
+    });
+
+    it('does not take a control the person chose while the price loads', async () => {
+      let answer: () => void = () => {};
+      pricingGate = new Promise((resolve) => (answer = resolve));
+      at('/console/models/model?pricing=edit');
+      const view = await mount();
+      await waitUntil(
+        () => !!view.shadowRoot!.querySelector('view-header a[slot=top]')
+      );
+      const back = view.shadowRoot!.querySelector<HTMLElement>(
+        'view-header a[slot=top]'
+      )!;
+      back.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })
+      );
+      back.focus();
+      answer();
+      await waitUntil(
+        () => !!view.shadowRoot!.querySelector('[data-testid=price-form]')
+      );
+      await new Promise((r) => setTimeout(r, 30));
+      expect(deepActive() === back, 'focus left the chosen link').to.be.true;
+      expect(writes).to.be.empty;
+    });
+  });
+
   it('guards editing and uses the review aggregate independently of recent requests', async () => {
     priceEnabled = false;
     session(['view_ai_models', 'view_flows']);
