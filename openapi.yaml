@@ -82623,6 +82623,13 @@ components:
           description: Requests that consumed tokens and recorded zero cost, excluding
             subscription-covered requests and client cancellations (HTTP 499).
           default: 0
+        subscription_request_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Subscription Request Count
+          description: Requests covered by a subscription. Null when this reader did
+            not check price coverage, so the other counts are not a claim.
         failed_request_count:
           type: integer
           title: Failed Request Count

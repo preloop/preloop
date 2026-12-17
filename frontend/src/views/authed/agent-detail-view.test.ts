@@ -4568,6 +4568,275 @@ describe('AgentDetailView', () => {
     );
     expect(await el.openCreateCredential()).to.equal(null);
   });
+
+  describe('Models tab spend follows access and price coverage', () => {
+    type Row = Record<string, unknown>;
+    const row = (alias: string, extra: Row): Row => ({
+      ai_model_id: null,
+      model_alias: alias,
+      provider_name: 'provider-a',
+      request_count: 2,
+      token_usage: {
+        prompt_tokens: 10,
+        completion_tokens: 0,
+        total_tokens: 10,
+      },
+      last_request_at: '2026-03-10T09:58:00Z',
+      ...extra,
+    });
+    const checked = { unpriced_request_count: 0, zero_priced_request_count: 0 };
+
+    /** Answer the per-model read with these rows and withheld mark. */
+    function answerModels(
+      rows: Row[],
+      withheld = false,
+      gate?: Promise<void>
+    ): void {
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (!url.includes('include=usage_by_model'))
+            return defaultFetch(input, init);
+          if (gate) await gate;
+          const base = await (await defaultFetch(input, init)).json();
+          return new Response(
+            JSON.stringify({
+              ...base,
+              agent: { ...base.agent, cost_withheld: withheld || undefined },
+              usage_by_model: rows,
+            })
+          );
+        }
+      );
+    }
+
+    async function openModels(aliases: string[]): Promise<AgentDetailView> {
+      const element = await fixture<AgentDetailView>(
+        html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
+      );
+      await waitUntil(
+        () => !(element as any).loading && (element as any).agent !== null,
+        'Agent detail view did not finish loading'
+      );
+      (element as any).activeTab = 'models';
+      await waitUntil(() => (element as any).editorContextReady);
+      (element as any).governance = {
+        ...(element as any).governance,
+        allowed_models: aliases,
+      };
+      await (element as any).loadUsageByModel(true);
+      await element.updateComplete;
+      return element;
+    }
+
+    const spendOf = (element: AgentDetailView, alias: string): string =>
+      (
+        element.shadowRoot!.querySelector(`[data-model-row="${alias}"]`)
+          ?.textContent ?? ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    it('tells unpriced, partial, subscription, real zero and unchecked apart', async () => {
+      answerModels([
+        row('m/unpriced', {
+          ...checked,
+          estimated_cost: 0,
+          unpriced_request_count: 2,
+          subscription_request_count: 0,
+        }),
+        row('m/partial', {
+          ...checked,
+          estimated_cost: 0.1,
+          unpriced_request_count: 1,
+          subscription_request_count: 0,
+        }),
+        row('m/zero', {
+          ...checked,
+          estimated_cost: 0,
+          zero_priced_request_count: 2,
+          subscription_request_count: 0,
+        }),
+        row('m/covered', {
+          ...checked,
+          estimated_cost: 0,
+          subscription_request_count: 2,
+        }),
+        row('m/unchecked', { estimated_cost: 0 }),
+        row('m/unchecked-amount', { estimated_cost: 0.3 }),
+      ]);
+      const element = await openModels([
+        'm/unpriced',
+        'm/partial',
+        'm/zero',
+        'm/covered',
+        'm/unchecked',
+        'm/unchecked-amount',
+      ]);
+      expect(spendOf(element, 'm/unpriced')).to.contain('Unpriced');
+      expect(spendOf(element, 'm/unpriced')).to.contain(
+        '2 requests with no price'
+      );
+      expect(spendOf(element, 'm/unpriced')).to.not.contain('$0.00');
+      expect(spendOf(element, 'm/partial')).to.contain('≥ $0.10 spent');
+      expect(spendOf(element, 'm/partial')).to.contain(
+        'leaves out 1 request with no price'
+      );
+      expect(spendOf(element, 'm/zero')).to.contain('$0.00 spent');
+      expect(spendOf(element, 'm/covered')).to.contain(
+        'Covered by subscription'
+      );
+      expect(spendOf(element, 'm/covered')).to.not.contain('$');
+      // Coverage the server did not check is neither known unpriced nor free.
+      expect(spendOf(element, 'm/unchecked')).to.contain('Spend unknown');
+      expect(spendOf(element, 'm/unchecked')).to.not.contain('Unpriced');
+      expect(spendOf(element, 'm/unchecked')).to.not.contain('$0.00');
+      expect(spendOf(element, 'm/unchecked-amount')).to.contain(
+        'price coverage not checked'
+      );
+      // The configured model without usage has no use, not "$0.00 spent".
+      expect(spendOf(element, 'openai/gpt-5')).to.contain('No use');
+      expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$0.00 spent');
+    });
+
+    it('shows no amount, zero or budget when the server withheld cost', async () => {
+      // An older or misbehaving server still sends figures with the mark.
+      answerModels(
+        [
+          row('openai/gpt-5', { estimated_cost: 4.2 }),
+          row('m/zero', {
+            ...checked,
+            estimated_cost: 0,
+            subscription_request_count: 0,
+          }),
+        ],
+        true
+      );
+      const element = await openModels(['openai/gpt-5', 'm/zero']);
+      const text = getDeepText(element).replace(/\s+/g, ' ');
+      expect(
+        element.shadowRoot!.querySelector('[data-testid="model-cost-withheld"]')
+      ).to.exist;
+      expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$');
+      expect(spendOf(element, 'm/zero')).to.not.contain('$');
+      expect(text).to.not.contain('$4.20');
+      expect(text).to.not.contain('$0.00 spent');
+      expect(text).to.not.contain('No use');
+      // The fixture's $25 budget is spend data too.
+      expect(spendOf(element, 'openai/gpt-5')).to.not.contain('budget');
+    });
+
+    describe('in the new console', () => {
+      function session(permissions: string[], revision = '1'): void {
+        setConsoleSession({
+          enabled: true,
+          permissions,
+          cache: new ConsoleReadCache({
+            account: 'one',
+            scope: 'own',
+            person: 'one',
+            effectivePerson: 'one',
+            accessRevision: revision,
+          }),
+        });
+      }
+      beforeEach(() => setNewConsoleForTest(true));
+      afterEach(() => {
+        setConsoleSession(null);
+        resetConsolePreferencesForTest();
+      });
+
+      it('shows no figure to a reader without view_cost, whatever the reply holds', async () => {
+        session(['view_agents', 'manage_account']);
+        answerModels([
+          row('openai/gpt-5', {
+            ...checked,
+            estimated_cost: 4.2,
+            subscription_request_count: 0,
+          }),
+          row('m/zero', {
+            ...checked,
+            estimated_cost: 0,
+            subscription_request_count: 0,
+          }),
+        ]);
+        const element = await openModels(['openai/gpt-5', 'm/zero']);
+        expect((element as any).usageByModel).to.deep.equal([]);
+        expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$');
+        expect(spendOf(element, 'm/zero')).to.not.contain('$');
+        expect(
+          element.shadowRoot!.querySelector(
+            '[data-testid="model-cost-withheld"]'
+          )
+        ).to.exist;
+      });
+
+      it('keeps budget management for a budget manager without view_cost', async () => {
+        session(['view_agents', 'manage_budgets']);
+        answerModels([
+          row('openai/gpt-5', {
+            ...checked,
+            estimated_cost: 4.2,
+            subscription_request_count: 0,
+          }),
+        ]);
+        const element = await openModels(['openai/gpt-5']);
+        const text = spendOf(element, 'openai/gpt-5');
+        expect(text).to.contain('$25.00 budget');
+        expect(text).to.not.contain('$4.20');
+        expect(text).to.not.contain('spent');
+      });
+
+      it('drops a reply that lands after view_cost was lost', async () => {
+        session(['view_agents', 'view_cost']);
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        answerModels([]);
+        const element = await openModels(['openai/gpt-5']);
+        answerModels(
+          [
+            row('openai/gpt-5', {
+              ...checked,
+              estimated_cost: 4.2,
+              subscription_request_count: 0,
+            }),
+          ],
+          false,
+          gate
+        );
+        const pending = (element as any).loadUsageByModel(true);
+        // Rights change while the read is in flight.
+        const { currentConsoleSession } = await import('../../console-session');
+        currentConsoleSession()!.cache.dispose();
+        session(['view_agents'], '2');
+        release();
+        await pending;
+        await element.updateComplete;
+        expect((element as any).usageByModel).to.deep.equal([]);
+        expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$4.20');
+        expect(getDeepText(element)).to.not.contain('$4.20');
+      });
+
+      it('hides figures already on screen when view_cost is lost', async () => {
+        session(['view_agents', 'view_cost']);
+        answerModels([
+          row('openai/gpt-5', {
+            ...checked,
+            estimated_cost: 4.2,
+            subscription_request_count: 0,
+          }),
+        ]);
+        const element = await openModels(['openai/gpt-5']);
+        expect(spendOf(element, 'openai/gpt-5')).to.contain('$4.20 spent');
+        const { currentConsoleSession } = await import('../../console-session');
+        currentConsoleSession()!.cache.dispose();
+        session(['view_agents'], '2');
+        await element.updateComplete;
+        expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$4.20');
+        expect((element as any).usageByModel).to.deep.equal([]);
+      });
+    });
+  });
 });
 
 describe('agent scoped rule save settlement', () => {
