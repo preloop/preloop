@@ -43,7 +43,11 @@ describe('UserManagementView', () => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/auth/users/me')) {
           return new Response(
-            JSON.stringify({ permissions: opts.permissions ?? null }),
+            JSON.stringify({
+              id: 'member',
+              account_id: 'account',
+              permissions: opts.permissions ?? null,
+            }),
             {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
