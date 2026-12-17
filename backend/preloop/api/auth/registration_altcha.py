@@ -9,12 +9,13 @@ from typing import Any
 from altcha import Payload, create_challenge, verify_solution
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from preloop.config import is_placeholder_jwt_secret, settings
 from preloop.models.crud import crud_rate_limit
-from preloop.models.db.session import get_session_factory
 
 TTL_SECONDS = 300
+INVALID_PROOF = "Complete the registration verification again."
 
 
 def _key(purpose: bytes) -> bytes:
@@ -64,9 +65,9 @@ def _verify(proof: str) -> Payload | None:
     return payload if result.verified else None
 
 
-def require_proof(proof: str | None) -> None:
+def require_proof(db: Session, proof: str | None) -> None:
     """Atomically consume a proof across replicas even when signup later fails."""
-    invalid = HTTPException(403, "Complete the registration verification again.")
+    invalid = HTTPException(403, INVALID_PROOF)
     payload = _verify(proof) if proof else None
     if not payload:
         raise invalid
@@ -78,18 +79,17 @@ def require_proof(proof: str | None) -> None:
         tzinfo=None
     )
     try:
-        with get_session_factory().begin() as db:
-            count = crud_rate_limit.hit(
-                db,
-                key=f"registration.altcha:{params.nonce}",
-                window_start=start,
-                window_s=2 * TTL_SECONDS,
-            )
-            if count != 1 or params.expires_at <= time.time():
-                raise invalid
-            # Also clean up when ordinary request limiting uses memory.
-            crud_rate_limit.purge_expired(
-                db, now=datetime.now(UTC).replace(tzinfo=None)
-            )
+        count = crud_rate_limit.hit(
+            db,
+            key=f"registration.altcha:{params.nonce}",
+            window_start=start,
+            window_s=2 * TTL_SECONDS,
+        )
+        if count != 1 or params.expires_at <= time.time():
+            db.rollback()
+            raise invalid
+        # Also clean up when ordinary request limiting uses memory.
+        crud_rate_limit.purge_expired(db, now=datetime.now(UTC).replace(tzinfo=None))
+        db.commit()
     except SQLAlchemyError as exc:
         raise HTTPException(503, "Registration verification unavailable.") from exc

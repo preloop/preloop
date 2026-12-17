@@ -702,6 +702,18 @@ async def register(
             registration is disabled, or if the instance is unclaimed and the
             bootstrap token is missing or invalid.
     """
+    # Spend the proof on the request session before taking the first-user
+    # transaction lock. A separate checkout here can starve the pool when
+    # concurrent requests already hold connections for bootstrap reads.
+    proof_consumed = False
+    if (
+        settings.registration_altcha_enabled
+        and settings.registration_enabled
+        and not bootstrap.bootstrap_pending(db)
+    ):
+        await run_in_threadpool(registration_altcha.require_proof, db, user_data.altcha)
+        proof_consumed = True
+
     # Computed bootstrap-registration rule. While the instance has zero
     # users, first-signup handling is serialized with a Postgres advisory
     # transaction lock so two concurrent signups cannot both pass the
@@ -734,8 +746,12 @@ async def register(
             detail="Registration is disabled. Please contact an administrator for an invitation.",
         )
 
-    if settings.registration_altcha_enabled and not decision.claims_instance:
-        await run_in_threadpool(registration_altcha.require_proof, user_data.altcha)
+    # A concurrent setup may have claimed the instance while this request
+    # waited for the lock. Only the actual claim may omit verification.
+    if settings.registration_altcha_enabled and not (
+        decision.claims_instance or proof_consumed
+    ):
+        raise HTTPException(403, registration_altcha.INVALID_PROOF)
 
     logger.info(f"[REGISTER] Starting registration for username: {user_data.username}")
 
