@@ -912,7 +912,7 @@ def _sentence(
         server_label=server_label,
         tool_name=tool_name,
         condition=condition,
-        workflow=workflow,
+        workflow=condition.approval_workflow or workflow,
         hints=hints,
         amounts=amounts,
     )
@@ -978,7 +978,7 @@ def describe_edit(result: EditResult, inventory: ToolInventory) -> List[Dict[str
             {
                 "expression": c.expression,
                 "action": _action(c),
-                "approval_workflow": workflow
+                "approval_workflow": c.approval_workflow or workflow
                 if _action(c) == "require_approval"
                 else None,
                 "new": any(same_rule(c, a) for a in added),
