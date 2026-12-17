@@ -18,6 +18,7 @@ describe('Joining with an existing account', () => {
       if (path.includes('/invitations/public/'))
         return json({
           is_valid: true,
+          existing_account: true,
           organization_name: 'Example',
           email: 'member@example.com',
         });
@@ -78,6 +79,118 @@ describe('Joining with an existing account', () => {
     root.querySelector<HTMLElement>('sl-button')!.click();
     expect(navigate.calledWith('/login')).to.equal(true);
     expect(requests.callCount).to.equal(2);
+  });
+
+  it('requires current existing-account eligibility before offering Join', async () => {
+    localStorage.setItem('accessToken', 'current');
+    requests.onFirstCall().resolves(
+      Response.json({
+        is_valid: true,
+        existing_account: false,
+        email: 'member@example.com',
+      })
+    );
+    const view = await fixture(
+      html`<join-invitation-view .navigate=${navigate}></join-invitation-view>`
+    );
+    await waitUntil(() => !view.shadowRoot!.querySelector('[role=status]'));
+    expect(!!view.shadowRoot!.querySelector('sl-button')).to.equal(false);
+    expect(requests.calledOnce).to.equal(true);
+  });
+
+  it('does not use a superseded invitation or remove its replacement', async () => {
+    localStorage.setItem('accessToken', 'current');
+    const root = await mount();
+    sessionStorage.setItem('pendingInvitation', 'replacement');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(requests.callCount).to.equal(2);
+    expect(sessionStorage.getItem('pendingInvitation')).to.equal('replacement');
+    expect(navigate.called).to.equal(false);
+  });
+
+  for (const change of ['disconnect', 'identity', 'replacement']) {
+    it('does not switch after ' + change + ' during Join', async () => {
+      localStorage.setItem('accessToken', 'current');
+      let finish!: (value: Response) => void;
+      requests
+        .onCall(2)
+        .returns(new Promise<Response>((resolve) => (finish = resolve)));
+      const root = await mount();
+      const button = root.querySelector<HTMLElement>('sl-button')!;
+      button.click();
+      button.click();
+      await waitUntil(() => requests.callCount === 3);
+      if (change === 'disconnect') root.host.remove();
+      if (change === 'replacement')
+        sessionStorage.setItem('pendingInvitation', 'replacement');
+      if (change === 'identity') window.dispatchEvent(new Event('auth-change'));
+      finish(Response.json({ account_id: 'workspace' }));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(requests.callCount).to.equal(3);
+      expect(navigate.called).to.equal(false);
+      if (change === 'replacement')
+        expect(sessionStorage.getItem('pendingInvitation')).to.equal(
+          'replacement'
+        );
+    });
+  }
+
+  it('retires a successful redemption even when the switch target is missing', async () => {
+    localStorage.setItem('accessToken', 'current');
+    requests.onCall(2).resolves(Response.json({}));
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(root.querySelector('[role=alert]')).to.exist;
+    expect(!!root.querySelector('sl-button')).to.equal(false);
+    expect(requests.callCount).to.equal(3);
+    expect(sessionStorage.getItem('pendingInvitation')).to.equal(null);
+  });
+
+  it('does not apply a late switch after the page is gone', async () => {
+    localStorage.setItem('accessToken', 'current');
+    let finish!: (value: Response) => void;
+    requests
+      .onCall(3)
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => requests.callCount === 4);
+    root.host.remove();
+    finish(Response.json({ access_token: 'late', refresh_token: 'late' }));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(navigate.called).to.equal(false);
+    expect(localStorage.getItem('accessToken')).to.equal('current');
+  });
+
+  it('explains changed invitation access without exposing the refusal payload', async () => {
+    localStorage.setItem('accessToken', 'current');
+    requests.onCall(2).resolves(
+      Response.json(
+        {
+          detail: { code: 'invitation_scope_stale' },
+        },
+        { status: 409 }
+      )
+    );
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('ask for a new invitation');
+    expect(root.textContent).not.to.contain('invitation_scope_stale');
+    expect(requests.callCount).to.equal(3);
+  });
+
+  it('requires a new validity check after an uncertain result', async () => {
+    localStorage.setItem('accessToken', 'current');
+    requests.onCall(2).rejects(new TypeError('Connection failed'));
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('Reopen the invitation');
+    expect(!!root.querySelector('sl-button')).to.equal(false);
+    expect(navigate.called).to.equal(false);
   });
 
   it('retries only the switch once the invitation has been redeemed', async () => {

@@ -290,6 +290,9 @@ export function invalidateApiCaches(reason?: 'refresh'): void {
   invalidateOverviewLoads();
   if (typeof sessionStorage !== 'undefined') {
     try {
+      // A renewal during the return lookup still needs the draft so the
+      // new profile can verify its account, membership and invite permission.
+      if (reason !== 'refresh') sessionStorage.removeItem('invitationCheckout');
       sessionStorage.removeItem('preloop.agents.gateway_summary.v1');
       // The bell reads these counts from sessionStorage, which survives the
       // full page navigation sign-out does, so without this the next account
@@ -304,19 +307,6 @@ export function invalidateApiCaches(reason?: 'refresh'): void {
     } catch {
       // ignore storage errors
     }
-  }
-}
-
-/** The `sub` claim of an access token, or null when absent or unreadable. */
-export function tokenSubject(token: string | null | undefined): string | null {
-  const part = token?.split('.')[1];
-  if (!part) return null;
-  try {
-    const json = atob(part.replace(/-/g, '+').replace(/_/g, '/'));
-    const sub = (JSON.parse(json) as { sub?: unknown }).sub;
-    return typeof sub === 'string' && sub ? sub : null;
-  } catch {
-    return null;
   }
 }
 
@@ -561,6 +551,8 @@ export async function fetchWithTimeout(
  */
 export interface AuthFetchOptions extends RequestInit {
   passive?: boolean;
+  /** A superseded operation must not be replayed after authentication. */
+  isCurrent?: () => boolean;
 }
 
 /**
@@ -724,6 +716,7 @@ export async function fetchWithAuth(
     method === 'GET' &&
     !options.body &&
     !options.signal &&
+    !options.isCurrent &&
     !options.headers &&
     options.cache !== 'reload' &&
     options.cache !== 'no-store';
@@ -791,9 +784,8 @@ async function performFetchWithAuth(
   url: string,
   requested: AuthFetchOptions = {}
 ): Promise<Response> {
-  // `passive` is a rule about this console, not about the request: strip it
-  // here so nothing downstream can mistake it for a fetch option.
-  const { passive: isPassive, ...options } = requested;
+  // Keep the console's effect and lifetime guards out of the fetch options.
+  const { passive: isPassive, isCurrent, ...options } = requested;
   const passive = isPassive === true;
   let accessToken = localStorage.getItem('accessToken');
 
@@ -830,6 +822,7 @@ async function performFetchWithAuth(
   const overviewResponse = overviewRead ? await overviewRead : null;
   let response = overviewResponse ?? (await fetch(url, options));
 
+  if (isCurrent && !isCurrent()) return response;
   if (response.status === 401) {
     // Check if the 401 is actually a gateway upstream error (e.g., invalid Anthropic or OpenAI API key).
     // Gateway errors return a JSON envelope with an 'error' object rather than FastAPI's 'detail'.
@@ -839,7 +832,9 @@ async function performFetchWithAuth(
       if (errorData?.detail?.code === 'step_up_required') {
         if (passive) return response;
         const { requestStepUp } = await import('./components/step-up-dialog');
+        if (isCurrent && !isCurrent()) return response;
         if (await requestStepUp(errorData.detail.methods || ['enroll'])) {
+          if (isCurrent && !isCurrent()) return response;
           headers.set(
             'Authorization',
             `Bearer ${localStorage.getItem('accessToken')}`
@@ -862,12 +857,14 @@ async function performFetchWithAuth(
       // Ignore parse errors, assume it's a normal access token expiration
     }
 
-    if (isUpstreamGatewayError) {
+    if (isUpstreamGatewayError || (isCurrent && !isCurrent())) {
       return response;
     }
 
     // If another tab or process already refreshed the token, use the new one directly
     const currentToken = localStorage.getItem('accessToken');
+    // Cross-tab storage events can arrive after this response.
+    if (isCurrent && currentToken !== accessToken) return response;
     if (currentToken && currentToken !== accessToken) {
       headers.set('Authorization', `Bearer ${currentToken}`);
       options.headers = headers;
@@ -875,6 +872,7 @@ async function performFetchWithAuth(
     }
 
     const refreshResult = await refreshToken();
+    if (isCurrent && !isCurrent()) return response;
     if (refreshResult.token) {
       headers.set('Authorization', `Bearer ${refreshResult.token}`);
       options.headers = headers;
@@ -889,12 +887,14 @@ async function performFetchWithAuth(
     // response without destroying the session. The next request retries.
   }
 
+  if (isCurrent && !isCurrent()) return response;
   if (response.status === 403) {
     const body = await response
       .clone()
       .json()
       .catch(() => null);
     if (
+      (!isCurrent || isCurrent()) &&
       body?.detail?.code === 'strong_sign_in_required' &&
       body.detail.enroll_only === true
     ) {
@@ -910,10 +910,12 @@ async function performFetchWithAuth(
     // pushes per minute, operator notes per hour, a full delivery queue), and
     // on a deployment that sells nothing the upgrade dialog led to a page
     // saying there are no plans. Say what the server said, as a toast.
+    const message = await rateLimitMessage(response);
+    if (isCurrent && !isCurrent()) return response;
     window.dispatchEvent(
       new CustomEvent('show-toast', {
         detail: {
-          message: await rateLimitMessage(response),
+          message,
           variant: 'warning',
         },
       })
@@ -932,6 +934,7 @@ async function performFetchWithAuth(
     } catch {
       // Non-JSON 402: still show the generic upgrade modal.
     }
+    if (isCurrent && !isCurrent()) return response;
     window.dispatchEvent(
       new CustomEvent('show-upgrade-modal', {
         detail: { feature, code: 'upgrade_required' },
@@ -995,9 +998,10 @@ let _checkoutInFlight = false;
 export async function startCheckout(
   planId: string,
   interval: 'month' | 'year',
-  returnTo?: string
+  returnTo?: string,
+  isCurrent?: () => boolean
 ): Promise<CheckoutOutcome | null> {
-  return runCheckout(planId, interval, returnTo, false);
+  return runCheckout(planId, interval, returnTo, false, isCurrent);
 }
 
 /**
@@ -1022,7 +1026,8 @@ async function runCheckout(
   planId: string,
   interval: 'month' | 'year',
   returnTo: string | undefined,
-  anonymous: boolean
+  anonymous: boolean,
+  isCurrent?: () => boolean
 ): Promise<CheckoutOutcome | null> {
   if (_checkoutInFlight) return null; // double-click guard: one Stripe tab
   _checkoutInFlight = true;
@@ -1043,7 +1048,7 @@ async function runCheckout(
         )
       : await fetchWithAuth(
           REST_API_PREFIX + '/billing/create-checkout-session',
-          request
+          { ...request, isCurrent }
         );
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
@@ -1065,6 +1070,7 @@ async function runCheckout(
       typeof result?.message === 'string' && result.message.trim()
         ? result.message
         : '';
+    if (isCurrent && !isCurrent()) return null;
     const outcome: CheckoutOutcome = {
       action: typeof result?.action === 'string' ? result.action : '',
       code: typeof result?.code === 'string' ? result.code : undefined,
@@ -9305,10 +9311,12 @@ export async function decideApprovalsBatch(
 
 export async function getUsers(
   skip = 0,
-  limit = 100
+  limit = 100,
+  isCurrent?: () => boolean
 ): Promise<import('./types').UserListResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/users?skip=${skip}&limit=${limit}`
+    `${REST_API_PREFIX}/users?skip=${skip}&limit=${limit}`,
+    { isCurrent }
   );
   if (!response.ok) {
     throw new ApiError('Failed to fetch users', response.status);
@@ -9389,10 +9397,12 @@ export async function deactivateUser(userId: string): Promise<void> {
 
 export async function getTeams(
   skip = 0,
-  limit = 100
+  limit = 100,
+  isCurrent?: () => boolean
 ): Promise<import('./types').TeamListResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/teams?skip=${skip}&limit=${limit}`
+    `${REST_API_PREFIX}/teams?skip=${skip}&limit=${limit}`,
+    { isCurrent }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch teams');
@@ -9558,13 +9568,14 @@ export async function removeTeamRole(
 export async function getInvitations(
   skip = 0,
   limit = 100,
-  status?: 'pending' | 'accepted' | 'expired' | 'cancelled'
+  status?: 'pending' | 'accepted' | 'expired' | 'cancelled',
+  isCurrent?: () => boolean
 ): Promise<import('./types').InvitationListResponse> {
   let url = `${REST_API_PREFIX}/invitations?skip=${skip}&limit=${limit}`;
   if (status) {
     url += `&status_filter=${status}`;
   }
-  const response = await fetchWithAuth(url);
+  const response = await fetchWithAuth(url, { isCurrent });
   if (!response.ok) {
     throw new Error('Failed to fetch invitations');
   }
@@ -9573,11 +9584,12 @@ export async function getInvitations(
 
 export async function createInvitation(
   invitationData: import('./types').InvitationCreate,
-  options: Pick<AuthFetchOptions, 'passive'> = {}
+  options: Pick<AuthFetchOptions, 'passive' | 'isCurrent'> = {}
 ): Promise<import('./types').UserInvitation> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/invitations', {
     method: 'POST',
     passive: options.passive,
+    isCurrent: options.isCurrent,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(invitationData),
   });
@@ -9617,11 +9629,13 @@ export async function createInvitation(
 }
 
 export async function resendInvitation(
-  invitationId: string
+  invitationId: string,
+  isCurrent?: () => boolean
 ): Promise<import('./types').InvitationEmailDelivery> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/invitations/${invitationId}/resend`,
     {
+      isCurrent,
       method: 'POST',
     }
   );
@@ -9636,10 +9650,14 @@ export async function resendInvitation(
   return response.json();
 }
 
-export async function cancelInvitation(invitationId: string): Promise<void> {
+export async function cancelInvitation(
+  invitationId: string,
+  isCurrent?: () => boolean
+): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/invitations/${invitationId}`,
     {
+      isCurrent,
       method: 'DELETE',
     }
   );
@@ -9656,13 +9674,11 @@ export async function cancelInvitation(invitationId: string): Promise<void> {
 // ============================================================================
 
 export async function getRoles(
-  includePermissions = false
+  isCurrent?: () => boolean
 ): Promise<import('./types').RoleListResponse> {
-  const response = await fetchWithAuth(
-    REST_API_PREFIX +
-      '/roles' +
-      (includePermissions ? '?include_permissions=true' : '')
-  );
+  const response = await fetchWithAuth(REST_API_PREFIX + '/roles', {
+    isCurrent,
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch roles');
   }
