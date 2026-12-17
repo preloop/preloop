@@ -120,7 +120,7 @@ describe('Shared rule page', () => {
           overrides['auth/users/me'] = {
             id: 'viewer',
             account_id: 'account',
-            permissions: ['manage_tools'],
+            permissions: ['manage_tools', 'manage_policies'],
           };
         const page = await mount('from_approval=call&step=check');
         const root = page.shadowRoot!;
@@ -270,6 +270,42 @@ describe('Shared rule page', () => {
       );
     return JSON.parse(request!.args[1].body);
   }
+  it('proposes an edit without mutating the tool for a rule reader', async () => {
+    overrides.features = { features: { rbac: true } };
+    overrides['auth/users/me'] = {
+      id: 'reader',
+      account_id: 'account',
+      permissions: [
+        'view_tools',
+        'view_policies',
+        'view_mcp_servers',
+        'view_approvals',
+      ],
+    };
+    const page = await mount(url + '&rule=review&step=decision');
+    click(page, 'Allow');
+    enter(page, url + '&rule=review&step=check');
+    await waitUntil(() => !!page.shadowRoot!.querySelector('.summary'));
+    click(page, 'Propose change');
+    const body = await saved('/policies/proposals');
+    expect(body.operations).to.deep.include({
+      op: 'replace',
+      server: 'Payments',
+      tool: 'issue_refund',
+      index: 0,
+      rule: {
+        action: 'allow',
+        expression: 'args.amount > 5000',
+        enabled: true,
+        condition_type: 'simple',
+        description: null,
+        approval_workflow: null,
+      },
+    });
+    expect(
+      fetch.getCalls().some((c) => String(c.args[0]).includes('/access-rules/'))
+    ).to.be.false;
+  });
   it('keeps long arguments opt-in, supports a partial string and preserves nested object equality', async () => {
     const code = 'x'.repeat(4999) + '\n';
     const options = Object.fromEntries(

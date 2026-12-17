@@ -66,8 +66,10 @@ def base_digest(policy: PolicyDocument) -> str:
 
 
 def inventory_for_review(db: Session, account: UUID) -> ToolInventory:
-    """Include built-in input schemas in the rule editor's inventory."""
+    """Include built-in and native tool schemas in the editor inventory."""
     from preloop.api.endpoints.tools import BUILTIN_TOOLS
+    from preloop.models.crud import crud_tool_configuration
+    from preloop.tools.native_defs import NATIVE_TOOLS
 
     inventory = build_tool_inventory(db, str(account))
     inventory.servers["builtin"] = InventoryServer(
@@ -82,13 +84,37 @@ def inventory_for_review(db: Session, account: UUID) -> ToolInventory:
             for item in BUILTIN_TOOLS
         },
     )
+    native = InventoryServer(
+        name="agent",
+        url="",
+        tool_prefix=None,
+        catalog=None,
+        tools={
+            item["name"]: InventoryTool(
+                item["name"],
+                item["name"],
+                item["description"],
+                {"type": "object", "properties": item["parameters"]},
+            )
+            for item in NATIVE_TOOLS
+        },
+    )
+    for config in crud_tool_configuration.get_by_source(db, str(account), "agent"):
+        if config.managed_agent_id is None and config.tool_name not in native.tools:
+            native.tools[config.tool_name] = InventoryTool(
+                config.tool_name,
+                config.tool_name,
+                config.tool_description or "",
+                config.tool_schema or {},
+            )
+    inventory.servers["agent"] = native
     return inventory
 
 
 def edit(data: Json, operation: RuleOperation, inventory: ToolInventory) -> None:
     """Apply one ordered edit in memory, failing on missing or ambiguous targets."""
-    if operation.server == "builtin" and not operation.tool:
-        raise ValueError("Select an individual built-in tool")
+    if operation.server in ("agent", "builtin") and not operation.tool:
+        raise ValueError("Select an individual built-in or native tool")
     if operation.defaults:
         if operation.defaults.keys() - DefaultsDefinition.model_fields.keys():
             raise ValueError("Unknown default")
@@ -132,7 +158,7 @@ def edit(data: Json, operation: RuleOperation, inventory: ToolInventory) -> None
         )
         if tool is None:
             tool = {"name": name, "source": server.name}
-            if server.name != "builtin":
+            if server.name not in ("builtin", "agent"):
                 tool["upstream_name"] = server.tools[name].upstream_name
             tools.append(tool)
         conditions = tool.setdefault("conditions", [])

@@ -196,6 +196,7 @@ def test_create_mcp_server_success(client: TestClient, db_session, test_user):
     assert response_json["url"] == "http://localhost:8080/mcp"
     server_id = response_json["id"]
     listing = client.get("/api/v1/mcp-servers").json()
+    assert listing[0]["owner_user_id"] == str(test_user.id)
     assert listing[0]["added_by"] == test_user.full_name
     assert client.get(f"/api/v1/mcp-servers/{server_id}").json()["added_by"] == (
         test_user.full_name

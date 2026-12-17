@@ -30414,6 +30414,47 @@ paths:
       - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/policies/proposals:
+    post:
+      tags:
+      - Policies
+      summary: Propose
+      description: Queue an editor change without giving the submitter audit replay
+        data.
+      operationId: propose_api_v1_policies_proposals_post
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/ToolEdits'
+              - $ref: '#/components/schemas/ModelEdit'
+              title: Body
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Propose Api V1 Policies Proposals Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
     get:
       tags:
       - Policies
@@ -65432,6 +65473,12 @@ components:
           type: string
           format: date-time
           title: Updated At
+        owner_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner User Id
         added_by:
           anyOf:
           - type: string
@@ -67427,6 +67474,30 @@ components:
         Unlike QR pairing, this endpoint exists only to store a push token, so a
 
         non-blank token is required.'
+    ModelEdit:
+      properties:
+        op:
+          type: string
+          enum:
+          - add
+          - replace
+          - remove
+          title: Op
+        model_id:
+          type: string
+          minLength: 1
+          title: Model Id
+        rule:
+          anyOf:
+          - $ref: '#/components/schemas/ModelIORule'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - op
+      - model_id
+      title: ModelEdit
+      description: A single model rule edit against the current account document.
     ModelIOClassifierBinding:
       properties:
         name:
@@ -74551,6 +74622,62 @@ components:
       - matched
       title: RuleCheck
       description: Condition result in evaluation order, including fail-closed errors.
+    RuleOperation:
+      properties:
+        op:
+          type: string
+          enum:
+          - add
+          - replace
+          - remove
+          - set_default
+          title: Op
+        server:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+          title: Server
+        tool:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+          title: Tool
+        tool_set:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+          title: Tool Set
+          description: Tool set slug. Use the upstream tool name.
+        index:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Index
+          description: Zero-based condition index. Add appends by default.
+        rule:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Rule
+          description: Tool condition (expression, action) or set rule (decision).
+        defaults:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Defaults
+      additionalProperties: false
+      type: object
+      required:
+      - op
+      title: RuleOperation
+      description: Target an exposed tool, all tools of a named server, or an exact
+        set rule.
     RuleSuggestions:
       properties:
         code_presets:
@@ -83022,6 +83149,21 @@ components:
       type: object
       title: ToolConfigurationUpdate
       description: Schema for updating tool configuration.
+    ToolEdits:
+      properties:
+        operations:
+          items:
+            $ref: '#/components/schemas/RuleOperation'
+          type: array
+          maxItems: 100
+          minItems: 1
+          title: Operations
+      additionalProperties: false
+      type: object
+      required:
+      - operations
+      title: ToolEdits
+      description: Limit the rule editor to individual tool conditions.
     ToolEvidenceSummary:
       properties:
         gateway_requests:

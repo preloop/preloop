@@ -53,7 +53,11 @@ import '../../components/mcp-setup-dialog';
 import '../../components/mcp-connection-setup';
 import type { McpConnectionSetup } from '../../components/mcp-connection-setup';
 import type { UserProfile } from '../../api';
-import { hasPermission } from '../../permissions';
+import {
+  canManageServer,
+  canWriteToolRules,
+  hasPermission,
+} from '../../permissions';
 import '../../components/connected-mcp-clients';
 import '../../components/tool-sets-panel';
 import '../../components/approval-workflow-dialog';
@@ -1240,7 +1244,7 @@ export class ToolsView extends LitElement {
    * Offer the access choice when an OAuth server returns with a connection.
    */
   private _offerPendingRuleSuggestions() {
-    if (!this.can('manage_tools')) return;
+    if (!canWriteToolRules(this.permissions)) return;
     const serverId = pendingRuleSuggestions();
     if (!serverId) return;
     const server = this.mcpServers.find((s) => s.id === serverId);
@@ -1363,7 +1367,8 @@ export class ToolsView extends LitElement {
   }
 
   private _renderAccessChoice() {
-    if (!this.accessServer || !this.can('manage_tools')) return nothing;
+    if (!this.accessServer || !canWriteToolRules(this.permissions))
+      return nothing;
     const server =
       this.mcpServers.find((row) => row.id === this.accessServer?.id) ??
       this.accessServer;
@@ -1423,7 +1428,13 @@ export class ToolsView extends LitElement {
       ${this.accessError ? html`<p role="alert">${this.accessError}</p>` : nothing}
       <div class="access-actions">
         ${
-          failed && this.can('edit_mcp_servers')
+          failed &&
+          canManageServer(
+            this.permissions,
+            this.currentUser?.id,
+            server,
+            'edit_mcp_servers'
+          )
             ? html`<sl-button
                 variant="primary"
                 @click=${() => {
@@ -1438,7 +1449,12 @@ export class ToolsView extends LitElement {
         }
         ${
           failed || !enabled.length
-            ? !this.can('manage_mcp_servers')
+            ? !canManageServer(
+                this.permissions,
+                this.currentUser?.id,
+                server,
+                'manage_mcp_servers'
+              )
               ? nothing
               : html`<sl-button
                   ?loading=${this.accessSaving}
@@ -1803,7 +1819,12 @@ export class ToolsView extends LitElement {
     if (
       reconnecting &&
       saved.status !== 'disabled' &&
-      this.can('manage_mcp_servers')
+      canManageServer(
+        this.permissions,
+        this.currentUser?.id,
+        saved,
+        'manage_mcp_servers'
+      )
     ) {
       this.oauthAlert = null;
       this.oauthRecovery = null;
@@ -2980,6 +3001,7 @@ export class ToolsView extends LitElement {
       : this._getFilteredTools();
     return html`
       <tools-editor-component
+        .memberId=${this.currentUser?.id}
         .permissions=${this.permissions}
         .matchServerNames=${
           !detail &&
@@ -3011,7 +3033,7 @@ export class ToolsView extends LitElement {
         ?inert=${this.toolsContextLoading || this.toolsSchemasLoading}
         @toggle-expand=${() => this.loadToolSchemas()}
         .mcpDefault=${this.mcpDefault}
-        .serverAccess=${this.can('manage_tools') ? this._serverAccessMessages() : {}}
+        .serverAccess=${canWriteToolRules(this.permissions) ? this._serverAccessMessages() : {}}
         @choose-access=${(e: CustomEvent<string>) => {
           const server = this.mcpServers.find((item) => item.id === e.detail);
           if (server) this._chooseAccess(server);
@@ -3198,6 +3220,7 @@ export class ToolsView extends LitElement {
   private _renderNativeEditor() {
     return html`
       <tools-editor-component
+        .memberId=${this.currentUser?.id}
         .permissions=${this.permissions}
         ?filtered=${this._nativeFiltersActive()}
         .query=${this.nativeFilters.query}
@@ -3347,7 +3370,7 @@ export class ToolsView extends LitElement {
       </p>
       ${this.can('manage_policies') ? this._renderNativeApprovalDefaultsCard() : nothing}
       ${
-        this.can('manage_tools')
+        canWriteToolRules(this.permissions)
           ? html`<p>
                 <sl-button
                   size="small"
@@ -3706,7 +3729,13 @@ export class ToolsView extends LitElement {
               : ''
           }
           ${
-            this.editingMCPServer && this.can('edit_mcp_servers')
+            this.editingMCPServer &&
+            canManageServer(
+              this.permissions,
+              this.currentUser?.id,
+              this.editingMCPServer,
+              'edit_mcp_servers'
+            )
               ? html`<mcp-server-form
                   .server=${this.editingMCPServer}
                   .useApiKey=${this.editingWithKey}

@@ -2754,6 +2754,8 @@ export interface Role {
 }
 
 export interface RoleListResponse {
+  can_manage?: boolean;
+  permissions?: { name: string; category: string; description?: string }[];
   roles: Role[];
   total: number;
 }
