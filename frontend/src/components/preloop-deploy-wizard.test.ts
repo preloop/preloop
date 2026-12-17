@@ -6,10 +6,12 @@ import {
   waitUntil,
 } from '@open-wc/testing';
 import sinon from 'sinon';
+import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 
 import './preloop-deploy-wizard';
 import { getUserProfile, invalidateUserProfileCache } from '../api';
 import { Router } from '../router';
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import type { PreloopDeployWizard } from './preloop-deploy-wizard';
 
 const memberProfile = {
@@ -17,6 +19,39 @@ const memberProfile = {
   account_id: 'workspace',
   permissions: null,
 };
+
+function enter(root: ShadowRoot, selector: string, value: string): void {
+  const field = root.querySelector<HTMLInputElement>(selector)!;
+  expect(field, selector).to.exist;
+  field.value = value;
+  field.dispatchEvent(
+    new Event(field.localName === 'sl-select' ? 'sl-change' : 'sl-input')
+  );
+}
+
+function primary(el: PreloopDeployWizard): SlButton {
+  return el.shadowRoot!.querySelector<SlButton>(
+    '.wizard-actions sl-button[variant="primary"]'
+  )!;
+}
+
+async function continueToModels(el: PreloopDeployWizard): Promise<void> {
+  // The name form renders before the profile and assignment checks settle.
+  await waitUntil(() => primary(el)?.disabled === false, 'Continue enabled');
+  expect(primary(el).textContent?.trim()).to.equal('Continue');
+  primary(el).click();
+  await el.updateComplete;
+  expect(primary(el).textContent?.trim()).to.equal(
+    'Register agent & mint credential'
+  );
+}
+
+function expectNoWrites(fetchStub: sinon.SinonStub): void {
+  const methods = fetchStub
+    .getCalls()
+    .map((call) => call.args[1]?.method ?? 'GET');
+  expect(methods.filter((method) => method !== 'GET')).to.be.empty;
+}
 
 describe('PreloopDeployWizard custom agent path', () => {
   function stubProfile(admin = false): void {
@@ -259,9 +294,13 @@ describe('PreloopDeployWizard custom agent path', () => {
     };
   }
 
-  async function createWizard(): Promise<PreloopDeployWizard> {
+  async function createWizard(
+    modelsFromHost = false
+  ): Promise<PreloopDeployWizard> {
     const el = (await fixture(
-      html`<preloop-deploy-wizard></preloop-deploy-wizard>`
+      html`<preloop-deploy-wizard
+        .modelsFromHost=${modelsFromHost}
+      ></preloop-deploy-wizard>`
     )) as PreloopDeployWizard;
     await getUserProfile();
     await el.updateComplete;
@@ -508,7 +547,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     stubChoices().callsFake(async (url: string) => {
       if (url.endsWith('/tool-sets/callers'))
         return Response.json([
-          { kind: 'users', id: 'member-1', name: 'Team member' },
+          { kind: 'users', id: 'member-1', name: 'Review operator' },
         ]);
       if (url.endsWith('/tool-sets')) return Response.json([selection]);
       return Response.json([{ name: 'list_projects', source: 'builtin' }]);
@@ -519,10 +558,22 @@ describe('PreloopDeployWizard custom agent path', () => {
     await waitUntil(() => !!root.querySelector('[value="member-1"]'));
     enter(root, '[label="Owner"]', 'member-1');
     enter(root, '[label="Tool set"]', 'set-1');
-    await waitUntil(() => !(el as any).catalogueLoading);
-    (el as any).customDisplayName = 'Support agent';
-    await (el as any).handleCustomRegister();
-    await el.updateComplete;
+    enter(root, '[name="display_name"]', 'Support agent');
+    await continueToModels(el);
+    const review = root.querySelector('.wizard-summary')!.textContent!;
+    for (const label of [
+      'About to register',
+      'Support agent',
+      'Review operator',
+      'Support (support)',
+      'MCP tools and models',
+      'shown once',
+    ]) {
+      expect(review).to.include(label);
+    }
+    expectNoWrites(fetchStub);
+    primary(el).click();
+    await waitUntil(() => !!root.querySelector('[data-key]'));
 
     // Verify POST /agents body.
     const registerCall = fetchStub
@@ -752,22 +803,12 @@ describe('PreloopDeployWizard custom agent path', () => {
   async function goToModelStep(
     models: Record<string, unknown>[]
   ): Promise<PreloopDeployWizard> {
-    const el = await createWizard();
+    const el = await createWizard(true);
     await enterCustom(el);
     (el as any).aiModels = models;
-    (el as any).customDisplayName = 'Support agent';
-    (el as any).handleCustomContinueToModels();
-    await el.updateComplete;
+    enter(el.shadowRoot!, '[name="display_name"]', 'Support agent');
+    await continueToModels(el);
     return el;
-  }
-
-  function enter(root: ShadowRoot, selector: string, value: string): void {
-    const field = root.querySelector<HTMLInputElement>(selector)!;
-    expect(field, selector).to.exist;
-    field.value = value;
-    field.dispatchEvent(
-      new Event(field.localName === 'sl-select' ? 'sl-change' : 'sl-input')
-    );
   }
 
   it('skips model bindings even after going back from selected models to MCP only', async () => {
@@ -1507,8 +1548,12 @@ describe('PreloopDeployWizard CLI path polling', () => {
  */
 describe('PreloopDeployWizard step progress and phone layout', () => {
   let fetchStub: sinon.SinonStub;
+  let profileRead: sinon.SinonStub;
+  const member = { ...memberProfile, permissions: ['manage_own_agents'] };
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    await loadShoelaceTokens();
+    invalidateUserProfileCache();
     localStorage.setItem('accessToken', 'test-access-token');
     fetchStub = sinon.stub(window, 'fetch');
     fetchStub.callsFake(
@@ -1518,9 +1563,9 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
           headers: { 'Content-Type': 'application/json' },
         })
     );
-    fetchStub
+    profileRead = fetchStub
       .withArgs(sinon.match(/\/auth\/users\/me$/))
-      .callsFake(async () => Response.json(memberProfile));
+      .callsFake(async () => Response.json(member));
   });
 
   afterEach(() => {
@@ -1536,7 +1581,8 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
 
   /** Mount the wizard in a phone-width column, the way a 390px viewport does. */
   async function mountNarrow(
-    initialPath?: string
+    initialPath?: string,
+    waitForProfile = true
   ): Promise<PreloopDeployWizard> {
     const host = (await fixture(html`
       <div style="width: ${PHONE_WIDTH}px;">
@@ -1548,7 +1594,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     const el = host.querySelector(
       'preloop-deploy-wizard'
     ) as PreloopDeployWizard;
-    await getUserProfile();
+    if (waitForProfile) await getUserProfile();
     await el.updateComplete;
     return el;
   }
@@ -1637,9 +1683,8 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     expect(stepText(el)).to.contain('Step 2 of 4');
     expect(rail(el)!.querySelectorAll('.done').length).to.equal(2);
 
-    (el as any).customDisplayName = 'Support triage agent';
-    (el as any).handleCustomContinueToModels();
-    await el.updateComplete;
+    enter(el.shadowRoot!, '[name="display_name"]', 'Support triage agent');
+    await continueToModels(el);
     expect(stepText(el)).to.contain('Step 3 of 4');
     expect(rail(el)!.querySelectorAll('.done').length).to.equal(3);
   });
@@ -1662,20 +1707,49 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
   });
 
   it('states what is about to be registered before minting a credential', async () => {
-    const el = await mountNarrow('govern');
+    let release!: (response: Response) => void;
+    profileRead.returns(
+      new Promise<Response>((resolve) => (release = resolve))
+    );
+    const el = await mountNarrow('govern', false);
     cardByText(el, 'In my own application')!.click();
     await el.updateComplete;
-    (el as any).customDisplayName = 'Support triage agent';
-    (el as any).customTagsInput = 'env=prod';
-    (el as any).handleCustomContinueToModels();
+    enter(el.shadowRoot!, '[name="display_name"]', 'Support triage agent');
+    enter(el.shadowRoot!, '[name="tags"]', 'env=prod');
     await el.updateComplete;
+    expect(primary(el).disabled).to.be.true;
+    expect(el.shadowRoot!.querySelector('.wizard-summary')).to.be.null;
+    release(Response.json(member));
+    await continueToModels(el);
 
     const summary = el.shadowRoot?.querySelector('.wizard-summary');
     expect(summary, 'summary block').to.exist;
     const text = (summary?.textContent || '').replace(/\s+/g, ' ');
     expect(text).to.contain('Support triage agent');
     expect(text).to.contain('env=prod');
+    expect(text).to.contain('Current member');
+    expect(text).to.contain('No direct assignment');
+    expect(text).to.contain('MCP tools and models');
     expect(text).to.contain('shown once');
+    expectNoWrites(fetchStub);
+  });
+
+  it('keeps Continue disabled when the membership check fails', async () => {
+    let refuse!: (response: Response) => void;
+    profileRead.returns(new Promise<Response>((resolve) => (refuse = resolve)));
+    const el = await mountNarrow('custom', false);
+    const root = el.shadowRoot!;
+    enter(root, '[name="display_name"]', 'Support triage agent');
+    await el.updateComplete;
+    expect(primary(el).disabled).to.be.true;
+    refuse(new Response(null, { status: 403 }));
+    await waitUntil(() => !!root.querySelector('[role="alert"]'));
+    expect(root.querySelector('[role="alert"]')!.textContent).to.include(
+      'cannot register'
+    );
+    expect(primary(el)).to.be.null;
+    expect(root.querySelector('.wizard-summary')).to.be.null;
+    expectNoWrites(fetchStub);
   });
 
   it('does not overflow horizontally at 390px on any step', async () => {
@@ -1692,9 +1766,9 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     const custom = await mountNarrow('custom');
     expectNoHorizontalOverflow(custom, 'custom-name');
 
-    (custom as any).customDisplayName = 'Support triage agent';
-    (custom as any).handleCustomContinueToModels();
-    await custom.updateComplete;
+    enter(custom.shadowRoot!, '[name="display_name"]', 'Support triage agent');
+    await continueToModels(custom);
+    expect(custom.shadowRoot!.querySelector('.wizard-summary')).to.exist;
     expectNoHorizontalOverflow(custom, 'custom-models');
 
     // The result screen carries the longest strings in the wizard: a minted

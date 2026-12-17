@@ -3,7 +3,10 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import { fetchWithAuth, getUserProfile, type UserProfile } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
-import { InvitationSession } from '../../controllers/invitation-session';
+import {
+  InvitationSession,
+  sameInvitationAccess,
+} from '../../controllers/invitation-session';
 import { switchAccount } from '../../hierarchy-api';
 
 /** Existing identities accept explicitly, then use the normal workspace switch. */
@@ -40,12 +43,17 @@ export class JoinInvitationView extends LitElement {
   @state() private busy = false;
   @state() private error = '';
   @state() private joined = '';
+  @state() private checking = false;
+  private owner?: UserProfile;
+  private revision = 0;
   private token: string | null = null;
-  private profile?: UserProfile;
   private readonly renewal = new InvitationSession(
     this,
-    () => this.profile,
-    () => this.retire()
+    () => this.owner,
+    () => this.retire(),
+    () => {
+      if (this.workspace) void this.verify();
+    }
   );
   private generation = 0;
 
@@ -62,7 +70,8 @@ export class JoinInvitationView extends LitElement {
   private retire(message = 'Open the invitation link in your email.'): void {
     ++this.generation;
     this.token = null;
-    this.profile = undefined;
+    this.owner = undefined;
+    this.checking = false;
     this.emailMatches = false;
     this.busy = false;
     this.workspace = this.email = this.joined = '';
@@ -111,27 +120,47 @@ export class JoinInvitationView extends LitElement {
         );
         return;
       }
-      const user = localStorage.getItem('accessToken')
-        ? await getUserProfile().catch(() => null)
-        : null;
-      if (!this.current(generation)) return;
-      this.profile = user ?? undefined;
-      this.emailMatches =
-        !!user?.email &&
-        !user.enroll_only &&
-        user.email.toLowerCase() === info.email.toLowerCase();
       this.workspace = info.organization_name || 'the workspace';
       this.email = info.email;
+      await this.verify();
     } catch {
       if (generation === this.generation)
         this.retire('Could not load the invitation.');
     }
   }
 
+  private async verify(): Promise<void> {
+    const generation = this.generation;
+    const revision = ++this.revision;
+    this.checking = true;
+    // Invalidation listeners run before the cached profile is dropped.
+    await Promise.resolve();
+    const current = (): boolean =>
+      revision === this.revision && this.current(generation);
+    if (!current()) return;
+    const user = localStorage.getItem('accessToken')
+      ? await getUserProfile().catch(() => null)
+      : null;
+    if (!current()) return;
+    this.checking = false;
+    if (
+      typeof user?.email === 'string' &&
+      user.email.toLowerCase() === this.email.toLowerCase() &&
+      sameInvitationAccess(this.owner ?? user, user)
+    ) {
+      this.owner = user;
+      this.emailMatches = true;
+    } else if (this.owner) this.retire();
+  }
+
   private async accept(): Promise<void> {
     const generation = this.generation;
+    const revision = this.revision;
     const current = (): boolean => this.current(generation);
-    if (this.busy || !this.workspace || !current()) return;
+    // A refused write must not be replayed by the auth helper on renewal.
+    const requestCurrent = (): boolean =>
+      revision === this.revision && current();
+    if (this.busy || this.checking || !this.workspace || !current()) return;
     if (!this.emailMatches) {
       localStorage.setItem('loginRedirect', '/join-invitation');
       this.navigate('/login');
@@ -140,11 +169,6 @@ export class JoinInvitationView extends LitElement {
     this.busy = true;
     this.error = '';
     try {
-      if (
-        this.renewal.checking &&
-        (!(await this.renewal.verified()) || !current())
-      )
-        return;
       if (!this.joined) {
         const response = await fetchWithAuth(
           REST_API_PREFIX + '/invitations/accept/existing',
@@ -152,16 +176,19 @@ export class JoinInvitationView extends LitElement {
             method: 'POST',
             redirect: 'error',
             passive: true,
-            isCurrent: current,
-            verifySession: this.renewal.verified,
+            isCurrent: requestCurrent,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ token: this.token }),
           }
         );
         const body = await response.json().catch(() => null);
-        if (!(await this.renewal.verified()) || !current()) return;
+        if (!current()) return;
         if (!response.ok) {
           if (response.status >= 500) throw new Error();
+          if (response.status === 401 && !requestCurrent()) {
+            this.error = 'Your session was renewed. Choose Join to try again.';
+            return;
+          }
           if (response.status === 401 || response.status === 403) {
             this.emailMatches = false;
             this.error = 'Sign in with the invited email address.';
@@ -196,19 +223,15 @@ export class JoinInvitationView extends LitElement {
           );
         this.joined = body.account_id;
       }
-      await switchAccount(
-        this.joined,
-        this.navigate,
-        current,
-        this.renewal.verified
-      );
+      // A confirmed Join consumes its proof even across renewal. Opening
+      // the workspace then needs a fresh explicit click.
+      if (requestCurrent())
+        await switchAccount(this.joined, this.navigate, requestCurrent);
+      if (current() && !requestCurrent())
+        this.error =
+          'Your session was renewed. Open the workspace to continue.';
     } catch (error) {
       if (!current()) return;
-      if (
-        this.renewal.checking &&
-        (!(await this.renewal.verified()) || !current())
-      )
-        return;
       if (!this.joined) {
         // Reopening the link checks validity before another explicit attempt.
         this.retire(
@@ -228,31 +251,33 @@ export class JoinInvitationView extends LitElement {
   render(): TemplateResult {
     return html`<section>
       <h1>
-        ${this.joined ? 'You joined ' + this.workspace : this.error && !this.workspace ? 'Invitation' : "You're invited!"}
+        ${this.checking ? 'Invitation' : this.joined ? 'You joined ' + this.workspace : this.error && !this.workspace ? 'Invitation' : "You're invited!"}
       </h1>
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      ${this.error && !this.checking ? html`<p role="alert">${this.error}</p>` : nothing}
       ${
-        this.workspace
-          ? html`
-              ${
-                this.joined
-                  ? nothing
-                  : html`<p>
-                      ${this.emailMatches ? 'Join' : 'Sign in to join'}
-                      <strong>${this.workspace}</strong> with your existing
-                      account <strong>${this.email}</strong>.
-                    </p>`
-              }
-              <sl-button
-                variant="primary"
-                ?loading=${this.busy}
-                @click=${this.accept}
-                >${this.joined ? 'Open workspace' : this.emailMatches ? 'Join ' + this.workspace : 'Sign in to accept'}</sl-button
-              >
-            `
-          : this.error
-            ? nothing
-            : html`<p role="status">Loading invitation…</p>`
+        this.checking
+          ? html`<p role="status">Checking your account…</p>`
+          : this.workspace
+            ? html`
+                ${
+                  this.joined
+                    ? nothing
+                    : html`<p>
+                        ${this.emailMatches ? 'Join' : 'Sign in to join'}
+                        <strong>${this.workspace}</strong> with your existing
+                        account <strong>${this.email}</strong>.
+                      </p>`
+                }
+                <sl-button
+                  variant="primary"
+                  ?loading=${this.busy}
+                  @click=${this.accept}
+                  >${this.joined ? 'Open workspace' : this.emailMatches ? 'Join ' + this.workspace : 'Sign in to accept'}</sl-button
+                >
+              `
+            : this.error
+              ? nothing
+              : html`<p role="status">Loading invitation…</p>`
       }
     </section>`;
   }

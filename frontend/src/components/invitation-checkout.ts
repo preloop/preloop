@@ -1,6 +1,7 @@
 import {
   getUserProfile,
   hasPermission,
+  onApiCachesInvalidated,
   startCheckout,
   type UserProfile,
 } from '../api';
@@ -80,21 +81,24 @@ export function discardInviteDraft(page: InvitePage): void {
   history.replaceState(history.state, '', url);
 }
 
-/** Compare the membership that opened the editor with the current profile. */
+/** Match the active console scope, membership and grant snapshot. */
 export function canInvite(
   profile: UserProfile,
-  owner: UserProfile = profile
+  owner: UserProfile = profile,
+  page?: InvitePage
 ): boolean {
   const scope = sessionOwner();
   return (
-    !!profile &&
+    !!profile?.id &&
+    !!profile.account_id &&
     (!scope ||
       (scope.account_id === profile.account_id &&
         scope.id === profile.id &&
         scope.person_id === (profile.person_id || profile.id))) &&
     !profile.enroll_only &&
     sameInvitationAccess(owner, profile) &&
-    hasPermission(profile.permissions, 'invite_users')
+    hasPermission(profile.permissions, 'invite_users') &&
+    (page !== 'users' || hasPermission(profile.permissions, 'view_users'))
   );
 }
 
@@ -103,7 +107,8 @@ export async function startTeamTrial(
   draft: Draft,
   owner: UserProfile | undefined,
   current: () => boolean,
-  verifySession: () => Promise<boolean>
+  verifySession: () => Promise<boolean>,
+  source?: InvitePage
 ): Promise<string | null> {
   const before = sessionStorage.getItem(STORAGE_KEY);
   const profile = await getUserProfile();
@@ -113,7 +118,10 @@ export async function startTeamTrial(
     sessionStorage.getItem(STORAGE_KEY) !== before
   )
     return null;
-  if (!canInvite(profile, owner) || !profile.id || !profile.account_id)
+  if (
+    !canInvite(profile, owner, source) ||
+    (draft.teamIds.length && !hasPermission(profile.permissions, 'view_teams'))
+  )
     return 'Invitation access changed. Reopen Invitations to continue.';
   const { id, account_id, permissions } = profile;
   if (
@@ -163,14 +171,34 @@ function ids(value: unknown): value is string[] {
 export async function takeInviteDraft(
   page: InvitePage = 'users',
   current: () => boolean = () => true,
-  reviewed = false
+  reviewed = false,
+  verified?: (profile: UserProfile) => void
 ): Promise<Draft | null> {
   if (!returning(page) || !current()) return null;
   const url = location.href;
   const raw = sessionStorage.getItem(STORAGE_KEY);
   if (!raw) return null;
   // Keep the draft and return URL retryable if the profile is unavailable.
-  const profile = await getUserProfile();
+  // A pre-renewal read may still resolve with the old profile. Only the
+  // latest read can consume this exact return, including its expiry check.
+  let renewed = false;
+  const unsubscribe = onApiCachesInvalidated((reason) => {
+    renewed = reason === 'refresh';
+  });
+  let profile: UserProfile;
+  try {
+    do {
+      renewed = false;
+      profile = await getUserProfile();
+    } while (
+      renewed &&
+      current() &&
+      returning(page) &&
+      sessionStorage.getItem(STORAGE_KEY) === raw
+    );
+  } finally {
+    unsubscribe();
+  }
   if (
     !profile?.id ||
     !profile.account_id ||
@@ -194,12 +222,11 @@ export async function takeInviteDraft(
   const access = draft?.person;
   const scope = sessionOwner();
   if (
-    !canInvite(profile) ||
+    !canInvite(profile, profile, page) ||
     (scope && !sameInvitationAccess(scope, profile)) ||
-    (draft?.person_id !== undefined && draft.person_id !== profile.person_id) ||
-    (page === 'users' && !hasPermission(profile.permissions, 'view_users')) ||
     draft?.id !== profile.id ||
     draft.account_id !== profile.account_id ||
+    (draft.person_id ?? draft.id) !== (profile.person_id ?? profile.id) ||
     typeof draft.created !== 'number' ||
     draft.created > Date.now() ||
     Date.now() - draft.created >= 60 * 60 * 1000 ||
@@ -223,6 +250,7 @@ export async function takeInviteDraft(
   // Only a fixed checkout marker can open an editor. Leave unrelated anchors alone.
   if (location.hash || reviewed !== !!access) return null;
   discardInviteDraft(page);
+  verified?.(profile);
   return draft;
 }
 

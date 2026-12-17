@@ -132,11 +132,14 @@ def without_result_usage(result: Any) -> Any:
 
 
 def _without_metering(
-    value: Any, *, source: Literal["status", "result"] | None = None
+    value: Any,
+    *,
+    source: Literal["status", "result"] | None = None,
+    gateway: bool = False,
 ) -> Any:
     """Follow provider envelopes, leaving tool arguments and requests alone."""
     if isinstance(value, list):
-        return [_without_metering(item) for item in value]
+        return [_without_metering(item, gateway=gateway) for item in value]
     if not isinstance(value, dict):
         return value
     public: dict[str, Any] = {}
@@ -156,8 +159,8 @@ def _without_metering(
             continue
         elif source == "status" and key == "result":
             public[key] = without_result_usage(item)
-        elif key in _ENVELOPES:
-            public[key] = _without_metering(item)
+        elif key in _ENVELOPES or (gateway and key == "meta_data"):
+            public[key] = _without_metering(item, gateway=gateway)
         else:
             public[key] = item
     return public
@@ -183,12 +186,19 @@ def without_event_usage(event: dict[str, Any]) -> dict[str, Any]:
         "budget_health_updated",
     ):
         return event
-    public: dict[str, Any] = _without_metering(event)
+    gateway = kind in (
+        "model_gateway_call",
+        "model_gateway_request_started",
+        "budget_health_updated",
+    )
+    public: dict[str, Any] = _without_metering(event, gateway=gateway)
     if kind in ("token_usage_update", "budget_update", "budget_health_updated"):
         public["payload"] = {}
     elif "payload" in event:
         payload = _without_metering(
-            event["payload"], source="status" if kind == "status_update" else None
+            event["payload"],
+            source="status" if kind == "status_update" else None,
+            gateway=gateway,
         )
         if (
             kind == "milestone"

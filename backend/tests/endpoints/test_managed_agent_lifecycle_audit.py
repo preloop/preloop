@@ -8,9 +8,11 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from preloop.api.endpoints import account as endpoints
+from preloop.models import models
 from preloop.schemas.gateway_usage import (
     ManagedAgentSummary,
     ManagedAgentUpdateRequest,
@@ -20,10 +22,11 @@ from preloop.schemas.gateway_usage import (
 @pytest.mark.asyncio
 async def test_removal_records_actor_and_revocation_before_commit(
     monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+    test_user: models.User,
 ) -> None:
     """Deletion and its audit record share a transaction and retain identity."""
-    account = SimpleNamespace(id=uuid4())
-    user = SimpleNamespace(id=uuid4(), account_id=account.id, is_superuser=True)
+    account = test_user.account
     agent = SimpleNamespace(
         id=uuid4(),
         display_name="Example Agent",
@@ -31,7 +34,12 @@ async def test_removal_records_actor_and_revocation_before_commit(
         session_source_id="example-principal",
         lifecycle_state="active",
     )
-    db = MagicMock()
+    db = db_session
+    steps = MagicMock()
+    dependency = MagicMock(wraps=endpoints.crud_flow.has_unsupported_dependency)
+    monkeypatch.setattr(endpoints.crud_flow, "has_unsupported_dependency", dependency)
+    steps.attach_mock(dependency, "dependency")
+    monkeypatch.setattr(db, "commit", steps.commit)
     monkeypatch.setattr(
         endpoints.crud_ai_model, "agent_subscription_models", lambda *a, **k: []
     )
@@ -50,7 +58,7 @@ async def test_removal_records_actor_and_revocation_before_commit(
     )
     release = MagicMock()
     monkeypatch.setattr(endpoints.crud_api_key, "set_native_hook_lifecycle", release)
-    db.attach_mock(release, "release")
+    steps.attach_mock(release, "release")
     audit = MagicMock()
     remove = MagicMock()
     monkeypatch.setattr(endpoints.crud_audit_log, "log_action", audit)
@@ -60,14 +68,14 @@ async def test_removal_records_actor_and_revocation_before_commit(
         endpoints.crud_api_key, "delete_retired_keys_for_managed_agent", purge
     )
     monkeypatch.setattr(endpoints, "emit_account_event", lambda *a: None)
-    db.attach_mock(audit, "audit")
-    db.attach_mock(remove, "remove")
-    db.attach_mock(purge, "purge")
+    steps.attach_mock(audit, "audit")
+    steps.attach_mock(remove, "remove")
+    steps.attach_mock(purge, "purge")
 
     await inspect.unwrap(endpoints.delete_account_managed_agent)(
         agent_id=str(agent.id),
         account=account,
-        current_user=user,
+        current_user=test_user,
         request=Request(
             {
                 "type": "http",
@@ -80,7 +88,7 @@ async def test_removal_records_actor_and_revocation_before_commit(
 
     entry = audit.call_args.kwargs
     assert entry["account_id"] == account.id
-    assert entry["user_id"] == user.id
+    assert entry["user_id"] == test_user.id
     assert entry["user_agent"] == "example-client/1.0"
     assert entry["ip_address"] == "192.0.2.1"
     assert entry["resource_id"] == str(agent.id)
@@ -90,7 +98,11 @@ async def test_removal_records_actor_and_revocation_before_commit(
     assert entry["details"]["revoked_credentials"] == 3
     assert entry["details"]["session_history_retained"] is True
     assert entry["details"]["local_configuration_restored"] is False
-    assert [call[0] for call in db.mock_calls] == [
+    dependency.assert_called_once_with(
+        db, account_id=account.id, agent_id=agent.id, model_ids=set()
+    )
+    assert [call[0] for call in steps.mock_calls] == [
+        "dependency",
         "release",
         "audit",
         "remove",
@@ -106,6 +118,8 @@ async def test_removal_records_actor_and_revocation_before_commit(
 @pytest.mark.asyncio
 async def test_removal_audit_failure_does_not_commit_deletion(
     monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+    test_user: models.User,
 ) -> None:
     """An unavailable audit store must not produce an unaudited removal."""
     agent = SimpleNamespace(
@@ -115,7 +129,11 @@ async def test_removal_audit_failure_does_not_commit_deletion(
         session_source_id="example-principal",
         lifecycle_state="active",
     )
-    db = MagicMock()
+    commit = MagicMock()
+    monkeypatch.setattr(db_session, "commit", commit)
+    monkeypatch.setattr(
+        endpoints.crud_api_key, "set_native_hook_lifecycle", MagicMock()
+    )
     monkeypatch.setattr(
         endpoints.crud_ai_model, "agent_subscription_models", lambda *a, **k: []
     )
@@ -142,12 +160,12 @@ async def test_removal_audit_failure_does_not_commit_deletion(
     with pytest.raises(RuntimeError, match="audit unavailable"):
         await inspect.unwrap(endpoints.delete_account_managed_agent)(
             agent_id=str(agent.id),
-            account=SimpleNamespace(id=uuid4()),
-            current_user=SimpleNamespace(id=uuid4(), is_superuser=True),
+            account=test_user.account,
+            current_user=test_user,
             request=Request({"type": "http", "headers": []}),
-            db=db,
+            db=db_session,
         )
-    db.commit.assert_not_called()
+    commit.assert_not_called()
     remove.assert_not_called()
 
 
@@ -163,6 +181,8 @@ async def test_removal_audit_failure_does_not_commit_deletion(
 )
 async def test_lifecycle_change_persists_actor_and_previous_state(
     monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+    test_user: models.User,
     action: str,
     previous: str,
     next_state: str,
@@ -186,19 +206,26 @@ async def test_lifecycle_change_persists_actor_and_previous_state(
         others_may_start_sessions="ask_me",
         runtime_session_id=None,
     )
-    db = MagicMock()
-    account = SimpleNamespace(id=uuid4())
-    user = SimpleNamespace(id=uuid4(), account_id=account.id, is_superuser=True)
+    commit = MagicMock()
+    monkeypatch.setattr(db_session, "commit", commit)
+    monkeypatch.setattr(db_session, "refresh", MagicMock())
     monkeypatch.setattr(
         endpoints.crud_managed_agent, "get_for_account", lambda *a, **k: agent
     )
 
     def update(*args: Any, **kwargs: Any) -> SimpleNamespace:
-        agent.lifecycle_state = next_state
+        assert kwargs["commit"] is False
+        agent.lifecycle_state = kwargs["lifecycle_state"]
         return agent
 
     monkeypatch.setattr(endpoints.crud_managed_agent, "update_operator_state", update)
+    monkeypatch.setattr(
+        endpoints.crud_managed_agent_credential,
+        "revoke_all_for_agent",
+        MagicMock(return_value=0),
+    )
     for method in (
+        "set_native_hook_lifecycle",
         "deactivate_runtime_keys_for_managed_agent",
         "deactivate_unbound_runtime_keys_for_principal",
         "reactivate_runtime_keys_for_managed_agent",
@@ -238,8 +265,8 @@ async def test_lifecycle_change_persists_actor_and_previous_state(
     response = await inspect.unwrap(endpoints.update_account_managed_agent)(
         agent_id=str(agent.id),
         update=ManagedAgentUpdateRequest(lifecycle_action=action),
-        account=account,
-        current_user=user,
+        account=test_user.account,
+        current_user=test_user,
         request=Request(
             {
                 "type": "http",
@@ -247,10 +274,11 @@ async def test_lifecycle_change_persists_actor_and_previous_state(
                 "client": ("192.0.2.1", 1234),
             }
         ),
-        db=db,
+        db=db_session,
     )
+    commit.assert_called_once_with()
     entry = audit.call_args.kwargs
-    assert entry["user_id"] == user.id
+    assert entry["user_id"] == test_user.id
     assert entry["user_agent"] == "example-client/1.0"
     assert entry["ip_address"] == "192.0.2.1"
     assert entry["commit"] is False
