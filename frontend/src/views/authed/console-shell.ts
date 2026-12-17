@@ -933,6 +933,7 @@ export class ConsoleShell extends LitElement {
     document.title = pageTitle('Console');
     this._identityVersion++;
     this._cancelPermissionCheck();
+    this._forgetEntryOffsets();
     // Words asked under the previous identity never reach a later panel.
     clearPendingAsk();
     clearDraft();
@@ -1240,6 +1241,8 @@ export class ConsoleShell extends LitElement {
   }
 
   private _clearLaunchers = (): void => {
+    // Runs when the scope's cache is disposed or the scope changes.
+    this._forgetEntryOffsets();
     this._unsubscribeLaunchers?.();
     this._unsubscribeLaunchers = undefined;
     this._form?.abort();
@@ -1876,6 +1879,7 @@ export class ConsoleShell extends LitElement {
       // Another tab can change the scope without an identity change. The
       // reset lands first; the next valid scope reloads access from scratch.
       this._scopeReset = true;
+      this._forgetEntryOffsets();
       clearPendingAsk();
       this._profile = null;
       setConsoleSession(null);
@@ -1917,6 +1921,8 @@ export class ConsoleShell extends LitElement {
       this._refreshSession();
       return;
     }
+    // The other frame renders different pages for the same entries.
+    this._forgetEntryOffsets();
     // Some views update their filters with replaceState.
     this._currentPath = window.location.pathname;
     this._currentSearch = window.location.search;
@@ -2318,7 +2324,11 @@ export class ConsoleShell extends LitElement {
     this._publishMainOffset();
     markHistoryTraversal(event?.type === 'popstate');
     // Remember where the outgoing entry was before anything moves the port.
-    if (!this._historyTraversal) this._rememberEntryOffset();
+    // A new navigation also ends any restore still pending for the last one.
+    if (!this._historyTraversal) {
+      this._stopOffsetRestore?.();
+      if (this._newFrame) this._rememberEntryOffset();
+    }
     if (event?.type === 'popstate') {
       this._historyTraversal = true;
       return;
@@ -2336,7 +2346,7 @@ export class ConsoleShell extends LitElement {
       this._scrolledPath = path;
     }
     const key = path + location.search + location.hash;
-    if (this._historyTraversal && key !== this._scrollKey)
+    if (this._newFrame && this._historyTraversal && key !== this._scrollKey)
       this._restoreEntryOffset(this._entryOffsets.get(key));
     this._scrollKey = key;
     this._historyTraversal = false;
@@ -2383,6 +2393,15 @@ export class ConsoleShell extends LitElement {
       void this._focusNewView();
     }
   };
+
+  /**
+   * Offsets belong to one person, scope and frame. Losing any of them, or
+   * leaving the page, ends a pending restore and forgets every entry.
+   */
+  private _forgetEntryOffsets(): void {
+    this._stopOffsetRestore?.();
+    this._entryOffsets.clear();
+  }
 
   private _rememberEntryOffset(): void {
     const main = this.renderRoot?.querySelector('.main-content');
@@ -2658,7 +2677,7 @@ export class ConsoleShell extends LitElement {
     );
     window.removeEventListener(LOCATION_CHANGED, this._handleLocationChanged);
     window.removeEventListener('popstate', this._handleLocationChanged);
-    this._stopOffsetRestore?.();
+    this._forgetEntryOffsets();
     window.removeEventListener('resize', this._onResize);
     this._phoneMap.removeEventListener('change', this._mapWidthChanged);
     this._identityVersion++;
