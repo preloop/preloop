@@ -187,6 +187,7 @@ describe('console route aliases', () => {
       if (
         [
           'briefing-view',
+          'delivery-definition-view',
           'start-view',
           'rollout-plan',
           'home-map',
