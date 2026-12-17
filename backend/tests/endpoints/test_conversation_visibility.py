@@ -458,12 +458,14 @@ def test_private_alias_read_paths(
     )
 
     def check(user: models.User, allowed: bool) -> None:
-        """Check only the attach authorization decision and inert stored metadata."""
+        """Check the attach refusal and the owner's inert stored metadata."""
         bind_reader(db, account_id=account_id, user_id=user.id)
         decision = websockets._authorize_session_attach(
             db, user=user, runtime_session_id=str(runtime.id), execution_id=None
         )
-        assert decision.get("error") == (None if allowed else 404)
+        # General attach never follows a private session, not even for its
+        # owner; the owner refreshes through the protected event cursor.
+        assert decision.get("error") == 404
         assert (
             bool(
                 crud_flow_execution.get_without_workspace(
