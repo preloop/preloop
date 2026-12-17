@@ -788,6 +788,18 @@ class ManagedAgentCredentialSummary(BaseModel):
     revoked_reason: Optional[str] = None
 
 
+class ManagedAgentCredentialFirstUse(BaseModel):
+    """Completed calls since issuance, scoped to one current setup credential."""
+
+    agent_id: UUID
+    owner_user_id: UUID
+    credential_id: UUID
+    api_key_id: UUID
+    last_issued_at: datetime
+    model_succeeded: bool
+    mcp_succeeded: bool
+
+
 class ManagedAgentRegisterRequest(BaseModel):
     """Request to register a custom managed agent the CLI cannot discover.
 
