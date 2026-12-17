@@ -1914,6 +1914,12 @@
   merge_outcomes_api_v1_console_outcomes_put
 - H POST /api/v1/console/outcomes/dismiss
   look_around_first_api_v1_console_outcomes_dismiss_post
+- R GET /api/v1/console/price-gaps
+  list_price_gaps_api_v1_console_price_gaps_get
+- H PUT /api/v1/console/price-gaps/dismissals/{item_id}
+  dismiss_price_gap_api_v1_console_price_gaps_dismissals__item_id__put
+- H DELETE /api/v1/console/price-gaps/dismissals/{item_id}
+  restore_price_gap_api_v1_console_price_gaps_dismissals__item_id__delete
 - R GET /api/v1/console/plan
   read_plan_api_v1_console_plan_get
 - P PATCH /api/v1/console/plan/steps/{key}

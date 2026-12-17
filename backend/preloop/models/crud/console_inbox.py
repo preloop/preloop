@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Query, Session
 
 from preloop.models import models
-from preloop.models.crud import budget_notice, owner_consent, spend_groups
+from preloop.models.crud import budget_notice, owner_consent, price_gap
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.crud.budget import (
@@ -1021,35 +1021,71 @@ def _limit_entries(
                 fingerprint=revision,
             )
         )
-    # A missing rate survives a period change and cannot be snoozed. A
-    # zero-priced request already has a rate and never enters this list.
-    for gap in spend_groups.unpriced_models(
-        db, account_id=str(user.account_id), start=EPOCH, end=now, limit=None
-    ):
-        alias = gap["model_alias"]
-        entries.append(
-            InboxEntry(
-                id=f"price:{alias}",
-                kind="limits",
-                priority=PRIORITY["limits"],
-                deadline=None,
-                requested=_aware(gap["first_at"]) or now,
-                revision=str(gap["requests"]),
-                eligible=True,
-                title=f"{alias} needs a price",
-                detail="Review unpriced requests",
-                evidence={
-                    "price_gap": True,
-                    "model": alias,
-                    "requests": gap["requests"],
-                    "ai_model_id": gap["ai_model_id"],
-                    "first_at": _iso(gap["first_at"]),
-                    "last_at": _iso(gap["last_at"]),
-                    "can_edit": access.manage_budgets,
-                },
-            )
-        )
+    entries.extend(price_gap_entries(db, user, access))
     return entries
+
+
+def price_gap_entries(
+    db: Session, user: models.User, access: InboxAccess
+) -> list[InboxEntry]:
+    """Aliases with unpriced past requests this person has not dismissed.
+
+    A missing rate survives a period change and cannot be snoozed. A
+    zero-priced request already has a rate and never enters this list. The
+    dismissal is the person's own (``price_gap_dismissal``), so the row has
+    no account-wide ``fingerprint``; its scoped digest travels in the
+    evidence instead and a new unpriced request or a changed cause shows the
+    row again.
+    """
+    if not access.view_cost:
+        return []
+    from preloop.services.price_gap_access import model_access
+
+    # Name a model only when this person could open it on Models.
+    seen = model_access(db, user)
+    gaps = price_gap.visible_gaps(
+        db,
+        account_id=user.account_id,
+        user_id=user.id,
+        gaps=price_gap.diagnosed_gaps(
+            db,
+            account_id=user.account_id,
+            readable=seen.readable,
+            editable=seen.editable,
+        ),
+    )
+    return [
+        InboxEntry(
+            id=gap.item_id,
+            kind="limits",
+            priority=PRIORITY["limits"],
+            deadline=None,
+            requested=gap.first_at,
+            revision=str(gap.requests),
+            eligible=True,
+            title=f"{gap.alias} needs a price",
+            detail="Review unpriced requests",
+            evidence={
+                "price_gap": True,
+                "model": gap.alias,
+                "requests": gap.requests,
+                "ai_model_id": gap.ai_model_id,
+                "first_at": _iso(gap.first_at),
+                "last_at": _iso(gap.last_at),
+                "can_edit": access.manage_budgets,
+                "cause": gap.cause,
+                "providers": gap.providers,
+                "model_name": gap.model_name,
+                "current_alias": gap.current_alias,
+                "can_edit_model": gap.editable,
+                # Past requests can carry a historical price only for the
+                # account's own model, named by id in the requests.
+                "past_price_target": gap.account_owned and gap.attributed,
+                "gap_fingerprint": gap.fingerprint,
+            },
+        )
+        for gap in gaps
+    ]
 
 
 def _without_dismissed(
