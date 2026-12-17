@@ -254,15 +254,39 @@ class OAuthHTTP:
                 self.retries += 1
                 await asyncio.sleep(delay)
                 continue
+            if probe:
+                return response
             if response.is_redirect:
                 location = response.headers.get("location")
                 if not location or url in seen or redirects >= 3:
                     raise OAuthError("OAuth metadata redirect loop or limit exceeded.")
+                try:
+                    target = urljoin(url, location)
+                    if urlsplit(target)[:2] != urlsplit(url)[:2]:
+                        return response
+                except ValueError:
+                    raise OAuthError("Invalid OAuth metadata redirect.") from None
                 seen.add(url)
-                url = urljoin(url, location)
+                url = target
                 redirects += 1
                 continue
+            # Expose the final public URL, never the pinned socket address.
+            response.request = httpx.Request("GET", url)
             return response
+
+    async def challenge(self, url: str) -> str:
+        """Check for a 401 without following redirects or sending credentials."""
+        response = await self.get(url, probe=True)
+        if response.status_code == 405:
+            # POST-only transports can challenge an empty request. Send it
+            # once, without an MCP message or any registration/token data.
+            try:
+                response = await self._request("POST", url, probe=True)
+            except (httpx.TransportError, TimeoutError, OSError):
+                raise OAuthError("OAuth challenge unavailable.") from None
+        if response.status_code != 401:
+            return ""
+        return response.headers.get("www-authenticate", "")
 
     async def public_client_document(self, url: str) -> dict[str, Any]:
         """Read the exact public URL once without credentials or redirects."""
@@ -421,57 +445,86 @@ async def discover(
         ) from None
 
 
-async def _discover(
-    resource: str, config: dict[str, Any], http: OAuthHTTP
-) -> dict[str, Any]:
-    """Discover the protected resource, then its explicitly selected issuer."""
-    # No bearer credentials, even on the initial challenge probe.
-    try:
-        challenge = await http.get(resource, probe=True)
-    except OAuthHostError as exc:
-        raise OAuthDiscoveryError("dns", str(exc)) from None
-    header = challenge.headers.get("www-authenticate", "")
+def _matches_resource(endpoint: str, metadata_url: str, advertised: str) -> bool:
+    """Bind the audience to the fetched RFC 9728 location and transport path."""
+    server = urlsplit(str(httpx.URL(endpoint)))
+    location = urlsplit(metadata_url)
+    prefix = "/.well-known/oauth-protected-resource"
+    if (
+        location[:2] != server[:2]
+        or location.query
+        or location.fragment
+        or not location.path.startswith(prefix)
+    ):
+        return False
+    path = location.path[len(prefix) :]
+    origin = f"{location.scheme}://{location.netloc}"
+    if not path:
+        # HTTP sends "/" for either spelling of an origin.
+        return advertised in {origin, origin + "/"}
+    return (
+        path.startswith("/")
+        and advertised == origin + path
+        and (server.path == path or server.path.startswith(path + "/"))
+    )
+
+
+async def _protected_metadata(
+    endpoint: str, http: OAuthHTTP, header: str
+) -> dict[str, Any] | None:
+    """Use an explicit location exclusively, otherwise try the path then root."""
     match = re.search(
         r'\bresource_metadata\s*=\s*(?:"([^"\\]+)"|([^\s,]+))', header, re.I
     )
-    explicit = "resource_metadata" in header.lower()
-    if explicit and not match:
-        raise OAuthError("OAuth protected resource challenge is malformed.")
-    protected: dict[str, Any] | None
     if match:
-        response = await http.get(match.group(1) or match.group(2))
-        if response.status_code != 200:
-            raise OAuthDiscoveryError(
-                "advertised", "Advertised OAuth resource metadata is unavailable."
-            )
-        protected = metadata_object(response)
+        urls = [match.group(1) or match.group(2)]
+    elif "resource_metadata" in header.lower():
+        raise OAuthError("OAuth protected resource challenge is malformed.")
     else:
-        protected = await _first_metadata(
-            well_known(resource, "oauth-protected-resource"), http
-        )
-    if protected is not None:
-        # A queried transport can challenge with metadata for its query-free
-        # resource. Honor that audience only when the endpoint advertised it.
+        urls = well_known(endpoint, "oauth-protected-resource")
+    for url in urls:
+        response = await http.get(url)
+        if response.status_code != 200:
+            if match:
+                raise OAuthDiscoveryError(
+                    "advertised", "Advertised OAuth resource metadata is unavailable."
+                )
+            if response.status_code in {404, 405} or response.is_redirect:
+                continue
+            raise OAuthError("OAuth metadata could not be read.")
+        protected = metadata_object(response)
         advertised = protected.get("resource")
         if not advertised or not isinstance(advertised, str):
             raise OAuthDiscoveryError(
                 "resource", "Resource metadata is missing resource."
             )
-        if match:
-            endpoint = resource.partition("?")[0]
-            # HTTP sends "/" for an empty path. Preserve the challenged
-            # spelling for the audience, without normalizing paths or issuers.
-            audiences = {endpoint}
-            if urlsplit(endpoint).path in {"", "/"}:
-                origin = endpoint.removesuffix("/")
-                audiences.update({origin, origin + "/"})
-            if advertised in audiences:
-                resource = advertised
-        if advertised != resource:
+        if not _matches_resource(endpoint, str(response.url), advertised):
             raise OAuthDiscoveryError(
                 "resource_mismatch",
                 "OAuth resource metadata does not match the configured resource.",
             )
+        return protected
+    return None
+
+
+async def _discover(
+    resource: str, config: dict[str, Any], http: OAuthHTTP
+) -> dict[str, Any]:
+    """Discover the protected resource, then its explicitly selected issuer."""
+    endpoint = resource
+    try:
+        header = await http.challenge(endpoint)
+        parsed = urlsplit(endpoint)
+        if not header and parsed.path.endswith("/") and parsed.path != "/":
+            candidate = urlunsplit(parsed._replace(path=parsed.path[:-1]))
+            header = await http.challenge(candidate)
+            if header:
+                endpoint = candidate
+    except OAuthHostError as exc:
+        raise OAuthDiscoveryError("dns", str(exc)) from None
+    protected = await _protected_metadata(endpoint, http, header)
+    if protected is not None:
+        resource = protected["resource"]
         issuers = protected.get("authorization_servers")
         if (
             not isinstance(issuers, list)
@@ -514,6 +567,7 @@ async def _discover(
                 "/.well-known/openid-configuration/{path} or /{path}/.well-known/openid-configuration.",
             )
     else:
+        resource = endpoint
         # Legacy MCP servers may publish AS metadata directly. Never try this
         # after an explicit challenge or contradictory resource metadata.
         origin = urlunsplit((*urlsplit(resource)[:2], "", "", ""))
@@ -565,7 +619,7 @@ async def _discover(
         raise OAuthError("OAuth provider does not support authorization code flow.")
     if not _supports(metadata, "grant_types_supported", "authorization_code"):
         raise OAuthError("OAuth provider does not support authorization code grants.")
-    return {**metadata, "issuer": issuer, "resource": resource}
+    return {**metadata, "issuer": issuer, "resource": resource, "server_url": endpoint}
 
 
 def _supports(metadata: dict[str, Any], key: str, value: str) -> bool:

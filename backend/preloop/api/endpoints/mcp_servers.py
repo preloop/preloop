@@ -1524,6 +1524,7 @@ async def mcp_server_oauth_authorize(
                 verifier=verifier,
                 config=config,
                 switch_shared=purpose == "switch_shared",
+                server_url=metadata.get("server_url"),
             )
         )
         response = RedirectResponse(destination, status_code=302)
