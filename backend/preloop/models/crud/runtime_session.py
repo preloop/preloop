@@ -672,6 +672,44 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             db.flush()
         return db_obj
 
+    def end_for_execution(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID | str,
+        execution_id: uuid.UUID | str,
+        ended_at: datetime,
+    ) -> bool:
+        """Close a recovered execution's session independently of read visibility.
+
+        Args:
+            db: Recovery transaction, committed by the caller.
+            account_id: Account owning the execution.
+            execution_id: Source of the canonical runtime session.
+            ended_at: Time of the terminal transition.
+
+        Returns:
+            Whether this call closed an open session.
+        """
+        from preloop.services.event_webhooks.emitters import emit_session_ended
+
+        session = db.scalars(
+            update(self.model)
+            .where(
+                self.model.account_id == account_id,
+                self.model.session_source_type == "flow_execution",
+                self.model.session_source_id == str(execution_id),
+                self.model.ended_at.is_(None),
+            )
+            .values(ended_at=ended_at, last_activity_at=ended_at)
+            .returning(self.model)
+            .execution_options(populate_existing=True)
+        ).one_or_none()
+        if session is None:
+            return False
+        emit_session_ended(db, session, reason="execution_finished")
+        return True
+
     def mark_ended_by_hook(
         self,
         db: Session,

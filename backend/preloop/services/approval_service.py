@@ -750,11 +750,14 @@ class ApprovalService:
             if extra_data:
                 update_data.update(extra_data)
 
-            # Publish to NATS subject for approval updates
-            subject = "approval-updates"
-            await task_publisher.nc.publish(
-                subject, json.dumps(update_data, default=str).encode()
-            )
+            from preloop.services.realtime_visibility import can_share_event
+
+            encoded = json.dumps(update_data, default=str).encode()
+            if not await can_share_event(
+                json.loads(encoded), str(approval_request.account_id)
+            ):
+                return
+            await task_publisher.nc.publish("approval-updates", encoded)
 
             logger.info(
                 f"Broadcasted approval {event_type} for request {approval_request.id}"

@@ -1766,6 +1766,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         delivery: models.WebhookDelivery,
         endpoint: models.WebhookEndpoint,
         now: datetime,
+        blocked: set[uuid.UUID] | None = None,
     ) -> bool:
         """Defer a durable finished event until capture has settled.
 
@@ -1778,18 +1779,28 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             delivery: Claimed delivery row.
             endpoint: Delivery's endpoint.
             now: Worker observation time.
+            blocked: Ineligible ids computed for this claim batch.
 
         Returns:
             Whether the refreshed envelope is ready for delivery.
         """
         from preloop.config import settings
         from preloop.models.crud.ci_subscription import is_ci_endpoint
+        from preloop.models.crud.completion_visibility import (
+            blocked_completions,
+            withhold_completion,
+        )
         from preloop.services.event_webhooks.emitters import (
             flow_execution_finished_data,
         )
         from preloop.services.event_webhooks.events import EVENT_FLOW_EXECUTION_FINISHED
         from preloop.services.review_completion_evidence import result_availability
 
+        if blocked is None:
+            blocked = blocked_completions(db, [delivery])
+        if delivery.id in blocked:
+            withhold_completion(delivery)
+            return False
         if delivery.event_type != EVENT_FLOW_EXECUTION_FINISHED:
             return True
         row = (
