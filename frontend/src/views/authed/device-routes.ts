@@ -85,7 +85,8 @@ export function deviceShape(path: string): ConsoleRouteShape {
 }
 
 /** Devices sections that keep today's fleet body inside the new frame. */
-export type DevicesSection = 'roster' | 'settings' | 'map';
+export type DevicesSection =
+  'roster' | 'settings' | 'map' | 'last_seen' | 'fleet_device';
 
 const SECTION_COPY: Record<DevicesSection, [string, string]> = {
   roster: ['Roster', 'The machines you expect, compared with what reports.'],
@@ -94,21 +95,35 @@ const SECTION_COPY: Record<DevicesSection, [string, string]> = {
     'Which fleet rules run, their thresholds and where alerts go.',
   ],
   map: ['Map', 'People, machines, agents and providers seen recently.'],
+  last_seen: [
+    'Last seen',
+    'Machines by their latest fleet signal, runner heartbeats included.',
+  ],
+  fleet_device: [
+    'Device',
+    'Who uses this machine, what runs on it, and what Preloop last heard from it.',
+  ],
 };
 
 /**
  * The section of Devices a fleet address names, when it opens in the frame.
  *
  * @param search - The address query.
- * @returns The section, or null for the device list, a fleet device or Classic.
+ * A fleet device (any key: a fingerprint, a runner or a host) and the list
+ * sorted by last seen are sections too: they keep today's body and reads.
+ *
+ * @param search - The address query.
+ * @returns The section, or null for the rebuilt device list or Classic.
  */
 export function devicesSection(search: string): DevicesSection | null {
   const params = new URLSearchParams(search);
-  if (params.get('device') || params.get('classic') === '1') return null;
+  if (params.get('classic') === '1') return null;
+  if (params.get('device')) return 'fleet_device';
   const tab = params.get('tab');
   if (tab === 'roster' || tab === 'settings') return tab;
-  if ((!tab || tab === 'devices') && params.get('view') === 'canvas')
-    return 'map';
+  if (tab && tab !== 'devices') return null;
+  if (params.get('view') === 'canvas') return 'map';
+  if (params.get('sort') === 'last_seen') return 'last_seen';
   return null;
 }
 
@@ -119,12 +134,13 @@ export function devicesSection(search: string): DevicesSection | null {
 export function devicesSectionShape(
   section: DevicesSection,
   permissions: string[] | null,
-  manageFleet = false
+  manageFleet = false,
+  title?: string
 ): ConsoleRouteShape {
   const base = devicesShape(permissions, manageFleet);
   const [heading, state] = SECTION_COPY[section];
   return {
-    heading,
+    heading: title ?? heading,
     state,
     action: base.action,
     more: base.more?.filter((link) => link.label !== heading),

@@ -73,6 +73,7 @@ import { isNewConsole } from '../../utils/console-preferences';
 import { keyed } from 'lit/directives/keyed.js';
 import './device-coverage';
 import '../../components/console-route-skeleton';
+import type { ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
 import {
   devicesSection,
   devicesSectionShape,
@@ -87,11 +88,19 @@ import {
   type FleetMapWindow,
 } from '../../utils/fleet-map-activity';
 import { loadViewMode, saveViewMode } from '../../utils/view-mode';
+import { reviewRosterCsv, type RosterReview } from '../../roster-review';
 import consoleStyles from '../../styles/console-styles.css?inline';
 
 const RUNNER_STATES = ['online', 'busy', 'idle', 'asleep', 'offline', 'never'];
 const LIVE_RUNNER_STATES = new Set(['online', 'busy', 'idle']);
 type SortKey = 'device' | 'last_seen';
+/** The sort choices; the column headers offer the same where they show. */
+const SORT_CHOICES: readonly [string, string][] = [
+  ['device:asc', 'Device, A to Z'],
+  ['device:desc', 'Device, Z to A'],
+  ['last_seen:desc', 'Last seen, newest first'],
+  ['last_seen:asc', 'Last seen, oldest first'],
+];
 type FleetView = 'list' | 'canvas';
 const VIEW_KEY = 'preloop.device_fleet.view_mode';
 
@@ -292,6 +301,8 @@ export class DeviceFleetView extends LitElement {
   @state() private roster: FleetRoster | null = null;
   @state() private rosterFile: File | null = null;
   @state() private rosterConfirmed = false;
+  /** The chosen file reviewed against the current roster; null while read. */
+  @state() private rosterReview: RosterReview | null = null;
   @state() private retainDisplayNames = false;
   @state() private rosterSaving = false;
   @state() private rosterError = '';
@@ -368,7 +379,11 @@ export class DeviceFleetView extends LitElement {
 
   private listHref(path = fleetHref()): string {
     const url = new URL(path, location.origin);
-    const values = {
+    // A rebuilt-list sort (`report`, `-label`…) is not this list's to drop.
+    const foreignSort =
+      this.sortKey === 'device' &&
+      !['', 'device', 'last_seen'].includes(url.searchParams.get('sort') ?? '');
+    const values: Record<string, string> = {
       runner: this.runnerState,
       agents: this.governance,
       roster: this.rosterState,
@@ -380,6 +395,10 @@ export class DeviceFleetView extends LitElement {
       classic:
         new URLSearchParams(this.routeSearch).get('classic') === '1' ? '1' : '',
     };
+    if (foreignSort) {
+      delete values.sort;
+      delete values.desc;
+    }
     for (const [key, value] of Object.entries(values)) {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
@@ -396,8 +415,16 @@ export class DeviceFleetView extends LitElement {
     return url.pathname + url.search + url.hash;
   }
 
+  /**
+   * True from the router's guard until the new entry is written. A render in
+   * between must not write the list filters into the entry being left: that
+   * entry is where Back returns to.
+   */
+  private entering = false;
   onBeforeEnter(context: { search: string }): void {
     if (this.redirectFinding(context.search)) return;
+    this.entering = true;
+    this.headingFocusedFor = '';
     this.routeSearch = context.search;
     this.ruleFocused = '';
     this.restoreList(context.search);
@@ -405,6 +432,7 @@ export class DeviceFleetView extends LitElement {
     this.tab = new URLSearchParams(context.search).get('tab') || 'devices';
     this.device = null;
     this.rosterFile = null;
+    this.rosterReview = null;
     this.rosterConfirmed = false;
     this.retainDisplayNames = false;
     this.rosterError = '';
@@ -719,6 +747,40 @@ export class DeviceFleetView extends LitElement {
         white-space: nowrap;
         border: 0;
       }
+      .roster-review {
+        margin: var(--sl-spacing-medium) 0;
+        padding: var(--sl-spacing-medium);
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      .roster-review h3 {
+        margin: 0 0 var(--sl-spacing-small);
+        font-size: var(--console-text-body);
+      }
+      .roster-review dl {
+        display: grid;
+        grid-template-columns: minmax(8rem, max-content) 1fr;
+        gap: var(--sl-spacing-2x-small) var(--sl-spacing-medium);
+        margin: 0;
+      }
+      .roster-review dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .roster-review dd ul,
+      .roster-review [role='alert'] ul {
+        margin: 0;
+        padding-left: 1.2em;
+      }
+      @media (max-width: 767px) {
+        .roster-review dl {
+          grid-template-columns: 1fr;
+        }
+        .roster-review dt {
+          font-weight: 600;
+          margin-top: var(--sl-spacing-x-small);
+        }
+      }
       .roster-form .check-option {
         display: flex;
         align-items: flex-start;
@@ -829,10 +891,42 @@ export class DeviceFleetView extends LitElement {
       target.focus({ preventScroll: true });
     });
   }
+  onAfterEnter(): void {
+    this.entering = false;
+  }
+  /** The fleet device whose heading took focus after Enter on its row. */
+  private headingFocusedFor = '';
+  /**
+   * A fleet device opened in the frame from a list row: once its name is the
+   * heading, focus it, as the rebuilt device page does. Focus the person
+   * moved elsewhere is kept.
+   */
+  private focusDeviceHeading(): void {
+    const device = this.device;
+    if (
+      this.frameSection !== 'fleet_device' ||
+      !device ||
+      this.loading ||
+      this.headingFocusedFor === device.device_key
+    )
+      return;
+    // The row that was pressed is gone, so focus fell to the page.
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    this.headingFocusedFor = device.device_key;
+    const frame = this.shadowRoot?.querySelector<ConsoleRouteSkeleton>(
+      'console-route-skeleton'
+    );
+    void frame?.updateComplete.then(() => frame.focusHeading());
+  }
   protected updated(changes: Map<PropertyKey, unknown>): void {
     this.focusLinkedRule();
+    this.focusDeviceHeading();
     if (
       this.hasUpdated &&
+      !this.entering &&
+      // The rebuilt list owns its address, including sorts this list lacks.
+      !this.coverageList &&
       legacyConsolePath(location.pathname) ===
         '/console/settings/device-fleet' &&
       this.tab === 'devices' &&
@@ -1131,7 +1225,9 @@ export class DeviceFleetView extends LitElement {
           >
           ${
             this.frameSection
-              ? html`<sl-button size="small" href="/console/devices"
+              ? html`<sl-button
+                  size="small"
+                  href=${this.sectionBack(this.frameSection)[0]}
                   >Back to Devices</sl-button
                 >`
               : html`<sl-button
@@ -1600,6 +1696,22 @@ export class DeviceFleetView extends LitElement {
               </label>`
             : nothing
         }
+        <label
+          >Sort by
+          <select
+            id="sort-filter"
+            .value=${`${this.sortKey}:${this.sortDescending ? 'desc' : 'asc'}`}
+            @change=${(e: Event) => {
+              const [key, direction] = (
+                e.target as HTMLSelectElement
+              ).value.split(':');
+              this.sortKey = key as SortKey;
+              this.sortDescending = direction === 'desc';
+            }}
+          >
+            ${SORT_CHOICES.map(([value, text]) => html`<option value=${value} .selected=${`${this.sortKey}:${this.sortDescending ? 'desc' : 'asc'}` === value}>${text}</option>`)}
+          </select>
+        </label>
         ${pinControl('devices', { runner: this.runnerState, agents: this.governance, roster: this.rosterState, inventory: this.extensionFilter, attention: this.attention, sort: this.sortKey, desc: this.sortDescending ? '1' : '', view: this.view })}
         <span class="count" aria-live="polite"
           >${filtered ? `${devices.length} of ${page.total}` : page.total}
@@ -1683,6 +1795,7 @@ export class DeviceFleetView extends LitElement {
     this.rosterError = '';
     this.notice = '';
     this.rosterFile = null;
+    this.rosterReview = null;
     if (file && file.size > 1_048_576) {
       this.rosterError = 'Roster CSV must be at most 1 MiB.';
       return;
@@ -1693,6 +1806,19 @@ export class DeviceFleetView extends LitElement {
       return;
     }
     this.rosterFile = file;
+    if (!file || !this.roster) return;
+    const current = this.roster.total;
+    // Read locally only; nothing from the file is sent until Replace.
+    void file.arrayBuffer().then(
+      (bytes) => {
+        if (this.rosterFile === file)
+          this.rosterReview = reviewRosterCsv(bytes, current);
+      },
+      () => {
+        if (this.rosterFile === file)
+          this.rosterError = 'This file could not be read. Choose it again.';
+      }
+    );
   }
 
   private async replaceRoster(event: Event): Promise<void> {
@@ -1718,6 +1844,7 @@ export class DeviceFleetView extends LitElement {
       if (!this.isConnected || controller?.signal.aborted) return;
       this.roster = roster;
       this.rosterFile = null;
+      this.rosterReview = null;
       this.rosterConfirmed = false;
       this.retainDisplayNames = false;
       const input =
@@ -1737,6 +1864,111 @@ export class DeviceFleetView extends LitElement {
     } finally {
       this.rosterSaving = false;
     }
+  }
+
+  /**
+   * Counts the browser can tell before a replacement, and what it cannot.
+   * The roster keeps keyed fingerprints, not references, so no per-machine
+   * comparison is shown or guessed.
+   */
+  private renderRosterReview() {
+    const review = this.rosterReview;
+    if (!review)
+      return html`<p class="meta" role="status" data-testid="roster-review">
+        Reading the file…
+      </p>`;
+    const machines = (n: number): string =>
+      `${n.toLocaleString()} machine${n === 1 ? '' : 's'}`;
+    const platforms = Object.entries(review.platforms)
+      .map(([name, n]) => `${n.toLocaleString()} ${name}`)
+      .join(', ');
+    const removed = review.clears
+      ? `All ${machines(review.current)}: the file has only headers, so it clears the roster.`
+      : review.proposed === null
+        ? 'Unknown: the file cannot be read as a roster.'
+        : review.removesAtLeast
+          ? `At least ${machines(review.removesAtLeast)}. Which ones cannot be told here.`
+          : 'Unknown. Any machine on the roster that is not in the file is removed.';
+    const added =
+      review.proposed === null || review.clears
+        ? review.clears
+          ? 'None.'
+          : 'Unknown.'
+        : review.addsAtLeast
+          ? `At least ${machines(review.addsAtLeast)}. Which ones cannot be told here.`
+          : 'Unknown.';
+    return html`<section
+      class="roster-review"
+      aria-labelledby="roster-review-title"
+      data-testid="roster-review"
+    >
+      <h3 id="roster-review-title">Review before replacing</h3>
+      <dl>
+        <dt>On the roster now</dt>
+        <dd data-testid="roster-current">${machines(review.current)}</dd>
+        <dt>In this file</dt>
+        <dd data-testid="roster-proposed">
+          ${
+            review.proposed === null
+              ? 'Cannot be read as a roster.'
+              : `${machines(review.proposed)}${platforms ? ` (${platforms})` : ''}`
+          }
+        </dd>
+        <dt>Removed</dt>
+        <dd data-testid="roster-removed">${removed}</dd>
+        <dt>Added</dt>
+        <dd data-testid="roster-added">${added}</dd>
+        <dt>Repeated rows</dt>
+        <dd data-testid="roster-duplicates">
+          ${
+            review.proposed === null
+              ? 'Unknown.'
+              : review.duplicates.length
+                ? html`<ul>
+                    ${review.duplicates
+                      .slice(0, 5)
+                      .map(
+                        ([first, repeat]) =>
+                          html`<li>
+                            Row ${repeat} repeats the device_ref of row
+                            ${first}.
+                          </li>`
+                      )}
+                    ${
+                      review.duplicates.length > 5
+                        ? html`<li>
+                            ${review.duplicates.length - 5} more repeated rows.
+                          </li>`
+                        : nothing
+                    }
+                  </ul>`
+                : 'None.'
+          }
+        </dd>
+      </dl>
+      ${
+        review.problems.length || review.duplicates.length
+          ? html`<div role="alert" data-testid="roster-problems">
+              <p>
+                The server will refuse this whole file and keep the current
+                roster:
+              </p>
+              <ul>
+                ${review.problems.map((text) => html`<li>${text}</li>`)}
+                ${review.duplicates.length ? html`<li>A device_ref is repeated.</li>` : nothing}
+                ${review.moreProblems ? html`<li>${review.moreProblems} more rows have problems.</li>` : nothing}
+              </ul>
+            </div>`
+          : nothing
+      }
+      <p class="meta" data-testid="roster-review-limit">
+        Which machines this removes or adds cannot be shown before replacing.
+        The roster keeps a fingerprint of each device reference, keyed for this
+        account, not the reference itself, and there is no preview from the
+        server yet. Counts above follow from the totals only. Nothing from the
+        file leaves this browser until you replace.
+      </p>
+    </section>`;
   }
 
   private renderRoster() {
@@ -1792,6 +2024,7 @@ export class DeviceFleetView extends LitElement {
           >
         </p>
         ${this.rosterFile ? html`<p role="status">Ready to replace with <strong>${this.rosterFile.name}</strong> (${this.rosterFile.size.toLocaleString()} bytes).</p>` : nothing}
+        ${this.rosterFile ? this.renderRosterReview() : nothing}
         <p>
           This replaces the entire roster. Devices omitted from this CSV are
           removed. A CSV containing only headers clears the roster. Invalid or
@@ -1803,10 +2036,14 @@ export class DeviceFleetView extends LitElement {
               id="roster-confirm"
               type="checkbox"
               .checked=${this.rosterConfirmed}
-              ?disabled=${this.rosterSaving || !this.rosterFile}
+              ?disabled=${this.rosterSaving || !this.rosterFile || !this.rosterReview}
               @change=${(e: Event) => (this.rosterConfirmed = (e.target as HTMLInputElement).checked)}
             />
-            I reviewed this file and want to replace the current roster.</label
+            ${
+              this.rosterReview?.clears
+                ? `I want to clear the roster and remove all ${this.roster.total.toLocaleString()} expected machine${this.roster.total === 1 ? '' : 's'}.`
+                : 'I reviewed this file and want to replace the current roster.'
+            }</label
           >
         </p>
         ${this.rosterError ? html`<p role="alert">${this.rosterError}</p>` : nothing}
@@ -2417,7 +2654,11 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
     if (!isNewConsole() || !currentConsoleSession()?.enabled) return null;
     const section = devicesSection(this.routeSearch);
     // A section the gate moved back to the list is no longer a section.
-    if (section && section !== 'map' && this.tab !== section) return null;
+    if (
+      (section === 'roster' || section === 'settings') &&
+      this.tab !== section
+    )
+      return null;
     return section;
   }
 
@@ -2450,19 +2691,53 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
     </div>`;
   }
 
+  /**
+   * Where a section's back link goes. Roster, settings and Map return to the
+   * list with the filters the address carried; the Last seen list returns to
+   * the rebuilt list with the filters it understands; a fleet device returns
+   * to the list it was opened from.
+   */
+  private sectionBack(section: DevicesSection): [string, string] {
+    const back =
+      section === 'roster' || section === 'settings' || section === 'map'
+        ? new URL('/console/devices' + this.routeSearch, location.origin)
+        : new URL(this.listHref(), location.origin);
+    back.pathname = '/console/devices';
+    back.hash = '';
+    for (const key of ['view', 'tab', 'device', 'extensions', 'finding'])
+      back.searchParams.delete(key);
+    if (
+      section !== 'fleet_device' &&
+      back.searchParams.get('sort') === 'last_seen'
+    ) {
+      back.searchParams.delete('sort');
+      back.searchParams.delete('desc');
+    }
+    const fromLastSeen = back.searchParams.get('sort') === 'last_seen';
+    if (fromLastSeen) back.searchParams.set('view', 'list');
+    return [
+      back.pathname + back.search,
+      fromLastSeen ? '← Last seen' : '← Devices',
+    ];
+  }
+
   private renderSection(section: DevicesSection): TemplateResult {
     const permissions = currentConsoleSession()?.permissions ?? null;
-    const shape = devicesSectionShape(section, permissions, this.manage);
+    const shape = devicesSectionShape(
+      section,
+      permissions,
+      this.manage,
+      section === 'fleet_device' && this.device && !this.loading
+        ? deviceLabel(this.device)
+        : undefined
+    );
     const busy =
       !this.active ||
       (section === 'map' ? this.mapLoading && !this.map : this.loading);
-    const back = new URL(this.listHref(), location.origin);
-    back.pathname = '/console/devices';
-    back.searchParams.delete('view');
-    back.searchParams.delete('tab');
+    const [backHref, backLabel] = this.sectionBack(section);
     return html`<console-route-skeleton .shape=${shape} .busy=${busy}>
       <div slot="lead" class="section-lead">
-        <a class="back" href=${back.pathname + back.search}>← Devices</a>
+        <a class="back" href=${backHref}>${backLabel}</a>
         ${
           section === 'map' && this.active
             ? pinControl('devices', {
