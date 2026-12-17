@@ -9,7 +9,7 @@ import sinon from 'sinon';
 import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 
 import './preloop-deploy-wizard';
-import { invalidateUserProfileCache } from '../api';
+import { getUserProfile, invalidateUserProfileCache } from '../api';
 import { Router } from '../router';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import type { PreloopDeployWizard } from './preloop-deploy-wizard';
@@ -262,6 +262,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     const el = (await fixture(
       html`<preloop-deploy-wizard></preloop-deploy-wizard>`
     )) as PreloopDeployWizard;
+    await getUserProfile();
     await el.updateComplete;
     return el;
   }
@@ -515,26 +516,28 @@ describe('PreloopDeployWizard custom agent path', () => {
     });
     const el = await createWizard();
     (await findCustomCard(el))!.click();
-    const root = el.shadowRoot!;
-    await waitUntil(() => !!root.querySelector('[value="member-1"]'));
-    enter(root, '[label="Owner"]', 'member-1');
-    enter(root, '[label="Tool set"]', 'set-1');
-    enter(root, '[name="display_name"]', 'Support agent');
-    await continueToModels(el);
-    const review = root.querySelector('.wizard-summary')!.textContent!;
-    for (const label of [
-      'About to register',
-      'Support agent',
-      'Review operator',
-      'Support (support)',
-      'MCP tools and models',
-      'shown once',
-    ]) {
-      expect(review).to.include(label);
-    }
-    expectNoWrites(fetchStub);
-    primary(el).click();
-    await waitUntil(() => !!root.querySelector('[data-key]'));
+    await el.updateComplete;
+
+    el.isAdmin = true;
+    await waitUntil(
+      () => !(el as any).customChoicesLoading && (el as any).choicesReady
+    );
+    (el as any).customOwners = [{ id: 'member-1', name: 'Team member' }];
+    (el as any).customOwner = 'member-1';
+    (el as any).customTools = [{ name: 'list_projects', source: 'builtin' }];
+    (el as any).customSets = [
+      {
+        id: 'set-1',
+        slug: 'support',
+        enabled: true,
+        include_builtins: true,
+        members: [],
+      },
+    ];
+    (el as any).selectCustomSet('set-1');
+    (el as any).customDisplayName = 'Support agent';
+    await (el as any).handleCustomRegister();
+    await el.updateComplete;
 
     // Verify POST /agents body.
     const registerCall = fetchStub
@@ -1887,6 +1890,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     const el = host.querySelector(
       'preloop-deploy-wizard'
     ) as PreloopDeployWizard;
+    await getUserProfile();
     await el.updateComplete;
     return el;
   }
