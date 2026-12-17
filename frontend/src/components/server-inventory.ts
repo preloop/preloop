@@ -47,6 +47,7 @@ import {
 import { type MCPServer } from './mcp-server-card';
 import { type Tool } from './tool-card';
 import type { McpDefault } from '../types';
+import { statusBadge, type StatusTone } from '../utils/status-badge';
 import './connect-server';
 import './upstream-connections';
 import './tool-list-item';
@@ -750,7 +751,7 @@ export class ServerInventory extends LitElement {
   private serverRow(row: ServerSummary): ConsoleRow {
     const href = this.href(row);
     const label = serverState(row);
-    const variant = signInIssue(row)
+    const variant: StatusTone = signInIssue(row)
       ? 'warning'
       : row.status === 'error'
         ? 'danger'
@@ -803,9 +804,7 @@ export class ServerInventory extends LitElement {
       activate,
       busy: this.pending === row.id,
       facts: [
-        html`<sl-badge class="chip" pill variant=${variant}
-          >${label}</sl-badge
-        >`,
+        statusBadge(label, variant),
         row.no_rule == null
           ? 'Unknown'
           : html`<a
