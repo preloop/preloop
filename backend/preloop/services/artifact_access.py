@@ -24,6 +24,7 @@ _SUBJECT_KEY = "artifact_reader"
 
 def bind_reader(db: Session, *, account_id: Any, **identity: Any) -> None:
     """Bind trusted identity to a request-local database session."""
+    db.info.pop("builtin_history_reader", None)
     db.info[_SUBJECT_KEY] = {
         "account_id": str(account_id),
         **{key: str(value) for key, value in identity.items() if value is not None},
@@ -37,6 +38,8 @@ def bind_user(db: Session, user: Any) -> None:
     key = getattr(user, "_auth_api_key", None)
     context = build_subject_context_from_api_key(key) if key is not None else {}
     bind_reader(db, account_id=user.account_id, user_id=user.id, **context)
+    # Keep the authenticated membership out of the plugin's string-only subject.
+    db.info["builtin_history_reader"] = user
 
 
 def bind_gateway(db: Session, auth: Any) -> None:
@@ -104,21 +107,25 @@ def predicate(scope: Any) -> Any:
 
 def read_conditions(db: Session, account_id: Any) -> list[Any]:
     """Restrictions are additive to every existing account/ownership check."""
-    policy, subject = _policy(db, account_id)
     from preloop.models.crud.agent_settings import private_aliases
 
-    owner = [
+    return _scope_conditions(db, account_id) + [
         ~models.RuntimeSessionArtifact.runtime_session_id.in_(query)
         for query in private_aliases(db, account_id)
     ]
+
+
+def _scope_conditions(db: Session, account_id: Any) -> list[Any]:
+    """Apply plugin restrictions to artifacts only."""
+    policy, subject = _policy(db, account_id)
     if policy is None:
-        return owner
+        return []
     scopes = policy.resolve(db, account_id=account_id, subject=subject)
     if scopes is None:
-        return owner
+        return []
     if not isinstance(scopes, list) or not scopes:
         return [false()]
-    return owner + [predicate(scope) for scope in scopes]
+    return [predicate(scope) for scope in scopes]
 
 
 def audited_read(func: Callable) -> Callable:
@@ -150,16 +157,24 @@ def audited_read(func: Callable) -> Callable:
 
 def search_document_conditions(db: Session, account_id: Any) -> list[Any]:
     """Apply the same predicate to artifact text in the session-search corpus."""
-    conditions = read_conditions(db, account_id)
-    if not conditions:
-        return []
+    from preloop.models.crud.agent_settings import private_aliases
+
     document = models.SessionSearchDocument
+    visible = [
+        ~document.runtime_session_id.in_(query)
+        for query in private_aliases(db, account_id)
+    ]
+    conditions = _scope_conditions(db, account_id)
+    if not conditions:
+        return visible
     artifact = models.RuntimeSessionArtifact
     allowed = select(artifact.id.cast(String)).where(
         artifact.account_id == account_id,
         *conditions,
     )
-    return [(document.source_kind != "artifact") | document.source_id.in_(allowed)]
+    return visible + [
+        (document.source_kind != "artifact") | document.source_id.in_(allowed)
+    ]
 
 
 def audited_search(func: Callable) -> Callable:

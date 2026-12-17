@@ -4,17 +4,43 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import String, and_, cast, select, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_account_halt, crud_api_key, crud_flow_execution
 
 
-def private_aliases(db: Session, account_id: UUID | str) -> list[Any]:
-    """Exclude other owners before legacy session and artifact joins."""
+def history_owner(db: Session, account_id: UUID | str) -> tuple[UUID, UUID] | None:
+    """Resolve the current authenticated membership and allowed history flow."""
+    from preloop.services.builtin_conversation import history_flow_id
+
     subject = db.info.get("artifact_reader")
-    if not isinstance(subject, dict):
+    user = db.info.get("builtin_history_reader")
+    if (
+        isinstance(subject, dict)
+        and isinstance(user, models.User)
+        and str(user.account_id) == str(account_id) == subject.get("account_id")
+        and str(user.id) == subject.get("user_id")
+        and (host := history_flow_id(db, user)) is not None
+    ):
+        return user.id, host
+    return None
+
+
+def private_sources(account_id: UUID | str) -> Any:
+    """A private execution with no binding must not fall back to a public runtime."""
+    flow, run = models.Flow, models.FlowExecution
+    return (
+        select(cast(run.id, String))
+        .join(flow, flow.id == run.flow_id)
+        .where(flow.account_id == account_id, flow.builtin_agent.is_(True))
+    )
+
+
+def private_aliases(db: Session, account_id: UUID | str) -> list[Any]:
+    """Exclude private aliases unless this reader may see the exact host."""
+    if not isinstance(db.info.get("artifact_reader"), dict):
         return []
     thread, alias = models.FlowConversation, models.SessionBinding
     hidden = (
@@ -23,9 +49,26 @@ def private_aliases(db: Session, account_id: UUID | str) -> list[Any]:
         .join(models.Flow, models.Flow.id == thread.flow_id)
         .where(alias.account_id == account_id, models.Flow.builtin_agent.is_(True))
     )
-    if subject.get("account_id") == str(account_id) and subject.get("user_id"):
-        hidden = hidden.where(thread.owner_user_id != subject["user_id"])
-    return [hidden]
+    owner = history_owner(db, account_id)
+    if owner:
+        user_id, host = owner
+        hidden = hidden.where(
+            ~and_(
+                thread.account_id == account_id,
+                thread.owner_user_id == user_id,
+                thread.flow_id == host,
+            )
+        )
+    runtime = models.RuntimeSession
+    unbound = select(runtime.id).where(
+        runtime.account_id == account_id,
+        runtime.session_source_type == "flow_execution",
+        runtime.session_source_id.in_(private_sources(account_id)),
+        ~select(alias.id)
+        .where(alias.account_id == account_id, alias.runtime_session_id == runtime.id)
+        .exists(),
+    )
+    return [hidden.union_all(unbound)]
 
 
 def get(

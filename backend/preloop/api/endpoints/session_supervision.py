@@ -707,6 +707,10 @@ def read_tree(session_id: UUID, request: Request, token: Token) -> list[TreeNode
         )
         if caller is not None:
             _own_session(db, caller, session_id)
+        if user is not None:
+            from preloop.services.artifact_access import bind_user
+
+            bind_user(db, user)
         owner_id = own_work_user_id(db, user) if user is not None else None
         sessions = supervision.tree_sessions(db, account_id, session_id, owner_id)
         if not sessions:

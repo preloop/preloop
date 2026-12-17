@@ -1293,6 +1293,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             ordinary_session_id(self.model.id, account_id),
             self.model.alias == alias,
             self.model.ended_at.is_(None),
+            *_private_aliases(db, account_id),
         )
         if principal_type and principal_id:
             prefix = (
@@ -1421,6 +1422,8 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         Returns:
             The page of session ids, and whether another page exists.
         """
+        from .agent_settings import private_aliases
+
         last_request = func.max(ApiUsage.timestamp)
         # The model detail page asks for one model's newest sessions and
         # nothing else. That predicate is exactly ``ix_api_usage_account_model_ts``
@@ -1439,7 +1442,10 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             ApiUsage.ai_model_id == ai_model_id,
             ApiUsage.action_type == "model_gateway",
             ApiUsage.runtime_session_id.isnot(None),
-            ordinary_session_id(ApiUsage.runtime_session_id, account_id),
+            *(
+                ~ApiUsage.runtime_session_id.in_(hidden)
+                for hidden in private_aliases(db, account_id)
+            ),
         )
         if start_date is not None:
             stmt = stmt.filter(ApiUsage.timestamp >= start_date)
@@ -2994,6 +3000,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 self.model.account_id == account_id,
                 ordinary_session_id(self.model.id, account_id),
                 self.model.ended_at.is_(None),
+                *_private_aliases(db, account_id),
             )
             .count()
         )
@@ -3048,6 +3055,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 ordinary_session_id(self.model.id, account_id),
                 ApiUsage.account_id == account_id,
                 self.model.ended_at.is_(None),
+                *_private_aliases(db, account_id),
                 ApiUsage.runtime_session_id.isnot(None),
                 gateway_action_condition(),
                 ApiUsage.ai_model_id.in_(model_ids),
