@@ -5,6 +5,9 @@ import {
   type Caller,
   type ToolSet,
 } from '../services/tool-sets';
+import { scopeDecisions } from '../services/grant-access';
+import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import './tool-sets-panel';
 import './upstream-connections';
 import { REST_API_PREFIX } from '../api-path';
 import { gatewayExample, setupUrl } from '../utils/agent-setup';
@@ -14,6 +17,7 @@ import { LitElement, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
@@ -24,6 +28,9 @@ import '@shoelace-style/shoelace/dist/components/option/option.js';
 import {
   fetchWithAuth,
   getAIModels,
+  getToolsSummary,
+  getMCPServers,
+  type ToolSummary,
   getAccountDetails,
   getAccountRuntimeSessionInteractions,
   getAccountAgent,
@@ -31,6 +38,7 @@ import {
   createFlow,
   createManagedAgent,
   createManagedAgentCredential,
+  listManagedAgentCredentials,
   revokeManagedAgentCredential,
   replaceManagedAgentModelBindings,
   updateManagedAgent,
@@ -47,14 +55,10 @@ import './preloop-agent-deployer';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { deployWizardStyles } from '../styles/deploy-wizard';
 
+type AgentUsage = 'mcp' | 'models' | 'both';
 type OnboardingPath = 'choose' | 'govern' | 'cli' | 'deploy' | 'custom';
 
-// First-data polling: after the credential + snippet are shown we poll the
-// managed-agent summary for the first gateway request. `total_requests` is the
-// most reliable signal — it is derived from api_usage rows and deterministically
-// goes 0 -> 1 on the agent's first gateway call (independent of lifecycle state
-// or runtime-session binding). We poll on an interval and cap the total wait so
-// the dialog never hangs; a manual "Done" button is always available.
+// A durable MCP credential may have no runtime session or metered requests.
 const FIRST_DATA_POLL_INTERVAL_MS = 2500;
 const FIRST_DATA_POLL_TIMEOUT_MS = 3 * 60 * 1000; // stop polling after ~3 minutes
 // Absolute wall-clock cap for CLI-path polling. Soft deadline can extend on
@@ -90,6 +94,10 @@ export class PreloopDeployWizard extends LitElement {
 
   @property({ type: String, attribute: 'initial-path' })
   initialPath: OnboardingPath = 'choose';
+
+  @property({ attribute: 'initial-usage' }) initialUsage: AgentUsage = 'both';
+  @property({ attribute: false }) initialSetSlug = '';
+  @property({ type: Boolean }) discovery = false;
 
   @property({ type: Boolean, attribute: 'hide-back' })
   hideBack = false;
@@ -151,10 +159,20 @@ export class PreloopDeployWizard extends LitElement {
   @state() private customSets: ToolSet[] = [];
   @state() private customOwner = '';
   @state() private customSet = '';
+  @state() private customUsage: AgentUsage = 'both';
+  @state() private creatingSet = false;
+  @state() private emptySetAccepted = false;
+  @state() private customTools: ToolSummary[] | null = null;
+  @state() private catalogueLoading = false;
+  @state() private catalogueError = false;
+  @state() private customServers: { id: string; name: string }[] = [];
+  @state() private customChoicesLoading = false;
   @state() private customChoicesError = '';
   private customPreviousPath: 'govern' | 'deploy' = 'govern';
 
   private async loadCustomChoices(): Promise<void> {
+    if (this.customChoicesLoading) return;
+    this.customChoicesLoading = true;
     this.customChoicesError = '';
     try {
       const [callers, sets] = await Promise.all([
@@ -163,9 +181,62 @@ export class PreloopDeployWizard extends LitElement {
       ]);
       this.customOwners = callers.filter((caller) => caller.kind === 'users');
       this.customSets = sets;
+      if (this.initialSetSlug && !this.customSet) {
+        this.selectCustomSet(
+          sets.find((set) => set.slug === this.initialSetSlug)?.id ?? ''
+        );
+      }
     } catch (error) {
       this.customChoicesError = (error as Error).message;
+    } finally {
+      this.customChoicesLoading = false;
     }
+  }
+
+  /** A set preview needs tool summaries. Only the editor needs server access. */
+  private async loadCustomCatalogue(openEditor: boolean): Promise<void> {
+    if (this.catalogueLoading) return;
+    this.catalogueLoading = true;
+    this.catalogueError = false;
+    const generation = this.registrationGeneration;
+    try {
+      const [tools, servers] = await Promise.all([
+        this.customTools ?? getToolsSummary(),
+        openEditor ? getMCPServers() : [],
+      ]);
+      if (generation !== this.registrationGeneration) return;
+      this.customTools = tools;
+      if (openEditor) {
+        this.customServers = servers;
+        this.creatingSet = true;
+      }
+    } catch {
+      if (generation === this.registrationGeneration)
+        this.catalogueError = true;
+    } finally {
+      if (generation === this.registrationGeneration)
+        this.catalogueLoading = false;
+    }
+  }
+
+  private get assignedSet(): ToolSet | undefined {
+    if (this.customUsage === 'models') return undefined;
+    return this.customSets.find((set) => set.id === this.customSet);
+  }
+
+  private get needsSetAcknowledgement(): boolean {
+    const set = this.assignedSet;
+    return (
+      !!set &&
+      (!this.customTools ||
+        !scopeDecisions(set, this.customTools).some((row) => row.included))
+    );
+  }
+
+  private selectCustomSet(id: string): void {
+    this.customSet = id;
+    if (id && !this.customTools) void this.loadCustomCatalogue(false);
+    this.emptySetAccepted = false;
   }
 
   private enterCustomPath(): void {
@@ -183,6 +254,7 @@ export class PreloopDeployWizard extends LitElement {
 
   @state()
   private customCredentialToken: string | null = null;
+  private customCredentialId = '';
 
   // The gateway alias the agent should pass as `model=...`. Derived from the
   // first selected model; falls back to a generic placeholder if none chosen.
@@ -464,9 +536,13 @@ export class PreloopDeployWizard extends LitElement {
       }
     } else if (this.onboardingPath === 'custom') {
       if (this.customSubStep === 'name') {
-        // First substep -> back to the govern sub-choice (the custom path is
-        // reached from there, not directly from the top-level choose screen).
-        this.onboardingPath = this.customPreviousPath;
+        if (this.initialPath === 'custom') {
+          this.dispatchEvent(
+            new CustomEvent('deploy-cancel', { bubbles: true, composed: true })
+          );
+        } else {
+          this.onboardingPath = this.customPreviousPath;
+        }
       } else if (this.customSubStep === 'models') {
         // Model selection -> back to the name form.
         this.customSubStep = 'name';
@@ -500,7 +576,13 @@ export class PreloopDeployWizard extends LitElement {
     this.call = null;
     this.customDisplayName = '';
     this.customOwner = '';
-    this.customSet = '';
+    this.customTools = null;
+    this.catalogueLoading = false;
+    this.catalogueError = false;
+    this.selectCustomSet('');
+    this.customCredentialId = '';
+    this.creatingSet = false;
+    this.customUsage = this.initialUsage;
     this.customDescription = '';
     this.customTagsInput = '';
     this.customBusy = false;
@@ -595,13 +677,14 @@ export class PreloopDeployWizard extends LitElement {
    * mint credential -> result. Tags are optional; the PATCH is skipped when the
    * tag input is empty.
    *
-   * Model selection policy: if the account has gateway-enabled models, the user
-   * must pick at least one (enforced here and by a disabled button). If the
-   * account has none, we register without bindings and the snippet shows a
-   * placeholder alias the user must replace.
+   * MCP-only registration never sends bindings, including after Back.
    */
-  private async handleCustomRegister() {
-    if (this.customBusy) return;
+  private async handleCustomRegister(): Promise<void> {
+    if (
+      this.customBusy ||
+      (this.needsSetAcknowledgement && !this.emptySetAccepted)
+    )
+      return;
     const generation = ++this.registrationGeneration;
     const displayName = this.customDisplayName.trim();
     if (!displayName) {
@@ -611,9 +694,12 @@ export class PreloopDeployWizard extends LitElement {
     }
 
     const enabledModels = this.gatewayEnabledModels();
-    const selectedModels = enabledModels.filter((m) =>
-      this.customSelectedModelIds.includes(m.id)
-    );
+    const selectedModels =
+      this.customUsage === 'mcp'
+        ? []
+        : enabledModels.filter((m) =>
+            this.customSelectedModelIds.includes(m.id)
+          );
 
     this.customBusy = true;
     this.customError = '';
@@ -626,7 +712,7 @@ export class PreloopDeployWizard extends LitElement {
       const agent = await createManagedAgent({
         display_name: displayName,
         ...(this.customOwner ? { owner_user_id: this.customOwner } : {}),
-        ...(this.customSet ? { tool_set_id: this.customSet } : {}),
+        ...(this.assignedSet ? { tool_set_id: this.assignedSet.id } : {}),
         ...(description ? { description } : {}),
       });
       createdAgentId = agent.id;
@@ -687,6 +773,7 @@ export class PreloopDeployWizard extends LitElement {
         );
         return;
       }
+      this.customCredentialId = result.credential.id;
       this.customCredentialToken = result.token;
 
       // 5. Show the result screen (token presented ONCE) and start watching for
@@ -724,9 +811,8 @@ export class PreloopDeployWizard extends LitElement {
   }
 
   /**
-   * Begin polling the managed-agent summary for the first gateway request.
-   * `total_requests` going 0 -> 1 is the signal. Polling stops on success, on
-   * timeout, or when cancelled (teardown / manual Done / back navigation).
+   * Check model traffic or use of the credential issued in this wizard.
+   * Stop on success, timeout, teardown, Done or Back.
    */
   private startFirstDataPolling(agentId: string) {
     this.cancelFirstDataPolling();
@@ -740,23 +826,36 @@ export class PreloopDeployWizard extends LitElement {
         return;
       }
       try {
-        const detail = await getAccountAgent(agentId, {
-          lightweight: true,
-          include: ['aggregate'],
-        });
-        if (generation !== this.customGeneration) return;
+        let count = 0;
+        if (this.customUsage !== 'mcp') {
+          const detail = await getAccountAgent(agentId, {
+            lightweight: true,
+            include: ['aggregate'],
+          });
+          if (generation !== this.customGeneration) return;
+          count =
+            Number(
+              detail.aggregate?.total_requests ?? detail.agent.total_requests
+            ) || 0;
+        }
+        let used = false;
+        if (!count && this.customUsage !== 'models') {
+          const credentials = await listManagedAgentCredentials(agentId);
+          if (generation !== this.customGeneration) return;
+          used = credentials.some(
+            (c) => c.id === this.customCredentialId && !!c.last_used_at
+          );
+        }
         this.lastChecked = new Date().toLocaleTimeString();
         this.checkFailed = false;
-        const count = Number(
-          detail.aggregate?.total_requests ?? detail.agent.total_requests
-        );
-        if (Number.isFinite(count) && count > 0) {
+        if (count > 0 || used) {
           this.customPolling = false;
           this.customPollTimer = null;
           this.customConnRequestCount = count;
           this.customConnState = 'connected';
           this.clearKey();
-          if (this.canViewSessions) void this.loadCall(agentId, generation);
+          if (count && this.canViewSessions)
+            void this.loadCall(agentId, generation);
           return;
         }
       } catch {
@@ -950,17 +1049,15 @@ export class PreloopDeployWizard extends LitElement {
       case 'cli':
         return { index: base + 2, total: base + 2 };
       case 'custom': {
-        const first =
-          this.initialPath === 'custom' && currentConsoleSession()?.enabled
-            ? 1
-            : base + 2;
-        const offset =
-          this.customSubStep === 'name'
-            ? 0
+        const first = this.initialPath === 'custom' ? 1 : base + 2;
+        const total = first + (this.customUsage === 'mcp' ? 1 : 2);
+        const index =
+          this.customSubStep === 'result'
+            ? total
             : this.customSubStep === 'models'
-              ? 1
-              : 2;
-        return { index: first + offset, total: first + 2 };
+              ? first + 1
+              : first;
+        return { index, total };
       }
       default:
         return this.deploySubStep === 'type'
@@ -1310,7 +1407,83 @@ export class PreloopDeployWizard extends LitElement {
     `;
   }
 
+  private renderCustomToolSet() {
+    const disabled =
+      this.customBusy ||
+      this.customChoicesLoading ||
+      this.catalogueLoading ||
+      !!this.customChoicesError;
+    return html`
+      <div class="wizard-field">
+        <sl-select
+          label="Tool set"
+          .value=${this.customSet}
+          placeholder="No direct assignment"
+          clearable
+          ?disabled=${disabled}
+          @sl-change=${(event: Event) => this.selectCustomSet((event.target as HTMLSelectElement).value)}
+        >
+          ${this.customSets.map((set) => html`<sl-option value=${set.id}>${set.name}</sl-option>`)}
+        </sl-select>
+        <sl-button
+          class="field-link"
+          variant="text"
+          size="small"
+          data-create-set
+          ?disabled=${disabled}
+          ?loading=${this.catalogueLoading}
+          @click=${() => this.loadCustomCatalogue(true)}
+          >Create tool set</sl-button
+        >
+        ${
+          this.catalogueError
+            ? html`<p role="alert">
+                Could not load the tool catalogue. You can still select a saved
+                set or retry Create tool set.
+              </p>`
+            : nothing
+        }
+        ${
+          this.needsSetAcknowledgement && !this.catalogueLoading
+            ? html`<sl-checkbox
+                data-empty-set
+                .checked=${this.emptySetAccepted}
+                ?disabled=${this.customBusy}
+                @sl-change=${(event: Event) => (this.emptySetAccepted = (event.target as HTMLInputElement).checked)}
+                >${
+                  this.customTools
+                    ? 'I understand this set gives the agent access to zero tools.'
+                    : 'I understand the tool count is unavailable and this set may give the agent access to zero tools.'
+                }</sl-checkbox
+              >`
+            : nothing
+        }
+      </div>
+      ${
+        this.creatingSet
+          ? html`<tool-sets-panel
+              create-only
+              .tools=${this.customTools ?? []}
+              .servers=${this.customServers}
+              @tool-set-cancel=${() => (this.creatingSet = false)}
+              @tool-set-created=${({ detail }: CustomEvent<ToolSet>) => {
+                this.customSets = [...this.customSets, detail];
+                this.selectCustomSet(detail.id);
+                this.creatingSet = false;
+              }}
+            ></tool-sets-panel>`
+          : nothing
+      }
+    `;
+  }
+
   private renderCustomNameState() {
+    const needsToolSetCheck =
+      this.customUsage !== 'models' &&
+      (this.customChoicesLoading ||
+        this.catalogueLoading ||
+        !!this.customChoicesError ||
+        (this.needsSetAcknowledgement && !this.emptySetAccepted));
     return html`
       ${this.renderStepHeader(
         'Name the agent',
@@ -1332,11 +1505,27 @@ export class PreloopDeployWizard extends LitElement {
           }}
         ></sl-input>
 
+        <sl-select
+          label="What will this agent use?"
+          name="usage"
+          .value=${this.customUsage}
+          ?disabled=${this.customBusy}
+          @sl-change=${(event: Event) => {
+            this.customUsage = (event.target as HTMLSelectElement)
+              .value as AgentUsage;
+            this.emptySetAccepted = false;
+          }}
+        >
+          <sl-option value="mcp">MCP tools only</sl-option>
+          <sl-option value="models">Models only</sl-option>
+          <sl-option value="both">MCP tools and models</sl-option>
+        </sl-select>
         ${this.customChoicesError ? html`<p role="alert">Could not load owners and tool sets. <sl-button size="small" @click=${this.loadCustomChoices}>Retry</sl-button></p>` : nothing}
         ${
           this.canAssignToolSet || this.isAdmin
-            ? html` <sl-select
+            ? html`<sl-select
                   label="Owner"
+                  ?disabled=${this.customBusy || this.customChoicesLoading}
                   .value=${this.customOwner}
                   placeholder="Current member"
                   clearable
@@ -1344,15 +1533,7 @@ export class PreloopDeployWizard extends LitElement {
                 >
                   ${this.customOwners.map((owner) => html`<sl-option value=${owner.id}>${owner.name}</sl-option>`)}
                 </sl-select>
-                <sl-select
-                  label="Tool set"
-                  .value=${this.customSet}
-                  placeholder="No direct assignment"
-                  clearable
-                  @sl-change=${(event: Event) => (this.customSet = (event.target as HTMLSelectElement).value)}
-                >
-                  ${this.customSets.map((set) => html`<sl-option value=${set.id}>${set.name}</sl-option>`)}
-                </sl-select>`
+                ${this.customUsage === 'models' ? nothing : this.renderCustomToolSet()}`
             : nothing
         }
         <sl-textarea
@@ -1384,10 +1565,11 @@ export class PreloopDeployWizard extends LitElement {
         html`
           <sl-button
             variant="primary"
-            ?disabled=${!this.customDisplayName.trim()}
-            @click=${this.handleCustomContinueToModels}
+            ?loading=${this.customBusy}
+            ?disabled=${this.customBusy || !this.customDisplayName.trim() || needsToolSetCheck}
+            @click=${this.customUsage === 'mcp' ? this.handleCustomRegister : this.handleCustomContinueToModels}
           >
-            Continue
+            ${this.customUsage === 'mcp' ? 'Register agent & mint credential' : 'Continue'}
           </sl-button>
         `
       )}
@@ -1402,7 +1584,7 @@ export class PreloopDeployWizard extends LitElement {
     return html`
       ${this.renderStepHeader(
         'Choose allowed models',
-        'Leave models empty for an MCP client. Select models if the agent also uses the model gateway.'
+        'Select the models this agent can use, or leave this empty to configure them later.'
       )}
 
       <div class="wizard-form">
@@ -1520,7 +1702,7 @@ export class PreloopDeployWizard extends LitElement {
             ? selected.map((model) => model.name).join(', ')
             : 'None selected'
         )}
-        ${this.customSet ? row('Tool set', this.customSets.find((set) => set.id === this.customSet)?.name || '') : nothing}
+        ${this.assignedSet ? row('Tool set', this.assignedSet.name) : nothing}
         ${row('Credential', 'One managed agent credential, shown once')}
       </div>
     `;
@@ -1529,12 +1711,17 @@ export class PreloopDeployWizard extends LitElement {
   private renderCustomResultState() {
     const baseUrl = this.buildGatewayBaseUrl();
     const token = this.customCredentialToken || '';
-    const assigned = this.customSets.find((set) => set.id === this.customSet);
-    const mcpUrl =
-      window.location.origin +
-      '/mcp/v1' +
-      (assigned ? '/sets/' + encodeURIComponent(assigned.slug) : '');
-    const snippet = gatewayExample(baseUrl, this.customModelAlias);
+    const assigned = this.assignedSet;
+    const mcpOnly = this.customUsage === 'mcp';
+    const mcpUrl = mcpEndpoint(assigned?.slug ?? '', this.discovery);
+    const guidance = {
+      mcp: 'Connect your MCP client below.',
+      models: 'Send a model request.',
+      both: 'Connect your MCP client below or send a model request.',
+    }[this.customUsage];
+    const snippet = mcpOnly
+      ? ''
+      : gatewayExample(baseUrl, this.customModelAlias);
     const connected = this.customConnState === 'connected';
     const agentId = this.customAgentId;
     const agentUrl = '/console/agents/' + encodeURIComponent(agentId ?? '');
@@ -1542,7 +1729,7 @@ export class PreloopDeployWizard extends LitElement {
       ${this.renderStepHeader(
         connected ? 'First call seen' : 'Agent registered',
         html`<strong>${this.customDisplayName}</strong> ·
-          ${connected ? 'Your application reached the gateway.' : 'Connect your MCP client below or send a model request.'}`
+          ${connected ? 'Your application reached the gateway.' : guidance}`
       )}
       ${
         token
@@ -1558,6 +1745,7 @@ export class PreloopDeployWizard extends LitElement {
               </div>
               <div class="command-steps">
                 ${this.renderCommandStep('MCP URL', mcpUrl)}
+                ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
                 <div class="command-step">
                   <div class="command-label">Authorization header</div>
                   <div class="command-row">
@@ -1580,22 +1768,32 @@ export class PreloopDeployWizard extends LitElement {
                     ></sl-copy-button>
                   </div>
                 </div>
-                ${this.renderCommandStep('Gateway base URL', baseUrl)}
-                <p class="wizard-copy">
-                  ${this.customModelAlias ? nothing : html`<a href=${agentUrl + '?tab=models'} target="_blank" rel="noopener">Configure a model</a> and replace <code>your-model-alias</code>. `}
-                  Run this Python example with the OpenAI SDK. It sends one
-                  short message without tools. Model charges may apply.
-                </p>
-                <div class="command-step">
-                  <div class="command-label">Test request</div>
-                  <div class="command-row">
-                    <pre class="command-code command-snippet">${snippet}</pre>
-                    <sl-copy-button
-                      .value=${snippet}
-                      copy-label="Copy test request"
-                    ></sl-copy-button>
-                  </div>
-                </div>
+                ${
+                  mcpOnly
+                    ? html`<p class="wizard-copy">
+                        <strong>Test a call</strong> · Add the MCP URL and
+                        authorization header to your client, then
+                        ${this.discovery ? html`use <code>search_tools</code> to find a tool and <code>call_tool</code> to run it.` : 'call a tool in its tool list.'}
+                      </p>`
+                    : html` ${this.renderCommandStep('Gateway base URL', baseUrl)}
+                        <p class="wizard-copy">
+                          ${this.customModelAlias ? nothing : html`<a href=${agentUrl + '?tab=models'} target="_blank" rel="noopener">Configure a model</a> and replace <code>your-model-alias</code>. `}
+                          Run this Python example with the OpenAI SDK. It sends
+                          one short message without tools. Model charges may
+                          apply.
+                        </p>
+                        <div class="command-step">
+                          <div class="command-label">Test request</div>
+                          <div class="command-row">
+                            <pre class="command-code command-snippet">
+${snippet}</pre>
+                            <sl-copy-button
+                              .value=${snippet}
+                              copy-label="Copy test request"
+                            ></sl-copy-button>
+                          </div>
+                        </div>`
+                }
               </div>
             `
           : nothing
@@ -1613,9 +1811,13 @@ export class PreloopDeployWizard extends LitElement {
             ? html`
                 <div class="conn-connected" role="status">
                   <sl-icon name="check-circle"></sl-icon>
-                  ${this.customConnRequestCount}
-                  ${this.customConnRequestCount === 1 ? 'request' : 'requests'}
-                  received
+                  ${
+                    this.customConnRequestCount
+                      ? html`${this.customConnRequestCount}
+                        ${this.customConnRequestCount === 1 ? 'request' : 'requests'}
+                        received`
+                      : 'Agent credential used'
+                  }
                 </div>
                 ${
                   this.call
@@ -1623,13 +1825,13 @@ export class PreloopDeployWizard extends LitElement {
                         >Inspect latest call · ${this.call.time} ·
                         ${this.call.outcome}</a
                       >`
-                    : !this.canViewSessions
+                    : !this.canViewSessions || !this.customConnRequestCount
                       ? nothing
                       : html`<a href=${agentUrl + '?tab=sessions'}
                           >Inspect agent sessions</a
                         >`
                 }
-                ${this.canManageBudgets ? html`<a href=${agentUrl + '?tab=models'}>Review model budgets</a>` : nothing}
+                ${!mcpOnly && this.canManageBudgets ? html`<a href=${agentUrl + '?tab=models'}>Review model budgets</a>` : nothing}
               `
             : html`
                 <div class="conn-waiting" role="status">
@@ -1637,8 +1839,11 @@ export class PreloopDeployWizard extends LitElement {
                     this.customPolling
                       ? html`<sl-spinner></sl-spinner>Waiting for the first
                           gateway request…`
-                      : html`Automatic checks stopped. Check the URL, key and
-                        allowed model, then restart your application.`
+                      : mcpOnly
+                        ? html`Automatic checks stopped. Check the MCP URL and
+                          authorization header.`
+                        : html`Automatic checks stopped. Check the URL, key and
+                          allowed model, then restart your application.`
                   }
                 </div>
                 ${

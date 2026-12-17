@@ -16,18 +16,28 @@ still govern calls. [Upstream connection modes](../guide/tools/upstream-connecti
 
 ## Discovery and authorization
 
-An unauthenticated GET reads the MCP endpoint's `WWW-Authenticate`
-`resource_metadata` challenge. Without an advertised location, discovery tries
-the path-aware and origin `/.well-known/oauth-protected-resource` locations.
-The metadata's resource must match the configured URL. For an explicit
-challenge at the HTTP origin, an empty path and `/` are equivalent. Both the
-authorization request and token exchange use the advertised spelling. A transport URL with
-a query may explicitly advertise the same resource without the query. In
-that case OAuth uses the advertised audience and MCP requests keep the query. Its selected
-`authorization_servers` issuer is resolved through RFC 8414 or OIDC metadata,
-whose issuer must match exactly. Several advertised issuers require an explicit
-`auth_config.issuer`; explicit metadata never falls back to contradictory
-legacy metadata. Legacy servers may advertise authorization-server metadata
+Preloop checks the MCP endpoint for a 401 challenge with an unauthenticated
+GET. If GET returns 405, it sends one empty POST. For a non-root path ending in
+`/` that redirects or returns no challenge, Preloop tries once without the
+last slash, keeping the query. If that URL challenges, a successful account
+sign-in saves it for tool calls. Discovery never follows cross-origin redirects.
+
+An explicit `resource_metadata` challenge selects the metadata location.
+Otherwise Preloop tries the path-specific `/.well-known/oauth-protected-resource`
+location, then the origin location. The advertised resource must correspond to
+the final metadata URL and cover the MCP endpoint on the same origin at a
+complete path boundary. For example, root metadata can identify
+`https://api.example.com` for the transport `https://api.example.com/mcp`.
+An empty path and `/` are equivalent at the origin. Accepting a parent resource
+from a challenge is a compatibility exception to the exact request URL match
+in RFC 9728 section 3.3. A resource with a query requires the same query on
+both the transport and metadata URLs. Both authorization and token requests
+use the advertised spelling. MCP calls keep the transport path and query.
+
+Preloop resolves the selected `authorization_servers` issuer through RFC 8414
+or OIDC metadata, whose issuer must match exactly. Several advertised issuers
+require an explicit `auth_config.issuer`. Explicit metadata never falls back to
+contradictory legacy metadata. Legacy servers may advertise authorization-server metadata
 at their MCP path or origin when protected-resource metadata is absent.
 One explicit compatibility mapping applies before discovery: Google's
 remote MCP servers advertise `https://accounts.google.com/` while Google's

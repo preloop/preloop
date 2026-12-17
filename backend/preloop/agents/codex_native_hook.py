@@ -146,7 +146,9 @@ if pdfs or bins:
         notes.append(
             "For binaries, distinguish digest or header checks from signature "
             "verification and functional correctness. Use only permitted static "
-            "checks and trusted verification material. Never execute the binaries."
+            "checks and trusted verification material. Never execute the binaries. "
+            "When all required checks are complete, report findings normally "
+            "and list unverified out-of-scope release checks as limitations."
         )
     notes.append(
         "If required checks remain incomplete, report the gap, the reason and "

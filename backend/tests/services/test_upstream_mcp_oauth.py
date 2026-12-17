@@ -6,7 +6,10 @@ import pytest
 
 from preloop.services.upstream_mcp_oauth import OAuthError, OAuthHTTP, discover
 
-RESOURCE = "https://resource.example.com/mcp"
+ORIGIN = "https://resource.example.com"
+RESOURCE = ORIGIN + "/mcp"
+ROOT_METADATA = ORIGIN + "/.well-known/oauth-protected-resource"
+METADATA = ROOT_METADATA + "/mcp"
 ISSUER = "https://identity.example.com/tenant"
 
 
@@ -17,11 +20,9 @@ def provider():
         RESOURCE: (
             401,
             {},
-            {
-                "WWW-Authenticate": 'Bearer resource_metadata="https://resource.example.com/metadata"'
-            },
+            {"WWW-Authenticate": f'Bearer resource_metadata="{METADATA}"'},
         ),
-        "https://resource.example.com/metadata": (
+        METADATA: (
             200,
             {"resource": RESOURCE, "authorization_servers": [ISSUER]},
             {},
@@ -45,7 +46,9 @@ def provider():
     def handle(request):
         requests.append(request)
         url = str(request.url.copy_with(host=request.headers["host"]))
-        status, body, headers = routes.get(url, (404, {}, {}))
+        status, body, headers = routes.get(
+            (request.method, url), routes.get(url, (404, {}, {}))
+        )
         return httpx.Response(status, json=body, headers=headers)
 
     return (
@@ -99,7 +102,7 @@ async def test_query_variant_rejects_other_resources(
     http, routes, _ = provider
     variant = RESOURCE + "?mode=split"
     routes[variant] = routes.pop(RESOURCE)
-    routes["https://resource.example.com/metadata"][1]["resource"] = advertised
+    routes[METADATA][1]["resource"] = advertised
     with pytest.raises(OAuthError, match="does not match"):
         await discover(variant, {}, http)
 
@@ -107,7 +110,7 @@ async def test_query_variant_rejects_other_resources(
 @pytest.mark.asyncio
 async def test_explicit_resource_mismatch_never_uses_legacy(provider):
     http, routes, requests = provider
-    routes["https://resource.example.com/metadata"] = (
+    routes[METADATA] = (
         200,
         {"resource": "https://other.example.com", "authorization_servers": [ISSUER]},
         {},
@@ -121,18 +124,13 @@ async def test_explicit_resource_mismatch_never_uses_legacy(provider):
 async def test_path_aware_well_known_fallback(provider):
     http, routes, _ = provider
     routes[RESOURCE] = (401, {}, {})
-    routes["https://resource.example.com/.well-known/oauth-protected-resource/mcp"] = (
-        routes.pop("https://resource.example.com/metadata")
-    )
     assert (await discover(RESOURCE, {}, http))["issuer"] == ISSUER
 
 
 @pytest.mark.asyncio
 async def test_multiple_issuers_require_explicit_selection(provider):
     http, routes, _ = provider
-    routes["https://resource.example.com/metadata"][1]["authorization_servers"].append(
-        "https://other.example.com"
-    )
+    routes[METADATA][1]["authorization_servers"].append("https://other.example.com")
     with pytest.raises(OAuthError, match="Configure an issuer"):
         await discover(RESOURCE, {}, http)
     assert (await discover(RESOURCE, {"issuer": ISSUER}, http))["issuer"] == ISSUER
@@ -162,7 +160,7 @@ async def test_invalid_authorization_metadata_is_terminal(provider, change):
 @pytest.mark.asyncio
 async def test_malformed_explicit_metadata_never_falls_back(provider):
     http, routes, requests = provider
-    routes["https://resource.example.com/metadata"] = (200, ["invalid"], {})
+    routes[METADATA] = (200, ["invalid"], {})
     with pytest.raises(OAuthError, match="malformed"):
         await discover(RESOURCE, {}, http)
     assert len(requests) == 2
@@ -172,6 +170,7 @@ async def test_malformed_explicit_metadata_never_falls_back(provider):
 async def test_legacy_metadata_only_when_resource_metadata_is_absent(provider):
     http, routes, _ = provider
     routes[RESOURCE] = (401, {}, {})
+    routes.pop(METADATA)
     metadata = dict(
         routes[
             "https://identity.example.com/.well-known/oauth-authorization-server/tenant"
@@ -266,8 +265,8 @@ async def test_http_loopback_requires_operator_opt_in(monkeypatch):
 @pytest.mark.asyncio
 async def test_redirects_revalidated_and_loops_bounded(provider):
     http, routes, requests = provider
-    routes[RESOURCE] = (302, {}, {"location": "https://identity.example.com/challenge"})
-    routes["https://identity.example.com/challenge"] = (302, {}, {"location": RESOURCE})
+    routes[RESOURCE] = (302, {}, {"location": "/challenge"})
+    routes[ORIGIN + "/challenge"] = (302, {}, {"location": RESOURCE})
     with pytest.raises(OAuthError, match="redirect loop"):
         await http.get(RESOURCE)
     assert len(requests) == 3
@@ -415,7 +414,7 @@ async def test_gzip_encoded_metadata_is_decoded_once():
 
     payload = {"resource": RESOURCE, "authorization_servers": [ISSUER]}
     http = _gzip_provider(gzip.compress(json.dumps(payload).encode()))
-    response = await http.get("https://resource.example.com/metadata")
+    response = await http.get(METADATA)
     assert response.json() == payload
     assert "content-encoding" not in response.headers
     token = await http.post(ISSUER + "/token", data={"code": "synthetic-code"})
@@ -426,7 +425,7 @@ async def test_gzip_encoded_metadata_is_decoded_once():
 async def test_undecodable_body_is_oauth_error():
     http = _gzip_provider(b"not gzip at all")
     with pytest.raises(OAuthError, match="could not be decoded"):
-        await http.get("https://resource.example.com/metadata")
+        await http.get(METADATA)
     with pytest.raises(OAuthError, match="could not be decoded"):
         await http.post(ISSUER + "/token", data={"code": "synthetic-code"})
 
@@ -451,7 +450,7 @@ async def test_transport_errors_still_reach_retry_logic(monkeypatch):
     monkeypatch.setattr("preloop.services.upstream_mcp_oauth.asyncio.sleep", sleep)
     http = OAuthHTTP(transport=httpx.MockTransport(handle), resolver=resolve)
     with pytest.raises(OAuthError, match="temporarily unavailable"):
-        await http.get("https://resource.example.com/metadata")
+        await http.get(METADATA)
     assert len(calls) == 3
     with pytest.raises(OAuthTokenError, match="Reconnect"):
         await http.post(ISSUER + "/token", data={"code": "synthetic-code"})
@@ -511,9 +510,7 @@ async def test_google_trailing_slash_issuer_is_mapped(config):
 @pytest.mark.asyncio
 async def test_trailing_slash_mismatch_still_fails_for_other_issuers(provider):
     http, routes, _ = provider
-    routes["https://resource.example.com/metadata"][1]["authorization_servers"] = [
-        ISSUER + "/"
-    ]
+    routes[METADATA][1]["authorization_servers"] = [ISSUER + "/"]
     routes["https://identity.example.com/.well-known/openid-configuration/tenant"] = (
         routes[
             "https://identity.example.com/.well-known/oauth-authorization-server/tenant"
@@ -1012,9 +1009,7 @@ async def test_root_issuer_falls_back_to_openid_once(
     """A separate origin issuer has only two distinct discovery locations."""
     http, routes, requests = provider
     issuer = "https://login.example.com"
-    routes["https://resource.example.com/metadata"][1]["authorization_servers"] = [
-        issuer
-    ]
+    routes[METADATA][1]["authorization_servers"] = [issuer]
     routes[issuer + "/.well-known/openid-configuration"] = (
         200,
         {
@@ -1119,6 +1114,252 @@ async def test_resource_slash_is_significant_for_non_root_paths(
 ) -> None:
     """Keep distinct path audiences separate, even with a challenge."""
     http, routes, _ = provider
-    routes["https://resource.example.com/metadata"][1]["resource"] = RESOURCE + "/"
+    routes[METADATA][1]["resource"] = RESOURCE + "/"
     with pytest.raises(OAuthError, match="does not match"):
         await discover(RESOURCE, {}, http)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/"])
+async def test_affonso_oauth(
+    provider: tuple[OAuthHTTP, dict, list], suffix: str
+) -> None:
+    """Replay both transport spellings and verify the exact token audience."""
+    import json
+    from pathlib import Path
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.services.upstream_mcp_oauth import (
+        authorization_url,
+        configure_client,
+        request_tokens,
+    )
+
+    fixture = Path(__file__).parent / "fixtures" / "affonso_mcp_oauth.json"
+    data = json.loads(fixture.read_text())
+    http, routes, requests = provider
+    origin = "https://api.affonso.io"
+    endpoint = origin + "/mcp"
+    redirect = data["redirect"]
+    routes[endpoint + "/"] = (
+        redirect["status"],
+        {},
+        {"location": redirect["location"]},
+    )
+    routes[origin + "/.well-known/oauth-protected-resource/mcp"] = routes[
+        endpoint + "/"
+    ]
+    routes[endpoint] = (data["get"]["status"], {}, {})
+    post = data["post"]
+    routes["POST", endpoint] = (
+        post["status"],
+        {},
+        {"www-authenticate": post["www-authenticate"]},
+    )
+    routes[origin + "/.well-known/oauth-protected-resource"] = (
+        200,
+        data["resource"],
+        {},
+    )
+    routes[origin + "/.well-known/oauth-authorization-server"] = (
+        200,
+        data["issuer"],
+        {},
+    )
+    metadata = await discover(endpoint + suffix, {}, http)
+    assert metadata["server_url"] == endpoint
+    assert [(r.method, r.url.path) for r in requests] == [
+        *([("GET", "/mcp/")] if suffix else []),
+        ("GET", "/mcp"),
+        ("POST", "/mcp"),
+        ("GET", "/.well-known/oauth-protected-resource"),
+        ("GET", "/.well-known/oauth-authorization-server"),
+    ]
+    assert all(r.headers["host"] == "api.affonso.io" for r in requests)
+    assert all("authorization" not in r.headers for r in requests)
+    config = await configure_client({"client_id": "sample"}, metadata, CALLBACK, http)
+    query = parse_qs(urlsplit(authorization_url(config, "state", "verifier")).query)
+    assert query["resource"] == [origin]
+    routes[config["token_endpoint"]] = (200, {"access_token": "fixture"}, {})
+    await request_tokens(config, http, code="example", verifier="verifier")
+    assert parse_qs(requests[-1].content.decode())["resource"] == [origin]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 301])
+async def test_root_metadata_after_path_lookup(
+    provider: tuple[OAuthHTTP, dict, list], status: int
+) -> None:
+    """Try root metadata after a missing path or blocked cross-origin redirect."""
+    http, routes, requests = provider
+    routes[RESOURCE] = (401, {}, {})
+    routes[METADATA] = (status, {}, {"location": "https://other.example.com/"})
+    routes[ROOT_METADATA] = (
+        200,
+        {"resource": ORIGIN, "authorization_servers": [ISSUER]},
+        {},
+    )
+    assert (await discover(RESOURCE, {}, http))["resource"] == ORIGIN
+    assert [r.url.path for r in requests[:3]] == [
+        "/mcp",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-protected-resource",
+    ]
+    assert all(r.headers["host"] != "other.example.com" for r in requests)
+
+
+@pytest.mark.asyncio
+async def test_challenged_parent_resource_after_slash_retry(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """Keep the transport query and accept a complete parent path segment."""
+    http, routes, requests = provider
+    endpoint = RESOURCE + "/tools"
+    routes[endpoint + "/?split=true"] = (200, {}, {})
+    routes[endpoint + "?split=true"] = routes.pop(RESOURCE)
+    result = await discover(endpoint + "/?split=true", {}, http)
+    assert result["server_url"] == endpoint + "?split=true"
+    assert result["resource"] == RESOURCE
+    assert [r.url.query for r in requests] == [b"split=true", b"split=true", b"", b""]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("location", "advertised"),
+    [
+        (ROOT_METADATA, "https://other.example.com"),
+        (ROOT_METADATA + "/other", ORIGIN + "/other"),
+        (ROOT_METADATA + "/mc", ORIGIN + "/mc"),
+        (ROOT_METADATA, RESOURCE),
+        (METADATA, ORIGIN),
+        (ORIGIN + "/metadata", RESOURCE),
+        (
+            "https://other.example.com/.well-known/oauth-protected-resource/mcp",
+            RESOURCE,
+        ),
+        (METADATA + "?extra=true", RESOURCE),
+    ],
+)
+async def test_resource_must_match_metadata_url_and_endpoint(
+    provider: tuple[OAuthHTTP, dict, list], location: str, advertised: str
+) -> None:
+    """Reject unrelated audiences before contacting an issuer."""
+    http, routes, requests = provider
+    routes[RESOURCE] = (
+        401,
+        {},
+        {"www-authenticate": f'Bearer resource_metadata="{location}"'},
+    )
+    routes[location] = (
+        200,
+        {"resource": advertised, "authorization_servers": [ISSUER]},
+        {},
+    )
+    with pytest.raises(OAuthError, match="does not match"):
+        await discover(RESOURCE, {}, http)
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_resource_matches_final_metadata_location(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """A same-origin redirect cannot lend its original URL to another document."""
+    http, routes, _ = provider
+    routes[ROOT_METADATA] = routes[METADATA]
+    routes[METADATA] = (302, {}, {"location": ROOT_METADATA})
+    with pytest.raises(OAuthError, match="does not match"):
+        await discover(RESOURCE, {}, http)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target",
+    ["https://other.example.com", ORIGIN + ":8443", "http://resource.example.com"],
+)
+async def test_explicit_metadata_redirect_cannot_change_origin(
+    provider: tuple[OAuthHTTP, dict, list], target: str
+) -> None:
+    """Do not send a request to a changed host, port or scheme."""
+    http, routes, requests = provider
+    routes[METADATA] = (302, {}, {"location": target})
+    with pytest.raises(OAuthError):
+        await discover(RESOURCE, {}, http)
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_slash_retry_without_challenge_keeps_original_transport(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """A second redirect cannot change the URL or trigger another retry."""
+    http, routes, requests = provider
+    routes[RESOURCE + "/"] = routes[RESOURCE] = (
+        301,
+        {},
+        {"location": "https://other.example.com"},
+    )
+    metadata = await discover(RESOURCE + "/", {}, http)
+    assert metadata["server_url"] == RESOURCE + "/"
+    assert [r.url.path for r in requests[:3]] == [
+        "/mcp/",
+        "/mcp",
+        "/.well-known/oauth-protected-resource/mcp",
+    ]
+    assert len(requests) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/"])
+async def test_same_origin_redirect_to_slash_root_metadata(
+    provider: tuple[OAuthHTTP, dict, list], suffix: str
+) -> None:
+    """Host case and the default HTTPS port do not change the redirect origin."""
+    http, routes, requests = provider
+    target = "https://RESOURCE.example.com:443/.well-known/oauth-protected-resource/"
+    routes[METADATA] = (302, {}, {"location": target})
+    routes[ROOT_METADATA + "/"] = (
+        200,
+        {"resource": ORIGIN + suffix, "authorization_servers": [ISSUER]},
+        {},
+    )
+    result = await discover(RESOURCE, {}, http)
+    assert result["resource"] == ORIGIN + suffix
+    assert requests[2].url.path == "/.well-known/oauth-protected-resource/"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metadata_query", "audience_query", "valid"),
+    [
+        ("?split=true", "?split=true", True),
+        ("", "?split=true", False),
+        ("?split=true", "", False),
+        ("?split=false", "?split=false", False),
+    ],
+)
+async def test_challenged_resource_query_binding(
+    provider: tuple[OAuthHTTP, dict, list],
+    metadata_query: str,
+    audience_query: str,
+    valid: bool,
+) -> None:
+    """A query audience requires the same query at both discovery URLs."""
+    http, routes, _ = provider
+    endpoint = RESOURCE + "?split=true"
+    location = METADATA + metadata_query
+    routes[endpoint] = (
+        401,
+        {},
+        {"www-authenticate": f'Bearer resource_metadata="{location}"'},
+    )
+    routes[location] = (
+        200,
+        {"resource": RESOURCE + audience_query, "authorization_servers": [ISSUER]},
+        {},
+    )
+    if valid:
+        assert (await discover(endpoint, {}, http))["resource"] == endpoint
+    else:
+        with pytest.raises(OAuthError, match="does not match"):
+            await discover(endpoint, {}, http)

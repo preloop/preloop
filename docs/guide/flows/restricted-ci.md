@@ -585,7 +585,20 @@ also flags their counts after the first command, even when that command
 qualifies. Counts include removed paths. The reminder helps the reviewer
 budget time for visual checks and distinguish checksums from verification
 of a signature. It uses no filenames or file contents in the message.
-The flow's instructions still determine which checks are required.
+The controller and flow instructions determine which checks are required.
+
+For example, a source review might inspect a firmware manifest and compare
+its hashes with the changed images. If all required inspection is complete,
+the reviewer can request changes for a source defect and disclose that
+signature verification and hardware testing remain outstanding. A matching
+hash alone cannot authenticate a signer or demonstrate device behavior.
+Report observed mismatches as findings. If the flow requires signature
+verification and the trusted key is unavailable, the reviewer must return
+an incomplete review with the missing evidence and provisional findings.
+
+This guidance also appears in the initial read-only review prompt, including
+when shell feedback is unavailable. It does not change validation, convert
+an error verdict into success or authorize publication of incomplete reviews.
 
 If a reviewer returns a schema-valid error verdict and only the commit
 status was posted, open **Output** on the failed execution to read the

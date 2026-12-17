@@ -367,6 +367,11 @@ def test_early_review_feedback(
     assert ("view_image" in note) == ("pdf" in artifacts)
     assert ("pdftoppm" in note) == ("pdf" in artifacts)
     assert ("signature" in note) == ("bin" in artifacts)
+    assert ("release checks" in note) == ("bin" in artifacts)
+    if "bin" in artifacts:
+        assert "Never execute the binaries" in note
+        assert "required checks remain incomplete" in note
+        assert "report findings" in note
     if artifacts:
         assert f"PDF paths: {2 if 'pdf' in artifacts else 0}" in note
         assert f"binary paths: {1 if 'bin' in artifacts else 0}" in note

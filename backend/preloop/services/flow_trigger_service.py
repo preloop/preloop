@@ -2207,6 +2207,28 @@ class FlowTriggerService:
             return bound_cache[0]
 
         for key, expected_value in flattened_config.items():
+            if key == "gitlab_project_id":
+                # GitLab puts the stable numeric ID under project. The event's
+                # outer project_id is a Preloop UUID, and repository names can change.
+                project = payload.get("project")
+                if event_data.get("source") != "gitlab" or not isinstance(
+                    project, dict
+                ):
+                    return False
+                project_id = project.get("id")
+                # bool is an int subclass and would otherwise match project 1.
+                if type(project_id) is not int or project_id <= 0:
+                    return False
+                allowed = (
+                    expected_value
+                    if isinstance(expected_value, list)
+                    else [expected_value]
+                )
+                if not any(
+                    type(item) is int and item == project_id for item in allowed
+                ):
+                    return False
+                continue
             if key == "labels_all":
                 required = (
                     expected_value
