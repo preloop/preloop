@@ -14,7 +14,14 @@ import {
 import { badge, recordRead } from './record-list';
 import type { ConsoleSession } from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
-import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
+import {
+  LitElement,
+  html,
+  css,
+  unsafeCSS,
+  nothing,
+  type TemplateResult,
+} from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
@@ -31,7 +38,7 @@ import {
   periodLabel,
   runLabel,
 } from '../../utils/delivery-report';
-import { ClassicReportAccess, projectReport } from './delivery-report-access';
+import { visibleDeliveryReport } from './execution-cost';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -304,35 +311,20 @@ export class DeliveryReportsView extends LitElement {
     if (!this.access?.active) return;
     this.loading = true;
     this.error = null;
-    this.permissionError = null;
-    await this.access.read(
-      (signal) =>
-        listDeliveryReports(
-          {
-            limit: PAGE_SIZE,
-            offset: this.offset,
-            since: this.since(),
-          },
-          signal
-        ),
-      (page, priced) => {
-        this.rows = page.items.map((row) => projectReport(row, priced));
-        this.total = page.total;
-        this.failing = page.failing_flows ?? [];
-        this.loading = false;
-      },
-      (error) => {
-        this.loading = false;
-        if (error instanceof PermissionError) {
-          if (error.requiredPermission === 'view_cost' && this.rows.length) {
-            this.withhold();
-            return;
-          }
-          this.clearReport();
-          this.permissionError = error;
-        } else {
-          this.error = 'Could not load delivery reports.';
-        }
+    try {
+      const page = await listDeliveryReports({
+        limit: PAGE_SIZE,
+        offset: this.offset,
+        since: this.since(),
+      });
+      this.rows = page.items.map(visibleDeliveryReport);
+      this.total = page.total;
+      this.failing = page.failing_flows ?? [];
+    } catch (error) {
+      if (error instanceof PermissionError) {
+        this.permissionError = error;
+      } else {
+        this.error = 'Could not load delivery reports.';
       }
     );
   }

@@ -45,7 +45,7 @@ import { isSafeSubjectUrl } from '../../utils/execution-subject';
 import { downloadBlob } from '../../utils/records-format';
 import { formatUsd } from '../../utils/money';
 import { reportSpend, spendLabel } from './delivery-reports-view';
-import { ClassicReportAccess, projectReport } from './delivery-report-access';
+import { visibleDeliveryReport } from './execution-cost';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -445,46 +445,18 @@ export class DeliveryReportView extends LitElement {
       return;
     }
     this.loading = true;
-    this.permissionError = null;
-    this.error = null;
-    await this.access.read(
-      (signal) => getDeliveryReport(id, signal),
-      (detail, priced) => {
-        if (id !== this.reportId) return;
-        if (detail.id !== id) throw new Error('Unexpected delivery report.');
-        this.detail = projectReport(detail, priced);
-        this.reconcileSubmission(this.detail);
-        if (!this.detail.rerun_projects?.includes(this.rerunProject))
-          this.rerunProject = this.detail.rerun_projects?.[0] ?? '';
-        this.loading = false;
-        void this.updateComplete.then(() => {
-          if (this.isConnected && this.detail?.id === id) this.scrollToAnchor();
-        });
-      },
-      (error) => {
-        if (id !== this.reportId) return;
-        this.loading = false;
-        if (
-          error instanceof PermissionError &&
-          error.requiredPermission === 'view_cost' &&
-          this.detail
-        ) {
-          this.withhold();
-          if (this.submitting?.outcome)
-            this.error = 'Could not refresh the report.';
-          return;
-        }
-        if (
-          !(error instanceof PermissionError) &&
-          this.detail &&
-          (this.submitting?.outcome || this.outcomes.size)
-        ) {
-          this.error = 'Could not refresh the report.';
-          return;
-        }
-        this.clearReport();
-        if (error instanceof PermissionError) this.permissionError = error;
-        else this.error = 'Could not load this delivery report.';
+    try {
+      this.detail = visibleDeliveryReport(
+        await getDeliveryReport(this.reportId)
+      );
+      if (!this.detail.rerun_projects?.includes(this.rerunProject))
+        this.rerunProject = this.detail.rerun_projects?.[0] ?? '';
+      this.error = null;
+    } catch (error) {
+      if (error instanceof PermissionError) {
+        this.permissionError = error;
+      } else {
+        this.error = 'Could not load this delivery report.';
       }
     );
   }

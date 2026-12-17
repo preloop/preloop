@@ -27,8 +27,8 @@ export interface DeliveryReportRow {
   closed_unverified: number;
   proposals: number;
   cost_usd: number | null;
-  cost_per_pr?: number | null;
-  delivered?: boolean;
+  /** Older servers leave the reason for a missing price unspecified. */
+  cost_withheld?: boolean;
 }
 
 /** A report flow whose latest scheduled runs failed in a row. */
