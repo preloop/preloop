@@ -37,6 +37,8 @@ import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 import { customElement, state } from 'lit/decorators.js';
 import {
+  ApiError,
+  onApiCachesInvalidated,
   getTools,
   getToolsSummary,
   getMCPServers,
@@ -91,7 +93,10 @@ import { hasPermission } from '../../permissions';
 import { pageTitle } from '../../utils/page-title';
 import '../../components/tools-page-header';
 import '../../components/connected-mcp-clients';
-import { selectedSetBlocker } from '../../components/tool-sets-panel';
+import {
+  selectedSetBlocker,
+  type ToolSetsPanel,
+} from '../../components/tool-sets-panel';
 import '../../components/approval-workflow-dialog';
 import '../../components/list-toolbar';
 import type { Tool, ApprovalWorkflow } from '../../components/tool-card';
@@ -303,6 +308,24 @@ export class ToolsView extends LitElement {
     return this.mcpServers.filter((server) => ids.has(server.id));
   }
   @state() private selectionLost = false;
+  @state() private toolsDenied = false;
+  @state() private setupError = '';
+  private releaseApi?: () => void;
+
+  private get setupBlocked(): boolean {
+    return this.toolsDenied || !!this.clientBlocker;
+  }
+
+  private openSetupDialog(): void {
+    if (!this.setupBlocked) this.showSetupDialog = true;
+  }
+
+  private async reviewToolSet(): Promise<void> {
+    if (!this.memberAccess) return this.loadData();
+    this.selectionLost = false;
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>('[data-connect-agent]')?.focus();
+  }
   private panelRevision = 0;
 
   private clearSelection(): void {
@@ -314,6 +337,7 @@ export class ToolsView extends LitElement {
   private get clientBlocker(): string {
     if (this.toolsContextLoading || this.refreshing)
       return 'Checking tool set access…';
+    if (this.setupError) return this.setupError;
     if (this.selectionLost)
       return 'Tool set access changed. Choose a tool set again before connecting.';
     if (!this.currentUser?.id || this.currentUser.enroll_only)
@@ -350,6 +374,24 @@ export class ToolsView extends LitElement {
   private can(permission: string): boolean {
     return hasPermission(this.permissions, permission);
   }
+  // /mine checks the same account authority as per-member discovery.
+  // An absent permissions array alone only indicates that RBAC is off.
+  private get canManageConnections(): boolean {
+    return (
+      !!this.currentUser?.id &&
+      !this.currentUser.enroll_only &&
+      this.memberAccess?.can_manage === true
+    );
+  }
+
+  private canConfigure(server: MCPServer): boolean {
+    return (
+      !server.read_only &&
+      !server.is_shared &&
+      (server.connection_mode !== 'per_member' || this.canManageConnections)
+    );
+  }
+
   @state() private currentUser: UserProfile | null = null;
   @state() private mcpSetupRequested = false;
   @state() private mcpSetupComplete = false;
@@ -754,7 +796,13 @@ export class ToolsView extends LitElement {
     super.connectedCallback();
     this.initialized = false;
     this.disposed = false;
-    this.unsubscribeFrame = subscribeConsolePreferences(() => {
+    this.releaseApi = onApiCachesInvalidated((reason) => {
+      if (reason === 'refresh') return;
+      this.resetConnection();
+      if (this.initialized) this.retireTools();
+    });
+    this.unsubscribeFrame = subscribeConsolePreferences((change) => {
+      if (change === 'reset' && this.initialized) this.retireTools();
       if (isNewConsole() && this._tabFromMemory) {
         const url = new URL(location.href);
         url.searchParams.delete('tab');
@@ -823,6 +871,7 @@ export class ToolsView extends LitElement {
     }
     this.directorySession = undefined;
     this.disposed = false;
+    this.unsubscribeScope = session?.cache.onDispose(() => this.retireTools());
     if (!this.initialized) {
       this.initialized = true;
       this.startClassic();
@@ -938,6 +987,7 @@ export class ToolsView extends LitElement {
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.unsubscribeScope?.();
     this.unsubscribeFrame?.();
+    this.releaseApi?.();
     window.removeEventListener('keydown', this._onSlashKey);
     this._cancelFilterSearch();
     this._clearMcpSetupReturn();
@@ -1047,7 +1097,47 @@ export class ToolsView extends LitElement {
     return request;
   }
 
-  private async loadData() {
+  private clearTools(): void {
+    this.selectionLost ||= !!this.selectedToolSet || !!this.assignments.length;
+    this.panelRevision++;
+    this.selectedToolSet = null;
+    this.showSetupDialog = false;
+    this.currentUser = null;
+    this.memberAccess = null;
+    this.fullCatalogue = false;
+    this.hasLoadedTools = false;
+    this.tools = [];
+    this.mcpServers = [];
+    this.mcpSetupInventoryReady = false;
+    this.mcpSetupComplete = false;
+    this.mcpSetupServer = '';
+    this.importAgents = [];
+    this.toolUsageStats = [];
+    this.approvalPolicies = [];
+    this.isAddingMCPServer = false;
+    this.editingMCPServer = null;
+    this.editingWithKey = false;
+    this.accessServer = null;
+    this.bulkServer = null;
+    this.suggestRulesFor = null;
+    this.starterNotice = null;
+    this.shellPreset = null;
+    this.oauthRecovery = null;
+    this.oauthAlert = null;
+    this.showPolicyDialog = false;
+    this.editingPolicy = null;
+  }
+
+  private retireTools(): void {
+    ++this.toolsLoadGeneration;
+    this.memberRead?.abort();
+    this.clearTools();
+    this.loading = this.refreshing = this.toolsContextLoading = false;
+    this.toolsDenied = true;
+    this.setupError = 'Your access changed. Check your account and try again.';
+  }
+
+  private async loadData(setRead?: Promise<ToolSet[]>) {
     if (this.directorySession) {
       this.renderRoot
         .querySelector<ConnectionsView>('connections-view')
@@ -1063,6 +1153,7 @@ export class ToolsView extends LitElement {
     this.toolsSchemaRequest = null;
     this.toolsSchemasLoading = false;
     this.toolsSchemasReady = false;
+    const cache = generation > 1 ? 'no-store' : undefined;
     this.toolsContextLoading = !this.hasLoadedTools;
     this.loading = !this.hasLoadedTools;
     this.refreshing = this.hasLoadedTools;
@@ -1075,7 +1166,7 @@ export class ToolsView extends LitElement {
     const agents = getAccountAgents({ limit: 100 });
     void agents
       .then((response) => {
-        if (generation === this.toolsLoadGeneration) {
+        if (generation === this.toolsLoadGeneration && !this.toolsDenied) {
           this.importAgents = response.items || [];
         }
       })
@@ -1083,7 +1174,15 @@ export class ToolsView extends LitElement {
 
     try {
       const selection = this.selectedToolSet;
-      if (this.currentUser) invalidateUserProfileCache();
+      if (cache) invalidateUserProfileCache();
+      const summary = getToolsSummary(cache).catch((error: unknown) => {
+        if (
+          (error instanceof ApiError && [401, 403].includes(error.status)) ||
+          !localStorage.getItem('accessToken')
+        )
+          throw error;
+        return null;
+      });
       const [
         tools,
         servers,
@@ -1093,8 +1192,13 @@ export class ToolsView extends LitElement {
         access,
         choices,
       ] = await Promise.all([
-        getToolsSummary().then((tools) => {
-          if (generation === this.toolsLoadGeneration) {
+        summary.then((tools) => {
+          if (
+            tools &&
+            generation === this.toolsLoadGeneration &&
+            !this.hasLoadedTools &&
+            !this.toolsDenied
+          ) {
             this.tools = tools.map((tool) => ({
               ...tool,
               schema: {},
@@ -1126,15 +1230,35 @@ export class ToolsView extends LitElement {
           }
           return tools;
         }),
-        getMCPServers().catch(() => null),
+        getMCPServers(cache).catch(() => null),
         getApprovalWorkflows().catch(() => this.approvalPolicies),
         getFeatures().catch(() => ({ features: this.features })),
         getUserProfile().catch(() => null),
-        toolSetRequest<MemberAccess>('/mine', 'GET').catch(() => null),
-        selection ? toolSetRequest<ToolSet[]>().catch(() => null) : null,
+        toolSetRequest<MemberAccess>('/mine', 'GET', undefined, cache).catch(
+          () => null
+        ),
+        (
+          setRead ??
+          (selection
+            ? toolSetRequest<ToolSet[]>('', 'GET', undefined, cache)
+            : undefined)
+        )?.catch(() => null),
       ]);
 
       if (generation !== this.toolsLoadGeneration) return;
+      if (!currentUser?.id || currentUser.enroll_only) {
+        this.retireTools();
+        return;
+      }
+      const session = currentConsoleSession();
+      if (
+        session &&
+        (currentUser.id !== session.cache.scope.effectivePerson ||
+          currentUser.account_id !== session.cache.scope.account)
+      ) {
+        this.retireTools();
+        return;
+      }
       if (
         currentUser?.id &&
         !this.currentUser?.id &&
@@ -1157,35 +1281,17 @@ export class ToolsView extends LitElement {
           /* Storage is optional. */
         }
       }
-      const resolved =
-        servers && isNewConsole() && currentUser?.id && !currentUser.enroll_only
-          ? await withMemberStates(servers, signal)
-          : servers;
+      const resolved = servers
+        ? await withMemberStates(servers, signal, currentUser)
+        : null;
       if (signal.aborted || generation !== this.toolsLoadGeneration) return;
       const changedViewer =
-        this.currentUser?.id !== currentUser?.id ||
-        this.currentUser?.account_id !== currentUser?.account_id;
-      if (this.selectedToolSet) {
-        const current =
-          Array.isArray(choices) &&
-          choices.find(
-            (row) =>
-              row.enabled &&
-              row.id === this.selectedToolSet?.id &&
-              row.slug === this.selectedToolSet.slug
-          );
-        if (
-          !changedViewer &&
-          currentUser?.id &&
-          !currentUser.enroll_only &&
-          access?.can_manage &&
-          current &&
-          !assignmentBlocker(access)
-        )
-          this.selectedToolSet = current;
-        else this.clearSelection();
-      }
+        this.currentUser?.id !== currentUser.id ||
+        this.currentUser?.account_id !== currentUser.account_id ||
+        JSON.stringify(this.currentUser.permissions?.slice().sort()) !==
+          JSON.stringify(currentUser.permissions?.slice().sort());
       if (changedViewer) {
+        if (this.currentUser) this.clearTools();
         this.showSetupDialog = false;
         this.fullCatalogue = false;
         this.mcpSetupComplete = false;
@@ -1201,9 +1307,50 @@ export class ToolsView extends LitElement {
           }
         }
       }
+      const previousAccess = this.memberAccess;
       this.currentUser = currentUser;
-      this.memberAccess =
-        currentUser?.id && !currentUser.enroll_only ? access : null;
+      this.memberAccess = access;
+      this.toolsDenied = false;
+      this.setupError = '';
+      if (
+        !access ||
+        JSON.stringify(previousAccess) !== JSON.stringify(access)
+      ) {
+        this.showSetupDialog = false;
+        this.fullCatalogue = false;
+        if (previousAccess?.assignments.length) this.selectionLost = true;
+      }
+      if (
+        this.selectedToolSet &&
+        (!this.canManageConnections || assignmentBlocker(access))
+      ) {
+        this.clearSelection();
+      } else if (
+        this.canManageConnections &&
+        !changedViewer &&
+        choices !== undefined
+      ) {
+        if (Array.isArray(choices)) {
+          this.renderRoot
+            .querySelector<ToolSetsPanel>('tool-sets-panel')
+            ?.refreshSets(choices);
+        } else if (this.selectedToolSet) {
+          this.setupError = 'Could not check the selected tool set.';
+        }
+      }
+      if (!tools) {
+        this.setupError = 'Could not refresh tools.';
+        this.showSetupDialog = false;
+        this.mcpSetupInventoryReady = false;
+        this.mcpServers = [];
+        this.editingMCPServer = null;
+        if (changedViewer || !access) this.clearTools();
+        return;
+      }
+      if (!access && !this.selectionLost)
+        this.setupError = 'Could not check tool set access.';
+      if (this.setupError) this.showSetupDialog = false;
+      this.hasLoadedTools = true;
       this.toolsContextLoading = false;
       this.features = featuresResponse.features || {};
       this.tools = tools.map((tool) => ({
@@ -1246,13 +1393,14 @@ export class ToolsView extends LitElement {
       void this._loadToolUsageStats();
       // Same for the native-approvals defaults card: best-effort side data.
       void this._loadGovernanceDefaults(agents);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (generation !== this.toolsLoadGeneration) return;
-      this.mcpSetupInventoryReady = false;
-      this.memberAccess = null;
-      if (this.selectedToolSet) this.clearSelection();
-      this.error = err.message || 'Failed to load data';
-      console.error('Error loading tools data:', err);
+      this.clearTools();
+      this.toolsDenied = true;
+      this.setupError =
+        err instanceof ApiError && [401, 403].includes(err.status)
+          ? 'You don’t have access to tools.'
+          : 'Could not load tools.';
     } finally {
       if (generation === this.toolsLoadGeneration) {
         this.loading = false;
@@ -1266,6 +1414,7 @@ export class ToolsView extends LitElement {
   }
 
   private async _loadToolUsageStats() {
+    const generation = this.toolsLoadGeneration;
     try {
       const end = new Date();
       const start = new Date(end);
@@ -1277,9 +1426,10 @@ export class ToolsView extends LitElement {
         },
         { includeAgents: false }
       );
-      this.toolUsageStats = stats.tools || [];
+      if (generation === this.toolsLoadGeneration)
+        this.toolUsageStats = stats.tools || [];
     } catch {
-      this.toolUsageStats = [];
+      if (generation === this.toolsLoadGeneration) this.toolUsageStats = [];
     }
   }
 
@@ -1691,7 +1841,7 @@ export class ToolsView extends LitElement {
       ${this.accessError ? html`<p role="alert">${this.accessError}</p>` : nothing}
       <div class="access-actions">
         ${
-          failed && this.can('edit_mcp_servers')
+          failed && this.canConfigure(server) && this.can('edit_mcp_servers')
             ? html`<sl-button
                 variant="primary"
                 @click=${() => {
@@ -1706,7 +1856,7 @@ export class ToolsView extends LitElement {
         }
         ${
           failed || !enabled.length
-            ? !this.can('manage_mcp_servers')
+            ? !this.canConfigure(server) || !this.can('manage_mcp_servers')
               ? nothing
               : html`<sl-button
                   ?loading=${this.accessSaving}
@@ -2072,6 +2222,7 @@ export class ToolsView extends LitElement {
     if (
       reconnecting &&
       saved.status !== 'disabled' &&
+      this.canConfigure(saved) &&
       this.can('manage_mcp_servers')
     ) {
       this.oauthAlert = null;
@@ -3364,7 +3515,9 @@ export class ToolsView extends LitElement {
   }
 
   private _memberConnectionsChanged(
-    event: CustomEvent<Array<{ server_id: string; state: ConnectionState }>>
+    event: CustomEvent<
+      Array<{ server_id: string; state: ConnectionState | null }>
+    >
   ): void {
     if (!event.detail.length) {
       this.mcpServers = this.mcpServers.map((server) =>
@@ -3381,7 +3534,7 @@ export class ToolsView extends LitElement {
     );
     const update = (server: MCPServer): MCPServer => {
       const state = states.get(server.id);
-      return state && state !== server.member_connection_state
+      return state !== undefined && server.connection_mode === 'per_member'
         ? { ...server, member_connection_state: state }
         : server;
     };
@@ -3905,6 +4058,7 @@ export class ToolsView extends LitElement {
       .tools=${this._mcpTools()}
       .serverId=${this.mcpSetupServer}
       .inventoryReady=${this.mcpSetupInventoryReady}
+      .setupBlocked=${this.setupBlocked}
       .loading=${this.toolsContextLoading || this.refreshing}
       @setup-close=${this._closeMcpSetup}
       @setup-select-server=${(event: CustomEvent<string>) =>
@@ -3916,7 +4070,13 @@ export class ToolsView extends LitElement {
         this._editServer(event.detail)}
       @setup-scan-server=${(event: CustomEvent<string>) =>
         this._handleScanMCPServer(event.detail)}
-      @setup-refresh=${() => this.loadData()}
+      @setup-refresh=${(event: CustomEvent<Promise<ToolSet[]>>) => this.loadData(event.detail)}
+      @setup-sets=${(event: CustomEvent<ToolSet[]>) => {
+        if (!this.refreshing && this.canManageConnections)
+          this.renderRoot
+            .querySelector<ToolSetsPanel>('tool-sets-panel')
+            ?.refreshSets(event.detail);
+      }}
       @setup-personal-action=${(event: CustomEvent<string>) =>
         this._rememberMcpSetupReturn('personal', event.detail)}
       @setup-personal-finished=${this._clearMcpSetupReturn}
@@ -4018,7 +4178,9 @@ export class ToolsView extends LitElement {
       <sl-button
         size="small"
         variant="primary"
-        @click=${() => (this.showSetupDialog = true)}
+        data-connect-agent
+        ?disabled=${this.setupBlocked}
+        @click=${this.openSetupDialog}
         >Connect an agent</sl-button
       >
       <sl-dropdown hoist placement="bottom-end">
@@ -4264,6 +4426,25 @@ export class ToolsView extends LitElement {
           : nothing
       }
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+    const retry = this.setupError
+      ? html`<p role="alert">
+          ${this.setupError}
+          <sl-button
+            size="small"
+            ?loading=${this.loading || this.refreshing}
+            @click=${() => this.loadData()}
+            >Refresh tools</sl-button
+          >
+        </p>`
+      : nothing;
+    if (this.toolsDenied || (this.setupError && !this.hasLoadedTools))
+      return html`<view-header
+          headerText="Tools"
+          width="extra-wide"
+        ></view-header>
+        <div class="column-layout extra-wide">
+          <div class="main-column">${retry}</div>
+        </div>`;
     const detail = this.detailId
       ? this.visibleServers.find((s) => s.id === this.detailId)
       : undefined;
@@ -4332,7 +4513,12 @@ export class ToolsView extends LitElement {
               : nothing
           }
 
-          <sl-button size="small" @click=${() => (this.showSetupDialog = true)}>
+          <sl-button
+            size="small"
+            data-connect-agent
+            ?disabled=${this.setupBlocked}
+            @click=${this.openSetupDialog}
+          >
             Connect an agent
           </sl-button>
 
@@ -4388,7 +4574,9 @@ export class ToolsView extends LitElement {
               : ''
           }
           ${
-            this.editingMCPServer && this.can('edit_mcp_servers')
+            this.editingMCPServer &&
+            this.canConfigure(this.editingMCPServer) &&
+            this.can('edit_mcp_servers')
               ? html`<mcp-server-form
                   .canManageDiscovery=${this.memberAccess?.can_manage === true}
                   .server=${this.editingMCPServer}
@@ -4493,6 +4681,28 @@ export class ToolsView extends LitElement {
                 </sl-alert>`
               : ''
           }
+          ${retry}
+          ${
+            this.selectedToolSet?.enabled === false
+              ? html`<p role="status">
+                  This tool set is disabled. Choose an enabled set or All tools
+                  to connect an agent.
+                </p>`
+              : nothing
+          }
+          ${
+            this.selectionLost && !this.setupError
+              ? html`<p role="alert">
+                  The selected tool set is no longer available for setup.
+                  <sl-button
+                    size="small"
+                    ?loading=${this.refreshing}
+                    @click=${this.reviewToolSet}
+                    >${this.memberAccess ? 'Continue without a direct tool set' : 'Refresh tool set access'}</sl-button
+                  >
+                </p>`
+              : nothing
+          }
           ${this._renderMcpSetup()}
           ${
             !this.detailId && this.assignments.length
@@ -4536,7 +4746,14 @@ export class ToolsView extends LitElement {
                     html`<tool-sets-panel
                       .tools=${this.tools}
                       .servers=${this.mcpServers}
+                      .setupBlocked=${this.setupBlocked}
+                      @tool-set-unavailable=${() => {
+                        this.selectionLost = true;
+                      }}
                       @tool-set-changed=${(e: CustomEvent<ToolSet | null>) => {
+                        if (!(e.currentTarget as HTMLElement).isConnected)
+                          return;
+                        this.showSetupDialog = false;
                         this.selectionLost = false;
                         this.selectedToolSet = e.detail;
                       }}
@@ -4589,8 +4806,9 @@ export class ToolsView extends LitElement {
             .servers=${this.clientServers()}
             @member-connections-changed=${this._memberConnectionsChanged}
             .setupBlocker=${this.clientBlocker}
-            .setSlug=${this.selectedToolSet?.slug ?? ''}
-            .setId=${this.selectedToolSet?.id ?? ''}
+            .selectedSet=${this.setupBlocked ? null : this.selectedToolSet}
+            .setSlug=${this.setupBlocked ? '' : (this.selectedToolSet?.slug ?? '')}
+            .setId=${this.setupBlocked ? '' : (this.selectedToolSet?.id ?? '')}
             .setName=${this.selectedToolSet?.name ?? ''}
             .inheritedSlug=${this.assignments[0]?.slug ?? ''}
             .assignedSets=${this.assignments.map((a) => a.name)}

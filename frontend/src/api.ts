@@ -193,9 +193,10 @@ export function invalidateUserProfileCache(): void {
  * Module stores outside this file that hold account data register here, so
  * the sign-out broom reaches them without this file importing each one.
  */
-const apiCacheResetHooks = new Set<() => void>();
+type ApiCacheReset = (reason?: 'refresh') => void;
+const apiCacheResetHooks = new Set<ApiCacheReset>();
 
-export function onApiCachesInvalidated(reset: () => void): () => void {
+export function onApiCachesInvalidated(reset: ApiCacheReset): () => void {
   apiCacheResetHooks.add(reset);
   return () => {
     apiCacheResetHooks.delete(reset);
@@ -274,9 +275,9 @@ export async function cachedCostRead<T>(
   }
 }
 
-export function invalidateApiCaches(): void {
+export function invalidateApiCaches(reason?: 'refresh'): void {
   resetConsoleSnapshotScopes();
-  for (const reset of apiCacheResetHooks) reset();
+  for (const reset of apiCacheResetHooks) reset(reason);
   clearCostReadCache();
   featuresCache = null;
   featuresInflight = null;
@@ -356,7 +357,7 @@ if (typeof window !== 'undefined') {
       sessionEpoch++;
       refreshPromise = null;
     }
-    invalidateApiCaches();
+    invalidateApiCaches(isTokenRefresh(event) ? 'refresh' : undefined);
   });
   // A plan change moves every limit the nudges measure.
   window.addEventListener('billing-subscription-changed', () => {
@@ -6285,10 +6286,16 @@ async function pageFlows<T extends { id?: unknown }>(
  * made Flows > New wait 5.9 s on prod for a list of names (#1662).
  */
 export async function getAllFlowSummaries(
-  options: { pageSize?: number } = {}
+  options: { pageSize?: number; signal?: AbortSignal } = {}
 ): Promise<{ flows: FlowSummary[]; truncated: boolean }> {
   return pageFlows(
-    (skip, limit) => getFlowSummaries({ includeStats: false, skip, limit }),
+    (skip, limit) =>
+      getFlowSummaries({
+        includeStats: false,
+        skip,
+        limit,
+        signal: options.signal,
+      }),
     options.pageSize ?? FLOW_SUMMARY_PAGE_SIZE
   );
 }
@@ -8264,8 +8271,12 @@ export interface ToolSummary {
 }
 
 /** List metadata and policy state; input definitions stay on the full route. */
-export async function getToolsSummary(): Promise<ToolSummary[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/tools/summary');
+export async function getToolsSummary(
+  cache?: RequestCache
+): Promise<ToolSummary[]> {
+  const response = await fetchWithAuth(REST_API_PREFIX + '/tools/summary', {
+    cache,
+  });
   if (!response.ok) {
     throw new ApiError('Failed to fetch tool summaries', response.status);
   }
@@ -9216,8 +9227,10 @@ export async function deleteApprovalWorkflow(
 }
 
 // MCP Servers API
-export async function getMCPServers(): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-servers');
+export async function getMCPServers(cache?: RequestCache): Promise<any[]> {
+  const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-servers', {
+    cache,
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch MCP servers');
   }
@@ -9988,10 +10001,14 @@ export interface AccountOrganization {
   updated_at: string;
 }
 
-export async function getAccountOrganization(): Promise<AccountOrganization> {
+export async function getAccountOrganization(
+  signal?: AbortSignal
+): Promise<AccountOrganization> {
   const first = await takeBootAccount();
   if (first) return first;
-  const response = await fetchWithAuth(REST_API_PREFIX + '/account/details');
+  const response = await fetchWithAuth(REST_API_PREFIX + '/account/details', {
+    signal,
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch account organization');
   }

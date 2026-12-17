@@ -120,8 +120,19 @@ describe('MCPServerForm catalog', () => {
     expect(root.querySelector('sl-input[name="url"]')).to.exist;
   });
 
+  it('does not offer per-member discovery to a server creator without account management', async () => {
+    const el = await form();
+    el.canManageDiscovery = false;
+    pick(el, 'custom');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-option[value="per_member"]')).to.be
+      .null;
+    expect(el.shadowRoot!.querySelector('sl-option[value="shared"]')).to.exist;
+  });
+
   it('saves the selected tool layout and member connection mode together', async () => {
     const el = await form();
+    el.canManageDiscovery = true;
     (el as any).existingServers = [
       { name: TOKEN_SERVER.name, url: TOKEN_SERVER.url },
     ];

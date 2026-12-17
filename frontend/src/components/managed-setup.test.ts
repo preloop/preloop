@@ -579,28 +579,36 @@ describe('Managed setup across console entry points', () => {
     await waitUntil(() => !root.host.isConnected || !root.querySelector('ol'));
   });
 
-  it('keeps upstream discovery and personal provider sign-in ahead of client discovery', async () => {
-    api.stub.withArgs('/api/v1/mcp-servers').callsFake(async () =>
-      Response.json([
-        {
-          id: 'service',
-          name: 'Service',
-          status: 'active',
-          connection_mode: 'per_member',
-          auth_type: 'oauth',
-          connection_state: 'connected',
-        },
-      ])
-    );
-    const root = await guided();
-    await waitUntil(() => root.querySelector('option[value=docs]'));
-    edit(root, 'select:has(option[value=docs])', 'docs');
-    await waitUntil(() =>
-      root.textContent?.includes('Authorize your own provider sign-in first')
-    );
-    expect(root.querySelector('sl-copy-button,sl-switch,[data-managed]')).to.be
-      .null;
-  });
+  for (const state of ['disconnected', null, undefined] as const) {
+    it(`blocks client discovery with personal status ${state}`, async () => {
+      api.stub.withArgs('/api/v1/mcp-servers').callsFake(async () =>
+        Response.json([
+          {
+            id: 'service',
+            name: 'Service',
+            status: 'active',
+            connection_mode: 'per_member',
+            auth_type: 'oauth',
+            connection_state: 'connected',
+            member_connection_state: state,
+          },
+        ])
+      );
+      const root = await guided();
+      await waitUntil(() => root.querySelector('option[value=docs]'));
+      edit(root, 'select:has(option[value=docs])', 'docs');
+      const message =
+        state === 'disconnected'
+          ? 'Authorize your own provider sign-in first'
+          : 'Your connection status is unavailable';
+      await waitUntil(() => root.textContent?.includes(message));
+      expect(root.querySelector('sl-copy-button,sl-switch,[data-managed]')).to
+        .be.null;
+      expect(api.callsTo(/upstream-connections/).length).to.equal(
+        state === undefined ? 1 : 0
+      );
+    });
+  }
 
   it('keeps the original scoped configuration when the New setup page is inactive', async () => {
     session.enabled = false;
