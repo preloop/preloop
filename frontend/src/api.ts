@@ -6347,8 +6347,13 @@ export async function rotateFlowWebhookSecret(flowId: string): Promise<{
   return response.json();
 }
 
-export async function getFlow(flowId: string): Promise<any> {
-  const response = await fetchWithAuth(`${REST_API_PREFIX}/flows/${flowId}`);
+export async function getFlow(
+  flowId: string,
+  signal?: AbortSignal
+): Promise<any> {
+  const response = await fetchWithAuth(`${REST_API_PREFIX}/flows/${flowId}`, {
+    signal,
+  });
   if (!response.ok) {
     // The status lets the flow page tell "outside your access" (403, 404)
     // from "could not read" without changing the words older pages show.
@@ -6659,6 +6664,7 @@ export async function getFlowExecutions(options?: {
 
 /** One run in a delegation tree, as the server lists it (#634). */
 export interface ExecutionTreeNode {
+  cost_withheld?: boolean;
   id: string;
   flow_id: string;
   flow_name?: string | null;
@@ -6681,8 +6687,8 @@ export interface ExecutionRollup {
   total: number;
   by_status: Record<string, number>;
   completed: number;
-  total_tokens: number | null;
-  total_estimated_cost: number | null;
+  total_tokens?: number | null;
+  total_estimated_cost?: number | null;
   total_tool_calls: number;
 }
 
@@ -6702,10 +6708,12 @@ export interface ExecutionTree {
 }
 
 export async function getExecutionTree(
-  executionId: string
+  executionId: string,
+  signal?: AbortSignal
 ): Promise<ExecutionTree> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/tree`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/tree`,
+    { signal }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch the execution tree');
@@ -6713,12 +6721,16 @@ export async function getExecutionTree(
   return response.json();
 }
 
-export async function getFlowExecution(executionId: string): Promise<any> {
+export async function getFlowExecution(
+  executionId: string,
+  signal?: AbortSignal
+): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}`
+    `${REST_API_PREFIX}/flows/executions/${executionId}`,
+    { signal }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch flow execution');
+    throw new ApiError('Failed to fetch flow execution', response.status);
   }
   return response.json();
 }
@@ -6761,12 +6773,18 @@ export async function publishExecutionPlatformReview(
 
 /** Small authoritative state and cursor, for realtime gap recovery. */
 export async function getFlowExecutionLifecycle(
-  executionId: string
+  executionId: string,
+  signal?: AbortSignal
 ): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flow-executions/${executionId}/lifecycle`
+    `${REST_API_PREFIX}/flow-executions/${executionId}/lifecycle`,
+    { signal }
   );
-  if (!response.ok) throw new Error('Failed to recover execution lifecycle');
+  if (!response.ok)
+    throw new ApiError(
+      'Failed to recover execution lifecycle',
+      response.status
+    );
   return response.json();
 }
 
@@ -6855,7 +6873,10 @@ export async function adoptFlowContinuation(
   );
 }
 
-export async function getFlowExecutionMetrics(executionId: string): Promise<{
+export async function getFlowExecutionMetrics(
+  executionId: string,
+  signal?: AbortSignal
+): Promise<{
   tool_calls: number;
   api_requests: number;
   token_usage: {
@@ -6863,14 +6884,19 @@ export async function getFlowExecutionMetrics(executionId: string): Promise<{
     input_tokens: number;
     output_tokens: number;
   };
-  estimated_cost: number;
+  estimated_cost: number | null;
   has_pricing: boolean;
+  cost_withheld?: boolean;
+  execution_id?: string;
+  flow_id?: string;
+  cost_is_partial?: boolean;
 }> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/metrics`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/metrics`,
+    { signal, passive: true }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch execution metrics');
+    throw new ApiError('Failed to fetch execution metrics', response.status);
   }
   return response.json();
 }
@@ -6883,6 +6909,7 @@ export async function getFlowExecutionLogs(
     limit?: number;
     /** Leave out model call rows (read from the gateway-events endpoint). */
     excludeModelCalls?: boolean;
+    signal?: AbortSignal;
   }
 ): Promise<{
   logs: any[];
@@ -6901,9 +6928,9 @@ export async function getFlowExecutionLogs(
   const queryString = params.toString();
   const url = `${REST_API_PREFIX}/flows/executions/${executionId}/logs${queryString ? `?${queryString}` : ''}`;
 
-  const response = await fetchWithAuth(url);
+  const response = await fetchWithAuth(url, { signal: options?.signal });
   if (!response.ok) {
-    throw new Error('Failed to fetch execution logs');
+    throw new ApiError('Failed to fetch execution logs', response.status);
   }
   return response.json();
 }
@@ -6930,10 +6957,12 @@ export interface HostExecSessionsResponse {
 }
 
 export async function getFlowExecutionHostSessions(
-  executionId: string
+  executionId: string,
+  signal?: AbortSignal
 ): Promise<HostExecSessionsResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/host-sessions`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/host-sessions`,
+    { signal }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch host execution sessions');
@@ -6957,6 +6986,7 @@ export async function getFlowExecutionGatewayEvents(
     historyWindow?: number;
     /** Keyset cursor: only rows older than this event id. */
     before?: string;
+    signal?: AbortSignal;
   } = {}
 ): Promise<FlowGatewayEventsResponse> {
   const params = new URLSearchParams();
@@ -6970,23 +7000,32 @@ export async function getFlowExecutionGatewayEvents(
   const paramsStr = params.toString() ? `?${params.toString()}` : '';
 
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/gateway-events${paramsStr}`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/gateway-events${paramsStr}`,
+    { signal: page.signal }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch execution gateway events');
+    throw new ApiError(
+      'Failed to fetch execution gateway events',
+      response.status
+    );
   }
   return response.json();
 }
 
 export async function getFlowExecutionGatewayEvent(
   executionId: string,
-  eventId: string
+  eventId: string,
+  signal?: AbortSignal
 ): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/gateway-events/${eventId}`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/gateway-events/${eventId}`,
+    { signal }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch execution gateway event');
+    throw new ApiError(
+      'Failed to fetch execution gateway event',
+      response.status
+    );
   }
   return response.json();
 }

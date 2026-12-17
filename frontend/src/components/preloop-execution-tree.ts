@@ -185,6 +185,9 @@ export class PreloopExecutionTree extends LitElement {
   /** Which run's subtree to show. */
   @property({ type: String, attribute: 'execution-id' }) executionId = '';
 
+  @property() flowId?: string;
+  @property({ type: Boolean }) hideCost = false;
+
   @state() private tree: ExecutionTree | null = null;
   @state() private loading = false;
   @state() private error = '';
@@ -192,6 +195,7 @@ export class PreloopExecutionTree extends LitElement {
 
   /** Guards against a slow answer for a run the user has already left. */
   private generation = 0;
+  private request?: AbortController;
 
   /**
    * Children by parent id, built once per answer.
@@ -203,7 +207,7 @@ export class PreloopExecutionTree extends LitElement {
   private childIndex = new Map<string, ExecutionTreeNode[]>();
 
   protected willUpdate(changes: PropertyValues) {
-    if (changes.has('executionId')) {
+    if (changes.has('executionId') || changes.has('flowId')) {
       this.tree = null;
       this.error = '';
       this.expanded = new Set();
@@ -214,6 +218,7 @@ export class PreloopExecutionTree extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this.generation++;
+    this.request?.abort();
   }
 
   /** Read the tree again; the page decides when that is worth doing. */
@@ -224,15 +229,25 @@ export class PreloopExecutionTree extends LitElement {
       return;
     }
     const generation = ++this.generation;
+    this.request?.abort();
+    const request = (this.request = new AbortController());
     this.loading = true;
     try {
-      const tree = await getExecutionTree(executionId);
-      if (generation !== this.generation) return;
+      const tree = await getExecutionTree(executionId, request.signal);
+      if (generation !== this.generation || executionId !== this.executionId)
+        return;
+      if (
+        tree.execution_id !== executionId ||
+        tree.execution.id !== executionId ||
+        (this.flowId && tree.execution.flow_id !== this.flowId)
+      )
+        throw new Error('Unexpected execution tree');
       this.childIndex = indexByParent(tree.executions);
       this.tree = tree;
       this.error = '';
     } catch (error) {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || executionId !== this.executionId)
+        return;
       this.childIndex = new Map();
       this.tree = null;
       this.error =
@@ -240,6 +255,14 @@ export class PreloopExecutionTree extends LitElement {
     } finally {
       if (generation === this.generation) this.loading = false;
     }
+  }
+
+  private get usageVisible(): boolean {
+    return (
+      !this.hideCost &&
+      !this.tree?.execution.cost_withheld &&
+      this.tree?.rollup.total_tokens != null
+    );
   }
 
   private childrenOf(parentId: string): ExecutionTreeNode[] {
@@ -337,7 +360,7 @@ export class PreloopExecutionTree extends LitElement {
           ${formatLocalTime(node.start_time)}${duration ? ` · ${duration}` : ''}
         </span>
         ${
-          this.tree?.rollup.total_estimated_cost != null
+          this.usageVisible && !node.cost_withheld
             ? html`<span class="cost" data-testid="execution-tree-row-cost">
                 ${refused ? '—' : formatEstimatedCost(node.estimated_cost)}
               </span>`
@@ -392,7 +415,7 @@ export class PreloopExecutionTree extends LitElement {
               ><b>${this.countOf(REFUSED_STATUS)}</b> refused</span
             >
             ${
-              rollup.total_estimated_cost != null && rollup.total_tokens != null
+              this.usageVisible && rollup.total_tokens != null
                 ? html`<span
                       class="figure"
                       data-testid="execution-tree-subtree-cost"

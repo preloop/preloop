@@ -81,6 +81,14 @@ class ExecutionModelProjection(BaseModel):
             "attributable gateway usage, which is not the same as zero."
         ),
     )
+    cost_is_partial: bool = Field(
+        False, description="The estimated subtotal excludes unpriced requests."
+    )
+    cost_withheld: bool = Field(
+        False,
+        exclude_if=lambda value: not value,
+        description="Spend is restricted for this reader, regardless of pricing.",
+    )
     cost_priced_at: Optional[datetime] = Field(
         None,
         description=(
@@ -659,9 +667,6 @@ class FlowExecutionListResponse(ExecutionModelProjection):
     tool_calls_count: Optional[int] = 0
     total_tokens: Optional[int] = 0
     estimated_cost: Optional[float] = 0.0
-    cost_is_partial: bool = Field(
-        False, description="The estimated subtotal excludes unpriced requests."
-    )
     created_at: datetime
     updated_at: datetime
     flow_name: Optional[str] = None
@@ -800,9 +805,16 @@ class BatchRollup(BaseModel):
     completed: int = Field(
         0, description="Executions in a terminal state (succeeded/failed/etc.)"
     )
-    total_tokens: Optional[int] = Field(0, description="Null without view_cost.")
-    total_estimated_cost: Optional[float] = Field(
-        0.0, description="Null without view_cost."
+    # Older readers accept omitted totals but reject explicit nulls.
+    total_tokens: int | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Omitted when usage is withheld.",
+    )
+    total_estimated_cost: float | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Reported subtotal. Omitted when withheld or wholly unknown.",
     )
     total_tool_calls: int = 0
 

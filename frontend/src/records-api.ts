@@ -450,15 +450,20 @@ export async function createPeriodExport(
 }
 
 export async function getEvidenceStatus(
-  executionId: string
+  executionId: string,
+  signal?: AbortSignal
 ): Promise<EvidenceStatus> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/evidence-status`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/evidence-status`,
+    { signal }
   );
   if (!response.ok) {
     return fail(response, 'Could not load evidence status');
   }
-  return response.json();
+  const evidence: EvidenceStatus = await response.json();
+  if (evidence.execution_id !== executionId)
+    throw new Error('Evidence does not match this run.');
+  return evidence;
 }
 
 export async function downloadEvidence(

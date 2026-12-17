@@ -4,6 +4,7 @@ import {
   preparedConsoleFrame,
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
+import { visibleExecution } from './execution-cost';
 import { consoleHref } from '../../console-route-aliases';
 import { hasPermission } from '../../permissions';
 import { currentConsoleSession } from '../../console-session';
@@ -132,6 +133,9 @@ interface FlowExecution {
    */
   token_usage?: GatewayTokenUsage | null;
   estimated_cost?: number | null;
+  cost_withheld?: boolean;
+  cost_is_partial?: boolean;
+  cost_priced_at?: string | null;
   /**
    * Publishing execution this repair resumes. Absent on a first publication.
    * Distinct from parent_execution_id (delegation tree).
@@ -680,7 +684,9 @@ export class FlowExecutionsView extends AuthedElement {
 
   private get canViewCost(): boolean {
     return (
-      this.canViewFlows && hasPermission(this.classicPermissions, 'view_cost')
+      this.canViewFlows &&
+      hasPermission(this.classicPermissions, 'view_cost') &&
+      !this.executions.some((row) => row.cost_withheld)
     );
   }
 
@@ -1079,7 +1085,11 @@ export class FlowExecutionsView extends AuthedElement {
         startedAfter: this.startedAfter,
         signal: controller.signal,
       });
-      if (generation !== this.requestGeneration) return;
+      if (generation !== this.requestGeneration || !this.canViewFlows) return;
+      const allowed =
+        hasPermission(this.classicPermissions, 'view_cost') &&
+        !page.rows.some((row) => row.cost_withheld);
+      if (!allowed) this.clearUsageSort();
       if (this.access.signal.aborted) {
         this.access = new AbortController();
         this.connectWebSocket();
@@ -1089,7 +1099,9 @@ export class FlowExecutionsView extends AuthedElement {
       this.totalCount = page.total;
       this.loadError = null;
       this.hasNextPage = rows.length > this.pageSize;
-      this.executions = rows.slice(0, this.pageSize);
+      this.executions = rows
+        .slice(0, this.pageSize)
+        .map((row) => visibleExecution(row, allowed));
       const at = new URLSearchParams(location.search).get('at');
       if (at && !this.restoredRow) {
         this.restoredRow = true;
@@ -1413,8 +1425,17 @@ export class FlowExecutionsView extends AuthedElement {
         width: 60,
         numeric: true,
         sort: 'number',
-        value: (row) => row.estimated_cost || 0,
-        cell: (row) => formatEstimatedCost(row.estimated_cost),
+        value: (row) => row.estimated_cost ?? null,
+        cell: (row) => {
+          if (
+            row.estimated_cost === 0 &&
+            row.cost_priced_at &&
+            !row.cost_is_partial
+          )
+            return '$0.00';
+          const amount = formatEstimatedCost(row.estimated_cost);
+          return row.cost_is_partial ? amount + ' (partial)' : amount;
+        },
       },
     ];
   }
@@ -1465,6 +1486,14 @@ export class FlowExecutionsView extends AuthedElement {
     });
   }
 
+  private clearUsageSort(): void {
+    this.table.setSorting(
+      this.table.sorting.filter(
+        ({ id }) => id !== 'cost' && !id.startsWith('tokens')
+      )
+    );
+  }
+
   handleWebSocketMessage(message: any) {
     // Handle status updates
     if (message.type === 'status_update' && message.execution_id) {
@@ -1473,6 +1502,23 @@ export class FlowExecutionsView extends AuthedElement {
       );
 
       if (executionIndex >= 0) {
+        const row = this.executions[executionIndex]!;
+        if (
+          !message.payload ||
+          (message.flow_id && message.flow_id !== row.flow_id) ||
+          (message.payload?.flow_id &&
+            message.payload.flow_id !== row.flow_id) ||
+          (message.payload?.execution_id &&
+            message.payload.execution_id !== row.id)
+        )
+          return;
+        if (message.payload.cost_withheld) {
+          this.clearUsageSort();
+          this.executions = this.executions.map((item) =>
+            visibleExecution(item, false)
+          );
+        }
+        if (!message.payload.status) return;
         // Update existing execution
         const updated = [...this.executions];
         updated[executionIndex] = {
@@ -1663,7 +1709,7 @@ export class FlowExecutionsView extends AuthedElement {
 
     try {
       await sendCommandToExecution(execution.id, 'stop');
-      if (signal.aborted) return;
+      if (signal.aborted || !this.executions.includes(execution)) return;
       // Say so at once: a run stopped before it was ever dispatched has no
       // runtime to publish a status update, so waiting for one leaves the row
       // reading PENDING until a reload.
@@ -1698,8 +1744,11 @@ export class FlowExecutionsView extends AuthedElement {
 
     try {
       const result = await retryFlowExecution(execution.id);
-      if (signal.aborted) return;
-      if (result?.id) {
+      if (signal.aborted || !this.executions.includes(execution)) return;
+      if (
+        result?.id &&
+        (!result.flow_id || result.flow_id === execution.flow_id)
+      ) {
         window.location.href = router.urlForPath(
           consoleHref(`/console/flows/executions/${result.id}`)
         );
