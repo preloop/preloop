@@ -422,6 +422,102 @@ describe('execution cost access', () => {
     });
   }
 
+  for (const access of ['viewer', 'refused', 'allowed']) {
+    it(`projects portfolio detail and result-only status for ${access}`, async () => {
+      session(access === 'viewer' ? ['view_flows'] : full);
+      const context = {
+        ceiling_source: 'human',
+        measurement: 'execution_cost',
+        ceiling_hit: true,
+        stopped_after: 'app',
+      };
+      const child = { state: 'SUCCEEDED', label: 'app|docs-currency-review' };
+      const lens = { lens_status: 'ran', counts: { high: 1 } };
+      const skipped = {
+        lens_status: 'not_run',
+        reason: 'run ceiling',
+        child: null,
+      };
+      const ordinary = {
+        schema: 'preloop.review.portfolio/v1',
+        invoice_usd: 12,
+        summary: 'Agency cost for this invoice is $12.',
+        tool_calls: [{ arguments: { cost_usd: 3, max_cost_usd_per_child: 4 } }],
+        premium_requests: 2,
+      };
+      const result = {
+        ...ordinary,
+        budget: { ...context, max_cost_usd: 1.5, spent_usd: 1.1 },
+        inputs_declared: {
+          depth: 'standard',
+          max_cost_usd: 5,
+          max_cost_usd_per_child: 2,
+        },
+        fan_out: { children_started: 1, max_cost_usd_per_child: 2 },
+        projects: [
+          {
+            path: 'app',
+            cost_usd: 0.412,
+            lenses: [{ ...lens, child: { ...child, cost_usd: 0.412 } }],
+          },
+          { path: 'api', cost_usd: 0, lenses: [skipped] },
+        ],
+        rollup: { children_succeeded: 1, children_cost_usd: 0.412 },
+      };
+      const limited = {
+        ...ordinary,
+        budget: context,
+        inputs_declared: { depth: 'standard' },
+        fan_out: { children_started: 1 },
+        projects: [
+          { path: 'app', lenses: [{ ...lens, child }] },
+          { path: 'api', lenses: [skipped] },
+        ],
+        rollup: { children_succeeded: 1 },
+      };
+      const original = structuredClone(result);
+      const event = {
+        type: 'status_update',
+        execution_id: run.id,
+        timestamp: run.end_time,
+        payload: { result },
+      };
+      row.result = result;
+      row.cost_withheld = access === 'refused';
+      logs = [event];
+      await mount();
+      const view = element as unknown as {
+        logs: unknown[];
+        execution: typeof row;
+        handleWebSocketMessage(event: unknown): void;
+      };
+      await waitUntil(() => view.logs.length === 1);
+      const expected = access === 'allowed' ? original : limited;
+      const payload = { result: expected };
+      expect(view.execution.result).to.deep.equal(expected);
+      expect(view.logs[0]).to.deep.equal({ ...event, payload });
+      view.handleWebSocketMessage({ ...event, seq: 1 });
+      expect(view.logs[1]).to.deep.equal({ ...event, seq: 1, payload });
+      expect(view.execution.result).to.deep.equal(expected);
+      expect(result).to.deep.equal(original);
+    });
+  }
+
+  it('preserves application data resembling a portfolio without the exact schema', () => {
+    const data = {
+      projects: [{ cost_usd: 3, lenses: [{ child: { cost_usd: 3 } }] }],
+      rollup: { children_cost_usd: 3 },
+      fan_out: { max_cost_usd_per_child: 5 },
+      inputs_declared: { max_cost_usd: 10, max_cost_usd_per_child: 5 },
+    };
+    for (const result of [
+      data,
+      { ...data, schema: 'preloop.review.portfolio/v2' },
+    ]) {
+      expect(visibleExecution({ result }, false).result).to.deep.equal(result);
+    }
+  });
+
   it('keeps spend hidden through live updates and a legacy delegated response', async () => {
     session(['view_flows']);
     row.trigger_event_details = {

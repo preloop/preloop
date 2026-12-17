@@ -174,6 +174,38 @@ def _without_report_cost(report: dict[str, Any]) -> None:
         ]
 
 
+def _without_portfolio_cost(report: dict[str, Any]) -> None:
+    """Omit delegated spend and ceilings, including the declared input limits."""
+    for section, amounts in (
+        ("inputs_declared", {"max_cost_usd", "max_cost_usd_per_child"}),
+        ("fan_out", {"max_cost_usd_per_child"}),
+        ("rollup", {"children_cost_usd"}),
+    ):
+        fields = report.get(section)
+        if isinstance(fields, dict):
+            report[section] = {k: v for k, v in fields.items() if k not in amounts}
+
+    projects = report.get("projects")
+    if not isinstance(projects, list):
+        return
+    report["projects"] = projects.copy()
+    for index, project in enumerate(projects):
+        if not isinstance(project, dict):
+            continue
+        row = project.copy()
+        row.pop("cost_usd", None)
+        report["projects"][index] = row
+        lenses = project.get("lenses")
+        if not isinstance(lenses, list):
+            continue
+        row["lenses"] = lenses.copy()
+        for position, lens in enumerate(lenses):
+            if isinstance(lens, dict) and isinstance(lens.get("child"), dict):
+                child = lens["child"].copy()
+                child.pop("cost_usd", None)
+                row["lenses"][position] = {**lens, "child": child}
+
+
 def _without_amounts(value: Any, envelopes: set[str]) -> Any:
     """Follow structured usage only, leaving requests and tool arguments alone."""
     if isinstance(value, list):
@@ -212,6 +244,8 @@ def without_result_cost(result: dict[str, Any]) -> dict[str, Any]:
     public: dict[str, Any] = _result_value(result, "")
     if result.get("schema") == REPORT_SCHEMA:
         _without_report_cost(public)
+    elif result.get("schema") == "preloop.review.portfolio/v1":
+        _without_portfolio_cost(public)
     return public
 
 
