@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, and_, cast, select, update
+from sqlalchemy import Select, String, and_, cast, select, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -28,13 +28,20 @@ def history_owner(db: Session, account_id: UUID | str) -> tuple[UUID, UUID] | No
     return None
 
 
-def private_sources(account_id: UUID | str) -> Any:
-    """A private execution with no binding must not fall back to a public runtime."""
+def execution_ids(account_id: UUID | str, *, builtin: bool) -> Select[tuple[UUID]]:
+    """Resolve executions through their account's authoritative flow marker."""
     flow, run = models.Flow, models.FlowExecution
     return (
-        select(cast(run.id, String))
+        select(run.id)
         .join(flow, flow.id == run.flow_id)
-        .where(flow.account_id == account_id, flow.builtin_agent.is_(True))
+        .where(flow.account_id == account_id, flow.builtin_agent.is_(builtin))
+    )
+
+
+def private_sources(account_id: UUID | str) -> Any:
+    """A private execution with no binding must not fall back to a public runtime."""
+    return execution_ids(account_id, builtin=True).with_only_columns(
+        cast(models.FlowExecution.id, String)
     )
 
 

@@ -26,7 +26,6 @@ from preloop.models.crud.briefing_traffic import model_scope, priced
 from preloop.models.crud.console_briefing import Read, Result, StalePageError, digest
 from preloop.models.crud.delivery_definition import Definition
 from preloop.models.crud.issue import CLOSED_STATES, work_issues
-from preloop.models.crud.session_supervision import _owned_sessions
 
 
 ESTIMATED_CLOSE = "closed · estimated date"
@@ -165,11 +164,6 @@ def _facts(read: Read, definition: Definition, w: pulse.Window) -> Any:
             log.status.in_(pulse.RAN_STATUSES),
         )
     s = models.RuntimeSession
-    sessions = select(s.id).where(s.account_id == read.account)
-    if read.owner:
-        sessions = sessions.where(
-            s.id.in_(_owned_sessions(str(read.account), read.owner))
-        )
     if agents := selectors["session"]:
         ids = [UUID(r["target"]) for r in agents]
         facts(
@@ -178,7 +172,14 @@ def _facts(read: Read, definition: Definition, w: pulse.Window) -> Any:
             literal("session"),
             literal("Agent session"),
             literal("ended"),
-            s.id.in_(sessions),
+            s.id.in_(
+                read.sessions(
+                    s.id,
+                    s.account_id == read.account,
+                    s.ended_at >= w.since,
+                    s.ended_at < w.until,
+                )
+            ),
             _session_agent(read).in_(ids),
             session=s.id,
         )
@@ -191,7 +192,15 @@ def _facts(read: Read, definition: Definition, w: pulse.Window) -> Any:
             func.replace(file.kind, "_", " "),
             literal("published"),
             file.account_id == read.account,
-            file.runtime_session_id.in_(sessions),
+            file.runtime_session_id.in_(
+                read.sessions(
+                    file.runtime_session_id,
+                    file.account_id == read.account,
+                    file.created_at >= w.since_utc,
+                    file.created_at < w.until_utc,
+                    file.kind.in_([r["target"] for r in artifacts]),
+                )
+            ),
             file.kind.in_([r["target"] for r in artifacts]),
             file.created_at >= w.since_utc,
             file.created_at < w.until_utc,

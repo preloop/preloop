@@ -1,6 +1,12 @@
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import { ConsoleReadCache } from '../../console-read-cache';
+import {
+  beginConsoleSession,
+  setConsoleSession,
+  settleConsoleSession,
+} from '../../console-session';
 import './gateway-console';
 import {
   type GatewayConsole,
@@ -105,6 +111,7 @@ describe('gateway-console', () => {
   let previous: string;
   let items: TrafficRequest[];
   let exportStatus = 200;
+  let reportable = 20418;
 
   const searches = (): URL[] =>
     fetchStub
@@ -117,12 +124,29 @@ describe('gateway-console', () => {
       .map((c) => new URL(String(c.args[0]), location.origin))
       .filter((u) => u.pathname.endsWith('/gateway-usage/requests/count'));
 
+  function scope(
+    account: string,
+    permissions = ['view_cost']
+  ): ConsoleReadCache {
+    const cache = new ConsoleReadCache({
+      person: 'reader',
+      effectivePerson: 'reader',
+      account,
+      scope: 'report',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions, cache });
+    return cache;
+  }
+
   beforeEach(() => {
+    scope('first');
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
     previous = location.href;
     history.replaceState({}, '', '/console/spend/gateway');
     exportStatus = 200;
+    reportable = 20418;
     items = [
       row({
         api_usage_id: 'run-row',
@@ -166,7 +190,7 @@ describe('gateway-console', () => {
           ? new Response('id,timestamp\n1,a\n2,b\n', { status: 200 })
           : json({ detail: 'too big' }, exportStatus);
       if (url.pathname.endsWith('/gateway-usage/requests/count'))
-        return json({ count: 20418 });
+        return json({ count: reportable });
       if (url.pathname.endsWith('/gateway-usage/requests'))
         return json({
           period_start: '2026-12-15T00:00:00Z',
@@ -181,6 +205,7 @@ describe('gateway-console', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
     fetchStub.restore();
     history.replaceState({}, '', previous);
   });
@@ -199,6 +224,110 @@ describe('gateway-console', () => {
 
   const text = (element: GatewayConsole): string =>
     element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+
+  describe('shared traffic cache', () => {
+    it('does not reuse a page or count from the previous projection', async () => {
+      const cache = scope('first');
+      const filters = {
+        range: '24h',
+        q: '',
+        model: '',
+        result: '',
+        provider: '',
+        key: '',
+      };
+      await cache.read(
+        { resource: 'traffic.page', filters: { ...filters, offset: 0 } },
+        async () => ({ items: [row({ runtime_principal_name: 'Old row' })] })
+      ).refresh;
+      await cache.read({ resource: 'traffic.count', filters }, async () => 8765)
+        .refresh;
+      fetchStub.callsFake(() => new Promise<Response>(() => undefined));
+      const element = await fixture<GatewayConsole>(
+        html`<gateway-console></gateway-console>`
+      );
+      expect(text(element)).not.to.contain('Old row');
+      expect(text(element)).not.to.contain('8,765');
+      expect(element.shadowRoot!.querySelector('tbody tr a')).to.equal(null);
+    });
+
+    it('drops the table and export review on account change', async () => {
+      scope('first');
+      const element = await mount();
+      element.openExport();
+      await element.updateComplete;
+      scope('second');
+      await element.updateComplete;
+      expect(element.shadowRoot!.querySelector('tbody tr a')).to.equal(null);
+      expect(element.shadowRoot!.querySelector('sl-dialog[open]')).to.equal(
+        null
+      );
+      expect(element.headline).to.equal('');
+      expect(text(element)).not.to.contain('20,418');
+    });
+
+    it('does not start a report if the shell cannot resolve its scope', async () => {
+      setConsoleSession(null);
+      beginConsoleSession();
+      try {
+        const element = await fixture<GatewayConsole>(
+          html`<gateway-console></gateway-console>`
+        );
+        expect(searches()).to.have.length(0);
+        settleConsoleSession();
+        await waitUntil(() => text(element).includes('An admin can grant'));
+        expect(searches()).to.have.length(0);
+        expect(counts()).to.have.length(0);
+      } finally {
+        settleConsoleSession();
+      }
+    });
+
+    it('ignores a refresh that finishes after the account changes', async () => {
+      let finish!: (response: Response) => void;
+      const late = new Promise<Response>((resolve) => (finish = resolve));
+      fetchStub.callsFake(() => late);
+      const element = await fixture<GatewayConsole>(
+        html`<gateway-console></gateway-console>`
+      );
+      await waitUntil(() => searches().length === 1);
+      scope('second');
+      finish(json({ items, count: 4, headline: 'Previous account' }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await element.updateComplete;
+      expect(text(element)).to.contain('An admin can grant');
+      expect(element.headline).to.equal('');
+      expect(element.shadowRoot!.querySelector('tbody tr')).to.equal(null);
+    });
+
+    it('rejects a known restricted scope before starting any read', async () => {
+      scope('first', []);
+      const element = await fixture<GatewayConsole>(
+        html`<gateway-console></gateway-console>`
+      );
+      expect(searches()).to.have.length(0);
+      expect(counts()).to.have.length(0);
+      expect(text(element)).to.contain('An admin can grant');
+    });
+
+    it('clears warm results when only the count loses access', async () => {
+      const cache = scope('first');
+      const first = await mount();
+      first.remove();
+      fetchStub.callsFake(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/requests/count'))
+          return json({ detail: 'Refused' }, 403);
+        return new Promise<Response>(() => undefined);
+      });
+      const again = await fixture<GatewayConsole>(
+        html`<gateway-console></gateway-console>`
+      );
+      await waitUntil(() => cache.disposed);
+      await again.updateComplete;
+      expect(again.shadowRoot!.querySelector('tbody tr a')).to.equal(null);
+      expect(text(again)).to.contain('An admin can grant');
+    });
+  });
 
   it('starts at 24 hours and reads the count on its own', async () => {
     await mount();
@@ -359,7 +488,8 @@ describe('gateway-console', () => {
     );
   });
 
-  it('previews the export with dates and columns and no content', async () => {
+  it('previews the account export independently of the visible request count', async () => {
+    reportable = 4;
     const element = await mount();
     element.openExport();
     await element.updateComplete;
@@ -374,6 +504,7 @@ describe('gateway-console', () => {
     );
     dialog.querySelector<HTMLElement>('sl-button[variant="primary"]')!.click();
     await waitUntil(() => dialog.textContent!.includes('Downloaded 2 rows'));
+    expect(dialog.textContent).to.contain('20,418 requests');
   });
 
   it('asks to reduce the range when the export is too large', async () => {

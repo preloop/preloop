@@ -1850,6 +1850,7 @@ def search_account_gateway_usage(
 @heavy_route
 @require_permission("view_cost")
 def get_account_gateway_coverage(
+    response: Response,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -1861,6 +1862,7 @@ def get_account_gateway_coverage(
     Carries the models with no rate and where to fix each, so Gateway
     traffic can name the gap in its header and put Fix price beside it.
     """
+    response.headers["Cache-Control"] = "private, no-store"
     from preloop.services import work_cost
     from preloop.services.analytics_history import restrict_history_window
     from preloop.services.model_gateway_usage import normalize_usage_period
@@ -1903,6 +1905,7 @@ def _traffic_window(
 @heavy_route
 @require_permission("view_cost")
 def list_account_gateway_requests(
+    response: Response,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -1916,12 +1919,13 @@ def list_account_gateway_requests(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> TrafficPageResponse:
-    """Every gateway request in the window, newest first, without content.
+    """List reportable gateway requests, newest first, without content.
 
     Reads the usage rows, so requests whose content was never captured are
     listed too. Search matches model, provider, agent, flow, key name or the
     request id; captured content stays on the interaction search.
     """
+    response.headers["Cache-Control"] = "private, no-store"
     from preloop.models.crud import spend_groups
 
     start, end = _traffic_window(db, account, start_date, end_date)
@@ -1954,6 +1958,7 @@ def list_account_gateway_requests(
 @heavy_route
 @require_permission("view_cost")
 def count_account_gateway_requests(
+    response: Response,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -1966,6 +1971,7 @@ def count_account_gateway_requests(
     api_key_id: Optional[str] = Query(None),
 ) -> TrafficCountResponse:
     """Count the requests of a Gateway traffic selection, as its own read."""
+    response.headers["Cache-Control"] = "private, no-store"
     from preloop.models.crud import spend_groups
 
     start, end = _traffic_window(db, account, start_date, end_date)

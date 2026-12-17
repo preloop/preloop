@@ -6,6 +6,7 @@ import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import { ModelActivity } from './model-activity';
 import { returnToCase, type ModelRow } from './model-data';
 import { providerName, signInFact } from './model-providers';
 import {
@@ -893,6 +894,49 @@ describe('Scoped model directory and budgets', () => {
       expect(returnToCase()).to.be.null;
     }
   });
+  it('does not restore earlier model activity pages or counts', async () => {
+    const query = {
+      resource: 'model.activity',
+      filters: { model: 'model', kind: 'runtime-sessions' },
+      range: 'last-30',
+    };
+    await cache.read({ ...query, cursor: null }, async () => ({
+      items: [{ id: 'previous' }],
+      nextCursor: null,
+    })).refresh;
+    await cache.read(
+      { ...query, resource: 'model.activity.count' },
+      async () => ({
+        matched: 42,
+        total: 42,
+      })
+    ).refresh;
+    const activity = new ModelActivity(
+      cache,
+      'model',
+      true,
+      query.range,
+      {},
+      '',
+      () => {}
+    );
+    try {
+      expect(activity.pager.rows).to.be.empty;
+      expect(activity.pager.count).to.be.undefined;
+      await waitUntil(
+        () => activity.pager.count?.total === 1 && activity.pager.ready
+      );
+      expect(activity.pager.rows.map((row) => row.id)).to.deep.equal([
+        'session',
+      ]);
+      cache.dispose();
+      expect(activity.pager.rows).to.be.empty;
+      expect(activity.pager.count).to.be.undefined;
+    } finally {
+      activity.disconnect();
+    }
+  });
+
   it('uses the reported session title, a dedicated count and a window action', async () => {
     at('/console/models/model?tab=activity');
     const view = await fixture(

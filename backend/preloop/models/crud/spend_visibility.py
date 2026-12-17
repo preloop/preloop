@@ -1,0 +1,194 @@
+"""Account-bound predicates for identifying work in shared reports.
+
+Reporting rights never confer personal history access. Keep the accounting
+source intact and require every populated work reference to resolve before
+projecting its identity, even when another reference looks ordinary.
+"""
+
+from uuid import UUID
+
+from sqlalchemy import SQLColumnExpression, Uuid, and_, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import array
+from sqlalchemy.orm import aliased
+from sqlalchemy.sql import ColumnElement, Select
+
+from preloop.models import models
+from preloop.models.crud.agent_settings import execution_ids
+
+# Match the canonical UUID before a runtime suffix. A malformed typed
+# reference has no match and cannot reach the UUID cast as invalid input.
+_SOURCE = r"^([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(?:$|[:-])"
+
+
+def _ordinary_run(
+    account_id: UUID | str, reference: SQLColumnExpression[UUID | None]
+) -> ColumnElement[bool]:
+    """Look up one execution by its indexed id, including its owning account."""
+    return (
+        execution_ids(account_id, builtin=False)
+        .where(models.FlowExecution.id == reference)
+        .correlate_except(models.FlowExecution, models.Flow)
+        .exists()
+    )
+
+
+def _ordinary_source(
+    account_id: UUID | str,
+    kind: SQLColumnExpression[str | None],
+    key: SQLColumnExpression[str | None],
+) -> ColumnElement[bool]:
+    """Ignore unrelated principal namespaces even if a label or id matches."""
+    return or_(
+        kind.is_distinct_from("flow_execution"),
+        _ordinary_run(account_id, cast(func.substring(key, _SOURCE), Uuid)),
+    )
+
+
+def _direct(
+    account_id: UUID | str, usage: type[models.ApiUsage]
+) -> ColumnElement[bool]:
+    """Check direct host, execution and principal independently."""
+    flow, key = models.Flow, models.ApiKey
+    # The server also stamps the personal host on runtime keys. Old usage
+    # can retain this association even if its other links are absent.
+    return and_(
+        or_(
+            usage.api_key_id.is_(None),
+            select(key.id)
+            .where(
+                key.id == usage.api_key_id,
+                key.account_id == account_id,
+                key.context_data["builtin_agent"].as_string().is_distinct_from("true"),
+            )
+            .correlate_except(key)
+            .exists(),
+        ),
+        or_(
+            usage.flow_id.is_(None),
+            select(flow.id)
+            .where(
+                flow.id == usage.flow_id,
+                flow.account_id == account_id,
+                flow.builtin_agent.is_(False),
+            )
+            .correlate_except(flow)
+            .exists(),
+        ),
+        or_(
+            usage.flow_execution_id.is_(None),
+            _ordinary_run(account_id, usage.flow_execution_id),
+        ),
+        _ordinary_source(
+            account_id, usage.runtime_principal_type, usage.runtime_principal_id
+        ),
+    )
+
+
+def ordinary_sessions(
+    account_id: UUID | str, candidates: Select[tuple[UUID | None]]
+) -> Select[tuple[UUID]]:
+    """Resolve only candidate aliases and ancestors, including older evidence.
+
+    UNION deduplicates common paths and terminates cycles. A binding must agree
+    with both its thread and run. A missing or foreign ancestor fails closed.
+    """
+    session, binding = models.RuntimeSession, models.SessionBinding
+    thread, run, flow = models.FlowConversation, models.FlowExecution, models.Flow
+    activity = models.RuntimeSessionActivity
+    history = aliased(models.ApiUsage)
+    ids = candidates.subquery()
+    origin = ids.c[0]
+    tree = (
+        select(origin.label("origin"), origin.label("id"))
+        .distinct()
+        .cte(recursive=True)
+    )
+    tree = tree.union(
+        select(
+            tree.c.origin,
+            func.unnest(array([session.parent_session_id, session.root_session_id])),
+        )
+        .join(session, session.id == tree.c.id)
+        .where(session.account_id == account_id)
+    )
+    bound = (
+        select(thread.id)
+        .join(run, run.flow_id == thread.flow_id)
+        .join(flow, flow.id == thread.flow_id)
+        .where(
+            thread.id == binding.conversation_id,
+            run.id == binding.execution_id,
+            thread.account_id == account_id,
+            flow.account_id == account_id,
+            flow.builtin_agent.is_(False),
+        )
+        .correlate(binding)
+        .exists()
+    )
+    ordinary = and_(
+        session.id.is_not(None),
+        _ordinary_source(
+            account_id, session.session_source_type, session.session_source_id
+        ),
+        _ordinary_source(
+            account_id, session.runtime_principal_type, session.runtime_principal_id
+        ),
+        ~select(binding.id)
+        .where(
+            binding.account_id == account_id,
+            binding.runtime_session_id == session.id,
+            ~bound,
+        )
+        .correlate(session)
+        .exists(),
+        ~select(activity.id)
+        .where(
+            activity.account_id == account_id,
+            activity.runtime_session_id == session.id,
+            activity.flow_execution_id.is_not(None),
+            ~_ordinary_run(account_id, activity.flow_execution_id),
+        )
+        .correlate(session)
+        .exists(),
+        ~select(history.id)
+        .where(
+            history.account_id == account_id,
+            history.runtime_session_id == session.id,
+            ~_direct(account_id, history),
+        )
+        .correlate(session)
+        .exists(),
+    )
+    return (
+        select(tree.c.origin)
+        .outerjoin(
+            session, and_(session.id == tree.c.id, session.account_id == account_id)
+        )
+        .where(tree.c.id.is_not(None))
+        .group_by(tree.c.origin)
+        .having(func.bool_and(ordinary))
+        .correlate(None)
+    )
+
+
+def ordinary_usage(
+    account_id: UUID | str,
+    selection: ColumnElement[bool],
+    *,
+    candidates: Select[tuple[UUID | None]] | None = None,
+) -> ColumnElement[bool]:
+    """Restrict identifiable rows, resolving each selected session in bulk."""
+    usage = models.ApiUsage
+    if candidates is None:
+        candidates = select(usage.runtime_session_id).where(
+            usage.account_id == account_id,
+            usage.runtime_session_id.is_not(None),
+            selection,
+        )
+    return and_(
+        _direct(account_id, usage),
+        or_(
+            usage.runtime_session_id.is_(None),
+            usage.runtime_session_id.in_(ordinary_sessions(account_id, candidates)),
+        ),
+    )

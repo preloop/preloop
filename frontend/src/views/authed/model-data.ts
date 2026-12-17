@@ -100,6 +100,7 @@ export async function readModel<T>(
 ): Promise<T> {
   const response = await fetchWithAuth(modelsPath + path, {
     signal,
+    cache: 'no-store',
     passive: true,
   });
   if (!response.ok)

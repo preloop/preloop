@@ -532,7 +532,7 @@ def list_work(
         )
     return SpendWorkResponse(
         dimension=dimension,
-        key=key,
+        key=key if total else None,
         units=units,
         total=total,
         offset=offset,

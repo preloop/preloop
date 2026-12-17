@@ -15,6 +15,7 @@ from preloop.models.crud.briefing_traffic import (
     tool_status,
 )
 from preloop.models.crud.console_briefing import Read, Result, StalePageError
+from preloop.models.crud.spend_visibility import ordinary_usage
 from preloop.plugins import account_hooks
 
 SORTS = {
@@ -204,13 +205,17 @@ def counts(read: Read) -> Result:
             result,
             {"inventory." + k: v for k, v in totals.items() if v is not None},
             "inventory." + first,
+            coverage="shared-work-v2",
         )
     return result
 
 
 def _usage(read: Read, tab: str) -> Any:
     """Attribute to a stable id, with one row per owner, never a display name."""
-    query = select().select_from(U).where(model_scope(read, read.window))
+    scope = model_scope(read, read.window)
+    query = select().select_from(U).where(scope)
+    if tab in ("flows", "agents"):
+        query = query.where(ordinary_usage(read.account, scope))
     identity: Any = U.flow_id.cast(String)
     if tab == "models":
         identity = func.coalesce(

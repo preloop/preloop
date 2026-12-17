@@ -1,6 +1,6 @@
 import { pinControl } from '../../components/pin-view';
 /**
- * Gateway traffic of the new console: every model request in a window, its
+ * Gateway traffic shows each reportable model request in a window, its
  * result, model, time, key, rate source and cost, with the coverage of the
  * window beside it. A missing rate carries Fix price on its row; a request
  * opens its run or session.
@@ -29,7 +29,8 @@ import {
   type TrafficPage,
   type TrafficRequest,
   type TrafficResult,
-  SpendReadError,
+  readSpend,
+  bindSpendScope,
   formatUsd,
   countGatewayRequests,
   getTrafficCoverage,
@@ -446,8 +447,7 @@ export class GatewayConsole extends LitElement {
 
   @state() private filters = readTrafficFilters(location.search);
   @state() private page: TrafficPage | null = null;
-  @state() private pageError: { message: string; noAccess: boolean } | null =
-    null;
+  @state() private pageError: 'denied' | 'failed' | null = null;
   @state() private loadingPage = true;
   @state() private count: number | null = null;
   @state() private coverage: TrafficCoverage | null = null;
@@ -461,15 +461,34 @@ export class GatewayConsole extends LitElement {
   private searchTimer?: number;
   private window = this.computeWindow();
 
+  private releaseScope?: () => void;
+  private pageGeneration = 0;
+
   connectedCallback(): void {
     super.connectedCallback();
-    this.loadAll();
+    this.releaseScope = bindSpendScope(
+      () => this.loadAll(),
+      () => this.clearScope()
+    );
   }
 
   disconnectedCallback(): void {
+    this.releaseScope?.();
+    this.clearScope();
+    super.disconnectedCallback();
+  }
+
+  private clearScope(): void {
     this.reads.abort();
     window.clearTimeout(this.searchTimer);
-    super.disconnectedCallback();
+    this.page = null;
+    this.count = null;
+    this.setCoverage(null);
+    this.loadingPage = false;
+    this.pageError = 'denied';
+    this.exportOpen = false;
+    this.exportBusy = false;
+    this.exportDone = this.exportError = '';
   }
 
   private computeWindow(): { start: string; end: string } {
@@ -490,6 +509,7 @@ export class GatewayConsole extends LitElement {
   private loadAll(): void {
     this.reads.abort();
     this.reads = new AbortController();
+    this.exportBusy = false;
     this.window = this.computeWindow();
     this.loadCoverage();
     this.loadPage();
@@ -508,26 +528,16 @@ export class GatewayConsole extends LitElement {
     };
   }
 
-  private cacheRead<T>(
-    resource: string,
-    filters: Record<string, string | number>,
-    load: (signal: AbortSignal) => Promise<T>
-  ): { hit?: T; refresh: Promise<T> } {
-    const cache = currentConsoleSession()?.cache;
-    if (!cache) return { refresh: load(this.reads.signal) };
-    const read = cache.read<T>({ resource, filters }, load, this.reads.signal);
-    return { hit: read.hit?.value, refresh: read.refresh };
-  }
-
   private loadCoverage(): void {
     const signal = this.reads.signal;
     this.coverageError = false;
-    const { hit, refresh } = this.cacheRead(
+    const { hit, refresh } = readSpend(
+      signal,
       'traffic.coverage',
       { range: this.filters.range },
       (s) => getTrafficCoverage(this.window, s)
     );
-    if (hit) this.setCoverage(hit);
+    if (hit || this.coverage) this.setCoverage(hit ?? null);
     refresh.then(
       (value) => {
         if (!signal.aborted) this.setCoverage(value);
@@ -538,11 +548,11 @@ export class GatewayConsole extends LitElement {
     );
   }
 
-  private setCoverage(value: TrafficCoverage): void {
+  private setCoverage(value: TrafficCoverage | null): void {
     this.coverage = value;
     this.dispatchEvent(
       new CustomEvent('traffic-headline', {
-        detail: value.headline,
+        detail: value?.headline ?? '',
         bubbles: true,
         composed: true,
       })
@@ -551,6 +561,8 @@ export class GatewayConsole extends LitElement {
 
   private loadPage(): void {
     const signal = this.reads.signal;
+    const generation = ++this.pageGeneration;
+    const current = () => !signal.aborted && this.pageGeneration === generation;
     const query = this.query();
     const filters = {
       range: this.filters.range,
@@ -562,38 +574,33 @@ export class GatewayConsole extends LitElement {
     };
     this.loadingPage = true;
     this.pageError = null;
-    const { hit, refresh } = this.cacheRead(
+    const { hit, refresh } = readSpend(
+      signal,
       'traffic.page',
       { ...filters, offset: this.filters.offset },
       (s) => listGatewayRequests(query, s)
     );
-    if (hit) this.page = hit;
+    this.page = hit ?? null;
     refresh.then(
       (value) => {
-        if (signal.aborted) return;
+        if (!current()) return;
         this.page = value;
         this.loadingPage = false;
       },
-      (error: unknown) => {
-        if (signal.aborted) return;
+      () => {
+        if (!current()) return;
         this.loadingPage = false;
-        this.pageError = {
-          message:
-            error instanceof Error
-              ? error.message
-              : 'Could not load Gateway traffic.',
-          noAccess: error instanceof SpendReadError && error.status === 403,
-        };
+        this.pageError = 'failed';
       }
     );
     this.count = null;
-    const counted = this.cacheRead('traffic.count', filters, (s) =>
+    const counted = readSpend(signal, 'traffic.count', filters, (s) =>
       countGatewayRequests(query, s)
     );
     if (counted.hit !== undefined) this.count = counted.hit;
     counted.refresh.then(
       (value) => {
-        if (!signal.aborted) this.count = value;
+        if (current()) this.count = value;
       },
       () => undefined
     );
@@ -623,12 +630,16 @@ export class GatewayConsole extends LitElement {
 
   /** Open the export review for the current selection. */
   openExport(): void {
+    if (this.reads.signal.aborted || !currentConsoleSession()) return;
     this.exportError = '';
     this.exportDone = '';
     this.exportOpen = true;
   }
 
   private async runExport(): Promise<void> {
+    const { signal } = this.reads;
+    const cache = currentConsoleSession()?.cache;
+    if (signal.aborted || !cache) return;
     this.exportBusy = true;
     this.exportError = '';
     try {
@@ -637,8 +648,11 @@ export class GatewayConsole extends LitElement {
         end_date: this.window.end,
       });
       const response = await fetchWithAuth(
-        `${REST_API_PREFIX}/account/gateway-usage/export?${query}`
+        `${REST_API_PREFIX}/account/gateway-usage/export?${query}`,
+        { signal, cache: 'no-store' }
       );
+      if (signal.aborted) return;
+      if ([401, 403, 409].includes(response.status)) return cache.dispose();
       if (response.status === 413) {
         this.exportError = 'Reduce the date range.';
         return;
@@ -648,6 +662,7 @@ export class GatewayConsole extends LitElement {
         return;
       }
       const blob = await response.blob();
+      if (signal.aborted) return;
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -658,14 +673,19 @@ export class GatewayConsole extends LitElement {
         0,
         (await blob.text()).split('\n').filter(Boolean).length - 1
       );
+      if (signal.aborted) return;
+      // The export and coverage use account totals. The list count only
+      // describes requests that can be shown individually.
+      const total = this.coverage?.requests;
       this.exportDone =
-        this.count !== null && !this.filtersNarrow() && rows !== this.count
-          ? `Downloaded ${rows.toLocaleString()} rows; the window now holds ${this.count.toLocaleString()}.`
+        total !== undefined && !this.filtersNarrow() && rows !== total
+          ? `Downloaded ${rows.toLocaleString()} rows. The account has ${total.toLocaleString()} requests in this period.`
           : `Downloaded ${rows.toLocaleString()} rows.`;
     } catch {
-      this.exportError = 'Could not verify yet. Check again.';
+      if (!signal.aborted)
+        this.exportError = 'Could not verify yet. Check again.';
     } finally {
-      this.exportBusy = false;
+      if (!signal.aborted) this.exportBusy = false;
     }
   }
 
@@ -914,7 +934,7 @@ export class GatewayConsole extends LitElement {
   }
 
   private renderError() {
-    if (this.pageError?.noAccess)
+    if (this.pageError === 'denied')
       return html`<div class="error" role="alert">
         <span>An admin can grant the required access.</span>
         <sl-button size="small" href="/console">Go back</sl-button>
@@ -1030,6 +1050,7 @@ export class GatewayConsole extends LitElement {
   }
 
   render() {
+    if (this.pageError === 'denied') return this.renderError();
     return html`<div class="layout">
         <div>
           ${this.renderTools()}${this.renderScope()}${this.renderTable()}
