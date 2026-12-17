@@ -1235,6 +1235,7 @@ export class ToolsEditorComponent extends LitElement {
 
   private _renderGroupActions(group: ToolGroup, readOnly: boolean) {
     const server = group.server;
+    const discovery = server?.connection_mode === 'per_member';
     return html` ${
       group.type === 'imported' &&
       this.mode === 'global' &&
@@ -1295,23 +1296,31 @@ export class ToolsEditorComponent extends LitElement {
                   ${
                     this.can('edit_mcp_servers') &&
                     server.auth_type === 'oauth' &&
-                    server.connection_mode !== 'per_member'
+                    (!discovery || this.can('manage_account'))
                       ? html`
                           <sl-menu-item
-                            data-testid="oauth-connect"
+                            data-testid=${discovery ? 'discovery-connect' : 'oauth-connect'}
                             ?disabled=${server.connection_state === 'connecting' && !incompleteSignIn(server)}
                             @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
                           >
-                            ${incompleteSignIn(server) ? 'Retry' : server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(server.connection_state || '') ? 'Reconnect' : 'Connect'}
+                            ${discovery ? 'Sign in for discovery' : incompleteSignIn(server) ? 'Retry' : server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(server.connection_state || '') ? 'Reconnect' : 'Connect'}
                           </sl-menu-item>
                           ${
                             server.connection_state &&
                             server.connection_state !== 'disconnected'
                               ? html` <sl-menu-item
-                                  data-testid="oauth-disconnect"
+                                  data-testid=${discovery ? 'discovery-disconnect' : 'oauth-disconnect'}
                                   @click=${() => this.dispatchEvent(new CustomEvent('disconnect-oauth', { detail: server.id }))}
                                 >
-                                  ${server.connection_state === 'connecting' ? 'Cancel connection' : 'Disconnect'}
+                                  ${
+                                    server.connection_state === 'connecting'
+                                      ? discovery
+                                        ? 'Cancel discovery sign-in'
+                                        : 'Cancel connection'
+                                      : discovery
+                                        ? 'Disconnect discovery'
+                                        : 'Disconnect'
+                                  }
                                 </sl-menu-item>`
                               : ''
                           }
@@ -1755,14 +1764,14 @@ export class ToolsEditorComponent extends LitElement {
             }
             ${
               group.type === 'mcp' &&
-              server?.connection_mode !== 'per_member' &&
-              server?.auth_type !== 'oauth' &&
+              (server?.connection_mode === 'per_member' ||
+                server?.auth_type !== 'oauth') &&
               server?.status === 'error'
                 ? html`<sl-badge
                     variant="danger"
                     data-testid="server-error-state"
                     title=${server.last_error || ''}
-                    >Cannot connect</sl-badge
+                    >${server.connection_mode === 'per_member' ? 'Server · error' : 'Cannot connect'}</sl-badge
                   >`
                 : ''
             }
