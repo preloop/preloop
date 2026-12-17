@@ -84,12 +84,14 @@ import {
 } from '../../components/console-launchers';
 import {
   getConsolePreferences,
+  getFrameAccount,
   getNavigation,
   isNewConsole,
   loadNavigation,
   setConsoleFramesAvailable,
   prepareConsoleFrame,
   subscribeConsolePreferences,
+  type PreferenceReset,
 } from '../../utils/console-preferences';
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
@@ -944,7 +946,7 @@ export class ConsoleShell extends LitElement {
       });
     const data = await prepareConsoleFrame();
     if (!data || !current()) return;
-    const { profile, features, accountName } = data;
+    const { profile, features } = data;
     if (profile?.enroll_only) {
       Router.go('/enroll-sign-in');
       return;
@@ -960,8 +962,7 @@ export class ConsoleShell extends LitElement {
     this._applyProfile(profile);
     this.features = features?.features ?? {};
     this.serverVersion = features?.server_version ?? '';
-    this._accountName = accountName;
-    this._memberships = data.memberships;
+    this._applyFrameAccount();
     this._startPlanChoiceCheck(profile);
     this._featuresLoaded = this._permissionsLoaded = true;
     this._newFrame = isNewConsole();
@@ -984,6 +985,12 @@ export class ConsoleShell extends LitElement {
       history.replaceState(history.state, '', target);
       await router.render(target, { history: 'replace' });
     }
+  }
+
+  private _applyFrameAccount(): void {
+    const account = getFrameAccount();
+    this._accountName = account?.accountName ?? '';
+    this._memberships = account?.memberships;
   }
 
   /**
@@ -1205,15 +1212,19 @@ export class ConsoleShell extends LitElement {
    * The frame choice changed (this tab's person menu, or another tab). Only
    * the chrome changes: the routed child, its draft, focus and scroll stay.
    */
-  private _handlePreferencesChanged = () => {
+  private _handlePreferencesChanged = (reason?: PreferenceReset) => {
     if (!this._permissionsLoaded) return;
     const preferences = getConsolePreferences();
-    // Reset belongs to an identity change or a revocation. Neither is
-    // a request to switch frames or pin a Sessions URL.
+    // An optional preference failure drops its private cache. Classic still
+    // has its independent profile, feature and permission checks.
     if (!preferences.scope) {
+      setConsoleSession(null);
+      if (!this._newFrame && reason !== 'revoked') {
+        this._scope = '';
+        return;
+      }
       this._cancelPermissionCheck();
       this._profile = null;
-      setConsoleSession(null);
       this._permissions = [];
       this._profileUnavailable = true;
       this._fleetAllowed = this._isSuperuser = this._ciSetupAvailable = false;
@@ -1221,6 +1232,8 @@ export class ConsoleShell extends LitElement {
       this._memberships = null;
       return;
     }
+    if (!this._scope && this._profile && !this._profileUnavailable)
+      this._applyProfile(this._profile);
     const revision = getNavigation()?.permission_revision;
     if (revision && revision !== this._accessRevision) {
       const recheck = !!this._accessRevision;
@@ -1260,6 +1273,7 @@ export class ConsoleShell extends LitElement {
       this._currentSearch = url.search;
     }
     this._newFrame = next;
+    this._applyFrameAccount();
     this._refreshSession();
     if (next) this._loadNavigation();
     // Regenerate frame-dependent links without disconnecting the view.
