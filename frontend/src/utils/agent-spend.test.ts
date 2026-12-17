@@ -2,6 +2,8 @@ import { expect } from '@open-wc/testing';
 import {
   agentSpendOf,
   agentSpendSortValue,
+  modelSpendOf,
+  modelSpendWords,
   withholdAgentCost,
   withholdFlowCost,
 } from './agent-spend';
@@ -73,5 +75,78 @@ describe('agent spend', () => {
       cost_withheld: true,
     });
     expect(withholdFlowCost(flow)).to.equal(flow);
+  });
+
+  describe('per model', () => {
+    const fmt = (v: number) => '$' + v.toFixed(2);
+    const checked = {
+      request_count: 3,
+      unpriced_request_count: 0,
+      zero_priced_request_count: 0,
+      subscription_request_count: 0,
+    };
+
+    it('withholds any figure, zero included, from a reader who may not see it', () => {
+      expect(
+        modelSpendOf({ ...checked, estimated_cost: 4.2 }, false, true)
+      ).to.deep.equal({ kind: 'withheld' });
+      expect(
+        modelSpendOf({ ...checked, estimated_cost: 0 }, false, true).kind
+      ).to.equal('withheld');
+      expect(modelSpendOf(null, false, true).kind).to.equal('withheld');
+    });
+
+    it('keeps a real zero apart from unpriced, subscription and no use', () => {
+      expect(
+        modelSpendOf(
+          { ...checked, estimated_cost: 0, zero_priced_request_count: 3 },
+          true,
+          true
+        )
+      ).to.deep.include({ kind: 'amount', value: 0, unpriced: 0 });
+      expect(
+        modelSpendOf(
+          { ...checked, estimated_cost: 0, unpriced_request_count: 3 },
+          true,
+          true
+        ).kind
+      ).to.equal('unpriced');
+      expect(
+        modelSpendOf(
+          { ...checked, estimated_cost: 0, subscription_request_count: 3 },
+          true,
+          true
+        ).kind
+      ).to.equal('subscription');
+      expect(modelSpendOf(null, true, true).kind).to.equal('none');
+      expect(modelSpendOf(null, true, false).kind).to.equal('unknown');
+    });
+
+    it('never calls unchecked coverage unpriced or complete', () => {
+      const zero = modelSpendOf({ estimated_cost: 0 }, true, true);
+      expect(zero.kind).to.equal('unknown');
+      expect(modelSpendWords(zero, fmt, fmt).text).to.not.equal('Unpriced');
+      const some = modelSpendWords(
+        modelSpendOf({ estimated_cost: 0.3 }, true, true),
+        fmt,
+        fmt
+      );
+      expect(some.text).to.equal('$0.30');
+      expect(some.note).to.equal('price coverage not checked');
+    });
+
+    it('keeps the qualifier visible, not only in the title', () => {
+      const partial = modelSpendWords(
+        modelSpendOf(
+          { ...checked, estimated_cost: 0.1, unpriced_request_count: 1 },
+          true,
+          true
+        ),
+        fmt,
+        fmt
+      );
+      expect(partial.text).to.equal('≥ $0.10');
+      expect(partial.note).to.contain('1 request with no price');
+    });
   });
 });
