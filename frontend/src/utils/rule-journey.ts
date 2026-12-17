@@ -28,6 +28,7 @@ export interface RuleDraft {
   words: string;
   proposed?: string;
   proposedAction?: Decision;
+  proposedWriteWarning?: string | null;
   proposalScope?: string;
   checks?: string[];
   warnings?: string[];

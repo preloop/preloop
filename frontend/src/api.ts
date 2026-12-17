@@ -10264,7 +10264,15 @@ export interface PolicyExampleCheck {
   ok: boolean;
 }
 
+export interface PolicyToolMatch {
+  server: string;
+  tool: string;
+  action: string;
+  write_warning?: string | null;
+}
+
 export interface GeneratedPolicy {
+  tool_matches?: PolicyToolMatch[];
   yaml: string;
   warnings: string[];
   changes?: PolicyToolChange[];
@@ -11591,6 +11599,7 @@ export interface DraftRule {
 
 /** A suggested rule that passed every check, in plain words. */
 export interface SuggestedRule extends DraftRule {
+  write_warning?: string | null;
   id: string;
   sentence: string;
   ticked: boolean;

@@ -61672,6 +61672,11 @@ components:
           type: array
           title: Warnings
           description: Non-fatal warnings from validation
+        tool_matches:
+          items:
+            $ref: '#/components/schemas/PolicyToolMatch'
+          type: array
+          title: Tool Matches
         changes:
           items:
             $ref: '#/components/schemas/PolicyToolChange'
@@ -70933,6 +70938,29 @@ components:
       - tool
       title: PolicyToolChange
       description: A tool a proposal adds or edits, in plain words.
+    PolicyToolMatch:
+      properties:
+        server:
+          type: string
+          title: Server
+        tool:
+          type: string
+          title: Tool
+        action:
+          type: string
+          title: Action
+        write_warning:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Write Warning
+      type: object
+      required:
+      - server
+      - tool
+      - action
+      title: PolicyToolMatch
+      description: One tool targeted by a generated rule in the current inventory.
     PolicyUpdate:
       properties:
         marketplaces:
@@ -81977,6 +82005,11 @@ components:
         id:
           type: string
           title: Id
+        write_warning:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Write Warning
         sentence:
           type: string
           title: Sentence

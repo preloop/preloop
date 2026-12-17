@@ -66,6 +66,7 @@ from preloop.services.mcp_catalog import (
     match_catalog_server,
 )
 from preloop.plugins.account_hooks import VISIBLE_MCP_SERVER, filter_viewable
+from preloop.services.tool_access_intent import class_actions
 from preloop.services.server_rule_suggestions import (
     NO_SUGGESTIONS,
     DraftRule,
@@ -651,6 +652,9 @@ def suggest_mcp_server_rules(
     if plan.catalog is not None and plan.instruction is None:
         return service.curated(plan)
     category = approval_class(plan.instruction)
+    actions = class_actions(plan.instruction or "", plan.server.name)
+    if actions and category != "writes":
+        return service.class_suggestions(plan, actions)
     if category:
         try:
             return service.classify_tools(
