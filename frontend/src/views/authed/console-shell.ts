@@ -3227,8 +3227,7 @@ export class ConsoleShell extends LitElement {
    * person is not left with a control that does nothing. No agent request.
    */
   private _agentUnavailableReason(): string {
-    if (!this._newFrame || this._windowMode || !this._featuresLoaded)
-      return '';
+    if (!this._newFrame || this._windowMode || !this._featuresLoaded) return '';
     if (this._agentOffered()) return '';
     return 'The Preloop agent is not turned on for this Preloop instance.';
   }

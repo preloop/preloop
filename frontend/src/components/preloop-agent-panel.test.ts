@@ -1291,7 +1291,9 @@ describe('Preloop agent panel: Ask from Find and Start', () => {
     await waitUntil(() => el.access !== null, 'access loads');
     await el.updateComplete;
     const line = q<HTMLElement>(el, '[data-testid="agent-allowance"]')!;
-    expect(line.textContent).to.contain('Nothing is sent until you choose Send');
+    expect(line.textContent).to.contain(
+      'Nothing is sent until you choose Send'
+    );
     expect(line.textContent).to.contain('$4.96 left today');
     expect(writes()).to.have.length(0);
   });
