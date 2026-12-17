@@ -685,6 +685,43 @@ describe('Onboard agents (new console)', () => {
     expect(session.cache.disposed).to.equal(false);
   });
 
+  it('rail: only a confirmed reply marks progress; refusals and failures never read as waiting', async () => {
+    const address = `/console/agents?dialog=onboard&source=cli&step=4&since=2026-12-16T10:00:00Z&installation=${INSTALLATION}&decision=${KEY}`;
+    const reply = (status: number, body: unknown) => {
+      api?.restore();
+      // Only the receipt read answers with this status; counts stay fine.
+      api = mockApi({ routes: routes() });
+      api.stub
+        .withArgs(
+          sinon.match((u: unknown) => String(u).includes('installation_id'))
+        )
+        .callsFake(async () => Response.json(body, { status }));
+    };
+    const reported = COUNTS.reporting ? 1 : 0;
+    // A confirmed pending reply keeps the waiting line and two steps done.
+    reply(200, { ...COUNTS, decision_receipt: null });
+    let root = await mount(address);
+    await waitUntil(() => text(root).includes('Waiting for its receipt'));
+    expect(root.querySelectorAll('.rail li.done')).to.have.length(2);
+    for (const [status, words] of [
+      [404, 'outside the current scope'],
+      [403, 'cannot read this decision'],
+      [500, 'could not be confirmed'],
+    ] as const) {
+      reply(status, { detail: 'Synthetic.' });
+      root = await mount(address);
+      await waitUntil(() => text(root).includes(words), String(status));
+      expect(text(root), String(status)).not.to.contain('Decision saved');
+      expect(text(root), String(status)).not.to.contain(
+        'Waiting for its receipt'
+      );
+      expect(
+        root.querySelectorAll('.rail li.done'),
+        String(status)
+      ).to.have.length(reported);
+    }
+  });
+
   it('rail: rebinds the receipt when only the installation or decision changes', async () => {
     const OTHER = '00000000-0000-4000-8000-000000000006';
     const KEY2 = '00000000-0000-4000-8000-000000000007';
