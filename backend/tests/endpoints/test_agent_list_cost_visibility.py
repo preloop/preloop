@@ -134,3 +134,70 @@ def test_own_work_scope_withholds_others_spend(
     owner = _listed(client, priced_agent)["owner_user_id"]
     monkeypatch.setattr(account, "own_work_user_id", lambda db, user: owner)
     assert _listed(client, priced_agent)["estimated_cost"] == pytest.approx(0.12)
+
+
+@pytest.fixture
+def no_cost_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reader holds every grant except view_cost."""
+    monkeypatch.setattr(
+        permissions,
+        "user_holds_permission",
+        lambda db, user, name: name != "view_cost",
+    )
+
+
+def test_detail_reports_withheld_not_zero(
+    client: Any, priced_agent: str, no_cost_grant: None
+) -> None:
+    """Full detail marks refused spend as withheld instead of a false zero."""
+    agent_id = _listed(client, priced_agent)["id"]
+    body = client.get(f"/api/v1/agents/{agent_id}").json()
+    assert body["agent"]["cost_withheld"] is True
+    assert body["agent"]["estimated_cost"] is None
+    assert body["agent"]["subscription_usage"] is None
+
+
+def test_detail_keeps_spend_for_authorized_reader(
+    client: Any, priced_agent: str
+) -> None:
+    """Detail still carries the real figure for a reader with view_cost."""
+    agent_id = _listed(client, priced_agent)["id"]
+    body = client.get(f"/api/v1/agents/{agent_id}").json()
+    assert body["agent"]["cost_withheld"] is False
+    assert body["agent"]["estimated_cost"] == pytest.approx(0.12)
+
+
+def test_update_response_withholds_spend(
+    client: Any, priced_agent: str, no_cost_grant: None
+) -> None:
+    """Renaming an agent does not hand back spend the reader may not see."""
+    agent_id = _listed(client, priced_agent)["id"]
+    response = client.patch(
+        f"/api/v1/agents/{agent_id}", json={"display_name": "Renamed worker"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["display_name"] == "Renamed worker"
+    assert response.json()["cost_withheld"] is True
+    assert response.json()["estimated_cost"] is None
+
+
+def test_register_and_merge_preview_withhold_spend(
+    client: Any, db_session: Any, test_user: Any, no_cost_grant: None
+) -> None:
+    """Register and merge preview responses carry no spend for this reader."""
+    from tests.endpoints.test_managed_agent_identity import _make_agent
+
+    created = client.post("/api/v1/agents", json={"display_name": "Registered"})
+    assert created.status_code == 201, created.text
+    assert created.json()["cost_withheld"] is True
+    assert created.json()["estimated_cost"] is None
+    survivor = _make_agent(db_session, test_user, source_id="codex-keep")
+    duplicate = _make_agent(db_session, test_user, source_id="codex-dupe")
+    response = client.post(
+        f"/api/v1/agents/{survivor.id}/merge",
+        json={"duplicate_agent_id": str(duplicate.id), "dry_run": True},
+    )
+    assert response.status_code == 200, response.text
+    for key in ("survivor", "duplicate"):
+        assert response.json()[key]["cost_withheld"] is True
+        assert response.json()[key]["estimated_cost"] is None

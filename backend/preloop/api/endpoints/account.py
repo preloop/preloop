@@ -1007,11 +1007,40 @@ def _withhold_restricted_cost(
     for summary in summaries:
         if allowed and (own is None or str(summary.get("owner_user_id")) == str(own)):
             continue
-        summary["estimated_cost"] = None
-        summary["subscription_usage"] = None
-        summary["subscription_usage_computed"] = False
-        summary["cost_withheld"] = True
+        _mark_cost_withheld(summary)
     return summaries
+
+
+def _mark_cost_withheld(summary: dict) -> dict:
+    """Replace a summary's spend with an explicit withheld marker, in place.
+
+    Args:
+        summary: Managed-agent summary dict.
+
+    Returns:
+        The same dict, with no cost figure and ``cost_withheld`` set.
+    """
+    summary["estimated_cost"] = None
+    summary["subscription_usage"] = None
+    summary["subscription_usage_computed"] = False
+    summary["cost_withheld"] = True
+    return summary
+
+
+def _withhold_restricted_agent_cost(
+    db: Session, user: UserModel, summary: dict
+) -> ManagedAgentSummary:
+    """Build one agent summary response with spend the reader may not see removed.
+
+    Args:
+        db: Active database session.
+        user: The reader.
+        summary: Managed-agent summary dict.
+
+    Returns:
+        The response model.
+    """
+    return ManagedAgentSummary(**_withhold_restricted_cost(db, user, [summary])[0])
 
 
 def _build_managed_agent_detail_response(
@@ -1067,8 +1096,9 @@ def _build_managed_agent_detail_response(
         summary = _enrich_managed_agent_summary(
             db, account_id=account_id, summary=summary
         )
-    summary = access.summary(summary)
-    can_see_cost = can_see_cost and not summary.get("cost_withheld")
+    if not can_see_cost:
+        # Usage was not read, so its zero is not a figure: say it is withheld.
+        _mark_cost_withheld(summary)
     aggregate = (
         crud_managed_agent.get_usage_aggregate_for_account(
             db,
@@ -3116,10 +3146,7 @@ async def create_account_managed_agent(
             },
         )
     )
-    projected = await run_db_off_loop(
-        lambda: agent_write_summary(db, current_user, summary)
-    )
-    return ManagedAgentSummary(**projected)
+    return _withhold_restricted_agent_cost(db, current_user, summary)
 
 
 @router.get(
@@ -4080,7 +4107,7 @@ async def update_account_managed_agent(
             runtime_session_id=agent_summary.runtime_session_id,
         )
     )
-    return agent_summary
+    return _withhold_restricted_agent_cost(db, current_user, detail.agent.model_dump())
 
 
 @router.delete("/agents/{agent_id}", status_code=status.HTTP_200_OK)
@@ -4508,7 +4535,7 @@ async def rekey_account_managed_agent(
         lambda: agent_write_summary(db, current_user, summary)
     )
     return ManagedAgentRekeyResponse(
-        agent=ManagedAgentSummary(**projected),
+        agent=_withhold_restricted_agent_cost(db, current_user, summary),
         counts=ManagedAgentIdentityMutationCounts(
             usage_moved=counts.usage_moved,
             usage_deleted=counts.usage_deleted,
@@ -4591,8 +4618,8 @@ async def merge_account_managed_agents(
         )
     )
     return ManagedAgentMergeResponse(
-        survivor=ManagedAgentSummary(**first),
-        duplicate=ManagedAgentSummary(**second),
+        survivor=_withhold_restricted_agent_cost(db, current_user, survivor_summary),
+        duplicate=_withhold_restricted_agent_cost(db, current_user, duplicate_summary),
         dry_run=body.dry_run,
         counts=ManagedAgentIdentityMutationCounts(
             usage_moved=counts.usage_moved,
