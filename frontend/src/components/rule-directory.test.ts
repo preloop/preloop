@@ -121,6 +121,9 @@ describe('Reviewed console rules', () => {
       requests.push(url);
       const path = url.pathname.replace(/^\/api\/v1\/console\/rules/, '');
       const p = url.searchParams;
+      // The tool-specific preset lookup is a read, even though it uses POST.
+      if (path.endsWith('/rule-suggestions'))
+        return Response.json({ server_id: 'server', code_presets: [] });
       if (init?.method === 'POST' || init?.method === 'PUT')
         writes.push({ path, body: JSON.parse(String(init.body)) });
       if (path === '/directory') {

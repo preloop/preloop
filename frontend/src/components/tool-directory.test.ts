@@ -71,6 +71,7 @@ describe('Console server inventory', () => {
   let deny: boolean;
   let assignments: boolean;
   let failProjection: boolean;
+  let override: string | null;
   let view: ToolsView;
   let scanned: boolean;
   let reviewBody: Record<string, unknown> | undefined;
@@ -111,6 +112,7 @@ describe('Console server inventory', () => {
     deny = false;
     assignments = false;
     failProjection = false;
+    override = null;
     scanned = false;
     reviewBody = undefined;
     localStorage.setItem('accessToken', 'test');
@@ -148,9 +150,15 @@ describe('Console server inventory', () => {
           nextCursor: null,
         });
       }
+      if (path === '/tool-configurations/config' && init?.method === 'PUT') {
+        override = JSON.parse(String(init.body)).justification_mode;
+        return response({ id: 'config', justification_mode: override });
+      }
       if (path.startsWith('/mcp-servers/inventory/'))
         return response({
           ...tools[0],
+          config_id: 'config',
+          justification_mode: override,
           input_schema: { type: 'object' },
           access_rules: [],
         });
@@ -357,6 +365,45 @@ describe('Console server inventory', () => {
         .filter((r) => r.searchParams.has('tools'))
         .every((r) => r.searchParams.get('server_id') === 's0')
     ).to.equal(true);
+  });
+
+  it('reloads a confirmed tool override and reads inheritance after clearing it', async () => {
+    await start('?server=s0');
+    await waitUntil(() => !!list(host())?.rows.length);
+    const root = list(host()).shadowRoot!;
+    click(root, '.action button');
+    const item = () =>
+      root
+        .querySelector('inspect-tool')
+        ?.shadowRoot?.querySelector('tool-list-item')?.shadowRoot;
+    const detailReads = () =>
+      reads.filter((url) => url.pathname.endsWith('/inventory/route0')).length;
+    const open = async () => {
+      await waitUntil(() => !!item()?.querySelector('[label="Tool settings"]'));
+      click(item()!, '[label="Tool settings"]');
+      await waitUntil(() => !!item()?.querySelector('sl-menu-item'));
+      click(item()!, 'sl-menu-item');
+      await waitUntil(() => !!item()?.querySelector('sl-radio-group'));
+      return item()!.querySelector('sl-radio-group')!;
+    };
+    for (const [before, after] of [
+      ['inherit', 'optional'],
+      ['optional', 'inherit'],
+    ]) {
+      const field = await open();
+      expect(field.value).to.equal(before);
+      field.value = after;
+      field.dispatchEvent(new Event('sl-change'));
+      const count = detailReads();
+      click(item()!, 'sl-dialog sl-button[variant=primary]');
+      await waitUntil(() => detailReads() > count);
+    }
+    expect((await open()).value).to.equal('inherit');
+    expect(override).to.equal(null);
+    expect(writes).to.eql([
+      '/tool-configurations/config',
+      '/tool-configurations/config',
+    ]);
   });
 
   it('retains the page after a failed count and never reports unavailable coverage as zero', async () => {

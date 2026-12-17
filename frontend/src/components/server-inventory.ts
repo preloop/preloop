@@ -215,6 +215,10 @@ export class InspectTool extends LitElement {
                   .detailView=${true}
                   .readOnly=${this.readonly}
                   .tool=${{ ...detail, source: 'mcp', schema: detail.input_schema }}
+                  @tool-updated=${() => {
+                    this.session.cache.invalidate('tool.detail');
+                    this.read();
+                  }}
                   .accessRules=${detail.access_rules ?? []}
                   @toggle-expand=${(e: Event) => {
                     const item = e.currentTarget as HTMLElement & {
