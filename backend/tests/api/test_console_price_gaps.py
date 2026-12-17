@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import pytest
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import console_price_gaps
 from preloop.models import models
-from preloop.models.crud import console_inbox, crud_user, price_gap
+from preloop.models.crud import console_inbox, crud_api_usage, crud_user, price_gap
 from preloop.services import price_gap_access
 from preloop.services.price_gap_access import ModelAccess, model_access
 
@@ -31,7 +32,7 @@ def unpriced(
     cost_source: str | None = None,
 ) -> models.ApiUsage:
     """Record one metered gateway request, unpriced unless ``cost`` is set."""
-    row = models.ApiUsage(
+    values = dict(
         account_id=user.account_id,
         user_id=user.id,
         endpoint="/v1/chat/completions",
@@ -49,9 +50,7 @@ def unpriced(
         cost_source=cost_source,
         timestamp=at.replace(tzinfo=None),
     )
-    db.add(row)
-    db.flush()
-    return row
+    return crud_api_usage.create(db, obj_in=values, commit=False)
 
 
 def model(
@@ -1350,6 +1349,75 @@ def test_inbox_count_is_partial_beyond_the_price_bound(
 
 INBOX = "/api/v1/console/inbox"
 LONG = "example/" + "l" * (255 - len("example/"))
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [LONG[:249], LONG[:250], LONG, LONG[:-6] + "/+?#%é", "🚀" * 255],
+    ids=["249", "250", "255", "encoded", "unicode"],
+)
+def test_full_price_id_round_trip(
+    client: TestClient, db_session: Session, test_user: models.User, alias: str
+) -> None:
+    """Dismiss and restore the exact linked notice, including encoded slashes."""
+    unpriced(db_session, test_user, alias)
+    item_id = f"price:{alias}"
+    path = f"{URL}/dismissals/{quote(item_id, safe='')}"
+    [item] = client.get(URL, params={"alias": alias}).json()["items"]
+    body = {"fingerprint": item["fingerprint"], "last_at": item["last_at"]}
+    response = client.put(path, json=body)
+    assert response.status_code == 200
+    assert response.json()["id"] == item_id
+    assert client.get(INBOX, params={"q": item_id}).json()["items"] == []
+    [hidden] = client.get(URL, params={"dismissed": "only"}).json()["items"]
+    assert hidden["id"] == item_id
+    assert client.delete(path).status_code == 204
+    [restored] = client.get(INBOX, params={"q": item_id}).json()["items"]
+    assert restored["id"] == item_id
+
+
+def test_oversize_price_id_rejected(client: TestClient) -> None:
+    """Neither write accepts an alias one character over the storage limit."""
+    path = f"{URL}/dismissals/price:{LONG}x"
+    body = {"fingerprint": "a" * 64, "last_at": DAY.isoformat()}
+    assert client.put(path, json=body).status_code == 422
+    assert client.delete(path).status_code == 422
+
+
+def test_long_dismissal_matches_only_the_same_person_alias_and_facts(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Keep distinct notices with the same first 255 characters independent."""
+    other = colleague(db_session, test_user)
+    shorter = LONG[:249]
+    unpriced(db_session, test_user, shorter)
+    unpriced(db_session, test_user, LONG)
+    [item] = client.get(URL, params={"alias": LONG}).json()["items"]
+    path = f"{URL}/dismissals/{item['id']}"
+    body = {"fingerprint": item["fingerprint"], "last_at": item["last_at"]}
+    assert client.put(path, json=body).status_code == 200
+    assert inbox_ids(db_session, test_user) == [f"price:{shorter}"]
+    assert set(inbox_ids(db_session, other)) == {f"price:{shorter}", f"price:{LONG}"}
+
+    # The timestamp stays the same, but the provider set changed.
+    unpriced(db_session, test_user, LONG, provider="another-example")
+    assert f"price:{LONG}" in inbox_ids(db_session, test_user)
+    assert client.put(path, json=body).status_code == 409
+
+
+def test_inbox_cursor_after_long_price_id(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A full Unicode alias at a page boundary must leave a usable cursor."""
+    alias = "🚀" * 255
+    unpriced(db_session, test_user, alias)
+    unpriced(db_session, test_user, LONG, at=DAY + timedelta(seconds=1))
+    params = {"kind": "limits", "limit": "1"}
+    first = client.get(INBOX, params=params).json()
+    assert first["items"][0]["id"] == f"price:{alias}"
+    page = client.get(INBOX, params={**params, "cursor": first["next_cursor"]})
+    assert page.status_code == 200
+    assert page.json()["items"][0]["id"] == f"price:{LONG}"
 
 
 def test_inbox_link_reaches_the_longest_alias(

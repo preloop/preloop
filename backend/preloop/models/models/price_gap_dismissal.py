@@ -1,12 +1,13 @@
 """Per-person dismissal of an unpriced-model advisory."""
 
-from datetime import datetime
 import uuid
+from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
+from preloop.models.gateway_usage import PRICE_GAP_ITEM_ID_MAX_LENGTH
 from preloop.models.models.base import Base
 
 
@@ -51,7 +52,7 @@ class PriceGapDismissal(Base):
         nullable=False,
     )
     item_id: Mapped[str] = mapped_column(
-        String(255),
+        String(PRICE_GAP_ITEM_ID_MAX_LENGTH),
         nullable=False,
         comment="Inbox item id of the gap: 'price:<model alias>'",
     )

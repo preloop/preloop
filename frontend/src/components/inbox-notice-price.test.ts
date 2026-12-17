@@ -212,16 +212,17 @@ describe('inbox-notice: unpriced models', () => {
     ).not.to.exist;
   });
 
-  it('dismisses for this person only and keeps a receipt with Undo', async () => {
-    fetchStub.resolves(json({ id: `price:${ALIAS}` }));
-    const element = await mount(gapRow());
+  it('dismisses a full-length alias for this person and keeps a receipt with Undo', async () => {
+    const alias = 'example/%2F+#?'.padEnd(255, 'x');
+    const id = `price:${alias}`;
+    fetchStub.resolves(json({ id }));
+    const element = await mount({ ...gapRow({ model: alias }), id });
     button(element, 'Dismiss for me')!.click();
     await waitUntil(() => text(element).includes('Dismissed for you'));
     const [url, init] = fetchStub.firstCall.args as [string, RequestInit];
-    expect(url).to.contain(
-      '/api/v1/console/price-gaps/dismissals/' +
-        encodeURIComponent(`price:${ALIAS}`)
-    );
+    const path =
+      '/api/v1/console/price-gaps/dismissals/' + encodeURIComponent(id);
+    expect(url).to.contain(path);
     expect(init.method).to.equal('PUT');
     expect(JSON.parse(String(init.body))).to.deep.equal({
       fingerprint: 'a'.repeat(64),
@@ -237,6 +238,7 @@ describe('inbox-notice: unpriced models', () => {
     fetchStub.resolves(json(null, 204));
     button(element, 'Undo')!.click();
     await waitUntil(() => text(element).includes('Dismiss for me'));
+    expect(fetchStub.firstCall.args[0]).to.contain(path);
     expect((fetchStub.firstCall.args[1] as RequestInit).method).to.equal(
       'DELETE'
     );
