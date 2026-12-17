@@ -83,7 +83,12 @@ def _ensure_can_share(db: Session, *, account: Account, user: User) -> None:
 
 
 def _load_visible(
-    db: Session, *, account: Account, user: User, saved_search_id: UUID
+    db: Session,
+    *,
+    account: Account,
+    user: User,
+    saved_search_id: UUID,
+    for_update: bool = False,
 ) -> SessionSavedSearch:
     """Load a saved search the caller may see, or refuse with a 404.
 
@@ -96,6 +101,7 @@ def _load_visible(
         account_id=account.id,
         user_id=user.id,
         saved_search_id=saved_search_id,
+        for_update=for_update,
     )
     if saved is None:
         raise HTTPException(
@@ -155,13 +161,14 @@ def _create(
             max_snippets_per_session=payload.max_snippets_per_session,
             include_snippet_text=payload.include_snippet_text,
             visibility=payload.visibility,
-            commit=True,
         )
     except SessionSavedSearchNameConflictError as conflict:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(conflict)
         ) from conflict
-    return saved_search_service.to_read(saved, caller_user_id=user.id)
+    response = saved_search_service.to_read(saved, caller_user_id=user.id)
+    crud_session_saved_search.commit(db)
+    return response
 
 
 def _update(
@@ -203,14 +210,15 @@ def _update(
         # edit. Nothing is pinned either way.
         values["ranking_identity"] = ranking_identity()
     try:
-        updated = crud_session_saved_search.update_owned(
-            db, saved=saved, values=values, commit=True
-        )
+        updated = crud_session_saved_search.update_owned(db, saved=saved, values=values)
     except SessionSavedSearchNameConflictError as conflict:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(conflict)
         ) from conflict
-    return saved_search_service.to_read(updated, caller_user_id=user.id)
+    # Snapshot this edit before releasing the lock to a newer writer.
+    response = saved_search_service.to_read(updated, caller_user_id=user.id)
+    crud_session_saved_search.commit(db)
+    return response
 
 
 def _changes_the_question(values: Dict[str, Any]) -> bool:
@@ -236,7 +244,7 @@ def _run(
 ) -> SessionSavedSearchRunResponse:
     """Re-run a saved search and commit its run counters."""
     saved = _load_visible(
-        db, account=account, user=user, saved_search_id=saved_search_id
+        db, account=account, user=user, saved_search_id=saved_search_id, for_update=True
     )
     response = saved_search_service.run_saved_search(
         db,
