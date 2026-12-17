@@ -520,6 +520,8 @@ export async function fetchWithTimeout(
  * The flag is not sent to the server and does not change the request.
  */
 export interface AuthFetchOptions extends RequestInit {
+  /** A reviewed write must be checked again after a session change. */
+  retryAuth?: boolean;
   passive?: boolean;
 }
 
@@ -752,7 +754,7 @@ async function performFetchWithAuth(
 ): Promise<Response> {
   // `passive` is a rule about this console, not about the request: strip it
   // here so nothing downstream can mistake it for a fetch option.
-  const { passive: isPassive, ...options } = requested;
+  const { passive: isPassive, retryAuth = true, ...options } = requested;
   const passive = isPassive === true;
   let accessToken = localStorage.getItem('accessToken');
 
@@ -789,7 +791,7 @@ async function performFetchWithAuth(
   const overviewResponse = overviewRead ? await overviewRead : null;
   let response = overviewResponse ?? (await fetch(url, options));
 
-  if (response.status === 401) {
+  if (response.status === 401 && retryAuth) {
     // Check if the 401 is actually a gateway upstream error (e.g., invalid Anthropic or OpenAI API key).
     // Gateway errors return a JSON envelope with an 'error' object rather than FastAPI's 'detail'.
     let isUpstreamGatewayError = false;
@@ -7967,10 +7969,14 @@ export async function getTools(): Promise<any[]> {
   return response.json();
 }
 
-export async function createToolConfiguration(config: any): Promise<any> {
+export async function createToolConfiguration(
+  config: any,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
+): Promise<any> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/tool-configurations',
     {
+      retryAuth: request.retryAuth,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
@@ -8166,11 +8172,13 @@ async function accessRuleError(
 
 export async function createAccessRule(
   configId: string,
-  rule: AccessRuleCreate
+  rule: AccessRuleCreate,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<AccessRule> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/tool-configurations/${configId}/access-rules`,
     {
+      retryAuth: request.retryAuth,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8186,11 +8194,13 @@ export async function createAccessRule(
 
 export async function updateAccessRule(
   ruleId: string,
-  rule: AccessRuleUpdate
+  rule: AccessRuleUpdate,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<AccessRule> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/access-rules/${ruleId}`,
     {
+      retryAuth: request.retryAuth,
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8204,10 +8214,14 @@ export async function updateAccessRule(
   return response.json();
 }
 
-export async function deleteAccessRule(ruleId: string): Promise<void> {
+export async function deleteAccessRule(
+  ruleId: string,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
+): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/access-rules/${ruleId}`,
     {
+      retryAuth: request.retryAuth,
       method: 'DELETE',
     }
   );
@@ -8389,11 +8403,13 @@ export async function listModelIORules(): Promise<ModelIORule[]> {
 }
 
 export async function createModelIORule(
-  rule: ModelIORule
+  rule: ModelIORule,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<ModelIORule> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/policies/model-io-rules',
     {
+      retryAuth: request.retryAuth,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8410,11 +8426,13 @@ export async function createModelIORule(
 
 export async function updateModelIORule(
   ruleId: string,
-  rule: ModelIORule
+  rule: ModelIORule,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<ModelIORule> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/policies/model-io-rules/${encodeURIComponent(ruleId)}`,
     {
+      retryAuth: request.retryAuth,
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8450,10 +8468,13 @@ export async function patchModelIORule(
   return response.json();
 }
 
-export async function deleteModelIORule(ruleId: string): Promise<void> {
+export async function deleteModelIORule(
+  ruleId: string,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
+): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/policies/model-io-rules/${encodeURIComponent(ruleId)}`,
-    { method: 'DELETE' }
+    { retryAuth: request.retryAuth, method: 'DELETE' }
   );
   if (!response.ok) {
     throw new Error('Failed to delete model I/O rule');
@@ -10265,6 +10286,8 @@ export interface PolicyExampleCheck {
 }
 
 export interface PolicyToolMatch {
+  /** Risk if a scoped generated decision is revised to Allow. */
+  allow_warning?: string | null;
   server: string;
   tool: string;
   action: string;
@@ -10325,6 +10348,7 @@ async function generatedPolicyOrThrow(
 }
 
 export async function generatePolicy(options: {
+  retryAuth?: boolean;
   prompt: string;
   includeCurrentConfig?: boolean;
   scopeMcpServerName?: string;
@@ -10332,6 +10356,7 @@ export async function generatePolicy(options: {
   signal?: AbortSignal;
 }): Promise<GeneratedPolicy> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/policies/generate', {
+    retryAuth: options.retryAuth,
     method: 'POST',
     signal: options.signal,
     headers: { 'Content-Type': 'application/json' },

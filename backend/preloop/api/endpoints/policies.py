@@ -2007,6 +2007,7 @@ class PolicyToolMatch(BaseModel):
     tool: str
     action: str
     write_warning: str | None = None
+    allow_warning: str | None = None
 
 
 class GeneratePolicyResponse(BaseModel):

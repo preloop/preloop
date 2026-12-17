@@ -67645,6 +67645,16 @@ components:
           anyOf:
           - $ref: '#/components/schemas/ModelIORule'
           - type: 'null'
+        expected_rule:
+          anyOf:
+          - $ref: '#/components/schemas/ModelIORule'
+          - type: 'null'
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
       additionalProperties: false
       type: object
       required:
@@ -70954,6 +70964,11 @@ components:
           - type: string
           - type: 'null'
           title: Write Warning
+        allow_warning:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Allow Warning
       type: object
       required:
       - server
@@ -74381,6 +74396,73 @@ components:
       - effective_requests
       title: ReviewTimings
       description: Recorded durations in seconds; absent observations remain null.
+    ReviewedRule:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        priority:
+          type: integer
+          title: Priority
+        action:
+          type: string
+          title: Action
+        condition_expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Condition Expression
+        condition_type:
+          type: string
+          title: Condition Type
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+        approval_workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Approval Workflow Id
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - priority
+      - action
+      - condition_expression
+      - condition_type
+      - is_enabled
+      title: ReviewedRule
+      description: The rule or insertion anchor seen in the editor's tool inventory.
+    ReviewedTarget:
+      properties:
+        server_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Server Id
+        config_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Config Id
+        rule:
+          anyOf:
+          - $ref: '#/components/schemas/ReviewedRule'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      title: ReviewedTarget
+      description: Identity behind one name-based policy operation.
     ReviewerAttempt:
       properties:
         id:
@@ -83345,6 +83427,20 @@ components:
           maxItems: 100
           minItems: 1
           title: Operations
+        expected_targets:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ReviewedTarget'
+            type: array
+            maxItems: 100
+          - type: 'null'
+          title: Expected Targets
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
       additionalProperties: false
       type: object
       required:
