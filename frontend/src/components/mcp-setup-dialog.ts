@@ -11,6 +11,7 @@ import './upstream-connections';
 import type { MCPServer } from './mcp-server-card';
 import './preloop-deploy-wizard';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import type { ToolSet } from '../services/tool-sets';
 import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
@@ -116,6 +117,7 @@ export class MCPSetupDialog extends LitElement {
   ];
   @property({ attribute: false }) servers: MCPServer[] = [];
   @property({ attribute: false }) assignedSets: string[] = [];
+  @property({ attribute: false }) selectedSet: ToolSet | null = null;
   @property() setSlug = '';
   @property({ type: Boolean }) open = false;
   @state() private client: McpSetupClientId = 'claude-code';
@@ -197,7 +199,8 @@ export class MCPSetupDialog extends LitElement {
               initial-path="custom"
               initial-usage="mcp"
               .discovery=${this.discovery}
-              .initialSetSlug=${this.setSlug}
+              .initialSet=${this.selectedSet}
+              .initialSetSlug=${this.selectedSet?.slug ?? (this.assignedSets.length ? '' : this.setSlug)}
               @deploy-cancel=${() => (this.custom = false)}
               @deploy-wizard-done=${() => this.dispatchEvent(new CustomEvent('close'))}
             ></preloop-deploy-wizard>`

@@ -3,7 +3,11 @@ import {
   isNewConsole,
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
-import { toolSetRequest, type MemberAccess } from '../../services/tool-sets';
+import {
+  toolSetRequest,
+  type MemberAccess,
+  type ToolSet,
+} from '../../services/tool-sets';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -291,7 +295,7 @@ export class ToolsView extends LitElement {
   @state() private mcpSetupInventoryReady = false;
   @state() private showSetupDialog = false;
   @state() private features: { [key: string]: boolean | string[] } = {};
-  @state() private toolSetSlug = '';
+  @state() private selectedToolSet: ToolSet | null = null;
   @state() private activeTab: ToolsTab = 'mcp';
   @state() private viewMode: ListViewMode = loadViewMode(VIEW_MODE_KEY);
   @state() private filters: ToolsFilters = { ...EMPTY_FILTERS };
@@ -3970,8 +3974,8 @@ export class ToolsView extends LitElement {
                   <tool-sets-panel
                     .tools=${this.tools}
                     .servers=${this.mcpServers}
-                    @tool-set-changed=${(e: CustomEvent<string>) => {
-                      this.toolSetSlug = e.detail;
+                    @tool-set-changed=${(e: CustomEvent<ToolSet | null>) => {
+                      this.selectedToolSet = e.detail;
                     }}
                   ></tool-sets-panel>
                 </div>`
@@ -4003,13 +4007,14 @@ export class ToolsView extends LitElement {
                       servers you can access.
                     </p>`
                 : (sets && isNewConsole()) ||
-                    (this.toolSetSlug && this.activeTab !== 'clients')
+                    (this.selectedToolSet && this.activeTab !== 'clients')
                   ? nothing
                   : this._renderTabs()
           }
           <mcp-setup-dialog
             .servers=${this.visibleServers}
-            .setSlug=${this.toolSetSlug || this.assignments[0]?.slug || ''}
+            .selectedSet=${this.selectedToolSet}
+            .setSlug=${this.selectedToolSet?.slug || this.assignments[0]?.slug || ''}
             .assignedSets=${this.assignments.map((a) => a.name)}
             ?open=${this.showSetupDialog}
             @close=${() => (this.showSetupDialog = false)}
