@@ -25,7 +25,8 @@ import {
   type Review,
 } from './extension-evidence';
 import { when } from '../views/authed/agent-collection';
-import { pressConsoleLink } from '../console-transition';
+import { focusConsoleHeading, pressConsoleLink } from '../console-transition';
+import { plural } from '../views/authed/grouped-list';
 import './extension-bulk-review';
 
 @customElement('extension-definition')
@@ -126,6 +127,13 @@ export class ExtensionDefinition extends LitElement {
       this.off = this.session.cache.onDispose(() => this.revoke());
       if (this.allowed) void this.load();
     }
+  }
+  /** The frame cannot reach this title, so take a cold load's focus here.
+   * Leave focus alone when a person or the frame has already moved it. */
+  protected firstUpdated(): void {
+    const heading = this.renderRoot.querySelector<HTMLElement>('h1');
+    if (heading && document.activeElement === document.body)
+      focusConsoleHeading(heading);
   }
   disconnectedCallback(): void {
     this.off?.();
@@ -313,7 +321,7 @@ export class ExtensionDefinition extends LitElement {
           <h1 tabindex="-1">${name}</h1>
           <div class="state">
             ${label(k)} · ${agentKindLabel(k.agent_kind)} ·
-            ${r ? html`${decisionLabel(r)} · ${r.devices.length} devices${r.delivered ? ' · ' + r.delivered + ' current settings receipts' : ''}` : html`<sl-skeleton effect="none"></sl-skeleton>`}
+            ${r ? html`${decisionLabel(r)} · ${plural(r.devices.length, 'device')}${r.delivered ? ' · ' + plural(r.delivered, 'current settings receipt') : ''}` : html`<sl-skeleton effect="none"></sl-skeleton>`}
           </div>
         </div>
         <sl-button
