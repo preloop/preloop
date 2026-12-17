@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 import { invalidateUserProfileCache } from '../../api';
 import { toolSetRequest } from '../../services/tool-sets';
 import type { PreloopDeployWizard } from '../../components/preloop-deploy-wizard';
@@ -28,6 +29,7 @@ describe('Classic Tools → Connect an agent', () => {
   let callers: (typeof owner)[];
   let user: typeof profile;
   let identity: () => Promise<Response>;
+  let access: () => Promise<Response>;
   let catalogue: boolean;
   let choices: () => Promise<Response>;
   let requests: unknown[];
@@ -37,6 +39,7 @@ describe('Classic Tools → Connect an agent', () => {
     sets = [documents];
     user = profile;
     identity = async () => Response.json(user);
+    access = async () => Response.json({ can_manage: true, assignments: [] });
     callerReads = 0;
     callers = [owner];
     catalogue = true;
@@ -49,8 +52,7 @@ describe('Classic Tools → Connect an agent', () => {
         return Response.json({ detail: 'Refused by fixture' }, { status: 409 });
       }
       if (url.endsWith('/auth/users/me')) return identity();
-      if (url.endsWith('/tool-sets/mine'))
-        return Response.json({ can_manage: true, assignments: [] });
+      if (url.endsWith('/tool-sets/mine')) return access();
       if (url.endsWith('/tool-sets/callers')) {
         callerReads++;
         return Response.json(callers);
@@ -79,7 +81,7 @@ describe('Classic Tools → Connect an agent', () => {
     );
   }
 
-  async function selectDocuments(): Promise<MCPSetupDialog> {
+  async function selectSet(): Promise<ToolsView> {
     const view = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     const root = view.shadowRoot!;
     const panel = (): ShadowRoot | null | undefined =>
@@ -89,6 +91,12 @@ describe('Classic Tools → Connect an agent', () => {
     field.value = documents.id;
     field.dispatchEvent(new Event('change'));
     await view.updateComplete;
+    return view;
+  }
+
+  async function selectDocuments(): Promise<MCPSetupDialog> {
+    const view = await selectSet();
+    const root = view.shadowRoot!;
     const connect = Array.from(root.querySelectorAll('sl-button')).find(
       (button) => button.textContent?.includes('Connect an agent')
     )!;
@@ -98,6 +106,83 @@ describe('Classic Tools → Connect an agent', () => {
     expect(dialog.setSlug).to.equal('docs');
     expect(dialog.shadowRoot!.textContent).to.include('/mcp/v1/sets/docs');
     return dialog;
+  }
+
+  for (const result of ['retained', 'denied', 'member', 'changed account']) {
+    it(`reconciles the selected set after a setup refresh (${result})`, async () => {
+      const previous = location.href;
+      history.replaceState({}, '', '/console/tools?setup=mcp');
+      const view = await selectSet().finally(() =>
+        history.replaceState({}, '', previous)
+      );
+      const root = view.shadowRoot!;
+      const connect = root.querySelector<SlButton>('[data-connect-agent]')!;
+      const dialog = root.querySelector<MCPSetupDialog>('mcp-setup-dialog')!;
+      const guide = root.querySelector('mcp-connection-setup')!;
+      const refresh = Array.from(
+        guide.shadowRoot!.querySelectorAll('sl-button')
+      ).find((button) => button.textContent?.includes('Refresh setup status'))!;
+      let finish!: (response: Response) => void;
+      access = () => new Promise((resolve) => (finish = resolve));
+      if (result === 'changed account') {
+        user = { ...profile, account_id: 'workspace-b' };
+        invalidateUserProfileCache();
+      }
+      refresh.click();
+      await view.updateComplete;
+      expect(connect.disabled).to.be.true;
+      finish(
+        result === 'denied'
+          ? new Response(null, { status: 403 })
+          : Response.json({
+              can_manage: result !== 'member',
+              assignments:
+                result === 'member'
+                  ? [
+                      {
+                        name: 'Reports',
+                        slug: 'reports',
+                        source: 'member',
+                        label: 'Member',
+                        enabled: true,
+                      },
+                    ]
+                  : [],
+            })
+      );
+      await waitUntil(() => !refresh.loading);
+      if (result === 'retained') {
+        expect(connect.disabled).to.be.false;
+        expect(dialog.selectedSet?.id).to.equal(documents.id);
+        expect(dialog.setSlug).to.equal(documents.slug);
+      } else {
+        expect(dialog.selectedSet).to.be.null;
+        expect(dialog.setSlug).to.equal(result === 'member' ? 'reports' : '');
+        expect(connect.disabled).to.be.true;
+        connect.click();
+        await view.updateComplete;
+        expect(dialog.open).to.be.false;
+        expect(root.querySelector('tools-editor-component')).to.exist;
+        const panel = root.querySelector('tool-sets-panel');
+        if (result === 'changed account') {
+          expect(panel!.shadowRoot!.querySelector('select')!.value).to.equal(
+            ''
+          );
+        } else {
+          expect(panel).to.be.null;
+        }
+        const notice = root.querySelector('[role="alert"]')!;
+        expect(notice.textContent).to.contain('selected tool set');
+        if (result === 'member') {
+          notice.querySelector('sl-button')!.click();
+          await view.updateComplete;
+          expect(connect.disabled).to.be.false;
+          expect(root.activeElement).to.equal(connect);
+          expect(dialog.selectedSet).to.be.null;
+        }
+      }
+      expect(requests).to.be.empty;
+    });
   }
 
   async function custom(dialog: MCPSetupDialog): Promise<PreloopDeployWizard> {
