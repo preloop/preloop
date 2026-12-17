@@ -2,6 +2,8 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession, type ConsoleSession } from '../console-session';
+import { Router } from '../router';
+import type { MemberAccess } from '../services/tool-sets';
 import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
@@ -40,6 +42,24 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
   let reads: string[];
   let writes: string[];
   let view: ToolsView;
+  let mine: MemberAccess;
+  let router: Router | undefined;
+  let failed: string;
+  let hold: Promise<void> | undefined;
+  const directory = (): ShadowRoot | undefined =>
+    inner('tool-sets-panel')?.querySelector('tool-set-directory')?.shadowRoot ??
+    undefined;
+  const wizard = (): ShadowRoot | null | undefined =>
+    directory()?.querySelector('grant-access-wizard')?.shadowRoot;
+  const choices = (): number =>
+    wizard()?.querySelectorAll('input[name=path]').length ?? 0;
+  const connect = (): void => {
+    inner('server-inventory')!
+      .querySelector('sl-menu')!
+      .dispatchEvent(
+        new CustomEvent('sl-select', { detail: { item: { value: 'agent' } } })
+      );
+  };
   const root = (): ShadowRoot => view.shadowRoot!;
   const inner = (tag: string): ShadowRoot | null | undefined =>
     root().querySelector(tag)?.shadowRoot;
@@ -71,6 +91,9 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     setConsoleSession(session);
     reads = [];
     writes = [];
+    mine = { can_manage: true, assignments: [] };
+    failed = '';
+    hold = undefined;
     localStorage.setItem('accessToken', 'test');
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(
@@ -83,6 +106,11 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
         return Response.json({});
       }
       reads.push(path + url.search);
+      if (failed === path) return Response.json({}, { status: 503 });
+      if (path === '/roles') return Response.json({ roles: [] });
+      if (path === '/teams') return Response.json({ teams: [] });
+      if (path === '/tool-sets/callers' || path === '/upstream-connections')
+        return Response.json([]);
       if (path === '/auth/users/me')
         return Response.json({
           id: 'u1',
@@ -96,6 +124,11 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
           defaults: { native_tool_approvals: 'enforce' },
           override_agent_ids: [],
         });
+      if (path === '/tools/summary' && mine.assignments.length)
+        return Response.json([
+          builtin('read', { in_tool_sets: true }),
+          builtin('update', { in_tool_sets: false }),
+        ]);
       if (path === '/tools/summary')
         return Response.json([
           builtin('search'),
@@ -106,8 +139,11 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
         return Response.json([
           { id: 's1', name: 'Docs', status: 'active', auth_type: 'none' },
         ]);
-      if (path === '/tool-sets/mine')
-        return Response.json({ can_manage: true, assignments: [] });
+      if (path === '/tool-sets/mine') {
+        const snapshot = Response.json(mine);
+        await hold;
+        return snapshot;
+      }
       if (url.searchParams.get('count') === 'true')
         return Response.json({ total: 2, matched: 2, tools: 2, no_rule: 0 });
       if (path === '/mcp-servers/inventory' && url.searchParams.has('servers'))
@@ -122,6 +158,8 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     });
   });
   afterEach(() => {
+    router?.unsubscribe();
+    router = undefined;
     sinon.restore();
     resetConsolePreferencesForTest();
     setConsoleSession(null);
@@ -238,14 +276,248 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     expect(writes).to.deep.equal([]);
   });
 
-  it('opens access setup on the tool set directory', async () => {
-    await start('?setup=access');
-    await waitUntil(() => root().querySelector('tool-sets-panel'));
-    const panel = root().querySelector('tool-sets-panel') as unknown as {
-      session?: ConsoleSession;
-    };
-    expect(panel.session).to.equal(session);
+  it('opens a real choice from Give access and restores the filtered directory on Back', async () => {
+    setNewConsoleForTest(true);
+    const url = '/console/tools/tool-sets?q=docs&state=active#saved';
+    history.replaceState(null, '', url);
+    const outlet = await fixture<HTMLDivElement>(html`<div></div>`);
+    router = new Router(outlet);
+    await router.setRoutes(
+      ['/console/tools', '/console/tools/tool-sets'].map((path) => ({
+        path,
+        component: 'tools-view',
+      }))
+    );
+    view = outlet.querySelector('tools-view')!;
+    const give = (): HTMLAnchorElement | null | undefined =>
+      directory()
+        ?.querySelector('sl-button[href="/console/tools?setup=access"]')
+        ?.shadowRoot?.querySelector('a');
+    await waitUntil(() => give());
+    give()!.click();
+    await waitUntil(() => {
+      view = outlet.querySelector('tools-view')!;
+      return choices() === 2;
+    });
+    expect(location.search).to.equal('?setup=access');
+    await waitUntil(() => wizard()?.activeElement?.matches('input[name=path]'));
+    expect(wizard()!.textContent).to.contain('An agent');
     expect(root().querySelector('view-header')).to.not.exist;
+    history.back();
+    await waitUntil(() => {
+      view = outlet.querySelector('tools-view')!;
+      return location.href.endsWith(url) && give() && !wizard();
+    });
+    await waitUntil(() => give()?.matches(':focus'));
+    history.forward();
+    await waitUntil(() => {
+      view = outlet.querySelector('tools-view')!;
+      return choices() === 2;
+    });
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('clears only setup on cancel from a saved nested link and keeps other bookmarks', async () => {
+    await start('/tool-sets?setup=access&q=docs#saved');
+    await waitUntil(() => choices() === 2);
+    [...wizard()!.querySelectorAll('sl-button')]
+      .find((b) => b.textContent?.trim() === 'Cancel')!
+      .click();
+    await waitUntil(() => !wizard());
+    expect(location.href).to.match(/\/tools\/tool-sets\?q=docs#saved$/);
+    expect(directory()?.querySelector('sl-dialog')).to.be.null;
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('links Open Tool sets to the directory without opening Give access', async () => {
+    await start('?setup=mcp&setup_service=s1');
+    const link = (): HTMLAnchorElement | null | undefined =>
+      inner('connection-setup-page')
+        ?.querySelector('mcp-connection-setup')
+        ?.shadowRoot?.querySelector('a[href="/console/tools/tool-sets"]');
+    await waitUntil(() => link());
+    expect(link()!.textContent).to.contain('Open Tool sets');
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('denies a member bookmark before fetching administrative choices', async () => {
+    mine.can_manage = false;
+    await start('?setup=access');
+    await waitUntil(() => directory()?.textContent?.includes('account admin'));
+    expect(directory()?.querySelector('sl-button[href*="setup=access"]')).not.to
+      .exist;
+    expect(choices()).to.equal(0);
+    expect(reads).not.to.include('/tool-sets/callers');
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('keeps an advanced setup bookmark on the guided route and rejects a missing saved selection', async () => {
+    await start('?editor=advanced&setup=access&set=missing');
+    await waitUntil(() => choices() === 2);
+    expect(root().querySelector('view-header')).not.to.exist;
+    wizard()!.querySelector('sl-button[variant=primary]')!.click();
+    await waitUntil(() => wizard()?.textContent?.includes('enabled tool set'));
+    expect(
+      wizard()!.querySelector('sl-button[variant=primary]')
+    ).to.have.property('disabled', true);
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('does not request the directory or grant choices without Tools permission', async () => {
+    session.permissions = [];
+    await start('?setup=access');
+    await waitUntil(() => directory()?.querySelector('[role=alert]'));
+    expect(choices()).to.equal(0);
+    expect(reads).to.deep.equal([]);
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('retries a failed read without allowing an incomplete grant, then clears on revocation', async () => {
+    failed = '/tool-sets/callers';
+    await start('?setup=access&tab=clients');
+    await waitUntil(() => wizard()?.querySelector('[role=alert]'));
+    expect(choices()).to.equal(0);
+    expect(wizard()?.textContent).not.to.include('Next');
+    failed = '';
+    [...wizard()!.querySelectorAll('sl-button')]
+      .find((b) => b.textContent?.trim() === 'Retry')!
+      .click();
+    await waitUntil(() => choices() === 2);
+    session.cache.dispose();
+    await waitUntil(() => !wizard());
+    expect(root().textContent).to.include('Access changed');
+    expect(writes).to.deep.equal([]);
+  });
+
+  const direct = {
+    name: 'Reports',
+    source: 'member' as const,
+    label: 'Direct',
+    enabled: true,
+    slug: 'reports',
+  };
+  const inherited = {
+    name: 'Review',
+    source: 'team' as const,
+    label: 'Support',
+    enabled: true,
+    slug: 'review',
+  };
+  it('opens the general setup with verified direct and inherited limits for non-managers', async () => {
+    mine = { can_manage: false, assignments: [direct, inherited] };
+    await start('');
+    expect(inner('server-inventory')?.textContent).to.include(
+      'What you can call'
+    );
+    connect();
+    const dialog = (): ShadowRoot | null | undefined =>
+      inner('mcp-setup-dialog');
+    await waitUntil(() => dialog()?.querySelector('pre'));
+    expect(dialog()!.textContent).to.contain('Reports, Review');
+    expect(dialog()!.querySelector('pre')!.textContent).to.contain(
+      '/mcp/v1/sets/reports'
+    );
+    expect(reads).not.to.include('/tool-sets');
+    session.cache.dispose();
+    await waitUntil(() => !dialog());
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('never substitutes the account URL for disabled or unavailable limits', async () => {
+    mine.assignments = [direct, { ...inherited, enabled: false }];
+    await start('');
+    connect();
+    await waitUntil(() => root().textContent?.includes('disabled'));
+    expect(inner('mcp-setup-dialog')).not.to.exist;
+    failed = '/tool-sets/mine';
+    connect();
+    await waitUntil(() => root().textContent?.includes('Could not verify'));
+    expect(inner('mcp-setup-dialog')).not.to.exist;
+    failed = '';
+    mine.assignments = [];
+    [...root().querySelectorAll('sl-button')]
+      .find((b) => b.textContent?.trim() === 'Retry')!
+      .click();
+    await waitUntil(() => inner('mcp-setup-dialog')?.querySelector('pre'));
+    expect(
+      inner('mcp-setup-dialog')!.querySelector('pre')!.textContent
+    ).not.to.include('/sets/');
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('discards late connection context after navigating to the directory', async () => {
+    mine.assignments = [direct];
+    await start('');
+    let release!: () => void;
+    hold = new Promise((resolve) => (release = resolve));
+    connect();
+    await waitUntil(() => reads.includes('/tool-sets/mine'));
+    expect(inner('mcp-setup-dialog')).not.to.exist;
+    history.pushState(null, '', '/console/tools/tool-sets');
+    view.onAfterEnter();
+    mine.assignments = [inherited];
+    release();
+    await waitUntil(() => directory()?.textContent?.includes('Team Support'));
+    expect(inner('mcp-setup-dialog')).not.to.exist;
+    expect(directory()?.textContent).not.to.contain('Reports');
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('rechecks a team endpoint on reopen and rejects an incomplete assignment', async () => {
+    mine.assignments = [inherited];
+    await start('');
+    connect();
+    await waitUntil(() => inner('mcp-setup-dialog')?.querySelector('pre'));
+    expect(
+      inner('mcp-setup-dialog')!.querySelector('pre')!.textContent
+    ).to.contain('/sets/review');
+    root()
+      .querySelector('mcp-setup-dialog')!
+      .dispatchEvent(new CustomEvent('close'));
+    await view.updateComplete;
+    mine.assignments = [{ ...inherited, slug: '' }];
+    connect();
+    await waitUntil(() => root().textContent?.includes('Could not verify'));
+    expect(inner('mcp-setup-dialog')).not.to.exist;
+    expect(reads.filter((r) => r === '/tool-sets/mine')).to.have.length(2);
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('follows What you can call to the server-computed intersection and keeps the full catalogue separate', async () => {
+    mine = { can_manage: false, assignments: [direct, inherited] };
+    await start('');
+    const link = inner('server-inventory')!.querySelector<HTMLAnchorElement>(
+      'a[href="/console/tools?editor=advanced"]'
+    )!;
+    history.replaceState(null, '', link.href);
+    view.onAfterEnter();
+    const tools = (): string[] =>
+      (root().querySelector('tools-editor-component')?.tools ?? []).map(
+        (tool) => tool.name
+      );
+    await waitUntil(() => root().textContent?.includes('Team Support'));
+    expect(root().textContent).to.include('Direct assignment');
+    expect(tools()).to.deep.equal(['read']);
+    root().querySelector<HTMLElement>('[data-catalogue]')!.click();
+    await view.updateComplete;
+    expect(tools()).to.deep.equal(['read', 'update']);
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('keeps the nested connections destination independent of a setup query', async () => {
+    history.replaceState(null, '', '/console/agents/connections?setup=access');
+    setNewConsoleForTest(true);
+    view = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => root().querySelector('connections-view'));
+    expect(wizard()).not.to.exist;
+    expect(reads).not.to.include('/tool-sets/callers');
+  });
+
+  it('does not open the directory wizard when the new console is off', async () => {
+    await start('?setup=access', false);
+    await waitUntil(() => root().querySelector('view-header'));
+    expect(directory()).not.to.exist;
+    expect(writes).to.deep.equal([]);
   });
 
   it('sends repeated server filters as lists and shows each value', async () => {

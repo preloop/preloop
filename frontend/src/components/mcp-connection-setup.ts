@@ -38,6 +38,8 @@ export class McpConnectionSetup extends LitElement {
   @property({ type: Boolean }) setupBlocked = false;
   @property({ type: Boolean }) loading = false;
   @property() assignedSlug = '';
+  @property() toolSetsHref = '';
+  @property() assignmentBlocker = '';
   @property() serverId = '';
   @state() private sets: ToolSet[] | null = null;
   @state() private setStatus: 'loading' | 'ready' | 'denied' | 'error' =
@@ -472,8 +474,9 @@ export class McpConnectionSetup extends LitElement {
                   the set to the caller to restrict access across endpoints.
                 </p>
                 <a
-                  href="#mcp-setup-tool-sets"
+                  href=${this.toolSetsHref || '#mcp-setup-tool-sets'}
                   @click=${(event: Event) => {
+                    if (this.toolSetsHref) return;
                     event.preventDefault();
                     this.send('setup-open-tool-sets');
                   }}
@@ -496,13 +499,14 @@ export class McpConnectionSetup extends LitElement {
                 ${sets.length ? nothing : html`<p>No enabled set with individual tools for this service. Refresh setup status after saving changes.</p>`}`
             : html`<p role="status">
                 ${
-                  this.setStatus === 'denied'
+                  this.assignmentBlocker ||
+                  (this.setStatus === 'denied'
                     ? this.assignedSlug
                       ? 'Your assigned tool sets limit access through this endpoint.'
                       : 'An account administrator can grant individual tools or assign a restricted tool set. The account endpoint uses your current access, which may include other tools.'
                     : this.setStatus === 'error'
                       ? 'Blocked: tool sets could not be loaded. Refresh setup status to retry.'
-                      : 'Checking tool set access…'
+                      : 'Checking tool set access…')
                 }
               </p>`
         }
@@ -516,6 +520,7 @@ export class McpConnectionSetup extends LitElement {
     set: ToolSet | undefined,
     toolCount: number
   ): string {
+    if (this.assignmentBlocker) return this.assignmentBlocker;
     if (!this.inventoryReady) return 'Service inventory is unavailable.';
     if (!server) return 'Choose a service first.';
     if (
