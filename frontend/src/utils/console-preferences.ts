@@ -83,8 +83,11 @@ const defaults: ConsolePreferences = {
   sections: {},
   home_tab: null,
 };
-const listeners = new Set<() => void>();
+export type PreferenceChange = 'preferences' | 'reset';
+type PreferenceListener = (change: PreferenceChange) => void;
+const listeners = new Set<PreferenceListener>();
 const invalidationKey = 'preloop.console.changed';
+const FRAME_CHOICE_TIMEOUT_MS = 1000;
 let framesReady = false;
 let preferences = defaults;
 const optimistic = new Set<ConsolePreferenceUpdate>();
@@ -133,29 +136,36 @@ export function consoleSwitchState():
   return pending ? 'saving' : 'ready';
 }
 
-export function subscribeConsolePreferences(listener: () => void): () => void {
+export function subscribeConsolePreferences(
+  listener: PreferenceListener
+): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 export { subscribeConsolePreferences as subscribe };
 
-function notify(): void {
-  listeners.forEach((listener) => listener());
+function notify(change: PreferenceChange = 'preferences'): void {
+  listeners.forEach((listener) => listener(change));
 }
 
-function reset(): void {
+function clearNavigation(): void {
+  navigation = null;
+  projecting = initialMask = undefined;
+}
+
+function reset(change: PreferenceChange = 'reset'): void {
   prepared = undefined;
   identity.abort();
   identity = new AbortController();
   preferences = defaults;
   initialViews = undefined;
   optimistic.clear();
-  navigation = null;
-  reading = projecting = initialMask = returnTo = undefined;
+  clearNavigation();
+  reading = returnTo = undefined;
   writes = Promise.resolve();
   stale = pending = false;
   version++;
-  notify();
+  notify(change);
 }
 
 interface ConsoleFrame {
@@ -181,21 +191,36 @@ async function readFrame(): Promise<ConsoleFrame> {
   if (signal.aborted || !profile || profile.enroll_only)
     return { profile, profileDenied, features, accountName: '' };
 
-  // The Overview manifest includes private rows. Start it and the account
-  // reads together only after the current membership is known.
+  // The Overview manifest includes private rows. Classic still needs it,
+  // but only after verifying membership, alongside the passive choice read.
   beginOverviewShell();
-  const mask = fetchConsoleNavigation(signal);
-  void mask.catch(() => undefined);
-  const account = getAccountDetails({ passive: true }).catch(() => null);
   await setConsoleFramesAvailable(true);
+  if (signal.aborted || !isNewConsole())
+    return { profile, profileDenied, features, accountName: '' };
+
+  // Hand the first read to loadNavigation even if it settles before the
+  // account label. The shell still handles denial and checks the scope.
+  if (!projecting && !initialMask) {
+    initialMask = fetchConsoleNavigation(signal);
+    void initialMask.catch(() => undefined);
+  }
+  const account = await readFrameAccount(
+    profile.account_id,
+    features?.features?.multi_account === true
+  );
+  return { profile, profileDenied, features, ...account };
+}
+
+/** Resolve the new frame's label on direct entry or an in-place opt-in. */
+export async function readFrameAccount(
+  accountId: string,
+  multiAccount: boolean
+): Promise<Pick<ConsoleFrame, 'accountName' | 'memberships'>> {
+  const account = getAccountDetails({ passive: true }).catch(() => null);
   // A membership label can differ from the organization name. Warm the
   // optional control and pass its single authorized read into the first render.
   let memberships: Membership[] | null | undefined;
-  if (
-    !signal.aborted &&
-    isNewConsole() &&
-    features?.features?.multi_account === true
-  ) {
+  if (multiAccount) {
     const [rows, control] = await Promise.all([
       import('../hierarchy-api')
         .then((api) => api.getMemberships())
@@ -203,25 +228,17 @@ async function readFrame(): Promise<ConsoleFrame> {
       import('../views/authed/hierarchy/account-switcher').catch(() => null),
     ]);
     memberships =
-      control && rows.some((row) => row.account_id === profile.account_id)
-        ? rows
-        : null;
+      control && rows.some((row) => row.account_id === accountId) ? rows : null;
   }
   const details = memberships ? null : await account;
-  if (!signal.aborted && isNewConsole()) initialMask = mask;
   const memberName = memberships?.find(
-    (row) => row.account_id === profile?.account_id
+    (row) => row.account_id === accountId
   )?.account_name;
   const name =
-    profile?.account_id &&
-    details?.id === profile.account_id &&
-    typeof details.organization_name === 'string'
-      ? details?.organization_name?.trim()
+    details?.id === accountId && typeof details.organization_name === 'string'
+      ? details.organization_name.trim()
       : undefined;
   return {
-    profile,
-    profileDenied,
-    features,
     memberships,
     accountName: memberName || name || 'Account',
   };
@@ -277,11 +294,33 @@ export function loadConsolePreferences(): Promise<void> {
   }
   const { signal } = identity;
   const start = version;
-  reading = fetchConsolePreferences(signal)
+  // Bound boot and Classic invalidations. Only a mounted new frame can
+  // retain its verified choice through a transient refresh failure.
+  const needsChoice = !prepared || !isNewConsole();
+  let timer: number | undefined;
+  const choice = fetchConsolePreferences(signal);
+  const result = needsChoice
+    ? Promise.race([
+        choice,
+        new Promise<null>((resolve) => {
+          timer = window.setTimeout(
+            () => resolve(null),
+            FRAME_CHOICE_TIMEOUT_MS
+          );
+        }),
+      ])
+    : choice;
+  reading = result
     .then((data) => {
       if (signal.aborted || start !== version) return;
-      if (!data || !data.revision) {
-        reset();
+      if (
+        typeof data?.scope !== 'string' ||
+        !data.scope.trim() ||
+        typeof data.revision !== 'string' ||
+        !data.revision.trim() ||
+        (data.new_console !== null && typeof data.new_console !== 'boolean')
+      ) {
+        reset('preferences');
         return;
       }
       if (preferences.scope && preferences.scope !== data.scope) {
@@ -294,19 +333,21 @@ export function loadConsolePreferences(): Promise<void> {
         initialViews = location.pathname + location.search;
       if (!data.impersonating || preferences.scope !== data.scope)
         preferences = data;
-      if (!isNewConsole()) navigation = null;
+      if (!isNewConsole()) clearNavigation();
       stale = false;
       version++;
     })
     .catch((error: unknown) => {
-      if (
-        !signal.aborted &&
-        error instanceof ApiError &&
-        [401, 403].includes(error.status)
+      if (signal.aborted || start !== version) return;
+      if (error instanceof ApiError && error.status === 401) reset();
+      else if (
+        needsChoice ||
+        (error instanceof ApiError && error.status === 403)
       )
-        reset();
+        reset('preferences');
     })
     .finally(() => {
+      window.clearTimeout(timer);
       if (!signal.aborted) {
         reading = undefined;
         notify();
@@ -323,9 +364,10 @@ export function loadNavigation(): Promise<ConsoleNavigation | null> {
   const { signal } = identity;
   const read = initialMask ?? fetchConsoleNavigation(signal);
   initialMask = undefined;
-  projecting = read
+  const attempt: Promise<ConsoleNavigation | null> = read
     .then((data) => {
-      if (signal.aborted || !isNewConsole()) return null;
+      if (signal.aborted || projecting !== attempt || !isNewConsole())
+        return null;
       if (!data || data.scope !== preferences.scope) {
         reset();
         // A mask from another scope means this person moved (for example in
@@ -343,15 +385,16 @@ export function loadNavigation(): Promise<ConsoleNavigation | null> {
       return data;
     })
     .catch((error: unknown) => {
-      if (signal.aborted) return null;
+      if (signal.aborted || projecting !== attempt) return null;
       if (error instanceof ApiError && [401, 403].includes(error.status))
         reset();
       throw error;
     })
     .finally(() => {
-      if (!signal.aborted) projecting = undefined;
+      if (projecting === attempt) projecting = undefined;
     });
-  return projecting;
+  projecting = attempt;
+  return attempt;
 }
 
 function merge(
@@ -485,7 +528,7 @@ export function updateConsolePreferences(
       };
     }
     preferences = saved;
-    if (!isNewConsole()) navigation = null;
+    if (!isNewConsole()) clearNavigation();
     if (!impersonating) {
       try {
         // Other tabs receive only an invalidation, never a choice or identity.
