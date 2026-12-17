@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -99,7 +100,7 @@ async def test_runner_relay_denies_missing_or_conflicting_scope() -> None:
             {"flow_id": str(uuid4())},
             {"flow_id": None},
         ):
-            event = {**frame, **changes}
+            event: dict[str, Any] = {**frame, **changes}
             await manager.broadcast_json(event, account_id=event["account_id"])
         await manager.broadcast_json(frame, account_id=str(other))
         db.execute.side_effect = RuntimeError("unavailable")

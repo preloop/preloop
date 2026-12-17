@@ -436,7 +436,7 @@ class TestBroadcastLoggingVolume:
 
         with (
             patch("preloop.services.websocket_manager.logger") as mock_logger,
-            patch.object(wsm, "log_visible", return_value=True),
+            patch.object(wsm, "event_visible", return_value=True),
         ):
             mock_logger.isEnabledFor.return_value = False
             await manager.broadcast_json(
@@ -457,7 +457,7 @@ class TestBroadcastLoggingVolume:
 
         with (
             patch("preloop.services.websocket_manager.logger") as mock_logger,
-            patch.object(wsm, "log_visible", return_value=True),
+            patch.object(wsm, "event_visible", return_value=True),
         ):
             mock_logger.isEnabledFor.return_value = True
             await manager.broadcast_json(
@@ -602,15 +602,20 @@ class TestWebSocketManager:
 
     async def test_broadcast_json_with_complex_data(self, manager, mock_websocket):
         """Test broadcasting complex JSON data."""
-        await manager.connect(mock_websocket)
+        account, flow, execution = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        await manager.connect_with_account(mock_websocket, str(account))
         data = {
-            "type": "update",
-            "request_id": "request_123",
+            "type": "execution_update",
+            "execution_id": str(execution),
+            "account_id": str(account),
             "status": "running",
             "logs": [{"message": "Step 1 complete"}, {"message": "Step 2 started"}],
         }
 
-        await manager.broadcast_json(data)
+        db = MagicMock()
+        db.execute.return_value.one_or_none.return_value = (account, flow)
+        with patch("preloop.services.db_executor.get_db_session", lambda: iter([db])):
+            await manager.broadcast_json(data, account_id=str(account))
 
         mock_websocket.send_text.assert_called_once()
         sent_message = mock_websocket.send_text.call_args[0][0]

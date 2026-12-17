@@ -2290,6 +2290,21 @@ class FlowExecutionOrchestrator:
     # NATS max payload is typically 1MB; use 900KB to leave headroom
     NATS_MAX_PAYLOAD_BYTES = 900 * 1024
 
+    def _event_flow(self) -> models.Flow | None:
+        """Return the matching execution snapshot, independent of trigger fields."""
+        flow, run = self.flow, self.execution_log
+        if (
+            not flow
+            or not run
+            or not flow.account_id
+            or not getattr(flow, "id", None)
+            or not run.id
+            or str(flow.id) != str(self.flow_id)
+            or str(getattr(run, "flow_id", None)) != str(flow.id)
+        ):
+            return None
+        return flow
+
     async def _publish_update(
         self,
         message_type: str,
@@ -2303,15 +2318,33 @@ class FlowExecutionOrchestrator:
         Includes account_id for proper filtering to prevent cross-account data leaks.
         Automatically truncates large payloads to avoid NATS MaxPayloadError.
         """
-        if not self.nats_client or not self.nats_client.is_connected:
-            logger.warning("NATS client not available, skipping update publish.")
-            return
-
         if not self.execution_log:
             logger.warning("Execution log not created yet, skipping update publish.")
             return
 
         try:
+            flow = self._event_flow()
+            if flow is None:
+                return
+            if flow.builtin_agent is not False:
+                # Legacy subscribers hear every execution subject. Keep the
+                # same scrubbed storage path without putting a frame on it.
+                if not stored_log_id and flow.builtin_agent is True:
+                    from preloop.services.db_executor import run_db_async
+                    from preloop.services.execution_realtime import persistence_entry
+
+                    entry = persistence_entry(
+                        str(self.execution_log.id),
+                        {"type": message_type, "payload": payload},
+                    )
+                    await run_db_async(
+                        lambda db: crud_flow_execution_log.append_logs(db, [entry])
+                    )
+                return
+            if not self.nats_client or not self.nats_client.is_connected:
+                logger.warning("NATS client not available, skipping update publish.")
+                return
+
             if message_type in {"execution_started", "status_update"}:
                 payload = {
                     **payload,
@@ -2328,9 +2361,7 @@ class FlowExecutionOrchestrator:
             message = {
                 "execution_id": str(self.execution_log.id),
                 "flow_id": str(self.flow_id),
-                "account_id": str(self.flow.account_id)
-                if self.flow and self.flow.account_id
-                else None,
+                "account_id": str(flow.account_id),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "type": message_type,
                 "payload": payload,
@@ -2395,7 +2426,7 @@ class FlowExecutionOrchestrator:
             await self.nats_client.publish(subject, encoded_message)
             logger.debug(f"Published {message_type} to NATS subject '{subject}'")
         except Exception as e:
-            logger.error(f"Failed to publish update to NATS: {type(e).__name__}")
+            logger.error("Execution update failed: %s", type(e).__name__)
 
     def _get_flow_details(
         self, *, refresh: bool = False, selected_flow: Optional[models.Flow] = None
@@ -2895,7 +2926,10 @@ class FlowExecutionOrchestrator:
                         flow_execution_id=self.execution_log.id,
                     )
             except Exception:
-                logger.debug("Failed to audit runtime session lifecycle", exc_info=True)
+                logger.debug("Failed to audit runtime session lifecycle")
+            flow = self._event_flow()
+            if flow is None or getattr(flow, "builtin_agent", None) is not False:
+                return self.runtime_session
             emit_account_event(
                 build_account_event(
                     account_id=str(self.flow.account_id),

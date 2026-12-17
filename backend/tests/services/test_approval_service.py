@@ -428,6 +428,7 @@ class TestBroadcastApprovalUpdate:
         req.tool_configuration_id = uuid.uuid4()
         req.approval_workflow_id = uuid.uuid4()
         req.execution_id = None
+        req.runtime_session_id = None
         req.tool_name = "test_tool"
         req.tool_args = {"arg1": "value1"}
         req.agent_reasoning = "Test reasoning"
