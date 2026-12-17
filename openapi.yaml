@@ -65402,6 +65402,12 @@ components:
           - type: 'null'
           title: Member Connection State
           description: Signed-in member's personal state for a per-member server.
+        member_sign_in_error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Member Sign In Error
+          description: Safe OAuth error code for the member's unfinished sign-in.
         warnings:
           items:
             type: string

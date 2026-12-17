@@ -1,3 +1,4 @@
+import type { LitElement } from 'lit';
 import type { MCPServer } from '../components/mcp-server-card';
 
 /** A pending callback can be replaced immediately, even before its expiry. */
@@ -22,11 +23,27 @@ const labels: Record<ConnectionState, string> = {
 };
 
 /** Only a personal grant can establish a member's sign-in. */
-export function memberConnection(state?: ConnectionState | null): {
+export function memberConnection(
+  state?: ConnectionState | null,
+  error?: string | null
+): {
   label: string;
   connected: boolean;
   action: string;
 } {
+  if (state === 'reconnect_required' && error) {
+    const reason =
+      error === 'expired'
+        ? ' · Request expired'
+        : error === 'authorization_failed'
+          ? ''
+          : ' · ' + error;
+    return {
+      label: 'Sign-in not completed' + reason,
+      connected: false,
+      action: 'Retry',
+    };
+  }
   return {
     label: labels[state ?? 'disconnected'],
     connected: state === 'connected',
@@ -42,4 +59,37 @@ export function isConnected(server: MCPServer): boolean {
     server.status === 'active' &&
     (server.auth_type !== 'oauth' || server.connection_state === 'connected')
   );
+}
+
+/** Refresh only pending sign-ins. The server owns expiry and callback state. */
+export function watchPendingSignIns(
+  host: LitElement,
+  pending: () => boolean,
+  refresh: () => Promise<void>
+): void {
+  let timer: number | undefined;
+  let loading = false;
+  function stop(): void {
+    window.clearTimeout(timer);
+    timer = undefined;
+  }
+  function schedule(): void {
+    if (!host.isConnected || !pending()) return stop();
+    if (timer !== undefined || loading) return;
+    timer = window.setTimeout(async () => {
+      timer = undefined;
+      loading = true;
+      try {
+        await refresh();
+      } finally {
+        loading = false;
+        schedule();
+      }
+    }, 30000);
+  }
+  host.addController({
+    hostUpdated: schedule,
+    hostConnected: schedule,
+    hostDisconnected: stop,
+  });
 }
