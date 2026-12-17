@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import func, literal
+from sqlalchemy import event, func, null
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_user
@@ -41,7 +41,7 @@ from preloop.services import (
     managed_agent_onboarding_cleanup as cleanup,
 )
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
-from preloop.services.openai_gateway import OpenAIGatewayService
+from preloop.services.openai_gateway import ModelGatewayAPIError, OpenAIGatewayService
 
 
 def _current(user: models.User) -> Any:
@@ -193,11 +193,28 @@ def test_collections_and_guards(
             assert error.value.status_code == 404
         reconcile.assert_not_called()
         app.dependency_overrides[get_current_user] = lambda: peer
-        listing = client.get("/flow-conversations")
+        statements: list[str] = []
+
+        def count_reads(conn: Any, cursor: Any, sql: str, *args: Any) -> None:
+            if sql.startswith("SELECT"):
+                statements.append(sql)
+
+        connection = db.connection()
+        event.listen(connection, "before_cursor_execute", count_reads)
+        try:
+            listing = client.get("/flow-conversations")
+        finally:
+            event.remove(connection, "before_cursor_execute", count_reads)
+        assert len(statements) <= 3
         assert listing.status_code == 200
         assert [row["id"] for row in listing.json()] == [str(key) for key in ids[1:51]]
         assert all(not row["can_write"] for row in listing.json())
         assert all(call.args[1].id != ids[0] for call in reconcile.call_args_list)
+        with (
+            patch.object(flow_conversations, "filter_viewable", return_value=[]),
+            patch.object(flow_conversations, "reconcile", side_effect=AssertionError),
+        ):
+            assert client.get("/flow-conversations").json() == []
         assert flow_conversations.conversation(db, peer, ids[1]) is page[0]
         with pytest.raises(HTTPException) as error:
             flow_conversations.conversation(db, peer, ids[1], write=True)
@@ -433,7 +450,9 @@ def test_unexpected_marker(
     monkeypatch.setattr(
         flow_visibility,
         "_flow_metadata",
-        lambda: func.jsonb_build_object("builtin_agent", literal(value)),
+        lambda: func.jsonb_build_object(
+            "builtin_agent", null() if value is None else value
+        ),
     )
     assert crud_flow.get(db_session, id=row.id) is None
 
@@ -689,3 +708,121 @@ def test_disabled_dependencies(
     assert not crud_flow.has_unsupported_dependency(
         db, account_id=account_id, model_ids={str(uuid4())}
     )
+
+
+@pytest.mark.parametrize("by_name", [False, True])
+@pytest.mark.parametrize("padding", ["", " \t", "\xa0"])
+def test_disabled_fallback_dependency(
+    db_session: Session,
+    test_user: models.User,
+    reserved: models.Flow,
+    by_name: bool,
+    padding: str,
+) -> None:
+    """A fallback-only selection must survive forced removal and cleanup."""
+    model_id, agent_id = uuid4(), uuid4()
+    now = datetime.now(UTC)
+    model = SimpleNamespace(
+        id=model_id,
+        account_id=test_user.account_id,
+        created_at=now,
+        model_identifier="sample",
+        meta_data={"managed_agent_id": str(agent_id)},
+    )
+    identifier = "sample" if by_name else str(model_id)
+    config = {
+        "harness_fallback": "fallback_server",
+        "fallback_model_identifier": f"{padding}{identifier}{padding}",
+    }
+    CRUDBase(models.Flow).update(
+        db_session,
+        db_obj=reserved,
+        obj_in={"is_enabled": False, "agent_config": {"agent_config": config}},
+        commit=False,
+    )
+    with (
+        patch.object(ai_models, "_get_account_ai_model", return_value=model),
+        patch.object(ai_models.crud_ai_model, "get", return_value=model),
+        patch.object(
+            ai_models.crud_ai_model, "get_all_for_account", return_value=[model]
+        ),
+        patch(
+            "preloop.services.model_routing.model_usable_for_agent", return_value=True
+        ),
+        patch.object(ai_models, "_model_audit_state", side_effect=AssertionError),
+        patch.object(ai_models.crud_ai_model, "remove", side_effect=AssertionError),
+        patch.object(
+            cleanup.crud_managed_agent_ai_model_binding,
+            "model_bound_to_other_agent",
+            return_value=False,
+        ),
+    ):
+        with pytest.raises(HTTPException) as conflict:
+            ai_models.delete_ai_model(
+                db=db_session, current_user=test_user, model_id=model_id, force=True
+            )
+        assert conflict.value.status_code == 409
+        assert not cleanup._remove_created_model(
+            db_session,
+            account_id=str(test_user.account_id),
+            agent_id=str(agent_id),
+            model_id=str(model_id),
+            created_no_earlier_than=now,
+        )
+
+
+def test_unsupported_gateway_context_stops_before_request_work(
+    db_session: Session, reserved: models.Flow
+) -> None:
+    """An old gateway cannot process a protected request, even without a session."""
+    run = CRUDBase(models.FlowExecution).create(
+        db_session, obj_in=dict(flow_id=reserved.id, status="SUCCEEDED"), commit=False
+    )
+    context: dict[str, Any] = {}
+    gateway = OpenAIGatewayService(
+        db_session,
+        auth_context=cast(
+            ModelGatewayAuthContext,
+            SimpleNamespace(
+                account_id=reserved.account_id,
+                api_key=SimpleNamespace(context_data=context),
+            ),
+        ),
+        upstream_backend=cast(Any, object()),
+    )
+    with (
+        patch(
+            "preloop.models.crud.execution_credentials.for_execution",
+            side_effect=AssertionError,
+        ),
+        patch.object(gateway, "_resolve_requested_model", side_effect=AssertionError),
+        patch.object(gateway, "_resolve_runtime_session", side_effect=AssertionError),
+    ):
+        for link in (
+            {"builtin_agent": True},
+            {"flow_execution_id": str(run.id)},
+            {"flow_id": str(reserved.id)},
+            {
+                "flow_id": "opaque",
+                "runtime_principal": {
+                    "type": "flow_execution",
+                    "id": f"{run.id}:client",
+                },
+            },
+        ):
+            context.clear()
+            context.update(link)
+            with pytest.raises(ModelGatewayAPIError) as error:
+                gateway.count_message_tokens({})
+            assert error.value.status_code == 404
+        ordinary = _flow(db_session, UUID(str(reserved.account_id)), "second")
+        for flow_id in ("opaque", str(ordinary.id)):
+            context.clear()
+            context["flow_id"] = flow_id
+            with (
+                patch.object(
+                    gateway, "_resolve_requested_model", side_effect=LookupError
+                ),
+                pytest.raises(LookupError),
+            ):
+                gateway.count_message_tokens({})

@@ -72,6 +72,21 @@ def list_conversations(
     )
 
 
+def page_flows(db: Session, account_id: UUID, ids: set[UUID]) -> list[models.Flow]:
+    """Load the parents of a single conversation page for resource checks."""
+    if not ids:
+        return []
+    return (
+        db.query(models.Flow)
+        .filter(
+            models.Flow.account_id == account_id,
+            models.Flow.id.in_(ids),
+            ordinary_flow(),
+        )
+        .all()
+    )
+
+
 def _ordinary_thread(conversation_id: UUID) -> ColumnElement[bool]:
     """Require the same parent scope for turn and execution projections."""
     thread = models.FlowConversation

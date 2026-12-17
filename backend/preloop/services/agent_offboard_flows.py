@@ -81,6 +81,27 @@ def offboard_fallback_keys(
     return keys
 
 
+def blocks_model_removal(
+    db: Session, *, account_id: UUID | str, model: models.AIModel
+) -> bool:
+    """Keep disabled and wrapped selections, including a named hosted fallback."""
+    from preloop.services.runner_service import resolve_fallback_server_model
+
+    model_id = str(model.id)
+    if crud.crud_flow.has_unsupported_dependency(
+        db, account_id=account_id, model_ids={model_id}, fallback_keys={model_id}
+    ):
+        return True
+    name = model.model_identifier
+    if not name or not crud.crud_flow.has_unsupported_dependency(
+        db, account_id=account_id, fallback_keys={name}
+    ):
+        return False
+    # Multiple models can share a name. Follow the executor's selection order.
+    selected = resolve_fallback_server_model(db, account_id=account_id, wanted=name)
+    return selected is not None and selected.id == model.id
+
+
 AGENT_PAGE_SIZE = 100
 
 

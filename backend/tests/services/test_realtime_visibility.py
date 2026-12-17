@@ -257,9 +257,11 @@ async def test_approval_scope_is_independent_of_existing_permissions(
     schema: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Neither an owner binding nor a reserved name can use the general relay."""
+    from preloop.models.crud import owner_consent
     from preloop.services import approval_service
 
     _upgrade(schema)
+    monkeypatch.setattr(owner_consent, "_CONSOLE_TABLE", "pg_temp.approval_request")
     public, bound, reserved, linked = (str(UUID(int=n)) for n in range(30, 34))
     schema.execute(
         text(

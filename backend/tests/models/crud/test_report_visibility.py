@@ -661,3 +661,42 @@ def test_ordinary_principal_with_similar_label(
         account=account, query="Withheld", start_date=START, end_date=END
     )
     assert [item.api_usage_id for item in page.items] == [str(row.id)]
+
+
+def test_cached_breakdown_tracks_resource_visibility(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same warm worker must not serve an obsolete identifying projection."""
+    from preloop.api.endpoints import cost
+
+    monkeypatch.setattr(cost, "_SUMMARY_CACHE", {})
+    run = _run(db_session, test_user.account_id, "Example", 1)
+    _usage(
+        db_session,
+        test_user.account_id,
+        1,
+        flow_id=run.flow_id,
+        flow_execution_id=run.id,
+    )
+
+    def summary() -> Any:
+        return cost._cached_cost_summary(
+            db_session,
+            account=test_user.account,
+            start_date=START,
+            end_date=END,
+            runtime_principal_id=None,
+            exclude_retries=False,
+            include_breakdown=True,
+            breakdown=None,
+        )
+
+    before = summary()
+    assert [group.flow_execution_id for group in before.usage_by_session] == [
+        str(run.id)
+    ]
+    _reserve(db_session, run.flow, monkeypatch)
+    after = summary()
+    assert after.estimated_cost == before.estimated_cost == 1.25
+    assert not after.usage_by_session
+    assert str(run.flow_id) not in after.model_dump_json()

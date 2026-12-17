@@ -4,9 +4,22 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, Select, String, and_, cast, func, or_, select
+from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import flow_visibility
+
+
+def report_scope(db: Session, account_id: UUID) -> tuple[UUID, ...]:
+    """Partition named cache entries when an account gains a reserved host."""
+    flow = models.Flow
+    return tuple(
+        db.scalars(
+            select(flow.id)
+            .where(flow.account_id == account_id, ~flow_visibility.ordinary_flow())
+            .order_by(flow.id)
+        )
+    )
 
 
 def ordinary_flow_ids(account_id: UUID | str) -> Select[Any]:

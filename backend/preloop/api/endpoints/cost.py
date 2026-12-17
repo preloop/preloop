@@ -26,6 +26,7 @@ from preloop.api.common import get_account_or_404
 from preloop.api.heavy_routes import heavy_route
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_api_usage
+from preloop.models.crud.report_visibility import report_scope
 from preloop.models.db.session import get_db_session
 from preloop.schemas.cost_analytics import (
     CostAnalyticsSummaryResponse,
@@ -395,6 +396,9 @@ def _cached_cost_summary(
     # Normalization supplies a lower bound even for an omitted start date.
     assert restricted_start is not None and restricted_end is not None
     start, end = restricted_start, restricted_end
+    named = projection in ("sections", "attribution") or (
+        projection == "full" and include_breakdown
+    )
     key = (
         str(account.id),
         json.dumps(account.meta_data or {}, sort_keys=True),
@@ -408,6 +412,7 @@ def _cached_cost_summary(
         session_offset,
         projection,
         "ordinary-links-v1",
+        report_scope(db, account.id) if named else (),
     )
     ttl = summary_cache_ttl(end)
     now = time.monotonic()

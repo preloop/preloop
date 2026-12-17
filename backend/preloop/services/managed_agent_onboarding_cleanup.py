@@ -388,8 +388,10 @@ def _remove_created_model(
         db, account_id=account_id, ai_model_id=model_id, agent_id=agent_id
     ):
         return False
-    if crud_flow.has_unsupported_dependency(
-        db, account_id=account_id, model_ids={model_id}
+    from preloop.services.agent_offboard_flows import blocks_model_removal
+
+    if blocks_model_removal(
+        db, account_id=account_id, model=model
     ) or crud_flow.list_configured_for_model(
         db, account_id=account_id, model_id=model_id, limit=1
     ):

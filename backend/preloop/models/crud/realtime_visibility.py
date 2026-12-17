@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.flow_visibility import ordinary_flow, ordinary_session_id
+from preloop.models.crud.owner_consent import visible_approval
 
 
 def execution_scope(db: Session, execution_id: UUID) -> tuple[str, str] | None:
@@ -37,6 +38,7 @@ class EventLinks:
     executions: set[UUID] = field(default_factory=set)
     sessions: set[UUID] = field(default_factory=set)
     approvals: set[UUID] = field(default_factory=set)
+    legacy_names: set[UUID] = field(default_factory=set)
     audits: set[UUID] = field(default_factory=set)
     usages: set[UUID] = field(default_factory=set)
     commands: set[str] = field(default_factory=set)
@@ -62,11 +64,14 @@ class EventLinks:
         """
         if (
             fields.get("type") == "owner_consent"
-            or fields.get("tool_name") == "owner_consent"
             or fields.get("action") == "owner_consent"
             or fields.get("consent_owner_id") is not None
         ):
             raise ValueError("Owner-only notice")
+        if fields.get("tool_name") == "owner_consent":
+            # Only a matching, unbound legacy request can explain this name.
+            identity = fields.get("approval_request_id") or fields.get("approval_id")
+            self.legacy_names.add(UUID(str(identity)))
         for key, target in (
             ("flow_id", self.flows),
             ("execution_id", self.executions),
@@ -165,17 +170,18 @@ def can_share(db: Session, account_id: UUID, links: EventLinks) -> bool:
             return False
 
     if links.approvals:
-        approval, consent = models.ApprovalRequest, models.OwnerConsent
-        bound = select(consent.id).where(consent.approval_request_id == approval.id)
-        if not follow(
-            links.approvals,
-            select(approval.execution_id, approval.runtime_session_id).where(
-                approval.account_id == account_id,
-                approval.id.in_(links.approvals),
-                approval.tool_name != "owner_consent",
-                ~bound.exists(),
-            ),
-        ):
+        approval = models.ApprovalRequest
+        query = select(approval.execution_id, approval.runtime_session_id).where(
+            approval.account_id == account_id,
+            approval.id.in_(links.approvals),
+            visible_approval(None),
+        )
+        if links.legacy_names:
+            query = query.where(
+                approval.id.not_in(links.legacy_names)
+                | (approval.tool_name == "owner_consent")
+            )
+        if not follow(links.approvals, query):
             return False
 
     if links.usages:
