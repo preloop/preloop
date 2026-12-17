@@ -963,6 +963,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "agent_access",
         # protects=databases already at agent_access gain the observation table.
         "20270220_console_obs_forward",
+        "delivery_definition",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

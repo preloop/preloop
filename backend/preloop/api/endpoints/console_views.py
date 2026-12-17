@@ -278,8 +278,18 @@ class PinnedView(BaseModel):
                 raise ValueError("Map options require the map view.")
         if page == "objects" and not {"tab", "sort", "direction"} <= options.keys():
             raise ValueError("Incomplete inventory view.")
-        if page == "delivery" and "kind" in options and "outcome_id" in options:
-            raise ValueError("Conflicting output filters.")
+        if page == "delivery":
+            kind = options.get("kind")
+            defined = options.get("measure") == "definition"
+            if (
+                (kind and "outcome_id" in options)
+                or (
+                    defined
+                    and (kind in ("review", "outcome") or "outcome_id" in options)
+                )
+                or (not defined and kind in ("tool", "approval", "session"))
+            ):
+                raise ValueError("Conflicting output filters.")
         if page in {"projects", "issues", "pulls"} and "tracker" not in options:
             raise ValueError("Missing tracker.")
         if page in {"issues", "pulls"} and "project" not in options:
@@ -335,6 +345,12 @@ class PinnedView(BaseModel):
         if self.page == "delivery":
             if kind == "outcome" or "outcome_id" in options:
                 return "audit" in rights
+            if kind == "tool":
+                return "audit" in rights and "tools" in rights
+            if kind == "approval":
+                return access.view_approvals
+            if kind == "session":
+                return "sessions" in rights and "agents" in rights
             if kind == "artifact":
                 return "sessions" in rights
             return bool(rights & {"sessions", "flows"})

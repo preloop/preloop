@@ -164,6 +164,9 @@ export interface DeliveryItem {
 }
 
 export interface DeliveryDetails {
+  can_manage?: boolean;
+  can_view_definition?: boolean;
+  revision?: number;
   counts?: Record<string, number>;
   outcomes?: Record<string, number>;
   prior_counts?: Record<string, number>;
@@ -289,6 +292,7 @@ export async function fetchSection<T extends BriefingSection<object, object>>(
   signal?: AbortSignal
 ): Promise<T> {
   const scope = getConsolePreferences().scope;
+  if (path === 'delivery') filters = { measure: 'definition', ...filters };
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/console/briefing/${path}?${sectionQuery(range, filters, cursor)}`,
     { signal, cache: 'no-store', passive: true }

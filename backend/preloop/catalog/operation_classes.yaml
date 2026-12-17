@@ -848,6 +848,16 @@
   briefing_compliance_api_v1_console_briefing_compliance_get
 - R GET /api/v1/console/briefing/delivery
   briefing_delivery_page_api_v1_console_briefing_delivery_get
+- R GET /api/v1/console/briefing/delivery/definition
+  delivery_definition_api_v1_console_briefing_delivery_definition_get
+- H PUT /api/v1/console/briefing/delivery/definition
+  save_delivery_api_v1_console_briefing_delivery_definition_put
+- R GET /api/v1/console/briefing/delivery/options
+  delivery_options_api_v1_console_briefing_delivery_options_get
+- R GET /api/v1/console/briefing/delivery/options/count
+  count_delivery_options_api_v1_console_briefing_delivery_options_count_get
+- R POST /api/v1/console/briefing/delivery/preview
+  preview_delivery_api_v1_console_briefing_delivery_preview_post
 - R GET /api/v1/console/briefing/gateway
   briefing_gateway_api_v1_console_briefing_gateway_get
 - R GET /api/v1/console/briefing/inventory

@@ -576,7 +576,7 @@ export function isConfirmedEmptyDelivery(
   return !failed && !!delivery && delivery.total === 0 && !delivery.truncated;
 }
 
-/** Management needs both the authorized report route and schedule editing. */
+/** Only an account manager may change the shared definition. */
 export function canManageDelivery(
   permissions: UserPermissions,
   destinations: readonly string[] | undefined
@@ -584,8 +584,7 @@ export function canManageDelivery(
   return (
     permissions !== undefined &&
     !!destinations?.includes('delivery') &&
-    hasPermission(permissions, 'view_flows') &&
-    hasPermission(permissions, 'edit_flows')
+    hasPermission(permissions, 'manage_account')
   );
 }
 
@@ -5784,14 +5783,14 @@ export class DashboardView extends AuthedElement {
   /** How much work the fleet delivered in the page range. */
   private renderDelivery() {
     const modern = isNewConsole();
-    // The new console offers the delivery reports screen from the card, for
+    // The new console offers the account definition from the card, for
     // people who may manage it. A confirmed empty period with nowhere to go
     // is hidden; loading, unavailable and real outputs always show.
     const manage =
       modern &&
       this.profileUserId &&
       canManageDelivery(this.permissions, getNavigation()?.children.reports)
-        ? '/console/reports/delivery'
+        ? '/console/delivery'
         : null;
     if (
       modern &&

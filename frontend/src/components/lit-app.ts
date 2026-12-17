@@ -73,6 +73,12 @@ export function consoleChildRoutes(): Route[] {
     },
     { path: '', component: 'dashboard-view' },
     {
+      path: 'delivery',
+      component: 'delivery-definition-view',
+      matchesSearch: () => isNewConsole(),
+    },
+    { path: 'delivery', action: consoleRedirect('/console') },
+    {
       path: 'map',
       component: 'home-map',
       matchesSearch: () => isNewConsole(),

@@ -410,6 +410,9 @@ export const OUTPUT_WORDS: Record<string, [string, string]> = {
   issue: ['issue', 'issues'],
   artifact: ['artifact', 'artifacts'],
   outcome: ['outcome', 'outcomes'],
+  tool: ['tool call', 'tool calls'],
+  session: ['session', 'sessions'],
+  approval: ['approval', 'approvals'],
 };
 
 export function outputWords(kind: string, n: number): string {
@@ -424,6 +427,20 @@ export function deliveryText(
   data: BriefingSection<DeliveryDetails, DeliveryItem>
 ): RowText {
   const d = data.details;
+  if (data.headline == null && data.coverage.unavailable)
+    return {
+      headline: 'Unavailable',
+      sentence: 'Review access to the delivery sources.',
+    };
+  if (!data.headline && d.revision != null)
+    return {
+      headline: '0 outputs',
+      sentence: data.coverage.unavailable
+        ? 'Some delivery sources are unavailable.'
+        : d.revision === 0
+          ? `No merges or closed issues in ${RANGE_LABEL[data.range]}.`
+          : `No matching deliveries in ${RANGE_LABEL[data.range]}.`,
+    };
   const headline = plural(data.headline ?? 0, 'output');
   const floor = data.coverage.floor ? 'At least ' : '';
   if (!data.headline)

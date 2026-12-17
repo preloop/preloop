@@ -218,12 +218,12 @@ describe('delivery-card outcomes', () => {
     const el = await fixture<DeliveryCard>(
       html`<delivery-card
         .pulse=${pulse({ total: 0, buckets: [] })}
-        .manageHref=${'/console/reports/delivery'}
+        .manageHref=${'/console/delivery'}
       ></delivery-card>`
     );
     const link = el.shadowRoot!.querySelector('.card-head a.range')!;
     expect(link.textContent!.trim()).to.equal('Manage delivery');
-    expect(link.getAttribute('href')).to.equal('/console/reports/delivery');
+    expect(link.getAttribute('href')).to.equal('/console/delivery');
   });
 
   it('treats only a confirmed, complete zero as empty', () => {
@@ -246,14 +246,15 @@ describe('delivery-card outcomes', () => {
   });
 });
 
-it('checks the report destination, read access and editing before offering management', () => {
+it('requires account management access even for a flow editor', () => {
   const routes = ['delivery'];
   expect(canManageDelivery(undefined, routes)).to.equal(false);
   expect(canManageDelivery(null, [])).to.equal(false);
   expect(canManageDelivery(['view_flows'], routes)).to.equal(false);
   expect(canManageDelivery(['edit_flows'], routes)).to.equal(false);
   expect(canManageDelivery(['view_flows', 'edit_flows'], routes)).to.equal(
-    true
+    false
   );
+  expect(canManageDelivery(['manage_account'], routes)).to.equal(true);
   expect(canManageDelivery(null, routes)).to.equal(true);
 });

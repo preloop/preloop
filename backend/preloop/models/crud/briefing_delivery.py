@@ -245,6 +245,11 @@ def _collect(read: Read, w: pulse.Window) -> Outputs:
     return out
 
 
+def has_recorded_outputs(read: Read) -> bool:
+    """Check the existing authorized evidence only for an otherwise empty Home."""
+    return bool(_collect(read, read.window).items)
+
+
 def _attribute(read: Read, out: Outputs) -> None:
     """Split each producer once, before filtering by output or definition."""
     u = models.ApiUsage

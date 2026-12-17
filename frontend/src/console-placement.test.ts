@@ -407,6 +407,18 @@ describe('console placement', () => {
     outlet.replaceChildren();
     resetConsolePreferencesForTest();
   });
+  it('keeps the delivery definition inside the new frame and separate from reports', async () => {
+    setNewConsoleForTest(false);
+    await router.render('/console/delivery');
+    expect(outlet.querySelector('dashboard-view')).to.exist;
+    setNewConsoleForTest(true);
+    await router.render('/console/delivery');
+    expect(outlet.querySelector('delivery-definition-view')).to.exist;
+    expect(navOwner('/console/delivery')).to.equal('home');
+    await router.render('/console/reports/delivery');
+    expect(outlet.querySelector('delivery-reports-view')).to.exist;
+  });
+
   it('opens Settings on Personal for a member and Account only with matching access', async () => {
     permissions = [];
     await router.render('/console/settings?tab=sso#signin');
