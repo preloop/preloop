@@ -1372,6 +1372,8 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: [
       'What is stored',
       'The routes',
+      'Choosing a saved filter version',
+      'Rolling upgrades',
       'Visibility',
       'What a re-run says that a search does not',
       'The open decisions, and what they were decided as',
@@ -1524,6 +1526,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'How model spend is priced',
       'Per-account price overrides and currency',
       'Repricing historical usage',
+      'Reading agent costs in an API client',
       'Preloop compared with Preloop Cloud and Preloop Enterprise',
       'Console Surfaces',
       'Budget Enforcement',
