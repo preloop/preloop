@@ -1,12 +1,18 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import './price-gap-dismissed';
 import type { PriceGapDismissed } from './price-gap-dismissed';
 import './price-gap-fix';
 import { forgetPriceGapTargets, type PriceGapFix } from './price-gap-fix';
 
-function gap(alias: string, dismissed: boolean) {
+function gap(
+  alias: string,
+  dismissed: boolean,
+  editor: string | null = null
+): Record<string, unknown> & { id: string; dismissed: boolean } {
   return {
     id: `price:${alias}`,
     model_alias: alias,
@@ -19,10 +25,46 @@ function gap(alias: string, dismissed: boolean) {
     model_name: null,
     current_alias: null,
     fingerprint: 'a'.repeat(64),
-    editor: { available: false, ai_model_id: null },
+    editor: { available: editor !== null, ai_model_id: editor },
     historical: { available: false, reason: 'no_model_record' },
     dismissed,
   };
+}
+
+/** A synthetic access token for `sub`; never a real credential. */
+function token(sub: string): string {
+  const body = btoa(JSON.stringify({ sub }))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  return `x.${body}.y`;
+}
+
+/**
+ * The server's reply to GET /console/price-gaps for `url`, over `rows` (the
+ * account's gaps for this person): exact aliases, the person's own dismissed
+ * page with its total, or the bounded top page.
+ */
+function serve(rows: ReturnType<typeof gap>[], url: URL, top = 500): Response {
+  const aliases = url.searchParams.getAll('alias');
+  if (url.searchParams.get('dismissed') === 'only') {
+    const mine = rows.filter((row) => row.dismissed);
+    const offset = Number(url.searchParams.get('offset') ?? 0);
+    const limit = Number(url.searchParams.get('limit') ?? 50);
+    expect(limit).to.be.at.most(50);
+    return json({
+      items: mine.slice(offset, offset + limit),
+      total: mine.length,
+      complete: true,
+    });
+  }
+  if (aliases.length) {
+    expect(aliases.length).to.be.at.most(50);
+    const items = rows.filter((row) => aliases.includes(row.id.slice(6)));
+    return json({ items, total: items.length, complete: true });
+  }
+  const items = rows.slice(0, top);
+  return json({ items, total: items.length, complete: rows.length < top });
 }
 
 function json(body: unknown, status = 200): Response {
@@ -45,8 +87,9 @@ describe('price-gap-dismissed', () => {
       const url = new URL(String(input), location.href);
       const method = (init as RequestInit | undefined)?.method ?? 'GET';
       if (method === 'GET' && url.pathname === '/api/v1/console/price-gaps') {
-        expect(url.searchParams.get('include_dismissed')).to.equal('true');
-        return json({ items });
+        // Only this person's own dismissed page, never the whole account.
+        expect(url.searchParams.get('dismissed')).to.equal('only');
+        return serve(items, url);
       }
       if (method === 'DELETE') return restoreReply();
       throw new Error(`unexpected ${method} ${url.pathname}`);
@@ -71,6 +114,23 @@ describe('price-gap-dismissed', () => {
     return element;
   }
 
+  /** Open the collapsed list and wait for its first rows. */
+  async function open(element: PriceGapDismissed): Promise<void> {
+    const details = element.shadowRoot!.querySelector('details')!;
+    details.open = true;
+    await waitUntil(() => element.shadowRoot!.querySelector('li[data-id]'));
+  }
+
+  const reads = () =>
+    fetchStub
+      .getCalls()
+      .filter(
+        (c) =>
+          ((c.args[1] as RequestInit | undefined)?.method ?? 'GET') === 'GET' &&
+          String(c.args[0]).includes('/console/price-gaps')
+      )
+      .map((c) => new URL(String(c.args[0]), location.href).searchParams);
+
   const text = (element: PriceGapDismissed) =>
     element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
   const deletes = () =>
@@ -86,6 +146,13 @@ describe('price-gap-dismissed', () => {
   it('lists only this person’s dismissed price notices, apart from others', async () => {
     const element = await mount();
     expect(text(element)).to.contain('Dismissed for you (1)');
+    // Collapsed: only the independent count was read, no rows.
+    expect(new Set(reads().map((q) => q.get('limit')))).to.deep.equal(
+      new Set(['0'])
+    );
+    expect(element.shadowRoot!.querySelector('li')).not.to.exist;
+    await open(element);
+    expect(reads().at(-1)!.get('limit')).to.equal('50');
     expect(text(element)).to.contain('example/one');
     expect(text(element)).not.to.contain('example/open');
     expect(text(element)).to.contain('Others still see them');
@@ -99,10 +166,11 @@ describe('price-gap-dismissed', () => {
 
   it('restores one notice for this person and refreshes the Inbox', async () => {
     const element = await mount();
+    await open(element);
     let changed = 0;
     const heard = () => (changed += 1);
     window.addEventListener(INBOX_CHANGED_EVENT, heard);
-    const button = element.shadowRoot!.querySelector('sl-button')!;
+    const button = element.shadowRoot!.querySelector('li sl-button')!;
     expect(button.getAttribute('aria-label')).to.equal('Restore example/one');
     items = [gap('example/one', false), gap('example/open', false)];
     button.click();
@@ -114,15 +182,16 @@ describe('price-gap-dismissed', () => {
       '/api/v1/console/price-gaps/dismissals/price:example/one',
     ]);
     expect(changed).to.be.greaterThan(0);
-    expect(element.shadowRoot!.querySelector('li')).not.to.exist;
+    expect(element.shadowRoot!.querySelector('li[data-id]')).not.to.exist;
   });
 
   it('keeps the notice dismissed when the restore is refused', async () => {
     restoreReply = () => json({ detail: 'no' }, 403);
     const element = await mount();
-    element.shadowRoot!.querySelector('sl-button')!.click();
+    await open(element);
+    element.shadowRoot!.querySelector<HTMLElement>('li sl-button')!.click();
     await waitUntil(() => text(element).includes('It stays dismissed for you'));
-    expect(element.shadowRoot!.querySelector('li')).to.exist;
+    expect(element.shadowRoot!.querySelector('li[data-id]')).to.exist;
   });
 
   it('re-reads after an unknown restore outcome instead of guessing', async () => {
@@ -132,9 +201,10 @@ describe('price-gap-dismissed', () => {
       throw new TypeError('network');
     };
     const element = await mount();
-    element.shadowRoot!.querySelector('sl-button')!.click();
+    await open(element);
+    element.shadowRoot!.querySelector<HTMLElement>('li sl-button')!.click();
     await waitUntil(() => text(element).includes('not known whether'));
-    await waitUntil(() => !element.shadowRoot!.querySelector('li'));
+    await waitUntil(() => !element.shadowRoot!.querySelector('li[data-id]'));
     expect(text(element)).not.to.contain('shows in your Inbox again');
   });
 
@@ -143,43 +213,126 @@ describe('price-gap-dismissed', () => {
     expect(none.shadowRoot!.querySelector('details')).not.to.exist;
     expect(fetchStub.called).to.be.false;
     const element = await mount();
-    expect(element.shadowRoot!.querySelector('li')).to.exist;
+    await open(element);
     items = [];
     window.dispatchEvent(new CustomEvent('auth-change'));
     await waitUntil(() => !element.shadowRoot!.querySelector('details'));
   });
 
-  it('keeps a long list short and reveals more on request', async () => {
-    items = Array.from({ length: 130 }, (_, i) =>
+  it('reads a long list from the server 50 at a time, beyond the first 500', async () => {
+    // More dismissed notices than the bounded top page of gaps holds.
+    items = Array.from({ length: 620 }, (_, i) =>
       gap(`example/model-${String(i).padStart(3, '0')}`, true)
     );
     const element = await mount();
-    expect(text(element)).to.contain('Dismissed for you (130)');
-    expect(element.shadowRoot!.querySelectorAll('li')).to.have.length(50);
-    const more = [...element.shadowRoot!.querySelectorAll('sl-button')].find(
-      (b) => b.textContent!.includes('more')
-    )!;
-    expect(more.textContent!.replace(/\s+/g, ' ')).to.contain(
-      'Show 50 more of 80'
+    expect(text(element)).to.contain('Dismissed for you (620)');
+    await open(element);
+    expect(element.shadowRoot!.querySelectorAll('li[data-id]')).to.have.length(
+      50
     );
-    more.click();
-    await element.updateComplete;
-    expect(element.shadowRoot!.querySelectorAll('li')).to.have.length(100);
+    for (let shown = 50; shown < 600; shown += 50) {
+      const more = [...element.shadowRoot!.querySelectorAll('sl-button')].find(
+        (b) => b.textContent!.includes('more')
+      )!;
+      expect(more.textContent!.replace(/\s+/g, ' ')).to.contain(
+        `Show 50 more of ${620 - shown}`
+      );
+      more.click();
+      await waitUntil(
+        () =>
+          element.shadowRoot!.querySelectorAll('li[data-id]').length ===
+          shown + 50
+      );
+    }
+    const offsets = reads().map((q) => q.get('offset'));
+    expect(offsets.at(-1)).to.equal('550');
+    // A notice ranked far beyond 500 is reachable and restorable.
+    const far = element.shadowRoot!.querySelector<HTMLElement>(
+      'li[data-id="price:example/model-575"] sl-button'
+    )!;
+    far.click();
+    await waitUntil(() => text(element).includes('shows in your Inbox again'));
+    expect(text(element)).to.contain('Dismissed for you (619)');
+    // The place in the long list is kept: no re-read from the top.
+    expect(reads().at(-1)!.get('offset')).to.equal('550');
+    expect(element.shadowRoot!.querySelectorAll('li[data-id]')).to.have.length(
+      599
+    );
+  });
+
+  it('says a failed page and retries it without losing the shown rows', async () => {
+    items = Array.from({ length: 60 }, (_, i) =>
+      gap(`example/model-${String(i).padStart(3, '0')}`, true)
+    );
+    const element = await mount();
+    await open(element);
+    fetchStub.callsFake(async () => json({ detail: 'down' }, 503));
+    [...element.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')]
+      .find((b) => b.textContent!.includes('more'))!
+      .click();
+    await waitUntil(() =>
+      text(element).includes('Could not load your dismissed')
+    );
+    expect(element.shadowRoot!.querySelectorAll('li[data-id]')).to.have.length(
+      50
+    );
+    fetchStub.callsFake(async (input) =>
+      serve(items, new URL(String(input), location.href))
+    );
+    [...element.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')]
+      .find((b) => b.textContent!.includes('Retry'))!
+      .click();
+    await waitUntil(
+      () => element.shadowRoot!.querySelectorAll('li[data-id]').length === 60
+    );
   });
 });
 
 describe('price-gap-fix', () => {
   let fetchStub: sinon.SinonStub;
+  let rows: ReturnType<typeof gap>[];
+  /** Replies held back until released, oldest first. */
+  let held: (() => void)[];
+  let hold: boolean;
 
   beforeEach(() => {
-    localStorage.setItem('accessToken', 'test-token');
+    localStorage.setItem('accessToken', token('person-a'));
+    setConsoleSession(null);
     forgetPriceGapTargets();
-    fetchStub = sinon
-      .stub(window, 'fetch')
-      .callsFake(async () => json({ items: [gap('example/one', false)] }));
+    rows = [gap('example/one', false)];
+    held = [];
+    hold = false;
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = new URL(String(input), location.href);
+      // What the server holds when the request arrives.
+      const reply = serve(rows, url);
+      if (!hold) return reply;
+      return new Promise<Response>((resolve) =>
+        held.push(() => resolve(reply))
+      );
+    });
   });
 
-  afterEach(() => fetchStub.restore());
+  afterEach(() => {
+    fetchStub.restore();
+    setConsoleSession(null);
+    localStorage.removeItem('accessToken');
+  });
+
+  const shown = (fix: PriceGapFix) =>
+    fix.shadowRoot!.textContent!.replace(/\s+/g, ' ').trim();
+  const href = (fix: PriceGapFix) =>
+    fix.shadowRoot!.querySelector('a')?.getAttribute('href') ?? null;
+  const asked = () =>
+    fetchStub
+      .getCalls()
+      .map((c) => new URL(String(c.args[0]), location.href).searchParams);
+
+  async function one(alias: string): Promise<PriceGapFix> {
+    return fixture<PriceGapFix>(
+      html`<price-gap-fix alias=${alias}></price-gap-fix>`
+    );
+  }
 
   it('resolves every Fix price on a page with one server read', async () => {
     const root = await fixture<HTMLDivElement>(
@@ -193,7 +346,144 @@ describe('price-gap-fix', () => {
     const fixes = [...root.querySelectorAll<PriceGapFix>('price-gap-fix')];
     await waitUntil(() => fixes.every((f) => f.shadowRoot!.querySelector('a')));
     expect(fetchStub.callCount).to.equal(1);
-    const href = fixes[0].shadowRoot!.querySelector('a')!.getAttribute('href')!;
-    expect(href).to.equal('/console/inbox?item=price%3Aexample%2Fone');
+    // Asked for the exact alias, never the whole account.
+    expect(asked()[0].getAll('alias')).to.deep.equal(['example/one']);
+    // The Inbox link names the exact item, also as its search, so the Inbox
+    // finds it beyond its first page of gaps.
+    expect(href(fixes[0])).to.equal(
+      '/console/inbox?q=price%3Aexample%2Fone&item=price%3Aexample%2Fone'
+    );
+  });
+
+  it('asks for many aliases 50 at a time', async () => {
+    rows = Array.from({ length: 120 }, (_, i) => gap(`example/m-${i}`, false));
+    const root = await fixture<HTMLDivElement>(
+      html`<div>
+        ${rows.map(
+          (row) =>
+            html`<price-gap-fix alias=${row.id.slice(6)}></price-gap-fix>`
+        )}
+      </div>`
+    );
+    const fixes = [...root.querySelectorAll<PriceGapFix>('price-gap-fix')];
+    await waitUntil(() => fixes.every((f) => href(f)));
+    expect(asked().map((q) => q.getAll('alias').length)).to.deep.equal([
+      50, 50, 20,
+    ]);
+  });
+
+  it('finds a gap ranked beyond the first 500, never claims it closed', async () => {
+    rows = [
+      ...Array.from({ length: 600 }, (_, i) => gap(`example/busy-${i}`, false)),
+      gap('example/tail', false, 'model-tail'),
+    ];
+    const fix = await one('example/tail');
+    await waitUntil(() => href(fix));
+    expect(href(fix)).to.match(/^\/console\/models\/model-tail\?pricing=edit/);
+    expect(shown(fix)).not.to.contain('Not among');
+  });
+
+  it('says closed only when a complete reply lacks the alias', async () => {
+    const fix = await one('example/priced-meanwhile');
+    await waitUntil(() =>
+      shown(fix).includes('Not among your open price gaps')
+    );
+    expect(href(fix)).to.equal(null);
+    // An older server's bounded whole list proves nothing: say unknown.
+    fetchStub.callsFake(async () =>
+      json({ items: [gap('example/one', false)], total: 1 })
+    );
+    forgetPriceGapTargets();
+    const other = await one('example/somewhere');
+    await waitUntil(() => shown(other).includes('Could not check this price'));
+    expect(href(other)).to.equal(null);
+  });
+
+  it('drops a late reply for another person; shows nothing of theirs', async () => {
+    rows = [gap('example/one', false, 'model-secret')];
+    hold = true;
+    const fix = await one('example/one');
+    await waitUntil(() => held.length === 1);
+    // Another tab signs in as someone else before the reply lands.
+    localStorage.setItem('accessToken', token('person-b'));
+    window.dispatchEvent(new CustomEvent('auth-change'));
+    rows = [gap('example/one', false)];
+    await waitUntil(() => held.length === 2);
+    held[0]();
+    await new Promise((r) => setTimeout(r, 20));
+    // The first person's editor link never appears for the second.
+    expect(href(fix)).to.equal(null);
+    expect(fix.shadowRoot!.innerHTML).not.to.contain('model-secret');
+    held[1]();
+    await waitUntil(() => href(fix));
+    expect(href(fix)).to.contain('/console/inbox?');
+  });
+
+  it('clears a shown link when scope or rights change, then asks again', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'p',
+      scope: 'one',
+      accessRevision: 'edit_ai_models,view_cost',
+      account: 'a',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    rows = [gap('example/one', false, 'model-1')];
+    const fix = await one('example/one');
+    await waitUntil(() => href(fix)?.includes('model-1'));
+    // Same person, rights narrowed: the shell replaces the scoped cache.
+    rows = [gap('example/one', false)];
+    hold = true;
+    setConsoleSession({
+      enabled: true,
+      permissions: null,
+      cache: new ConsoleReadCache({
+        person: 'p',
+        effectivePerson: 'p',
+        scope: 'one',
+        accessRevision: 'view_cost',
+        account: 'a',
+      }),
+    });
+    // At once: the editor link is gone while the new answer is out.
+    await waitUntil(() => href(fix) === null);
+    await waitUntil(() => held.length === 1);
+    held[0]();
+    await waitUntil(() => href(fix));
+    expect(href(fix)).to.contain('/console/inbox?');
+    expect(fetchStub.callCount).to.equal(2);
+  });
+
+  it('reads again after access is refused, and after a change elsewhere', async () => {
+    fetchStub.callsFake(async () => json({ detail: 'no' }, 403));
+    const fix = await one('example/one');
+    await waitUntil(() => shown(fix).includes('An admin can grant access'));
+    // Not kept: a later ask reads the server again.
+    fetchStub.callsFake(async (input) =>
+      serve(rows, new URL(String(input), location.href))
+    );
+    window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+    await waitUntil(() => href(fix));
+    // Priced in another tab: coming back to this one asks again.
+    rows = [];
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+    await waitUntil(() => shown(fix).includes('Not among'));
+  });
+
+  it('reopened, never shows an answer from another person', async () => {
+    rows = [gap('example/one', false, 'model-a')];
+    const root = await fixture<HTMLDivElement>(
+      html`<div><price-gap-fix alias="example/one"></price-gap-fix></div>`
+    );
+    const fix = root.querySelector<PriceGapFix>('price-gap-fix')!;
+    await waitUntil(() => href(fix)?.includes('model-a'));
+    fix.remove();
+    // Signed in as someone else while the dialog was closed; no event seen.
+    localStorage.setItem('accessToken', token('person-b'));
+    rows = [gap('example/one', false)];
+    root.append(fix);
+    await waitUntil(() => href(fix) && !href(fix)!.includes('model-a'));
+    expect(href(fix)).to.contain('/console/inbox?');
   });
 });
