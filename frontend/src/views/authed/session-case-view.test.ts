@@ -622,7 +622,9 @@ describe('session-case-view', () => {
           NO_ACCESS
         );
         expect(
-          root.querySelector('[data-testid="no-access-help"]')!.textContent
+          root
+            .querySelector('[data-testid="no-access-help"]')!
+            .textContent!.trim()
         ).to.equal(NO_ACCESS_HELP);
         const link = root.querySelector<HTMLAnchorElement>(
           '[data-testid="no-access-link"]'

@@ -508,6 +508,31 @@ describe('spend-console', () => {
       expect(back!.getAttribute('href')).to.equal('/console');
     }
 
+    it('sends no Spend read when the known profile already lacks view_cost', async () => {
+      setConsoleSession({ enabled: true, permissions: ['view_agents'], cache });
+      for (let visit = 0; visit < 2; visit++) {
+        const element = await fixture<SpendConsole>(
+          html`<spend-console></spend-console>`
+        );
+        await settled(element);
+        expectDenied(element);
+        element.remove();
+      }
+      expect(spendReads()).to.equal(0);
+      expect(cache.disposed).to.equal(false);
+    });
+
+    it('still reads Spend when the profile grants view_cost', async () => {
+      setConsoleSession({ enabled: true, permissions: ['view_cost'], cache });
+      const element = await fixture<SpendConsole>(
+        html`<spend-console></spend-console>`
+      );
+      await waitUntil(() => spendReads() >= 3, 'spend reads');
+      expect(text(element)).not.to.contain(
+        'An admin can grant the required access.'
+      );
+    });
+
     it('settles on one denied state when every read is refused', async () => {
       for (const path of [
         '/cost/spend/series',
