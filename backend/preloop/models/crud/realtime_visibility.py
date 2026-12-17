@@ -1,9 +1,10 @@
 """Narrow ownership projections for realtime delivery."""
 
-from typing import Any, Sequence
+from contextlib import contextmanager
+from typing import Any, Iterator, Sequence
 from uuid import UUID
 
-from sqlalchemy import Select, and_, or_, select
+from sqlalchemy import Select, Uuid, and_, case, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -20,6 +21,44 @@ def execution_scope(db: Session, execution_id: UUID) -> tuple[UUID, UUID] | None
     if row is None or row[0] is None:
         return None
     return row[0], row[1]
+
+
+def retained_completion(
+    db: Session, account_id: UUID, execution_id: UUID, flow_id: UUID
+) -> bool:
+    """Allow a pruned run only when its ordinary parent is still verifiable."""
+    run, flow = models.FlowExecution, models.Flow
+    return (
+        db.scalar(
+            select(
+                select(flow.id)
+                .where(
+                    flow.id == flow_id,
+                    flow.account_id == account_id,
+                    flow.builtin_agent.is_(False),
+                    ~select(run.id).where(run.id == execution_id).exists(),
+                )
+                .exists()
+            )
+        )
+        is True
+    )
+
+
+@contextmanager
+def routing_savepoint(db: Session) -> Iterator[None]:
+    """Keep an optional subscriber lookup separate from the retirement write."""
+    with db.begin_nested():
+        yield
+
+
+def session_pruned(db: Session, session_id: UUID) -> bool:
+    """Distinguish a pruned session from one hidden by a visibility filter."""
+    session = models.RuntimeSession
+    return (
+        db.scalar(select(select(session.id).where(session.id == session_id).exists()))
+        is False
+    )
 
 
 def _ordinary_run(account_id: UUID, execution_id: Any) -> Any:
@@ -42,7 +81,15 @@ def runtime_links(db: Session, account_id: UUID, session_id: UUID) -> dict | Non
     runtime = models.RuntimeSession
     binding, thread = models.SessionBinding, models.FlowConversation
     usage, activity = models.ApiUsage, models.RuntimeSessionActivity
-    flow = models.Flow
+    flow, command = models.Flow, models.AgentControlCommand
+    # Guard the UUID cast on historical principal text. Keep the indexed
+    # execution id unmodified, even for a source with a generation suffix.
+    principal = func.replace(
+        func.split_part(usage.runtime_principal_id, ":", 1), "-", ""
+    )
+    principal_id = case(
+        (principal.regexp_match("^[a-fA-F0-9]{32}$"), cast(principal, Uuid))
+    )
     # A session may have a non-flow source and still carry governed activity.
     # Check for a single disqualifying link instead of materializing its history.
     unsafe_usage = (
@@ -65,6 +112,10 @@ def runtime_links(db: Session, account_id: UUID, session_id: UUID) -> dict | Non
                     usage.flow_execution_id.is_not(None),
                     ~_ordinary_run(account_id, usage.flow_execution_id),
                 ),
+                and_(
+                    usage.runtime_principal_type == "flow_execution",
+                    ~_ordinary_run(account_id, principal_id),
+                ),
             ),
         )
         .exists()
@@ -81,6 +132,15 @@ def runtime_links(db: Session, account_id: UUID, session_id: UUID) -> dict | Non
         )
         .exists()
     )
+    unsafe_command = (
+        select(command.id)
+        .where(
+            command.runtime_session_id == session_id,
+            command.flow_execution_id.is_not(None),
+            ~_ordinary_run(account_id, command.flow_execution_id),
+        )
+        .exists()
+    )
     row = (
         db.execute(
             select(
@@ -88,16 +148,12 @@ def runtime_links(db: Session, account_id: UUID, session_id: UUID) -> dict | Non
                 runtime.session_source_id,
                 runtime.runtime_principal_type,
                 runtime.runtime_principal_id,
+                runtime.parent_session_id,
+                runtime.root_session_id,
                 binding.execution_id,
                 thread.flow_id,
             )
-            .outerjoin(
-                binding,
-                and_(
-                    binding.account_id == account_id,
-                    binding.runtime_session_id == runtime.id,
-                ),
-            )
+            .outerjoin(binding, binding.runtime_session_id == runtime.id)
             .outerjoin(
                 thread,
                 and_(
@@ -108,9 +164,13 @@ def runtime_links(db: Session, account_id: UUID, session_id: UUID) -> dict | Non
             .where(
                 runtime.id == session_id,
                 runtime.account_id == account_id,
-                or_(binding.id.is_(None), thread.id.is_not(None)),
+                or_(
+                    binding.id.is_(None),
+                    and_(binding.account_id == account_id, thread.id.is_not(None)),
+                ),
                 ~unsafe_usage,
                 ~unsafe_activity,
+                ~unsafe_command,
             )
         )
         .mappings()

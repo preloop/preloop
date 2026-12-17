@@ -74,6 +74,34 @@ class _References:
                     raise ValueError("Invalid event references")
                 target.update(UUID(str(value)) for value in values)
 
+    def read_runtime(
+        self, db: Session, account_id: UUID, runtime: UUID, *, historical: bool = False
+    ) -> bool:
+        """Check each ancestor independently, since it can have a different run."""
+        pending, seen = {runtime}, set[UUID]()
+        while pending:
+            current = pending.pop()
+            seen.add(current)
+            links = realtime_visibility.runtime_links(db, account_id, current)
+            if links is None:
+                return (
+                    historical
+                    and current == runtime
+                    and realtime_visibility.session_pruned(db, current)
+                )
+            if current == runtime:
+                self.read(links)
+            else:
+                ancestor = _References()
+                ancestor.read(links)
+                if not ancestor.ordinary(db, account_id):
+                    return False
+            for key in ("parent_session_id", "root_session_id"):
+                parent = links.get(key)
+                if parent is not None and parent not in seen:
+                    pending.add(parent)
+        return True
+
     def ordinary(self, db: Session, account_id: UUID) -> bool:
         """Follow stored associations before admitting a shared event."""
         ids = self.ids
@@ -96,13 +124,16 @@ class _References:
         for key, lookup in (
             ("approval_id", realtime_visibility.approval_links),
             ("api_usage_id", realtime_visibility.usage_links),
-            ("runtime_session_id", realtime_visibility.runtime_links),
         ):
             if key in ids:
                 links = lookup(db, account_id, ids[key])
                 if links is None:
                     return False
                 self.read(links)
+        if "runtime_session_id" in ids and not self.read_runtime(
+            db, account_id, ids["runtime_session_id"]
+        ):
+            return False
         if "conversation_id" in ids:
             flow = realtime_visibility.conversation_flow(
                 db, account_id, ids["conversation_id"]
@@ -149,6 +180,30 @@ def ordinary_session(db: Session, account_id: UUID, session_id: UUID) -> bool:
             db, account_id
         )
     except ValueError:
+        return False
+
+
+def ordinary_session_end(
+    db: Session, account_id: UUID, session_id: UUID | None, fields: dict
+) -> bool:
+    """Check both the saved runtime and the source carried by a close event."""
+    try:
+        refs = _References()
+        refs.add("runtime_session_id", session_id)
+        refs.read(fields)
+        runtime = refs.ids.pop("runtime_session_id", None)
+        if runtime is not None:
+            if not refs.read_runtime(db, account_id, runtime, historical=True):
+                return False
+        elif "execution_id" not in refs.ids:
+            return False
+        if (
+            fields.get("reason") == "execution_finished"
+            and "execution_id" not in refs.ids
+        ):
+            return False
+        return refs.ordinary(db, account_id)
+    except (ValueError, TypeError):
         return False
 
 
