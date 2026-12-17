@@ -40,8 +40,10 @@ export interface ServerSummary {
   id: string;
   name: string;
   shared: boolean;
+  read_only?: boolean;
   status: string;
   connection_mode: string;
+  sign_in_issue?: string | null;
   personal_state?: string | null;
   auth_type: string;
   tool_prefix: string | null;
@@ -417,6 +419,15 @@ export class ToolDirectoryList extends ConsoleWindowedList {
       }
       .name a:hover {
         color: var(--console-link-color);
+      }
+      :host([label='Servers']) .fact:nth-child(2) {
+        width: auto;
+      }
+      @media (min-width: 1200px) {
+        :host([label='Servers']) {
+          --console-columns: minmax(0, 2fr) minmax(9rem, 1.25fr) minmax(0, 1fr)
+            minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr) 5rem;
+        }
       }
       .details {
         padding: var(--sl-spacing-medium);

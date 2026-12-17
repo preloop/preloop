@@ -1,4 +1,4 @@
-import { html, LitElement, nothing, type PropertyValues } from 'lit';
+import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
   fetchWithAuth,
@@ -14,6 +14,7 @@ import { Router } from '../router';
 import { assignmentBlocker, type MemberAccess } from '../services/tool-sets';
 import type { ToolWithRules } from './tools-editor-component';
 import { pageTitle } from '../utils/page-title';
+import { safeSetupError } from '../utils/mcp-sign-in';
 import type { McpConnectionSetup } from './mcp-connection-setup';
 import { type MCPServer } from './mcp-server-card';
 import { DirectoryError, request, tabs, toolsStyles } from './tool-directory';
@@ -46,7 +47,14 @@ function remember(value: string | null): void {
  */
 @customElement('connection-setup-page')
 export class ConnectionSetupPage extends LitElement {
-  static styles = toolsStyles;
+  static styles = [
+    ...toolsStyles,
+    css`
+      mcp-connection-setup {
+        --sl-input-height-small: var(--target);
+      }
+    `,
+  ];
   @property({ attribute: false }) session!: ConsoleSession;
   @property() address = '';
   @state() private user: UserProfile | null = null;
@@ -134,7 +142,12 @@ export class ConnectionSetupPage extends LitElement {
       if (signal.aborted) return;
       this.tools = tools;
       this.ready = servers !== null;
-      this.servers = (servers ?? []).filter((row: MCPServer) => !!row.status);
+      this.servers = (servers ?? [])
+        .filter((row: MCPServer) => !!row.status)
+        .map((row: MCPServer) => ({
+          ...row,
+          last_error: safeSetupError(row.last_error),
+        }));
       this.user = user;
       this.access = mine;
     } catch (error) {
@@ -193,9 +206,8 @@ export class ConnectionSetupPage extends LitElement {
     try {
       await scanMCPServer(id);
       this.message = 'Scan finished.';
-    } catch (error) {
-      this.message =
-        error instanceof Error ? error.message : 'Failed to scan MCP server';
+    } catch {
+      this.message = 'Scan failed. Check the connection and try again.';
     }
     this.session.cache.invalidate(summary);
     await this.read();

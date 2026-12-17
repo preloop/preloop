@@ -22,6 +22,7 @@ import { type ConsoleSession, isHistoryTraversal } from '../console-session';
 import { hasPermission } from '../permissions';
 import { Router } from '../router';
 import { pageTitle } from '../utils/page-title';
+import { discoveryDiagnostic } from '../utils/mcp-sign-in';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import {
   pendingRuleSuggestions,
@@ -64,14 +65,21 @@ const stamp = (time: string | null): unknown =>
         >${formatRelativeTime(time)}</time
       >`
     : 'Never';
-const serverState = (row: ServerSummary): string =>
-  row.status === 'disabled'
-    ? 'Disabled'
-    : row.status === 'error'
-      ? 'Scan failed'
-      : row.last_scan_at
-        ? 'Connected'
-        : 'Unverified';
+function signInIssue(row: ServerSummary): string | undefined {
+  if (
+    row.status === 'error' &&
+    row.auth_type === 'oauth' &&
+    row.shared === false
+  )
+    return discoveryDiagnostic(row.sign_in_issue);
+}
+function serverState(row: ServerSummary): string {
+  if (row.status === 'disabled') return 'Disabled';
+  if (row.status === 'error')
+    return signInIssue(row) ? 'Sign-in needed' : 'Scan failed';
+  if (row.status !== 'active') return 'Unknown';
+  return row.last_scan_at ? 'Connected' : 'Unverified';
+}
 const signin = (row: ServerSummary): string =>
   row.connection_mode === 'per_member'
     ? 'Personal'
@@ -80,7 +88,7 @@ const signin = (row: ServerSummary): string =>
       : 'Shared';
 const states = [
   ['active', 'Active'],
-  ['error', 'Scan failed'],
+  ['error', 'Needs attention'],
   ['disabled', 'Disabled'],
 ];
 const coverage = [
@@ -435,17 +443,20 @@ export class ServerInventory extends LitElement {
       this.filters.status ||
       this.filters.hint
     );
+    const result = hash.get('setup_mcp');
+    if (result === 'success' || result === 'error')
+      this.session.cache.invalidate(inventory, inventory + '.count');
     this.reload(params);
     if (params.get('dialog') === 'connect' || params.has('add_server'))
       void this.openForm();
-    if (hash.get('setup_mcp') === 'success') {
+    if (result === 'success') {
       this.resume = pendingRuleSuggestions() || '';
       if (this.resume) this.form = true;
       else
         this.message =
           'Provider sign-in completed. Check the last scan before making a call.';
       clearRuleSuggestions();
-    } else if (hash.get('setup_mcp') === 'error') {
+    } else if (result === 'error') {
       this.message =
         'Provider sign-in did not finish. Open the saved server and try again.';
       this.recovery = hash.get('server') || pendingRuleSuggestions() || '';
@@ -691,24 +702,61 @@ export class ServerInventory extends LitElement {
     params.set('server', row.id);
     return root + '?' + params;
   }
+  private discoveryNotice(row: ServerSummary): unknown {
+    const issue = signInIssue(row);
+    if (!issue) return nothing;
+    const directory = this.source ?? this.list;
+    const canRetry =
+      !row.read_only &&
+      this.can('edit_mcp_servers') &&
+      (row.connection_mode === 'shared' ||
+        (row.connection_mode === 'per_member' &&
+          directory?.totals?.can_manage === true &&
+          !directory.pager.countFailed));
+    return html`<div class="full links">
+      <span>Discovery · ${issue}</span>
+      ${
+        canRetry
+          ? html`<a
+              href=${root + '?setup=mcp&setup_service=' + encodeURIComponent(row.id)}
+              aria-label=${'Retry discovery sign-in for ' + row.name}
+              >Retry</a
+            >`
+          : nothing
+      }
+    </div>`;
+  }
   private serverActions(row: ServerSummary): unknown {
     const href = serverHref(row.id);
     return html`<section>
+      ${this.discoveryNotice(row)}
       <a href=${href}>Open server</a
       ><a href=${href + '&section=connections'}>Connections</a>
       ${!row.shared && this.can('manage_tools') ? html`<a href=${ruleHref(row.id)}>Write a rule</a>` : nothing}
-      ${!row.shared && this.can('manage_mcp_servers') ? html`<sl-button size="small" ?loading=${this.pending === row.id} @click=${() => this.act(row, 'scan')}>Scan tools</sl-button>` : nothing}
+      ${!row.shared && !signInIssue(row) && this.can('manage_mcp_servers') ? html`<sl-button size="small" ?loading=${this.pending === row.id} @click=${() => this.act(row, 'scan')}>Scan tools</sl-button>` : nothing}
       ${!row.shared && this.can('edit_mcp_servers') ? html`<sl-button size="small" @click=${() => this.edit(row.id)}>Edit server</sl-button>` : nothing}
-      <server-tool-rows
-        class="full"
-        .version=${this.generation}
-        .session=${this.session}
-        .filters=${{ ...this.filters, server_id: row.id }}
-      ></server-tool-rows>
+      ${
+        signInIssue(row) && !row.tools
+          ? nothing
+          : html`<server-tool-rows
+              class="full"
+              .version=${this.generation}
+              .session=${this.session}
+              .filters=${{ ...this.filters, server_id: row.id }}
+            ></server-tool-rows>`
+      }
     </section>`;
   }
   private serverRow(row: ServerSummary): ConsoleRow {
     const href = this.href(row);
+    const label = serverState(row);
+    const variant = signInIssue(row)
+      ? 'warning'
+      : row.status === 'error'
+        ? 'danger'
+        : label === 'Connected'
+          ? 'success'
+          : 'neutral';
     const warm = (): void => {
       if (this.session.cache.disposed) return;
       const key = {
@@ -755,17 +803,9 @@ export class ServerInventory extends LitElement {
       activate,
       busy: this.pending === row.id,
       facts: [
-        row.status === 'error'
-          ? html`<sl-badge class="chip" pill variant="danger"
-              >Scan failed</sl-badge
-            >`
-          : serverState(row) === 'Connected'
-            ? html`<sl-badge class="chip" pill variant="success"
-                >Connected</sl-badge
-              >`
-            : html`<sl-badge class="chip" pill variant="neutral"
-                >${serverState(row)}</sl-badge
-              >`,
+        html`<sl-badge class="chip" pill variant=${variant}
+          >${label}</sl-badge
+        >`,
         row.no_rule == null
           ? 'Unknown'
           : html`<a
@@ -802,7 +842,7 @@ export class ServerInventory extends LitElement {
       >
         ${
           row && !row.shared
-            ? html` ${this.can('manage_mcp_servers') ? html`<sl-menu-item value="scan">Scan tools</sl-menu-item>` : nothing}
+            ? html` ${!signInIssue(row) && this.can('manage_mcp_servers') ? html`<sl-menu-item value="scan">Scan tools</sl-menu-item>` : nothing}
               ${
                 this.can('edit_mcp_servers')
                   ? html`<sl-menu-item value="edit">Edit server</sl-menu-item>
@@ -1102,6 +1142,8 @@ export class ServerInventory extends LitElement {
       >`;
     const sort = (v: string): void => this.updateFilter('mcp_sort', v);
     const missing = this.source?.pager.ready && !row;
+    const issue = row && signInIssue(row);
+    const waitingForSignIn = issue && this.tools?.totals?.total === 0;
     const canWrite = this.can('manage_tools');
     return keyed(
       this.server || all,
@@ -1115,9 +1157,9 @@ export class ServerInventory extends LitElement {
             <div class="state">
               ${
                 row
-                  ? html`${serverState(row)} ·
-                    ${row.no_rule == null && !row.tools ? 'Unknown' : row.tools}
-                    tools · Last scan ${stamp(row.last_scan_at)} ·
+                  ? html`${issue ? this.discoveryNotice(row) : serverState(row) + ' ·'}
+                    ${row.no_rule == null && !row.tools ? 'Tool count unknown' : row.tools + ' tools'}
+                    · Last scan ${stamp(row.last_scan_at)} ·
                     ${row.auth_type === 'none' ? 'No' : signin(row)} sign-in
                     ${
                       row.connection_mode === 'per_member' &&
@@ -1195,7 +1237,7 @@ export class ServerInventory extends LitElement {
                 ? html`<div class="empty">
                     ${this.can('create_mcp_servers') ? 'Connect a server to see which tools it offers.' : 'An account admin can connect a server.'}
                   </div>`
-                : html` ${this.toolbar()}
+                : html` ${waitingForSignIn && !this.selected ? nothing : this.toolbar()}
                   ${this.list?.render('Servers', columns, (r) => this.serverRow(r), sort, noMatches)}
                   ${this.tools?.render(
                     'Tools',
@@ -1211,11 +1253,13 @@ export class ServerInventory extends LitElement {
                       ),
                     sort,
                     row && this.tools.totals?.total === 0
-                      ? html`Scan this server to see the tools it offers.
-                        ${this.can('manage_mcp_servers') && !row.shared ? html`<sl-button size="small" @click=${() => this.act(row, 'scan')}>Scan tools</sl-button>` : nothing}`
+                      ? waitingForSignIn
+                        ? 'Tools will appear after provider sign-in and a successful scan.'
+                        : html`Scan this server to see the tools it offers.
+                          ${this.can('manage_mcp_servers') && !row.shared ? html`<sl-button size="small" @click=${() => this.act(row, 'scan')}>Scan tools</sl-button>` : nothing}`
                       : noMatches
                   )}
-                  ${this.tools ? html`<small>Conditional rules may cover only some calls. A read hint comes from the server.</small>` : nothing}`
+                  ${this.tools && !waitingForSignIn ? html`<small>Conditional rules may cover only some calls. A read hint comes from the server.</small>` : nothing}`
         }
         ${this.recent()} ${this.connectDialog()}
       </div>`
