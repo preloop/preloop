@@ -403,6 +403,35 @@ describe('Needs you and the Inbox badge', () => {
       page.resolve(json({ items: [], next_cursor: null }));
     });
 
+  it('reserves three compact rows before the count, which only grow', async () => {
+    const count = Promise.withResolvers<Response>();
+    const page = Promise.withResolvers<Response>();
+    (window.fetch as sinon.SinonStub).callsFake((input) =>
+      String(input).includes('/inbox/count') ? count.promise : page.promise
+    );
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you
+        style="display:block;width:780px"
+      ></inbox-needs-you>`
+    );
+    await el.updateComplete;
+    // No count yet: a compact three-row shape, not one row that the
+    // count then triples.
+    const rows = el.shadowRoot!.querySelectorAll('[data-skeleton-row]');
+    expect(rows.length).to.equal(3);
+    const unknown = el.getBoundingClientRect().height;
+    count.resolve(json({ waiting: 3, by_kind: { discoveries: 3 } }));
+    await waitUntil(
+      () => el.shadowRoot!.querySelectorAll('article.discovery').length === 3
+    );
+    const counted = el.getBoundingClientRect().height;
+    page.resolve(json({ items: [], next_cursor: null }));
+    // The guess is the smallest three-row shape: the count never shrinks it,
+    // and it is less than half the count-based height away.
+    expect(counted).to.be.at.least(unknown);
+    expect(counted - unknown).to.be.below(counted * 0.5);
+  });
+
   it('leaves no gap when the first count is zero and the page is pending', async () => {
     const count = Promise.withResolvers<Response>();
     const page = Promise.withResolvers<Response>();

@@ -74,6 +74,9 @@ export function needsYouLabel(shown: number, total: number): string {
   return shown < total ? `${shown} of ${total} waiting` : `${total} waiting`;
 }
 
+/** Placeholder rows while the routed count is still unknown. */
+const UNKNOWN_SHAPES = ['agent', 'agent', 'agent'];
+
 /**
  * Needs you on Home: one amber strip with up to three routed items open.
  *
@@ -648,26 +651,22 @@ export class InboxNeedsYou extends LitElement {
         </header>
         <div class="rows">
           ${
-            this.shapes === undefined
-              ? html`<article data-skeleton-row aria-hidden="true">
+            // Before the count arrives, three compact rows: the smallest
+            // shape three items take, so the count only adds to it.
+            (this.shapes ?? UNKNOWN_SHAPES).map(
+              (shape) =>
+                html`<article
+                  class=${shape}
+                  data-skeleton-row
+                  aria-hidden="true"
+                >
                   <span class="short"></span>
-                  <span class="line"></span>
-                  <span class="line"></span>
+                  ${shape !== 'notice' ? html`<span class="line"></span>` : nothing}
+                  ${shape === 'decision' || shape === 'ruled' || shape === 'discovery' ? html`<span class="line"></span>` : nothing}
+                  ${shape === 'discovery' ? html`<span class="line wrap"></span>` : nothing}
+                  <span class="act"></span>
                 </article>`
-              : this.shapes.map(
-                  (shape) =>
-                    html`<article
-                      class=${shape}
-                      data-skeleton-row
-                      aria-hidden="true"
-                    >
-                      <span class="short"></span>
-                      ${shape !== 'notice' ? html`<span class="line"></span>` : nothing}
-                      ${shape === 'decision' || shape === 'ruled' || shape === 'discovery' ? html`<span class="line"></span>` : nothing}
-                      ${shape === 'discovery' ? html`<span class="line wrap"></span>` : nothing}
-                      <span class="act"></span>
-                    </article>`
-                )
+            )
           }
         </div>
       </section>`;
