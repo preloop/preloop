@@ -4414,6 +4414,7 @@ export class ToolsView extends LitElement {
                 No native tool calls have reached Preloop yet. Onboard an agent
                 with "preloop agents onboard --approvals" and its Bash, Edit and
                 Write calls will show up here.
+                ${isNewConsole() ? html`<a href="/console/agents?dialog=onboard">Onboard agents</a>` : nothing}
               </p>
             `
           : html`${this._renderNativeSummaryStrip()}

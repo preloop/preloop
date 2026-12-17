@@ -42,7 +42,12 @@ import {
   type ProgressQuery,
 } from '../../discovery-progress-api';
 import { devicesShape } from './device-routes';
-import { invalidateDirectory, summaryPath, when } from './agent-collection';
+import {
+  invalidateDirectory,
+  optionalSection,
+  summaryPath,
+  when,
+} from './agent-collection';
 
 /** The account strip read; only managers get waiting decisions. */
 export interface DevicesSummary {
@@ -165,6 +170,9 @@ export class DeviceCoverage extends LitElement {
   @state() private askMessage = '';
   @state() private filtersOpen = false;
   private pager?: ConsolePager<DeviceRow>;
+  /** The first page of the current pager; Ask owners waits for it. */
+  private firstPage: Promise<void> = Promise.resolve();
+  @state() private askLoading = false;
   private cleanup: Array<() => void> = [];
   private searchTimer?: number;
   private ticket = 0;
@@ -473,7 +481,7 @@ export class DeviceCoverage extends LitElement {
       }),
       () => this.tick++
     );
-    void this.pager.refresh();
+    this.firstPage = this.pager.refresh();
     void this.updateComplete.then(() => {
       const skeleton = this.renderRoot.querySelector<ConsoleRouteSkeleton>(
         'console-route-skeleton'
@@ -493,8 +501,12 @@ export class DeviceCoverage extends LitElement {
       (signal) => readCounts(since, signal)
     );
     if (counts.hit) this.account = counts.hit.value;
-    const summary = cache.read({ resource: summaryPath }, (signal) =>
-      request<DevicesSummary>(summaryPath, { signal })
+    // The strip is optional: its refusal must not retire the page's scope.
+    const summary = cache.read(
+      { resource: summaryPath },
+      optionalSection((signal) =>
+        request<DevicesSummary>(summaryPath, { signal })
+      )
     );
     if (summary.hit) this.summary = summary.hit.value;
     const [a, s] = await Promise.allSettled([counts.refresh, summary.refresh]);
@@ -945,11 +957,24 @@ export class DeviceCoverage extends LitElement {
   /** Ask owners: one Inbox request per selected machine, each to its own owner. */
   private async openAsk(): Promise<void> {
     if (!this.can('manage_agents')) return;
-    const rows = (this.pager?.rows ?? []).filter(hasGap).slice(0, 50);
     this.askMessage = '';
+    // A cold entry (the address or the skeleton's link) opens before the
+    // first page arrives: show the dialog as loading and wait for the rows.
+    if (!this.pager?.ready) {
+      this.asking = [];
+      this.askLoading = true;
+      await this.updateComplete;
+      const dialog = this.renderRoot.querySelector('dialog');
+      if (dialog && !dialog.open) dialog.showModal();
+      await this.firstPage;
+      this.askLoading = false;
+      if (!this.asking) return;
+    }
+    const rows = (this.pager?.rows ?? []).filter(hasGap).slice(0, 50);
     this.asking = rows.map((row) => ({ row, send: false }));
     await this.updateComplete;
-    this.renderRoot.querySelector('dialog')?.showModal();
+    const dialog = this.renderRoot.querySelector('dialog');
+    if (dialog && !dialog.open) dialog.showModal();
     await Promise.all(
       rows.map(async (row, i) => {
         try {
@@ -1061,6 +1086,7 @@ export class DeviceCoverage extends LitElement {
       aria-labelledby="ask-title"
       @close=${() => (this.asking = null)}
       @cancel=${() => (this.asking = null)}
+      aria-busy=${this.askLoading ? 'true' : 'false'}
     >
       <h2 id="ask-title">Ask owners</h2>
       <p>
@@ -1103,7 +1129,13 @@ export class DeviceCoverage extends LitElement {
                   </li>`
               )}
             </ul>`
-          : html`<p>No machine in this view has a gap an owner can fix.</p>`
+          : this.askLoading
+            ? html`<p role="status">Loading machines in this view…</p>`
+            : this.pager?.pageFailed
+              ? html`<p role="alert">
+                  Could not load devices. Close and retry.
+                </p>`
+              : html`<p>No machine in this view has a gap an owner can fix.</p>`
       }
       ${this.askMessage ? html`<p role="status">${this.askMessage}</p>` : nothing}
       <footer>

@@ -1,7 +1,9 @@
 import { LitElement, css, html, nothing } from 'lit';
+import { DEVICE_COVERAGE_RESOURCES } from '../../discovery-progress-api';
 import { property, state } from 'lit/decorators.js';
 import {
   Directory,
+  DirectoryError,
   filter,
   toolsStyles,
   type ToolDirectoryList,
@@ -32,11 +34,58 @@ export const connectionsPath = '/agents/connections';
 export const ciPath = '/ci-identities/directory';
 export const summaryPath = '/agents/discovery-summary';
 
+export interface DeviceGaps {
+  machines?: number;
+  failed?: number;
+  missing?: number | null;
+  failed_device?: string | null;
+  missing_device?: string | null;
+}
+
+/** Each gap leads to its own evidence, only with a precise device key. */
+export function deviceGaps(summary?: DeviceGaps): unknown {
+  const link = (fp: string | null | undefined, label: string) =>
+    fp && /^[0-9a-f]{64}$/.test(fp)
+      ? html`<a
+          @pointerdown=${pressConsoleLink}
+          href=${'/console/devices/' + fp + '?tab=evidence'}
+          >${label}</a
+        >`
+      : label;
+  return html`
+    ${summary?.failed ? link(summary.failed_device, summary.failed + (summary.failed === 1 ? ' failed write' : ' failed writes')) : nothing}
+    ${summary?.missing ? link(summary.missing_device, summary.missing + (summary.missing === 1 ? ' missing report' : ' missing reports')) : nothing}
+  `;
+}
+
+/**
+ * A refused optional section, such as the waiting-work summary. It carries
+ * no status, so the shared cache keeps the scope: the page stays usable and
+ * only the section is left out. A 401 still ends the scope.
+ */
+export class SectionRefused extends Error {}
+
+/** Wrap the loader of a section the page can render without. */
+export function optionalSection<T>(
+  load: (signal: AbortSignal) => Promise<T>
+): (signal: AbortSignal) => Promise<T> {
+  return async (signal) => {
+    try {
+      return await load(signal);
+    } catch (error) {
+      if (error instanceof DirectoryError && error.status === 403)
+        throw new SectionRefused('Section refused');
+      throw error;
+    }
+  };
+}
+
 export function invalidateDirectory(session: ConsoleSession): void {
   session.cache.invalidate(
     ...[agentsPath, connectionsPath, ciPath].flatMap((p) => [p, p + '.count']),
     summaryPath,
-    'home'
+    'home',
+    ...DEVICE_COVERAGE_RESOURCES
   );
 }
 
