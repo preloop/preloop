@@ -105,6 +105,11 @@ export class FakeTrack extends EventTarget {
 
 export class FakeMediaRecorder {
   static last: FakeMediaRecorder | undefined;
+  static supported = ['audio/webm'];
+  static isTypeSupported(type: string): boolean {
+    return this.supported.includes(type);
+  }
+  readonly mimeType: string;
   /** Synthetic setup faults, reset by installFakeRecorder. */
   static failConstruct = false;
   static failStart = false;
@@ -113,7 +118,11 @@ export class FakeMediaRecorder {
   ondataavailable: ((event: { data: Blob }) => void) | null = null;
   onstop: ((event: Event) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
-  constructor(readonly stream: unknown) {
+  constructor(
+    readonly stream: unknown,
+    options?: MediaRecorderOptions
+  ) {
+    this.mimeType = options?.mimeType ?? FakeMediaRecorder.supported[0];
     if (FakeMediaRecorder.failConstruct)
       throw new DOMException('synthetic', 'NotSupportedError');
     FakeMediaRecorder.last = this;
@@ -133,7 +142,7 @@ export class FakeMediaRecorder {
     if (this.state === 'inactive') return;
     this.state = 'inactive';
     this.ondataavailable?.({
-      data: new Blob(['synthetic'], { type: 'audio/webm' }),
+      data: new Blob(['synthetic'], { type: this.mimeType }),
     });
     this.onstop?.(new Event('stop'));
   }
@@ -153,6 +162,7 @@ export function installFakeRecorder(deny?: string): {
   FakeMediaRecorder.failConstruct = false;
   FakeMediaRecorder.failStart = false;
   FakeMediaRecorder.last = undefined;
+  FakeMediaRecorder.supported = ['audio/webm'];
   const media = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
   const recorder = Object.getOwnPropertyDescriptor(window, 'MediaRecorder');
   Object.defineProperty(navigator, 'mediaDevices', {
