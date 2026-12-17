@@ -1,0 +1,382 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { invalidateUserProfileCache } from '../../api';
+import type { PreloopDeployWizard } from '../../components/preloop-deploy-wizard';
+import type { MCPSetupDialog } from '../../components/mcp-setup-dialog';
+import type { ToolsView } from './tools-view';
+import './tools-view';
+
+describe('Classic Tools → Connect an agent', () => {
+  const documents = {
+    id: 'set-a',
+    name: 'Documents',
+    slug: 'docs',
+    enabled: true,
+    include_builtins: true,
+    members: [],
+    rules: [],
+  };
+  const owner = { kind: 'users', id: 'member-b', name: 'Member B' };
+  const profile = {
+    id: 'member-a',
+    account_id: 'workspace',
+    permissions: ['manage_own_agents', 'manage_account'],
+  };
+  let sets: (typeof documents)[];
+  let callers: (typeof owner)[];
+  let user: typeof profile;
+  let identity: () => Promise<Response>;
+  let catalogue: boolean;
+  let choices: () => Promise<Response>;
+  let requests: unknown[];
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'inert');
+    sets = [documents];
+    user = profile;
+    identity = async () => Response.json(user);
+    callers = [owner];
+    catalogue = true;
+    choices = async () => Response.json(sets);
+    requests = [];
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input).split('?')[0];
+      if (init?.method && init.method !== 'GET') {
+        requests.push([init.method, url, JSON.parse(String(init.body))]);
+        return Response.json({ detail: 'Refused by fixture' }, { status: 409 });
+      }
+      if (url.endsWith('/auth/users/me')) return identity();
+      if (url.endsWith('/tool-sets/mine'))
+        return Response.json({ can_manage: true, assignments: [] });
+      if (url.endsWith('/tool-sets/callers')) return Response.json(callers);
+      if (url.endsWith('/tool-sets')) return choices();
+      if (url.endsWith('/tools/summary'))
+        return catalogue
+          ? Response.json([{ source: 'builtin', name: 'list_documents' }])
+          : new Response(null, { status: 403 });
+      if (url.endsWith('/features')) return Response.json({ features: {} });
+      if (url.endsWith('/agents')) return Response.json({ items: [] });
+      return Response.json([]);
+    });
+  });
+
+  afterEach(() => {
+    sinon.restore();
+    localStorage.removeItem('accessToken');
+  });
+
+  function change(root: ShadowRoot, selector: string, value: string): void {
+    const field = root.querySelector<HTMLInputElement>(selector)!;
+    field.value = value;
+    field.dispatchEvent(
+      new Event(field.localName === 'sl-input' ? 'sl-input' : 'sl-change')
+    );
+  }
+
+  async function selectDocuments(): Promise<MCPSetupDialog> {
+    const view = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const root = view.shadowRoot!;
+    const panel = (): ShadowRoot | null | undefined =>
+      root.querySelector('tool-sets-panel')?.shadowRoot;
+    await waitUntil(() => !!panel()?.querySelector('option[value="set-a"]'));
+    const field = panel()!.querySelector('select')!;
+    field.value = documents.id;
+    field.dispatchEvent(new Event('change'));
+    await view.updateComplete;
+    const connect = Array.from(root.querySelectorAll('sl-button')).find(
+      (button) => button.textContent?.includes('Connect an agent')
+    )!;
+    connect.click();
+    await view.updateComplete;
+    const dialog = root.querySelector<MCPSetupDialog>('mcp-setup-dialog')!;
+    expect(dialog.setSlug).to.equal('docs');
+    expect(dialog.shadowRoot!.textContent).to.include('/mcp/v1/sets/docs');
+    return dialog;
+  }
+
+  async function custom(dialog: MCPSetupDialog): Promise<PreloopDeployWizard> {
+    change(dialog.shadowRoot!, '[label="Agent"]', 'custom');
+    await dialog.updateComplete;
+    const wizard = dialog.shadowRoot!.querySelector('preloop-deploy-wizard')!;
+    await wizard.updateComplete;
+    change(wizard.shadowRoot!, '[name="display_name"]', 'Review agent');
+    await wizard.updateComplete;
+    return wizard;
+  }
+
+  function primary(root: ShadowRoot): HTMLButtonElement {
+    return root.querySelector<HTMLButtonElement>(
+      '.wizard-actions [variant="primary"]'
+    )!;
+  }
+
+  async function chooseOwner(wizard: PreloopDeployWizard): Promise<void> {
+    const root = wizard.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[value="member-b"]'));
+    change(root, '[label="Owner"]', owner.id);
+    await wizard.updateComplete;
+  }
+
+  const expected = {
+    display_name: 'Review agent',
+    owner_user_id: owner.id,
+    tool_set_id: documents.id,
+  };
+
+  for (const [reason, next] of [
+    ['missing', []],
+    ['disabled', [{ ...documents, enabled: false }]],
+    ['replaced under the same slug', [{ ...documents, id: 'set-b' }]],
+    ['edited', [{ ...documents, include_builtins: false }]],
+  ] as const) {
+    it(`requires a new choice when the selection is ${reason}`, async () => {
+      const dialog = await selectDocuments();
+      sets = [...next];
+      const wizard = await custom(dialog);
+      await chooseOwner(wizard);
+      const root = wizard.shadowRoot!;
+      expect(primary(root).disabled).to.be.true;
+      expect(root.querySelector('[role="alert"]')?.textContent).to.include(
+        'Documents'
+      );
+      expect(root.querySelector('[data-empty-set]')).to.be.null;
+      // A stale event must be harmless even if it bypasses the disabled button.
+      primary(root).dispatchEvent(new Event('click'));
+      await wizard.updateComplete;
+      expect(requests).to.be.empty;
+      if (reason === 'disabled')
+        expect(root.querySelector('sl-option[value="set-a"]')).to.have.property(
+          'disabled',
+          true
+        );
+      change(root, '[label="Tool set"]', 'account');
+      await wizard.updateComplete;
+      expect(root.querySelector('.wizard-summary')?.textContent).to.include(
+        'No direct assignment'
+      );
+      primary(root).click();
+      await waitUntil(() => requests.length > 0);
+      expect(requests).to.deep.equal([
+        [
+          'POST',
+          '/api/v1/agents',
+          {
+            display_name: expected.display_name,
+            owner_user_id: owner.id,
+          },
+        ],
+      ]);
+    });
+  }
+
+  for (const usage of ['mcp', 'models', 'both']) {
+    it(`reviews and sends the selected owner and set for ${usage}`, async () => {
+      const wizard = await custom(await selectDocuments());
+      const root = wizard.shadowRoot!;
+      await chooseOwner(wizard);
+      change(root, '[name="usage"]', usage);
+      await waitUntil(() => !primary(root).disabled);
+      if (usage !== 'mcp') {
+        primary(root).click();
+        await wizard.updateComplete;
+      }
+      const summary = root.querySelector('.wizard-summary')!.textContent!;
+      for (const label of ['Review agent', 'Documents', owner.name, 'docs'])
+        expect(summary).to.include(label);
+      primary(root).click();
+      await waitUntil(() => root.textContent!.includes('Refused by fixture'));
+      expect(requests).to.deep.equal([['POST', '/api/v1/agents', expected]]);
+      expect(primary(root).disabled).to.be.false;
+    });
+  }
+
+  it('checks again at submit after review and retains the draft on failure', async () => {
+    const wizard = await custom(await selectDocuments());
+    const root = wizard.shadowRoot!;
+    await chooseOwner(wizard);
+    change(root, '[name="usage"]', 'both');
+    await waitUntil(() => !primary(root).disabled);
+    primary(root).click();
+    await wizard.updateComplete;
+    sets = [{ ...documents, enabled: false }];
+    primary(root).click();
+    await waitUntil(() => !!root.querySelector('[role="alert"]'));
+    expect(requests).to.be.empty;
+    expect(root.querySelector('[name="display_name"]')).to.have.property(
+      'value',
+      expected.display_name
+    );
+    expect(root.querySelector('[label="Owner"]')).to.have.property(
+      'value',
+      owner.id
+    );
+    expect(primary(root).disabled).to.be.true;
+  });
+
+  it('invalidates acknowledgement on owner change and usage changes after Back', async () => {
+    const dialog = await selectDocuments();
+    catalogue = false;
+    const wizard = await custom(dialog);
+    const root = wizard.shadowRoot!;
+    const accept = async (): Promise<void> => {
+      await waitUntil(() => !!root.querySelector('[data-empty-set]'));
+      const ack = root.querySelector<HTMLInputElement>('[data-empty-set]')!;
+      expect(ack.checked).to.be.false;
+      ack.checked = true;
+      ack.dispatchEvent(new Event('sl-change'));
+      await wizard.updateComplete;
+      expect(primary(root).disabled).to.be.false;
+    };
+    await accept();
+    await chooseOwner(wizard);
+    expect(primary(root).disabled).to.be.true;
+    change(root, '[name="usage"]', 'both');
+    await accept();
+    primary(root).click();
+    await wizard.updateComplete;
+    root.querySelector<HTMLElement>('.wizard-back')!.click();
+    await wizard.updateComplete;
+    change(root, '[name="usage"]', 'mcp');
+    await accept();
+    primary(root).click();
+    await waitUntil(() => requests.length > 0);
+    expect(requests).to.deep.equal([['POST', '/api/v1/agents', expected]]);
+  });
+
+  it('blocks a late lookup, supports retry and ignores a cancelled review', async () => {
+    const dialog = await selectDocuments();
+    let finish!: (value: Response) => void;
+    choices = () => new Promise((resolve) => (finish = resolve));
+    const wizard = await custom(dialog);
+    const root = wizard.shadowRoot!;
+    await waitUntil(() => !!finish);
+    expect(primary(root).disabled).to.be.true;
+    finish(new Response(null, { status: 503 }));
+    await waitUntil(() => !!root.querySelector('[role="alert"]'));
+    expect(primary(root).disabled).to.be.true;
+    choices = async () => Response.json([documents]);
+    root.querySelector<HTMLElement>('[role="alert"] sl-button')!.click();
+    await chooseOwner(wizard);
+    await waitUntil(() => !primary(root).disabled);
+    let resolveReview!: (value: Response) => void;
+    choices = () => new Promise((resolve) => (resolveReview = resolve));
+    primary(root).click();
+    await waitUntil(() => !!resolveReview);
+    dialog.open = false;
+    await dialog.updateComplete;
+    resolveReview(Response.json([documents]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(requests).to.be.empty;
+  });
+
+  it('keeps a personal sign-in endpoint separate from a managed agent assignment', async () => {
+    user = { ...profile, permissions: ['manage_own_agents'] };
+    const dialog = await fixture<MCPSetupDialog>(html`
+      <mcp-setup-dialog
+        open
+        .assignedSets=${['Documents']}
+        .setSlug=${'docs'}
+      ></mcp-setup-dialog>
+    `);
+    expect(dialog.shadowRoot!.textContent).to.include('/mcp/v1/sets/docs');
+    const wizard = await custom(dialog);
+    const root = wizard.shadowRoot!;
+    await waitUntil(() => !primary(root).disabled);
+    expect(root.querySelector('[label="Owner"]')).to.be.null;
+    expect(root.querySelector('.wizard-summary')?.textContent).to.include(
+      'No direct assignment'
+    );
+    primary(root).click();
+    await waitUntil(() => requests.length > 0);
+    expect(requests).to.deep.equal([
+      ['POST', '/api/v1/agents', { display_name: expected.display_name }],
+    ]);
+  });
+
+  it('waits for the profile and refuses to drop a direct set for a member', async () => {
+    const dialog = await selectDocuments();
+    invalidateUserProfileCache();
+    let finish!: (value: Response) => void;
+    identity = () => new Promise((resolve) => (finish = resolve));
+    const wizard = await custom(dialog);
+    const root = wizard.shadowRoot!;
+    expect(primary(root).disabled).to.be.true;
+    finish(Response.json({ ...profile, permissions: ['manage_own_agents'] }));
+    await waitUntil(() => !!root.querySelector('[role="alert"]'));
+    expect(primary(root).disabled).to.be.true;
+    expect(requests).to.be.empty;
+  });
+
+  it('does not send an obsolete assignment if the host clears the selection during review', async () => {
+    const dialog = await selectDocuments();
+    const wizard = await custom(dialog);
+    const root = wizard.shadowRoot!;
+    await chooseOwner(wizard);
+    await waitUntil(() => !primary(root).disabled);
+    let resolveReview!: (value: Response) => void;
+    choices = () => new Promise((resolve) => (resolveReview = resolve));
+    primary(root).click();
+    await waitUntil(() => !!resolveReview);
+    dialog.selectedSet = null;
+    dialog.setSlug = '';
+    await dialog.updateComplete;
+    await wizard.updateComplete;
+    resolveReview(Response.json([documents]));
+    await waitUntil(() => !!root.querySelector('[role="alert"]'));
+    expect(primary(root).disabled).to.be.true;
+    expect(requests).to.be.empty;
+  });
+
+  it('blocks submission in the editor and reviews the saved inline set', async () => {
+    const wizard = await custom(await selectDocuments());
+    const root = wizard.shadowRoot!;
+    await chooseOwner(wizard);
+    await waitUntil(() => !primary(root).disabled);
+    root.querySelector<HTMLElement>('[data-create-set]')!.click();
+    await waitUntil(() => !!root.querySelector('tool-sets-panel'));
+    expect(primary(root).disabled).to.be.true;
+    const created = {
+      ...documents,
+      id: 'set-b',
+      name: 'Reports',
+      slug: 'reports',
+    };
+    sets.push(created);
+    root
+      .querySelector('tool-sets-panel')!
+      .dispatchEvent(new CustomEvent('tool-set-created', { detail: created }));
+    await wizard.updateComplete;
+    expect(root.querySelector('.wizard-summary')?.textContent).to.include(
+      'Reports'
+    );
+    primary(root).click();
+    await waitUntil(() => requests.length > 0);
+    expect(requests).to.deep.equal([
+      ['POST', '/api/v1/agents', { ...expected, tool_set_id: created.id }],
+    ]);
+  });
+
+  for (const lost of [
+    'owner',
+    'identity',
+    'permission',
+    'registration permission',
+  ]) {
+    it(`does not submit after losing the reviewed ${lost}`, async () => {
+      const wizard = await custom(await selectDocuments());
+      const root = wizard.shadowRoot!;
+      await chooseOwner(wizard);
+      await waitUntil(() => !primary(root).disabled);
+      if (lost === 'owner') callers = [];
+      if (lost === 'identity') user = { ...profile, id: 'member-c' };
+      if (lost === 'permission')
+        user = { ...profile, permissions: ['manage_own_agents'] };
+      if (lost === 'registration permission')
+        user = { ...profile, permissions: ['manage_account'] };
+      primary(root).click();
+      await waitUntil(() => !!root.querySelector('[role="alert"]'));
+      expect(requests).to.be.empty;
+      expect(primary(root).disabled).to.be.true;
+    });
+  }
+});
