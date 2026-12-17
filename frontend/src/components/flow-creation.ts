@@ -6,6 +6,7 @@ import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
 import { hasPermission } from '../permissions';
 import { randomUuid } from '../utils/random-uuid';
+import { gitLabProjectSummary } from '../utils/gitlab-project-filter';
 import { Router } from '../router';
 import {
   CreationError,
@@ -379,9 +380,13 @@ export class FlowCreation extends LitElement {
   }
   private mountEditor(enabled?: boolean): void {
     const params = new URLSearchParams(this.entry);
-    for (const key of ['trackerId', 'project']) {
-      const value = this.params.get(key);
-      if (value) params.set(key, value);
+    // On reload the old preset link must not override a tracker changed in
+    // Setup. Only a deliberate return from Connect replaces a draft's source.
+    if (!this.snapshot || this.params.get('draft') === 'flow') {
+      for (const key of ['trackerId', 'project']) {
+        const value = this.params.get(key);
+        if (value) params.set(key, value);
+      }
     }
     this.editor = {
       name: this.name.trim(),
@@ -706,6 +711,10 @@ export class FlowCreation extends LitElement {
                 <dl>
                   ${[
                     ['First trigger', p.trigger],
+                    [
+                      'GitLab project IDs',
+                      gitLabProjectSummary(this.flow?.trigger_config),
+                    ],
                     ['Repositories', p.repositories.join(', ')],
                     [
                       'Agent',

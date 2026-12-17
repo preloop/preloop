@@ -99,6 +99,7 @@ const FIELD_LABELS: Record<string, string> = {
   trigger_project_ids: 'Repositories',
   trigger_organization_id: 'Organization',
   trigger_config: 'Trigger settings',
+  gitlab_project_id: 'GitLab project IDs',
   schedule_config: 'Schedule',
   webhook_config: 'Webhook',
   allowed_mcp_tools: 'Tools',
@@ -155,6 +156,37 @@ export function sameSetting(left: unknown, right: unknown): boolean {
         )
     )
   );
+}
+
+/** The server compares one level deep. Name an ID-only change inside a
+ * wrapper, but retain the full comparison whenever any sibling changed. */
+export function describeFilterChange(change: FlowFieldChange): FlowFieldChange {
+  if (
+    !['trigger_config', 'trigger_config.filter_conditions'].includes(
+      change.field
+    )
+  )
+    return change;
+  const { gitlab_project_id: before, ...oldFilters } = (change.before ??
+    {}) as Record<string, unknown>;
+  const { gitlab_project_id: after, ...newFilters } = (change.after ??
+    {}) as Record<string, unknown>;
+  if (
+    (before === undefined && after === undefined) ||
+    !sameSetting(oldFilters, newFilters)
+  )
+    return change;
+  return {
+    field: change.field + '.gitlab_project_id',
+    before,
+    after,
+    kind:
+      after === undefined
+        ? 'removed'
+        : before === undefined
+          ? 'added'
+          : 'changed',
+  };
 }
 
 /** Keep the exact same sparse body for review, reconfirmation and save. */
