@@ -73,6 +73,7 @@ from preloop.models.crud import (
     crud_runtime_session_activity,
 )
 from preloop.models.crud.api_usage import consistent_total_tokens
+from preloop.models.crud.flow_visibility import unsupported_gateway_source
 from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
 from preloop.models.crud.runtime_session import IDLE_GENERATION_INFIX
 from preloop.models.db.gateway_session import (
@@ -1358,6 +1359,18 @@ def gateway_database_scope(operation: Callable[..., Any]) -> Callable[..., Any]:
 
             key = getattr(self.auth_context, "api_key", None)
             context = getattr(key, "context_data", None)
+            if isinstance(context, dict) and (
+                context.get("builtin_agent") is True
+                or unsupported_gateway_source(
+                    self.db, account_id=self.auth_context.account_id, context=context
+                )
+            ):
+                raise ModelGatewayAPIError(
+                    provider="openai",
+                    status_code=404,
+                    message="Flow unavailable",
+                    origin="gateway",
+                )
             execution_id = (
                 context.get("flow_execution_id") if isinstance(context, dict) else None
             )

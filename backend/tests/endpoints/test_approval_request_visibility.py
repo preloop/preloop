@@ -290,3 +290,30 @@ def test_decisions_filter_private_requests_before_processing(
             assert service.approve_request.await_args.args[0] == row.id
             assert service.approve_request.await_args.kwargs["user_id"] == peer.id
     assert row.status == ordinary.status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_unbound_name_follows_reader_scope_on_the_relay(
+    db_session: Session,
+    test_user: models.User,
+    peer: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unbound legacy workflow remains ordinary until the name is reserved."""
+    from preloop.services import db_executor
+    from preloop.services.realtime_visibility import can_share_event
+
+    lookup = AsyncMock(side_effect=lambda fn: fn(db_session))
+    monkeypatch.setattr(db_executor, "run_db_async", lookup)
+    ordinary = _ordinary(db_session, test_user, name="owner_consent")
+    bound = _private(db_session, peer, test_user)
+    account = str(test_user.account_id)
+    notice = {"type": "approval_created", "tool_name": "owner_consent"}
+    for table, allowed in (("absent_example_table", True), ("approval_request", False)):
+        monkeypatch.setattr(owner_consent, "_CONSOLE_TABLE", table)
+        for row in (ordinary, bound):
+            event = {**notice, "approval_request_id": str(row.id)}
+            assert await can_share_event(event, account) is (
+                allowed and row is ordinary
+            )
+        assert not await can_share_event(notice, account)

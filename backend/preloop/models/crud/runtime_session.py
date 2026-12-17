@@ -693,9 +693,19 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         """
         from preloop.services.event_webhooks.emitters import emit_session_ended
 
+        # A source id is text, not a foreign key. Check both accounts in the
+        # same update, without applying the human resource predicate.
+        run = models.FlowExecution
+        owned = (
+            select(run.id)
+            .join(models.Flow, models.Flow.id == run.flow_id)
+            .where(run.id == execution_id, models.Flow.account_id == account_id)
+            .exists()
+        )
         session = db.scalars(
             update(self.model)
             .where(
+                owned,
                 self.model.account_id == account_id,
                 self.model.session_source_type == "flow_execution",
                 self.model.session_source_id == str(execution_id),

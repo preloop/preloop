@@ -247,10 +247,23 @@ class CRUDFlow(CRUDBase[models.Flow]):
         )
 
     @staticmethod
-    def _fallback_selection_filter(config: Any, keys: set[str]) -> Any:
+    def _fallback_selection_filter(
+        config: Any, keys: set[str], *, normalize: bool = False
+    ) -> Any:
         """Match an explicitly selected hosted fallback model."""
+        identifier = config["fallback_model_identifier"].astext
+        if normalize:
+            # The executor strips surrounding whitespace. Keep the existing
+            # exact slot matching for edits to ordinary configurations.
+            # Match Python str.strip() independently of the database locale.
+            whitespace = (
+                " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680"
+                "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009"
+                "\u200a\u2028\u2029\u202f\u205f\u3000"
+            )
+            identifier = func.btrim(identifier, whitespace)
         return (config["harness_fallback"].astext == "fallback_server") & (
-            config["fallback_model_identifier"].astext.in_(keys)
+            identifier.in_(keys)
         )
 
     def _dependency_filter(
@@ -259,6 +272,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         agent_id: UUID | None,
         model_ids: set[str] | None,
         fallback_keys: set[str] | None,
+        normalize_fallback: bool = False,
     ) -> Any:
         """Match explicit dependencies, including wrapped legacy selections."""
         config = self._offboard_agent_config()
@@ -268,7 +282,11 @@ class CRUDFlow(CRUDBase[models.Flow]):
         if agent_id is not None:
             matches.append(config["target_agent_id"].astext == str(agent_id))
         if fallback_keys:
-            matches.append(self._fallback_selection_filter(config, fallback_keys))
+            matches.append(
+                self._fallback_selection_filter(
+                    config, fallback_keys, normalize=normalize_fallback
+                )
+            )
         return or_(False, *matches)
 
     def has_unsupported_dependency(
@@ -282,7 +300,10 @@ class CRUDFlow(CRUDBase[models.Flow]):
     ) -> bool:
         """Check even disabled dependencies without projecting a protected row."""
         predicate = self._dependency_filter(
-            agent_id=agent_id, model_ids=model_ids, fallback_keys=fallback_keys
+            agent_id=agent_id,
+            model_ids=model_ids,
+            fallback_keys=fallback_keys,
+            normalize_fallback=True,
         )
         blocked = (
             select(self.model.id)

@@ -67,7 +67,11 @@ def db(db_session: Session) -> Session:
 
 def _upgrade(db: Session) -> None:
     """Add the marker to one of two otherwise indistinguishable hosts."""
-    db.execute(text("ALTER TABLE pg_temp.flow ADD builtin_agent boolean DEFAULT false"))
+    db.execute(
+        text(
+            "ALTER TABLE pg_temp.flow ADD IF NOT EXISTS builtin_agent boolean DEFAULT false"
+        )
+    )
     db.execute(
         text("UPDATE pg_temp.flow SET builtin_agent = true WHERE id = :id"),
         {"id": FLOW},
@@ -299,6 +303,32 @@ def test_session_completion_keeps_internal_end_state(db: Session) -> None:
         )
 
 
+def test_retirement_requires_the_execution_account(db: Session) -> None:
+    """A local source string alone cannot establish execution ownership."""
+    _upgrade(db)
+    session = _session(db, RUN)
+    foreign = UUID(int=42)
+    crud.CRUDBase(models.RuntimeSession).update(
+        db, db_obj=session, obj_in={"account_id": foreign}, commit=False
+    )
+    with (
+        patch.object(outbox, "enqueue_event", side_effect=AssertionError),
+        patch.object(
+            crud.crud_runtime_session, "upsert_by_source", side_effect=AssertionError
+        ),
+        patch.object(
+            crud.crud_agent_control_command,
+            "create_command",
+            side_effect=AssertionError,
+        ),
+    ):
+        for account in (foreign, ACCOUNT):
+            assert not end_flow_execution_runtime_session(
+                db, account_id=account, execution_id=RUN, ended_at=NOW
+            )
+        assert session.ended_at is None
+
+
 @pytest.mark.parametrize(
     "link", ["session", "source", "principal", "history", "ordinary"]
 )
@@ -414,6 +444,36 @@ def test_standalone_preparation_and_batch_cost(db: Session) -> None:
         db, delivery=delivery, endpoint=endpoint, now=NOW
     )
     assert delivery.status == "dead"
+
+
+def test_withheld_session_does_not_displace_unrelated_history(db: Session) -> None:
+    """Keep the original refusal after all live links have been retired."""
+    _upgrade(db)
+    session = _session(db, RUN)
+    withheld = _delivery(db)
+    withheld.event_type = EVENT_SESSION_ENDED
+    withheld.subject_id = session.id
+    withheld.payload = {
+        "data": emitters.session_ended_data(session, reason="execution_finished")
+    }
+    with patch.object(worker, "prepare_claimed", side_effect=AssertionError):
+        assert not worker.claim_batch(db, now=NOW)
+    assert withheld.status == "dead"
+    unrelated = _delivery(db, run=OTHER_RUN, flow=OTHER_FLOW)
+    unrelated.event_id = UUID(int=60)
+    for model, ids in (
+        (models.RuntimeSession, [session.id]),
+        (models.FlowExecution, [RUN, OTHER_RUN]),
+        (models.Flow, [FLOW, OTHER_FLOW]),
+    ):
+        crud.CRUDBase(model).delete_where_in(db, column="id", values=ids)
+    with patch.object(outbox, "_insert_deliveries", return_value=[]) as insert:
+        assert not outbox.replay_event(db, account_id=ACCOUNT, event_id=EVENT)
+        insert.assert_not_called()
+        outbox.replay_event(db, account_id=ACCOUNT, event_id=unrelated.event_id)
+        insert.assert_called_once()
+        rows = insert.call_args.args[1]
+        assert [row["event_id"] for row in rows] == [unrelated.event_id]
 
 
 @pytest.mark.asyncio
