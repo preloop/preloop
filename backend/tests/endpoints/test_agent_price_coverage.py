@@ -171,6 +171,21 @@ def test_subscription_requests_are_not_unpriced(
         assert view["estimated_cost"] == 0.0
 
 
+def test_subscription_and_unpriced_requests_count_apart(
+    client: Any, db_session: Any, test_user: Any, read_path: str
+) -> None:
+    """Only the uncovered request with no cost counts as unpriced."""
+    source, session = _agent(client, db_session, test_user)
+    _log(db_session, test_user, source, session, cost=None, cost_source="subscription")
+    _log(db_session, test_user, source, session, cost=None, cost_source="subscription")
+    _log(db_session, test_user, source, session, cost=None)
+    for view in _views(client, source):
+        assert view["total_requests"] == 3
+        assert view["cost_unpriced_requests"] == 1
+        assert view["estimated_cost"] is None
+    assert _aggregate(client, source)["unpriced_requests"] == 1
+
+
 def test_withheld_reader_gets_no_price_coverage(
     client: Any, db_session: Any, test_user: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -508,25 +508,19 @@ class _PageRow:
         self.__dict__.update(values)
 
 
-def _unpriced_requests() -> Any:
-    """Count token-bearing calls missing a price on the existing aggregate scan."""
-    return func.count().filter(
-        ApiUsage.total_tokens > 0, ApiUsage.estimated_cost.is_(None)
-    )
+def _usage_total_columns(*, index_only: bool = False) -> list[Any]:
+    """Return the summed columns of one agent usage aggregate.
 
+    Args:
+        index_only: Count NULL-cost requests with tokens as
+            ``null_cost_requests`` instead of ``unpriced_requests``. Every
+            column then comes from ``ix_api_usage_principal_totals``, which
+            does not carry ``cost_source``; the caller subtracts the
+            subscription-covered part (see :func:`_covered_null_cost_column`).
 
-def _priced_cost(aggregate: dict[str, Any]) -> float | None:
-    """Keep priced subtotals without turning absent pricing into a measured zero."""
-    amount = aggregate.get("estimated_cost")
-    if amount is None:
-        return None
-    if not amount and aggregate.get("unpriced_requests") != 0:
-        return None
-    return float(amount)
-
-
-def _usage_total_columns() -> list[Any]:
-    """Return the summed columns of one agent usage aggregate."""
+    Returns:
+        The labelled aggregate columns.
+    """
     return [
         func.count(ApiUsage.id).label("request_count"),
         func.coalesce(
@@ -541,9 +535,35 @@ def _usage_total_columns() -> list[Any]:
         ),
         func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
         func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label("estimated_cost"),
-        _unpriced_count_column(),
+        _null_cost_count_column() if index_only else _unpriced_count_column(),
         *cache_split_columns(),
     ]
+
+
+def _null_cost_count_column() -> Any:
+    """Count requests with tokens and no cost, whatever their cost source."""
+    return func.coalesce(
+        func.sum(
+            case(
+                (
+                    and_(ApiUsage.estimated_cost.is_(None), ApiUsage.total_tokens > 0),
+                    1,
+                ),
+                else_=0,
+            )
+        ),
+        0,
+    ).label("null_cost_requests")
+
+
+def _covered_null_cost_column() -> Any:
+    """Count subscription-covered requests with tokens and no cost.
+
+    Read over ``cost_source = 'subscription'`` rows only, so that
+    ``null_cost_requests`` minus this count is exactly
+    :func:`unpriced_execution_condition`.
+    """
+    return func.count(ApiUsage.id).label("covered_null_cost")
 
 
 def _unpriced_count_column() -> Any:
@@ -1194,7 +1214,10 @@ def _usage_aggregates_for_principals(
             conditions.append(ApiUsage.timestamp <= end_date)
         return conditions
 
-    total_columns = _usage_total_columns()
+    # Every totals column is in the covering index, so the scan stays
+    # index-only. That index has no cost_source: the subscription-covered
+    # NULL-cost requests come from the subscription partial index instead.
+    total_columns = _usage_total_columns(index_only=True)
     if not include_latest_model:
         total_columns.append(func.max(ApiUsage.timestamp).label("last_request_at"))
     totals = (
@@ -1202,12 +1225,25 @@ def _usage_aggregates_for_principals(
         .where(*_principal_usage_filter())
         .lateral("principal_usage_totals")
     )
+    covered = (
+        select(_covered_null_cost_column())
+        .where(
+            *_principal_usage_filter(),
+            ApiUsage.cost_source == literal_column("'subscription'"),
+            ApiUsage.estimated_cost.is_(None),
+            ApiUsage.total_tokens > 0,
+        )
+        .lateral("principal_covered_null_cost")
+    )
     usage_query = select(
         principal_rows.c.principal_type,
         principal_rows.c.principal_id,
         totals,
+        (totals.c.null_cost_requests - covered.c.covered_null_cost).label(
+            "unpriced_requests"
+        ),
     )
-    usage_from = principal_rows.join(totals, true())
+    usage_from = principal_rows.join(totals, true()).join(covered, true())
     if include_latest_model:
         # Recency includes internal calls; the model comes from the agent's own calls.
         latest = (
