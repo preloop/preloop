@@ -3841,6 +3841,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 meta["requested_model"].label("requested_model"),
                 meta["upstream_provider"].label("upstream_provider"),
                 meta["gateway_attempt"].label("gateway_attempt"),
+                meta["gateway_request_id"].label("gateway_request_id"),
+                meta["transport_attempts"].label("transport_attempts"),
                 meta["upstream_parameters"]["model"].label("model"),
                 meta["upstream_parameters"]["provider"].label("preferences"),
                 meta["route_snapshot"].label("snapshot"),

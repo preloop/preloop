@@ -7,17 +7,18 @@ import {
 } from '../../../utils/date';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
-import { EditPermissions } from '../../../controllers/edit-permissions';
+import { InvitationAccess } from '../../../controllers/invitation-access';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
   getInvitations,
   resendInvitation,
   cancelInvitation,
-  getFeatures,
+  type FeaturesResponse,
 } from '../../../api';
-import type { UserInvitation } from '../../../types';
+import type { Role, User, UserInvitation } from '../../../types';
+import { roleTitle } from '../../../utils/role-label';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -43,8 +44,22 @@ import consoleStyles from '../../../styles/console-styles.css?inline';
 
 @customElement('invitation-management-view')
 export class InvitationManagementView extends LitElement {
+  /** The Users page supplies its directory and shows only pending invitations. */
+  @property({ attribute: false }) directory?: { users: User[]; roles: Role[] };
+
   private readonly accessibilityStatus = new ConsoleStatus(this);
-  private readonly editPermissions = new EditPermissions(this);
+  private readonly editPermissions = new InvitationAccess(
+    this,
+    'invitations',
+    () => {
+      ++this.requestId;
+      this.invitations = [];
+      this.isCreateModalOpen = false;
+      this.isLoading = true;
+      this.error = null;
+    },
+    (features) => this.loadDirectory(features)
+  );
   @state()
   private invitations: UserInvitation[] = [];
 
@@ -147,48 +162,81 @@ export class InvitationManagementView extends LitElement {
   }
 
   private tabFromUrl(): 'pending' | 'accepted' | 'all' {
+    if (this.directory) return 'pending';
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'accepted' || tab === 'all' ? tab : 'pending';
   }
 
-  async connectedCallback() {
-    super.connectedCallback();
+  private loadDirectory(features?: FeaturesResponse): void {
     this.activeTab = this.tabFromUrl();
-    try {
-      const featuresResponse = await getFeatures();
-      if (!featuresResponse.features?.['user_management']) {
-        this.featureEnabled = false;
-        this.isLoading = false;
-        return;
-      }
-    } catch {
-      // If features endpoint fails, proceed optimistically
+    this.featureEnabled = !features || !!features.features?.user_management;
+    this.isLoading = false;
+    if (!this.editPermissions.loaded) {
+      this.error = 'Could not verify access to invitations.';
+    } else if (
+      this.featureEnabled &&
+      this.editPermissions.allows('view_users')
+    ) {
+      void this.fetchInvitations();
     }
-    await this.fetchInvitations();
   }
 
-  async fetchInvitations() {
+  private canAct(generation: number): boolean {
+    return (
+      this.editPermissions.current(generation) &&
+      this.featureEnabled &&
+      this.editPermissions.allows('view_users') &&
+      this.editPermissions.allows('invite_users')
+    );
+  }
+
+  async fetchInvitations(): Promise<void> {
+    const generation = this.editPermissions.generation;
+    if (
+      !this.featureEnabled ||
+      !this.editPermissions.current(generation) ||
+      !this.editPermissions.allows('view_users')
+    )
+      return;
     const requestId = ++this.requestId;
+    const current = (): boolean =>
+      requestId === this.requestId && this.editPermissions.current(generation);
     this.invitations = [];
     this.isLoading = true;
     this.error = null;
     try {
       const status = this.activeTab === 'all' ? undefined : this.activeTab;
-      const response = await getInvitations(0, 100, status);
-      if (requestId === this.requestId) this.invitations = response.invitations;
+      const rows: UserInvitation[] = [];
+      do {
+        const page = await getInvitations(rows.length, 100, status, current);
+        if (!current()) return;
+        if (
+          !Array.isArray(page.invitations) ||
+          page.invitations.some((row) => !this.editPermissions.inAccount(row))
+        )
+          throw new Error('Could not verify the invitation list.');
+        rows.push(...page.invitations);
+        if (!page.invitations.length || rows.length >= (page.total ?? 0)) break;
+      } while (this.directory);
+      this.invitations = rows;
     } catch (error) {
-      if (requestId !== this.requestId) return;
+      if (!current()) return;
       this.error =
         error instanceof Error ? error.message : 'Failed to fetch invitations';
     } finally {
-      if (requestId === this.requestId) this.isLoading = false;
+      if (current()) this.isLoading = false;
     }
   }
 
-  async handleResendInvitation(invitation: UserInvitation) {
-    if (!this.editPermissions.allows('invite_users')) return;
+  async handleResendInvitation(invitation: UserInvitation): Promise<void> {
+    const generation = this.editPermissions.generation;
+    if (!this.canAct(generation)) return;
     try {
-      const delivery = await resendInvitation(invitation.id);
+      if (!(await this.editPermissions.mayChangeInvitation(generation))) return;
+      const delivery = await resendInvitation(invitation.id, () =>
+        this.canAct(generation)
+      );
+      if (!this.canAct(generation)) return;
       if (delivery.email_sent) {
         showToast(`Invitation resent to ${invitation.email}.`, 'success');
       } else {
@@ -198,30 +246,36 @@ export class InvitationManagementView extends LitElement {
         );
       }
     } catch (error) {
+      if (!this.canAct(generation)) return;
       this.error =
         error instanceof Error ? error.message : 'Failed to resend invitation';
     }
   }
 
-  async handleCancelInvitation(invitation: UserInvitation) {
-    if (!this.editPermissions.allows('invite_users')) return;
+  async handleCancelInvitation(invitation: UserInvitation): Promise<void> {
+    const generation = this.editPermissions.generation;
+    if (!this.canAct(generation)) return;
+    const action = this.directory ? 'Revoke' : 'Cancel';
     const confirmed = await confirmDialog({
-      title: 'Cancel invitation?',
-      message: `Cancel the invitation to ${invitation.email}?`,
+      title: `${action} invitation?`,
+      message: `${action} the invitation to ${invitation.email}?`,
       detail:
         'The link in their email stops working. You can send a new invitation later.',
-      confirmLabel: 'Cancel invitation',
+      confirmLabel: `${action} invitation`,
       cancelLabel: 'Keep invitation',
       variant: 'danger',
     });
-    if (!confirmed) {
+    if (!confirmed || !this.canAct(generation)) {
       return;
     }
 
     try {
-      await cancelInvitation(invitation.id);
+      if (!(await this.editPermissions.mayChangeInvitation(generation))) return;
+      await cancelInvitation(invitation.id, () => this.canAct(generation));
+      if (!this.canAct(generation)) return;
       await this.fetchInvitations();
     } catch (error) {
+      if (!this.canAct(generation)) return;
       this.error =
         error instanceof Error ? error.message : 'Failed to cancel invitation';
     }
@@ -245,14 +299,18 @@ export class InvitationManagementView extends LitElement {
   }
 
   render() {
-    if (this.isLoading) {
+    if (this.directory) {
+      if (this.isLoading || !this.featureEnabled) return nothing;
       return html`
-        <div class="loading">
-          <sl-spinner style="font-size: 3rem;"></sl-spinner>
-        </div>
+        ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
+        ${
+          this.visibleInvitations.length
+            ? html`<h3>Pending invitations</h3>
+                ${this.renderInvitations()}`
+            : nothing
+        }
       `;
     }
-
     if (!this.featureEnabled) {
       return html`
         <div class="loading">
@@ -261,15 +319,15 @@ export class InvitationManagementView extends LitElement {
       `;
     }
 
+    const canInvite = this.editPermissions.allows('invite_users');
     return html`
       <view-header headerText="Invitations" width="narrow">
         <div slot="main-column">
-          <sl-tooltip
-            content=${!this.editPermissions.allows('invite_users') ? 'Requires invite_users' : ''}
+          <sl-tooltip content=${!canInvite ? 'Requires invite_users' : ''}
             ><sl-button
-              ?disabled=${!this.editPermissions.allows('invite_users')}
+              ?disabled=${!canInvite}
               variant="primary"
-              @click=${() => (this.isCreateModalOpen = true)}
+              @click=${() => (this.isCreateModalOpen = canInvite)}
             >
               <sl-icon slot="prefix" name="envelope-plus"></sl-icon>
               Invite people
@@ -283,7 +341,38 @@ export class InvitationManagementView extends LitElement {
           ? html`<div class="error" role="alert">${this.error}</div>`
           : ''
       }
+      ${this.renderList()}
+      ${
+        canInvite
+          ? html`<preloop-invite-dialog
+              resume="invitations"
+              ?open=${this.isCreateModalOpen}
+              @close=${() => {
+                this.isCreateModalOpen = false;
+              }}
+              @invitations-sent=${(e: CustomEvent) => {
+                if (!e.detail?.partial) {
+                  this.isCreateModalOpen = false;
+                }
+                void this.fetchInvitations();
+              }}
+            ></preloop-invite-dialog>`
+          : nothing
+      }
+    `;
+  }
 
+  private renderList() {
+    if (this.isLoading) {
+      return html`
+        <div class="loading">
+          <sl-spinner style="font-size: 3rem;"></sl-spinner>
+        </div>
+      `;
+    }
+
+    if (!this.editPermissions.allows('view_users')) return nothing;
+    return html`
       <sl-tab-group
         @sl-tab-show=${(e: CustomEvent) => {
           const tab = e.detail.name;
@@ -322,20 +411,6 @@ export class InvitationManagementView extends LitElement {
         </sl-tab-panel>
         <sl-tab-panel name="all"> ${this.renderInvitations()} </sl-tab-panel>
       </sl-tab-group>
-
-      <!-- Create Invitation Modal -->
-      <preloop-invite-dialog
-        ?open=${this.isCreateModalOpen}
-        @close=${() => {
-          this.isCreateModalOpen = false;
-        }}
-        @invitations-sent=${(e: CustomEvent) => {
-          if (!e.detail?.partial) {
-            this.isCreateModalOpen = false;
-          }
-          this.fetchInvitations();
-        }}
-      ></preloop-invite-dialog>
     `;
   }
 
@@ -388,10 +463,22 @@ export class InvitationManagementView extends LitElement {
             <thead>
               <tr>
                 <th scope="col">Email</th>
+                ${
+                  this.directory
+                    ? html`<th scope="col">Role</th>
+                        <th scope="col">Invited by</th>`
+                    : nothing
+                }
                 <th scope="col">Status</th>
                 <th scope="col">Sent</th>
-                <th scope="col">Expires</th>
-                <th scope="col">Accepted</th>
+                ${
+                  this.directory
+                    ? nothing
+                    : html`
+                        <th scope="col">Expires</th>
+                        <th scope="col">Accepted</th>
+                      `
+                }
                 <th scope="col"><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
@@ -427,12 +514,29 @@ export class InvitationManagementView extends LitElement {
     return html`<span title=${formatAbsoluteTime(value)}>${label}</span>`;
   }
 
+  private renderDirectoryCells(
+    invitation: UserInvitation
+  ): ReturnType<typeof html> | typeof nothing {
+    if (!this.directory) return nothing;
+    const { users, roles } = this.directory;
+    const inviter = users.find((user) => user.id === invitation.invited_by);
+    const labels = invitation.role_ids?.split(',').map((id) => {
+      const role = roles.find((role) => role.id === id.trim());
+      return role ? roleTitle(role) : 'Unknown role';
+    });
+    return html`<td>${labels?.join(', ') || '—'}</td>
+      <td>
+        ${inviter?.full_name || inviter?.email || inviter?.username || '—'}
+      </td>`;
+  }
+
   private renderInvitationRow(invitation: UserInvitation) {
     const pending = invitation.status === 'pending';
     const canInvite = this.editPermissions.allows('invite_users');
     return html`
       <tr data-invitation-id=${invitation.id}>
         <td class="invitation-email">${invitation.email}</td>
+        ${this.renderDirectoryCells(invitation)}
         <td>
           <sl-badge
             class="status-chip"
@@ -441,47 +545,80 @@ export class InvitationManagementView extends LitElement {
             >${InvitationManagementView.statusLabel(invitation.status)}</sl-badge
           >
         </td>
-        <td class="date-cell">${this.renderDate(invitation.created_at)}</td>
         <td class="date-cell">
-          ${pending ? this.renderDate(invitation.expires_at, true) : nothing}
+          <time datetime=${invitation.created_at}
+            >${this.directory ? formatAbsoluteTime(invitation.created_at) : this.renderDate(invitation.created_at)}</time
+          >
         </td>
-        <td class="date-cell">${this.renderDate(invitation.accepted_at)}</td>
+        ${
+          this.directory
+            ? nothing
+            : html`
+                <td class="date-cell">
+                  ${pending ? this.renderDate(invitation.expires_at, true) : nothing}
+                </td>
+                <td class="date-cell">
+                  ${this.renderDate(invitation.accepted_at)}
+                </td>
+              `
+        }
         <td class="actions-cell">
           ${
-            pending
-              ? html`<sl-dropdown class="row-menu" placement="bottom-end" hoist>
-                  <sl-icon-button
-                    slot="trigger"
-                    name="three-dots-vertical"
-                    label="Actions for ${invitation.email}"
-                  ></sl-icon-button>
-                  <sl-menu>
-                    <sl-menu-item
-                      data-action="resend"
-                      ?disabled=${!canInvite}
-                      title=${canInvite ? '' : 'Requires invite_users'}
-                      @click=${() => this.handleResendInvitation(invitation)}
-                    >
-                      <sl-icon slot="prefix" name="arrow-repeat"></sl-icon>
-                      Resend invitation
-                    </sl-menu-item>
-                    <sl-divider></sl-divider>
-                    <sl-menu-item
-                      class="danger-item"
-                      data-action="cancel"
-                      ?disabled=${!canInvite}
-                      title=${canInvite ? '' : 'Requires invite_users'}
-                      @click=${() => this.handleCancelInvitation(invitation)}
-                    >
-                      <sl-icon slot="prefix" name="x-lg"></sl-icon>
-                      Cancel invitation
-                    </sl-menu-item>
-                  </sl-menu>
-                </sl-dropdown>`
-              : invitation.status === 'accepted'
-                ? html`Joined
-                  ${this.editPermissions.allows('view_users') ? html` · <a href="/console/settings/users">View members</a>` : nothing}`
-                : nothing
+            this.directory && pending
+              ? html`<sl-button
+                    size="small"
+                    data-action="resend"
+                    ?disabled=${!canInvite}
+                    @click=${() => this.handleResendInvitation(invitation)}
+                    >Resend</sl-button
+                  >
+                  <sl-button
+                    size="small"
+                    variant="danger"
+                    outline
+                    data-action="cancel"
+                    ?disabled=${!canInvite}
+                    @click=${() => this.handleCancelInvitation(invitation)}
+                    >Revoke</sl-button
+                  >`
+              : pending
+                ? html`<sl-dropdown
+                    class="row-menu"
+                    placement="bottom-end"
+                    hoist
+                  >
+                    <sl-icon-button
+                      slot="trigger"
+                      name="three-dots-vertical"
+                      label="Actions for ${invitation.email}"
+                    ></sl-icon-button>
+                    <sl-menu>
+                      <sl-menu-item
+                        data-action="resend"
+                        ?disabled=${!canInvite}
+                        title=${canInvite ? '' : 'Requires invite_users'}
+                        @click=${() => this.handleResendInvitation(invitation)}
+                      >
+                        <sl-icon slot="prefix" name="arrow-repeat"></sl-icon>
+                        Resend invitation
+                      </sl-menu-item>
+                      <sl-divider></sl-divider>
+                      <sl-menu-item
+                        class="danger-item"
+                        data-action="cancel"
+                        ?disabled=${!canInvite}
+                        title=${canInvite ? '' : 'Requires invite_users'}
+                        @click=${() => this.handleCancelInvitation(invitation)}
+                      >
+                        <sl-icon slot="prefix" name="x-lg"></sl-icon>
+                        Cancel invitation
+                      </sl-menu-item>
+                    </sl-menu>
+                  </sl-dropdown>`
+                : invitation.status === 'accepted'
+                  ? html`Joined
+                    ${this.editPermissions.allows('view_users') ? html` · <a href="/console/settings/users">View members</a>` : nothing}`
+                  : nothing
           }
         </td>
       </tr>

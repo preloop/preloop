@@ -140,6 +140,43 @@ describe('LitApp routing', () => {
     );
   });
 
+  it('loads a cold public Join route without mounting the console or accepting', async () => {
+    localStorage.clear();
+    history.replaceState(null, '', '/join-invitation');
+    sessionStorage.setItem('pendingInvitation', 'synthetic');
+    expect(definedElements(['join-invitation-view'])).to.deep.equal([]);
+    fetchStub.callsFake(async (url) =>
+      Response.json(
+        String(url).endsWith('/invitations/public/synthetic')
+          ? {
+              is_valid: true,
+              existing_account: true,
+              email: 'member@example.com',
+            }
+          : { features: {} }
+      )
+    );
+    try {
+      const app = await fixture<LitApp>(html`<lit-app></lit-app>`);
+      await waitUntil(() =>
+        app.shadowRoot
+          ?.querySelector('join-invitation-view')
+          ?.shadowRoot?.textContent?.includes('Sign in to accept')
+      );
+      expect(definedElements(['console-shell'])).to.deep.equal([]);
+      expect(location.pathname + location.search + location.hash).to.equal(
+        '/join-invitation'
+      );
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) => String(call.args[0]).includes('/invitations/accept'))
+      ).to.equal(false);
+    } finally {
+      sessionStorage.removeItem('pendingInvitation');
+    }
+  });
+
   it('redirects a disabled /register before fetching its chunk', async () => {
     invalidateApiCaches();
     fetchStub.callsFake(async () =>

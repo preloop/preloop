@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
+from uuid import UUID
 from typing import Any, Callable, Iterator
 
 import httpx
 
 from preloop.schemas.openrouter import validate_provider_preferences
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
+
+logger = logging.getLogger(__name__)
 
 OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 
@@ -138,11 +142,46 @@ class _CheckedStream:
             self.close()
 
 
+class StrictDispatches:
+    """Track HTTP attempts across adapter clients for one gateway request."""
+
+    def __init__(self, execution_id: object, request_id: str | None) -> None:
+        try:
+            self.execution = UUID(str(execution_id))
+            self.request = UUID(str(request_id)).hex
+        except ValueError:
+            raise blocked() from None
+        self.count = 0
+
+    def record(self) -> None:
+        """Emit before I/O, even when no response or usage row survives."""
+        self.count += 1
+        logger.info(
+            "strict_review_dispatch execution_id=%s gateway_request_id=%s attempt=%d",
+            self.execution,
+            self.request,
+            self.count,
+        )
+
+
+class _StrictTransport(httpx.HTTPTransport):
+    """Observe dispatch after the serialized request passes policy checks."""
+
+    def __init__(self, dispatches: StrictDispatches) -> None:
+        super().__init__(trust_env=False, retries=0)
+        self._dispatches = dispatches
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self._dispatches.record()
+        return super().handle_request(request)
+
+
 def checked_completion(
     complete: Callable[..., Any],
     model: Any,
     kwargs: dict[str, Any],
     observe_stream: Callable[[Any], None],
+    dispatches: StrictDispatches,
 ) -> Any:
     """Check the final serialized request on each attempt, including streaming.
 
@@ -178,6 +217,7 @@ def checked_completion(
     def client() -> httpx.Client:
         return httpx.Client(
             timeout=600,
+            transport=_StrictTransport(dispatches),
             follow_redirects=False,
             trust_env=False,
             event_hooks={"request": [before_send]},

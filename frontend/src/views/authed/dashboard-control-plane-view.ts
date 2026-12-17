@@ -759,6 +759,7 @@ export class DashboardView extends AuthedElement {
   @state() private edition: Edition = 'oss';
   @state() private isAdmin = false;
   @state() private profileUserId = '';
+  @state() private ownerEmail = '';
 
   @state() private budgetPolicies: BudgetPolicy[] = [];
   /**
@@ -1853,6 +1854,8 @@ export class DashboardView extends AuthedElement {
     this.loadDismissedState();
     this.snapshotScope = getConsoleSnapshotScope();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
+      this.ownerEmail = '';
+      ++this.ownerRequest;
       this.snapshots = {};
       const previous = this.snapshotScope;
       // The API first finishes dropping its coalesced profile. A token refresh
@@ -1871,13 +1874,19 @@ export class DashboardView extends AuthedElement {
     this.connectRealtime();
   }
 
+  private ownerRequest = 0;
+
   private async fetchAdminStatus() {
+    const request = ++this.ownerRequest;
     try {
       const user = await getUserProfile();
       this.isAdmin = user?.is_superuser || false;
       this.profileUserId = String(user?.id ?? '');
+      if (request === this.ownerRequest)
+        this.ownerEmail = user?.is_account_owner ? user.email || '' : '';
       this.permissions = user?.permissions ?? null;
     } catch (error) {
+      if (request === this.ownerRequest) this.ownerEmail = '';
       console.error('Failed to fetch user profile:', error);
       this.isAdmin = false;
       this.permissions = null;
@@ -1943,6 +1952,8 @@ export class DashboardView extends AuthedElement {
     this.rangeHeadline = null;
     this.snapshots = {};
     this.snapshotScope = Promise.resolve(null);
+    ++this.ownerRequest;
+    this.ownerEmail = '';
     this.unsubscribeSnapshotReset?.();
     this.unsubscribeSnapshotReset = null;
     this.answeredSnapshots.clear();
@@ -4588,6 +4599,18 @@ export class DashboardView extends AuthedElement {
         >
           Get started with Preloop
         </h2>
+        ${
+          this.ownerEmail
+            ? html`
+                <p
+                  style="margin: 0 0 var(--sl-spacing-large); text-align: center; overflow-wrap: anywhere;"
+                >
+                  Waiting for an invitation? Ask your admin to invite
+                  <strong>${this.ownerEmail}</strong>
+                </p>
+              `
+            : nothing
+        }
 
         <div
           class="welcome-content"
