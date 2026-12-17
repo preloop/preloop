@@ -328,6 +328,104 @@ describe('Private contribution review and verified receipts', () => {
     await waitUntil(() => !find(el, 'h3'));
     expect(el.shadowRoot!.textContent).not.to.contain(row.title);
   });
+  describe('a refused earlier receipt inside a permitted session', () => {
+    let session: ConsoleReadCache;
+    let disposed: boolean;
+    beforeEach(() => {
+      session = new ConsoleReadCache({
+        account: 'example',
+        person: 'member',
+        effectivePerson: 'member',
+        scope: 'own',
+        accessRevision: 'one',
+      });
+      disposed = false;
+      session.onDispose(() => (disposed = true));
+      setConsoleSession({ enabled: true, permissions: null, cache: session });
+      row.status = 'merged';
+    });
+    async function refuse(status: number): Promise<ContributionResult> {
+      const el = await result();
+      error = status;
+      el.revision = 'two';
+      await waitUntil(() => !find(el, 'h3'));
+      return el;
+    }
+    it('keeps the session on a 403 and says the agent is unavailable', async () => {
+      const el = await refuse(403);
+      expect(disposed).to.be.false;
+      expect(session.disposed).to.be.false;
+      const alert = find(el, '[role=alert]').textContent;
+      expect(alert).to.equal(
+        'The Preloop agent is unavailable, so this contribution cannot be shown.'
+      );
+      expect(el.shadowRoot!.textContent).not.to.contain(row.title);
+      expect(el.shadowRoot!.textContent).not.to.contain(body);
+    });
+    it('drops the stale cached receipt so a remount shows nothing private', async () => {
+      await refuse(403);
+      const again = await fixture<ContributionResult>(
+        html`<contribution-result
+          request=${proposal}
+          conversation=${conversation}
+          revision="three"
+        ></contribution-result>`
+      );
+      await again.updateComplete;
+      expect(again.shadowRoot!.textContent).not.to.contain(row.title);
+      await waitUntil(() => !!find(again, '[role=alert]'));
+      expect(again.shadowRoot!.textContent).not.to.contain(row.title);
+      expect(session.disposed).to.be.false;
+    });
+    it('moves focus to the refusal when Earlier request is refused', async () => {
+      const earlier = '88888888-2222-4333-8444-555555555555';
+      row = { ...row, previous: earlier };
+      const el = await result();
+      error = 403;
+      action(el, 'Earlier request')!.click();
+      await waitUntil(() => !!find(el, '[role=alert]'));
+      await el.updateComplete;
+      expect(el.shadowRoot!.activeElement).to.equal(find(el, 'section'));
+      expect(session.disposed).to.be.false;
+    });
+    it('keeps the session on a 404 with the neutral requester-only sentence', async () => {
+      const el = await refuse(404);
+      expect(session.disposed).to.be.false;
+      expect(find(el, '[role=alert]').textContent).to.equal(
+        'Only the requester can read the private submission.'
+      );
+    });
+    it('still disposes the whole console on a 401', async () => {
+      const el = await refuse(401);
+      expect(session.disposed).to.be.true;
+      expect(disposed).to.be.true;
+      expect(el.shadowRoot!.textContent).not.to.contain(row.title);
+    });
+    it('clears the receipt when the session itself is revoked', async () => {
+      const el = await result();
+      session.dispose();
+      await el.updateComplete;
+      expect(find(el, 'h3')).not.to.exist;
+      expect(el.shadowRoot!.textContent).not.to.contain(row.title);
+    });
+    it('ignores a refusal that arrives after the reader moved on', async () => {
+      const el = await result();
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      (window.fetch as sinon.SinonStub).callsFake(async () => {
+        await gate;
+        return response({}, 403);
+      });
+      el.revision = 'two';
+      await el.updateComplete;
+      el.request = '';
+      el.remove();
+      release();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(session.disposed).to.be.false;
+      expect(el.shadowRoot!.textContent).not.to.contain(row.title);
+    });
+  });
   it('shows only verified destinations and installation state, with no Undo', async () => {
     row = {
       ...row,
