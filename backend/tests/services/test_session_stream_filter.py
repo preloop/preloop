@@ -1,11 +1,12 @@
 """A session-attached socket only receives its session's events (#1149)."""
 
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 
+from preloop.services.execution_event_cost import Delivery
 from preloop.services.websocket_manager import SessionStreamFilter, WebSocketManager
 
 SESSION = "11c861cc-6b05-4fb3-a0ab-b8ea75f4d9be"
@@ -70,6 +71,9 @@ async def test_broadcast_applies_the_filter_only_to_attached_sockets() -> None:
         manager.connection_accounts[name] = account
     manager.session_streams["attached"] = SessionStreamFilter(
         runtime_session_id=SESSION
+    )
+    manager.execution_recipients["attached"] = MagicMock(
+        account_id=owner_account, delivery=AsyncMock(return_value=Delivery.FULL)
     )
 
     mine: dict[str, Any] = {"topic": "runtime_sessions", "runtime_session_id": SESSION}
