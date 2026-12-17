@@ -274,6 +274,24 @@ export class ToolsView extends LitElement {
   private can(permission: string): boolean {
     return hasPermission(this.permissions, permission);
   }
+  // /mine checks the same account authority as per-member discovery.
+  // An absent permissions array alone only indicates that RBAC is off.
+  private get canManageConnections(): boolean {
+    return (
+      !!this.currentUser?.id &&
+      !this.currentUser.enroll_only &&
+      this.memberAccess?.can_manage === true
+    );
+  }
+
+  private canConfigure(server: MCPServer): boolean {
+    return (
+      !server.read_only &&
+      !server.is_shared &&
+      (server.connection_mode !== 'per_member' || this.canManageConnections)
+    );
+  }
+
   @state() private currentUser: UserProfile | null = null;
   @state() private mcpSetupRequested = false;
   @state() private mcpSetupComplete = false;
@@ -856,6 +874,24 @@ export class ToolsView extends LitElement {
     return request;
   }
 
+  /** Older inventories omit member state. An explicit null stays unavailable. */
+  private async loadLegacyMemberStates(servers: MCPServer[]): Promise<void> {
+    try {
+      const response = await fetchWithAuth(
+        REST_API_PREFIX + '/upstream-connections',
+        { cache: 'no-store' }
+      );
+      if (!response.ok) return;
+      const rows: { server_id: string; state: ConnectionState }[] =
+        await response.json();
+      const states = new Map(rows.map((row) => [row.server_id, row.state]));
+      for (const server of servers)
+        server.member_connection_state = states.get(server.id);
+    } catch {
+      // Discovery alone cannot confirm a personal connection.
+    }
+  }
+
   private async loadData() {
     const generation = ++this.toolsLoadGeneration;
     this.toolsSchemaRequest = null;
@@ -923,6 +959,17 @@ export class ToolsView extends LitElement {
         ]);
 
       if (generation !== this.toolsLoadGeneration) return;
+      const member = !!currentUser?.id && !currentUser.enroll_only;
+      const legacy = servers?.filter(
+        (server: MCPServer) =>
+          server.connection_mode === 'per_member' &&
+          !server.is_shared &&
+          server.member_connection_state === undefined
+      );
+      if (member && legacy?.length) {
+        await this.loadLegacyMemberStates(legacy);
+        if (generation !== this.toolsLoadGeneration) return;
+      }
       if (
         currentUser?.id &&
         !this.currentUser?.id &&
@@ -961,7 +1008,7 @@ export class ToolsView extends LitElement {
         }
       }
       this.currentUser = currentUser;
-      this.memberAccess = access;
+      this.memberAccess = member ? access : null;
       this.toolsContextLoading = false;
       this.features = featuresResponse.features || {};
       this.tools = tools.map((tool) => ({
@@ -969,8 +1016,11 @@ export class ToolsView extends LitElement {
         schema: {},
       })) as ToolWithRules[];
       this.mcpSetupInventoryReady = servers !== null;
-      if (servers) this.mcpServers = servers;
-      if (currentUser?.id && !currentUser.enroll_only && servers?.length)
+      this.mcpServers = (servers ?? []).filter(
+        (server: MCPServer) => member || server.connection_mode !== 'per_member'
+      );
+      if (!servers || !member) this.editingMCPServer = null;
+      if (member && servers?.length)
         void this._checkMcpSetup(agents, generation);
       else this.mcpSetupComplete = false;
       this.approvalPolicies = policies;
@@ -1001,6 +1051,8 @@ export class ToolsView extends LitElement {
     } catch (err: any) {
       if (generation !== this.toolsLoadGeneration) return;
       this.mcpSetupInventoryReady = false;
+      this.mcpServers = [];
+      this.editingMCPServer = null;
       this.error = err.message || 'Failed to load data';
       console.error('Error loading tools data:', err);
     } finally {
@@ -1441,7 +1493,7 @@ export class ToolsView extends LitElement {
       ${this.accessError ? html`<p role="alert">${this.accessError}</p>` : nothing}
       <div class="access-actions">
         ${
-          failed && this.can('edit_mcp_servers')
+          failed && this.canConfigure(server) && this.can('edit_mcp_servers')
             ? html`<sl-button
                 variant="primary"
                 @click=${() => {
@@ -1456,7 +1508,7 @@ export class ToolsView extends LitElement {
         }
         ${
           failed || !enabled.length
-            ? !this.can('manage_mcp_servers')
+            ? !this.canConfigure(server) || !this.can('manage_mcp_servers')
               ? nothing
               : html`<sl-button
                   ?loading=${this.accessSaving}
@@ -1821,6 +1873,7 @@ export class ToolsView extends LitElement {
     if (
       reconnecting &&
       saved.status !== 'disabled' &&
+      this.canConfigure(saved) &&
       this.can('manage_mcp_servers')
     ) {
       this.oauthAlert = null;
@@ -1868,6 +1921,7 @@ export class ToolsView extends LitElement {
       // Lists contain public OAuth config only. Fetch redacted credential
       // markers on demand so an edit preserves stored write-only secrets.
       const detail = await getMCPServer(id);
+      if (!this.can('edit_mcp_servers') || !this.canConfigure(detail)) return;
       this._rememberMcpSetupReturn('discovery', detail.id);
       this.editingWithKey = useApiKey;
       this.editingMCPServer = detail;
@@ -2999,6 +3053,7 @@ export class ToolsView extends LitElement {
       : this._getFilteredTools();
     return html`
       <tools-editor-component
+        .canManageConnections=${this.canManageConnections}
         .permissions=${this.permissions}
         .matchServerNames=${
           !detail &&
@@ -3061,14 +3116,16 @@ export class ToolsView extends LitElement {
   }
 
   private _memberConnectionsChanged(
-    event: CustomEvent<Array<{ server_id: string; state: ConnectionState }>>
+    event: CustomEvent<
+      Array<{ server_id: string; state: ConnectionState | null }>
+    >
   ): void {
     const states = new Map(
       event.detail.map((row) => [row.server_id, row.state])
     );
     const update = (server: MCPServer): MCPServer => {
       const state = states.get(server.id);
-      return state && state !== server.member_connection_state
+      return state !== undefined && server.connection_mode === 'per_member'
         ? { ...server, member_connection_state: state }
         : server;
     };
@@ -3820,6 +3877,7 @@ export class ToolsView extends LitElement {
           ${
             this.isAddingMCPServer && this._canCreateMcpServer()
               ? html`<mcp-server-form
+                  .canManageConnections=${this.canManageConnections}
                   .existingServers=${this.mcpServers.map((server) => ({
                     ...server,
                     tool_count: this._getServerTools(server.id).length,
@@ -3831,8 +3889,11 @@ export class ToolsView extends LitElement {
               : ''
           }
           ${
-            this.editingMCPServer && this.can('edit_mcp_servers')
+            this.editingMCPServer &&
+            this.canConfigure(this.editingMCPServer) &&
+            this.can('edit_mcp_servers')
               ? html`<mcp-server-form
+                  .canManageConnections=${this.canManageConnections}
                   .server=${this.editingMCPServer}
                   .useApiKey=${this.editingWithKey}
                   @server-updated=${this._handleServerUpdated}
@@ -3897,7 +3958,13 @@ export class ToolsView extends LitElement {
                   <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
                   <strong>Sign-in failed.</strong> ${this.oauthFailure}
                   ${
-                    this.oauthRecovery
+                    this.oauthRecovery &&
+                    this.can('edit_mcp_servers') &&
+                    !this.mcpServers.some(
+                      (server) =>
+                        server.id === this.oauthRecovery?.id &&
+                        !this.canConfigure(server)
+                    )
                       ? html`
                           <sl-button
                             size="small"

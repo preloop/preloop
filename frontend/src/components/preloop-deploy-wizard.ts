@@ -262,13 +262,15 @@ export class PreloopDeployWizard extends LitElement {
         }
         return;
       }
+      // Registration must not join an inventory read started before review.
+      const cache = recheck ? 'no-store' : undefined;
       const [callers, sets] = await Promise.all([
         recheck && !this.customOwner
           ? this.customOwners
-          : toolSetRequest<Caller[]>('/callers', 'GET'),
+          : toolSetRequest<Caller[]>('/callers', 'GET', undefined, cache),
         recheck && this.customSet === null
           ? this.customSets
-          : toolSetRequest<ToolSet[]>(),
+          : toolSetRequest<ToolSet[]>('', 'GET', undefined, cache),
       ]);
       if (generation !== this.registrationGeneration) return;
       this.customOwners = callers.filter((caller) => caller.kind === 'users');

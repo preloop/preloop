@@ -28,7 +28,7 @@ export function memberConnection(state?: ConnectionState | null): {
   action: string;
 } {
   return {
-    label: labels[state ?? 'disconnected'],
+    label: state == null ? 'Unavailable' : labels[state],
     connected: state === 'connected',
     action: !state || state === 'disconnected' ? 'Sign in' : 'Reconnect',
   };

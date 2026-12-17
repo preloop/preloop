@@ -124,6 +124,27 @@ export class McpConnectionSetup extends LitElement {
     }
   `;
 
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (!this.personalServerId) return;
+    const previous = changed.get('user');
+    const target = this.servers.find((server) => server.id === this.serverId);
+    if (
+      !this.inventoryReady ||
+      !this.user?.id ||
+      this.user.enroll_only ||
+      (changed.has('user') &&
+        (previous?.id !== this.user.id ||
+          previous?.account_id !== this.user.account_id)) ||
+      this.serverId !== this.personalServerId ||
+      target?.connection_mode !== 'per_member' ||
+      target.status === 'disabled' ||
+      target.member_connection_state == null
+    ) {
+      this.personalServerId = '';
+      this.send('setup-personal-finished');
+    }
+  }
+
   protected updated(changed: PropertyValues<this>): void {
     if (changed.has('user')) {
       this.clients = null;
@@ -345,7 +366,7 @@ export class McpConnectionSetup extends LitElement {
           ${
             this.inventoryReady &&
             member &&
-            server &&
+            server?.member_connection_state != null &&
             server.status !== 'disabled'
               ? html`<sl-button
                   size="small"
@@ -463,6 +484,11 @@ export class McpConnectionSetup extends LitElement {
     ) {
       return 'Connect this service for discovery first.';
     }
+    if (
+      server.connection_mode === 'per_member' &&
+      server.member_connection_state == null
+    )
+      return 'Your connection status is unavailable. Refresh setup status.';
     if (server.connection_mode === 'per_member' && !member?.connected)
       return 'Authorize your own provider sign-in first.';
     if (!toolCount)

@@ -126,6 +126,7 @@ const GROUP_TOOL_LIMIT = 25;
 
 @customElement('tools-editor-component')
 export class ToolsEditorComponent extends LitElement {
+  @property({ attribute: false }) canManageConnections = false;
   @property({ attribute: false }) permissions: UserPermissions;
   private can(permission: string): boolean {
     return hasPermission(this.permissions, permission);
@@ -1209,7 +1210,9 @@ export class ToolsEditorComponent extends LitElement {
       </p>
       ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${server.last_error || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
       ${
-        readOnly || !this.can('edit_mcp_servers')
+        readOnly ||
+        !this.can('edit_mcp_servers') ||
+        (server.connection_mode === 'per_member' && !this.canManageConnections)
           ? nothing
           : html`
               ${
@@ -1236,6 +1239,11 @@ export class ToolsEditorComponent extends LitElement {
   private _renderGroupActions(group: ToolGroup, readOnly: boolean) {
     const server = group.server;
     const discovery = server?.connection_mode === 'per_member';
+    const canEdit =
+      (!discovery || this.canManageConnections) && this.can('edit_mcp_servers');
+    const canScan =
+      (!discovery || this.canManageConnections) &&
+      this.can('manage_mcp_servers');
     return html` ${
       group.type === 'imported' &&
       this.mode === 'global' &&
@@ -1261,12 +1269,10 @@ export class ToolsEditorComponent extends LitElement {
       server &&
       this.mode === 'global' &&
       !readOnly &&
-      [
-        'edit_mcp_servers',
-        'manage_mcp_servers',
-        'delete_mcp_servers',
-        'manage_tools',
-      ].some((p) => this.can(p))
+      (canEdit ||
+        canScan ||
+        this.can('delete_mcp_servers') ||
+        this.can('manage_tools'))
         ? html`
             <div
               class="section-actions"
@@ -1294,9 +1300,7 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    this.can('edit_mcp_servers') &&
-                    server.auth_type === 'oauth' &&
-                    (!discovery || this.can('manage_account'))
+                    canEdit && server.auth_type === 'oauth'
                       ? html`
                           <sl-menu-item
                             data-testid=${discovery ? 'discovery-connect' : 'oauth-connect'}
@@ -1328,7 +1332,7 @@ export class ToolsEditorComponent extends LitElement {
                       : ''
                   }
                   ${
-                    this.can('manage_mcp_servers')
+                    canScan
                       ? html`<sl-menu-item
                           data-action="refresh"
                           aria-label="Refresh tools"
@@ -1348,7 +1352,7 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    this.can('edit_mcp_servers')
+                    canEdit
                       ? html`<sl-menu-item
                           data-action="edit"
                           aria-label=${`Edit server ${group.name}`}
@@ -1477,6 +1481,8 @@ export class ToolsEditorComponent extends LitElement {
                     group.type === 'mcp' &&
                     this.mode === 'global' &&
                     !readOnly &&
+                    (server?.connection_mode !== 'per_member' ||
+                      this.canManageConnections) &&
                     this.can('manage_mcp_servers')
                       ? html`<sl-button
                           size="small"

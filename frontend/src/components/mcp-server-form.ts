@@ -34,6 +34,7 @@ export class MCPServerForm extends LitElement {
   @property({ type: Object })
   server: any = null;
 
+  @property({ attribute: false }) canManageConnections = false;
   @property({ attribute: false }) existingServers: MCPServer[] = [];
 
   /** Open the key field directly when recovering a failed sign-in. */
@@ -286,7 +287,7 @@ export class MCPServerForm extends LitElement {
                   }}
                 >
                   <sl-option value="shared">Shared connection</sl-option>
-                  <sl-option value="per_member">Each member signs in</sl-option>
+                  ${this.canManageConnections ? html`<sl-option value="per_member">Each member signs in</sl-option>` : ''}
                 </sl-select>
                 ${
                   this.connectionMode === 'per_member'
@@ -800,6 +801,15 @@ export class MCPServerForm extends LitElement {
 
   async handleSave(connect = false) {
     if (this.isLoading || this.oauthConnecting || this.probing) return;
+    if (
+      !this.canManageConnections &&
+      (this.connectionMode === 'per_member' ||
+        this.server?.connection_mode === 'per_member')
+    ) {
+      this.errorMessage =
+        'An account administrator must configure individual sign-in.';
+      return;
+    }
     const connectRequested = connect === true;
     this.isLoading = true;
     this.errorMessage = '';

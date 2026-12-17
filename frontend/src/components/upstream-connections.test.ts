@@ -9,6 +9,147 @@ describe('Your connections', () => {
     localStorage.clear();
   });
 
+  const calendar = {
+    server_id: 'calendar',
+    name: 'Calendar',
+    auth_type: 'bearer',
+    state: 'connected',
+    can_administer: true,
+    provider_identity: 'Previous identity',
+    assignments: [],
+  };
+
+  it('does not offer personal sign-in for an unavailable member state', async () => {
+    const server = {
+      id: 'calendar',
+      connection_mode: 'per_member',
+      status: 'active',
+      member_connection_state: null,
+    };
+    const el = await fixture<UpstreamConnections>(
+      html`<upstream-connections .summary=${server}></upstream-connections>`
+    );
+    expect(el.shadowRoot!.querySelector('sl-button')).to.be.null;
+    expect(el.shadowRoot!.textContent).to.contain('Unavailable');
+  });
+
+  for (const available of [true, false]) {
+    it(`keeps the assigned member or requires a choice (available: ${available})`, async () => {
+      localStorage.setItem('accessToken', 'inert');
+      sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+        if (init?.method !== 'GET') return new Response(null, { status: 403 });
+        if (String(url).endsWith('/members'))
+          return Response.json(
+            (available ? ['a', 'b'] : ['a']).map((id) => ({
+              user_id: id,
+              username: 'Member ' + id,
+              state: 'connected',
+            }))
+          );
+        if (String(url).includes('/assignments/'))
+          return Response.json({ mode: 'member', user_id: 'b' });
+        return Response.json([calendar]);
+      });
+      const el = await fixture<UpstreamConnections>(
+        html`<upstream-connections principalId="first"></upstream-connections>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('sl-button'));
+      root.querySelector('sl-button')!.click();
+      await el.updateComplete;
+      const field = root.querySelector<HTMLSelectElement>('[name=user_id]')!;
+      expect(field.value).to.equal(available ? 'b' : '');
+      expect(field.validity.valid).to.equal(available);
+      el.principalId = 'next';
+      await waitUntil(
+        () => !!root.querySelector('sl-button') && !root.querySelector('form')
+      );
+    });
+  }
+
+  for (const target of ['serverId', 'principalId'] as const) {
+    it(`drops controls and drafts before a denied ${target} retarget`, async () => {
+      localStorage.setItem('accessToken', 'inert');
+      let deny = false;
+      const fetch = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+        if (deny || (init?.method && init.method !== 'GET'))
+          return new Response(null, { status: 403 });
+        if (String(url).endsWith('/members')) return Response.json([]);
+        if (String(url).includes('/assignments/'))
+          return Response.json({ mode: 'owner' });
+        return Response.json([calendar]);
+      });
+      const el = await fixture<UpstreamConnections>(
+        html`<upstream-connections
+          .serverId=${target === 'serverId' ? 'calendar' : ''}
+          .principalId=${target === 'principalId' ? 'first' : ''}
+        ></upstream-connections>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('sl-button'));
+      root.querySelector('sl-button')!.click();
+      await el.updateComplete;
+      const form = root.querySelector('form')!;
+      expect(form).to.exist;
+      deny = true;
+      el[target] = 'next';
+      await el.updateComplete;
+      expect(root.textContent).not.to.contain('Calendar');
+      await waitUntil(() => !!root.querySelector('[role=alert]'));
+      expect(root.querySelector('sl-button, form, table')).to.be.null;
+      form.dispatchEvent(new Event('submit'));
+      expect(fetch.getCalls().every(({ args }) => args[1]?.method === 'GET')).to
+        .be.true;
+    });
+  }
+
+  it('rechecks the personal identity on a fresh inventory with unchanged status', async () => {
+    localStorage.setItem('accessToken', 'inert');
+    const inventory = {
+      id: 'calendar',
+      name: calendar.name,
+      auth_type: calendar.auth_type,
+      connection_mode: 'per_member',
+      member_connection_state: calendar.state,
+      status: 'active',
+    };
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(Response.json([calendar]));
+    fetch.onSecondCall().resolves(new Response(null, { status: 403 }));
+    const el = await fixture<UpstreamConnections>(
+      html`<upstream-connections
+        .inventory=${[inventory]}
+      ></upstream-connections>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.textContent!.includes('Previous identity'));
+    el.inventory = el.inventory!.map((server) => ({ ...server }));
+    await el.updateComplete;
+    expect(root.textContent).not.to.contain('Previous identity');
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.querySelector('sl-button')).to.be.null;
+  });
+
+  it('does not continue a stale roster read against the next principal', async () => {
+    localStorage.setItem('accessToken', 'inert');
+    let release!: (response: Response) => void;
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (url) => {
+      if (String(url).endsWith('/members'))
+        return new Promise<Response>((resolve) => (release = resolve));
+      return Response.json([calendar]);
+    });
+    const el = await fixture<UpstreamConnections>(
+      html`<upstream-connections principalId="first"></upstream-connections>`
+    );
+    await waitUntil(() => !!release);
+    fetch.onThirdCall().resolves(new Response(null, { status: 403 }));
+    el.principalId = 'next';
+    await waitUntil(() => !!el.shadowRoot!.querySelector('[role=alert]'));
+    release(Response.json([]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetch.calledThrice).to.be.true;
+  });
+
   it('shows disconnected servers and submits the member token only to its own route', async () => {
     localStorage.setItem('accessToken', 'example-session');
     let connected = false;
