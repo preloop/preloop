@@ -113,6 +113,7 @@ from preloop.schemas.ai_model import AIModelCreate, AIModelRead
 from preloop.schemas.discovered_extension import ExtensionKind
 from preloop.models.crud import crud_ai_model
 from preloop.services.runner_model_proxy import RunnerModelConnection
+from preloop.services.realtime_visibility import execution_scope
 
 FlowRunner = models.FlowRunner
 User = models.User
@@ -989,7 +990,7 @@ async def _publish_flow_update(execution_id: str, payload: Dict[str, Any]) -> No
             f"flow-updates.{execution_id}", json.dumps(payload).encode("utf-8")
         )
     except Exception as exc:
-        logger.debug("runner log NATS publish skipped: %s", exc)
+        logger.debug("runner log NATS publish skipped: %s", type(exc).__name__)
 
 
 async def persist_runner_logs(
@@ -1039,11 +1040,19 @@ async def persist_runner_logs(
     await run_in_threadpool(crud_flow_execution_log.append_logs, db, entries)
 
     async def broadcast() -> None:
+        # Resolve once per committed batch. Older relays rely on the envelope
+        # for account isolation, even for an execution-specific subject.
+        scope = await execution_scope(execution_id)
+        if scope is None:
+            return
+        account_id, flow_id = scope
         for _, entry in entries:
             await _publish_flow_update(
                 str(execution_id),
                 {
                     "execution_id": str(execution_id),
+                    "account_id": str(account_id),
+                    "flow_id": str(flow_id),
                     "type": "agent_log_line",
                     "log_id": entry["_persistence_id"],
                     "payload": entry["payload"],

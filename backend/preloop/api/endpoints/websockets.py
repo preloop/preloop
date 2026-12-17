@@ -468,10 +468,9 @@ async def flow_execution_websocket(
             try:
                 data = json.loads(msg.data.decode())
                 async with send_lock:
-                    if stopped or not snapshot_sent or snapshot is None:
-                        return
                     if data.get("type") == "agent_log_line" and (
-                        data.get("account_id") != str(user.account_id)
+                        not snapshot_sent
+                        or data.get("account_id") != str(flow_account_id)
                         or data.get("execution_id") != str(execution_id)
                         or data.get("flow_id") != snapshot["flow_id"]
                     ):

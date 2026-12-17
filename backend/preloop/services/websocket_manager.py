@@ -34,6 +34,7 @@ from preloop.services.account_realtime import (
     PRESENCE_PERSON_SUBJECTS,
 )
 from preloop.services.execution_visibility import without_event_usage
+from preloop.services.realtime_visibility import log_visible
 
 from preloop.sync.tasks import notify_admins
 
@@ -763,6 +764,8 @@ class WebSocketManager:
         # Skip logging for high-frequency message types when no one is listening
         # to avoid log spam that can crash the pod
         msg_type = data.get("type", "unknown")
+        if msg_type == "agent_log_line" and not await log_visible(data, account_id):
+            return
         high_freq_types = {
             "agent_log_line",
             "token_usage_update",
@@ -946,19 +949,13 @@ async def nats_consumer(manager: "WebSocketManager"):
         try:
             data = json.loads(msg.data.decode())
 
-            # Extract account_id for filtering
             account_id = data.get("account_id")
-
-            # Only unscoped activity has a legacy global audience. Reject
-            # inconsistent routing before considering the socket registry.
             if msg.subject.startswith("flow-updates."):
-                run = data.get("execution_id")
-                if not run or msg.subject != f"flow-updates.{run}":
+                if (
+                    not account_id
+                    or msg.subject != f"flow-updates.{data.get('execution_id')}"
+                ):
                     return
-            if msg.subject.startswith("account-updates.") and (
-                msg.subject != f"account-updates.{account_id}"
-            ):
-                return
             if account_id:
                 await manager.broadcast_json(data, account_id=str(account_id))
             elif msg.subject == "admin.activity":
