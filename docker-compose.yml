@@ -101,6 +101,7 @@ services:
       LOG_LEVEL: DEBUG
       INIT_TEST_DATA: 'true'
       PRELOOP_SERVICE_ROLE: api
+      REGISTRATION_ALTCHA_ENABLED: ${REGISTRATION_ALTCHA_ENABLED:-false}
       # SMTP, needed for approval emails, invitations and password resets.
       # Mirrors docker-compose.release.yaml; set the values in .env.
       SMTP_HOST: ${SMTP_HOST:-}

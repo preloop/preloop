@@ -283,6 +283,9 @@ ingress:
 
 # API server resources
 api:
+  # Ask public password signups for a locally verified proof of work.
+  registrationAltcha:
+    enabled: false
   # When unset, falls back to top-level replicaCount.
   # Staging/prod set this to 2 independently of gateway/console.
   replicaCount: null

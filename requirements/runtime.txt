@@ -187,6 +187,10 @@ alembic==1.19.2 \
     --hash=sha256:297950a8a91f6770eb82bfbce9bea55c728b90a5386c6e81430191a319d138b0 \
     --hash=sha256:32d553dcd577e6fe5c3c63e91468526d35e4dcecafe865d7db4e9b328fa93cb2
     # via preloop (pyproject.toml)
+altcha==2.6.0 \
+    --hash=sha256:44a5e950b845effdb7d6824630f5bffbdb017319a76393a8940305a597d6f6d7 \
+    --hash=sha256:e0f4d0165753706ea9cc88f009f2a367b07acfab63e652e89c57fc76fde031e2
+    # via preloop (pyproject.toml)
 annotated-doc==0.0.5 \
     --hash=sha256:117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101 \
     --hash=sha256:c7e58ce09192557605d8bbd92836d7e1d520ac9580096042c0bfd197efacf1bb
