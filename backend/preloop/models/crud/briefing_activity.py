@@ -26,7 +26,7 @@ from preloop.models.crud.briefing_traffic import (
     tool_status,
 )
 from preloop.models.crud.console_briefing import Read, Result, StalePageError
-from preloop.models.crud.session_supervision import _owned_sessions
+from preloop.models.crud.spend_visibility import ordinary_usage
 
 MAX_EVENTS = 500
 ERROR_STATES = (*ERRORS, "FAILED", "TIMEOUT", "TIMED_OUT", "budget_denied", "refused")
@@ -302,11 +302,16 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
             null(),
             null(),
             null(),
-        ).where(session.account_id == read.account, at >= w.since, at < w.until)
-        if read.owner:
-            sessions = sessions.where(
-                session.id.in_(_owned_sessions(str(read.account), read.owner))
+        ).where(
+            session.id.in_(
+                read.sessions(
+                    session.id,
+                    session.account_id == read.account,
+                    at >= w.since,
+                    at < w.until,
+                )
             )
+        )
         if agent_id:
             sessions = sessions.where(
                 or_(
@@ -473,14 +478,15 @@ def activity(read: Read, kind: str | None, agent_id: UUID | None, mode: str) -> 
     costs = {}
     if runs and "cost" in read.rights:
         usage = models.ApiUsage
+        selection = and_(
+            model_scope(read, read.window),
+            usage.flow_execution_id.in_([UUID(uid) for uid in runs]),
+        )
         costs = {
             str(uid): total
             for uid, total in read.db.execute(
                 select(usage.flow_execution_id, func.sum(usage.estimated_cost))
-                .where(
-                    model_scope(read, read.window),
-                    usage.flow_execution_id.in_([UUID(uid) for uid in runs]),
-                )
+                .where(selection, ordinary_usage(read.account, selection))
                 .group_by(usage.flow_execution_id)
                 .having(func.bool_and(priced()))
             )

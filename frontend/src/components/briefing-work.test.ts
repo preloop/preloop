@@ -4,6 +4,7 @@ import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
 import { invalidateApiCaches } from '../api';
+import { readSection } from '../console-briefing-api';
 import type {
   ActivityItem,
   BriefingSection,
@@ -127,6 +128,30 @@ describe('Home Activity and Delivery bodies', () => {
       items,
       ...extra,
     }) as unknown as BriefingSection;
+
+  it('refreshes without restoring an old activity projection', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'reader',
+      effectivePerson: 'reader',
+      account: 'account',
+      accessRevision: '1',
+      scope: 'report',
+    });
+    try {
+      await cache.read(
+        { resource: 'console.briefing.activity', range: '30d', filters: {} },
+        async () => activity([item({ id: 'previous' })])
+      ).refresh;
+      fetch.resolves(json(activity([item({ id: 'shared' })])));
+      const read = readSection(cache, 'activity', '30d');
+      expect(read.hit).to.be.undefined;
+      expect((await read.refresh).items).to.deep.equal([
+        item({ id: 'shared' }),
+      ]);
+    } finally {
+      cache.dispose();
+    }
+  });
 
   it('gives Activity rows readable height without touching Delivery rows', async () => {
     await loadShoelaceTokens();

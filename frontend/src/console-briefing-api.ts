@@ -329,7 +329,7 @@ export function readSection<T extends BriefingSection<object, object>>(
     {
       resource: 'console.briefing.' + path,
       range,
-      filters: { ...filters },
+      filters: { ...filters, projection: 2 },
     },
     load,
     signal

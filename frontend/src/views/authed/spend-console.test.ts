@@ -155,7 +155,11 @@ async function fixLinks(root: ParentNode): Promise<HTMLAnchorElement[]> {
 
 describe('spend-console', () => {
   let fetchStub: sinon.SinonStub;
-  let routes: Record<string, (url: URL, init?: RequestInit) => Response>;
+  let cache: ConsoleReadCache;
+  let routes: Record<
+    string,
+    (url: URL, init?: RequestInit) => Response | Promise<Response>
+  >;
   let previous: string;
 
   const calls = (path: string): URL[] =>
@@ -165,6 +169,14 @@ describe('spend-console', () => {
       .filter((u) => u.pathname.endsWith(path));
 
   beforeEach(() => {
+    cache = new ConsoleReadCache({
+      person: 'self',
+      effectivePerson: 'self',
+      scope: 'scope',
+      accessRevision: '1',
+      account: 'account',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
     previous = location.href;
@@ -218,6 +230,7 @@ describe('spend-console', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
     fetchStub.restore();
     history.replaceState({}, '', previous);
   });
@@ -497,8 +510,7 @@ describe('spend-console', () => {
     );
   });
 
-  describe('denied inside a console session', () => {
-    let cache: ConsoleReadCache;
+  describe('scoped reads inside a console session', () => {
     const denied = (): Response =>
       json({ detail: 'Permission denied: view_cost required' }, 403);
     const spendReads = (): number =>
@@ -513,19 +525,6 @@ describe('spend-console', () => {
       new Promise<Response>((resolve) =>
         setTimeout(() => resolve(reply()), ms)
       );
-
-    beforeEach(() => {
-      cache = new ConsoleReadCache({
-        person: 'self',
-        effectivePerson: 'self',
-        scope: 'scope',
-        accessRevision: '1',
-        account: 'account',
-      });
-      setConsoleSession({ enabled: true, permissions: null, cache });
-    });
-
-    afterEach(() => setConsoleSession(null));
 
     async function settled(element: SpendConsole): Promise<void> {
       await waitUntil(
@@ -545,6 +544,62 @@ describe('spend-console', () => {
       const back = root.querySelector('[role="alert"] sl-button');
       expect(back!.getAttribute('href')).to.equal('/console');
     }
+
+    it('requires a resolved account before starting a report', async () => {
+      setConsoleSession(null);
+      const element = await fixture<SpendConsole>(
+        html`<spend-console></spend-console>`
+      );
+      expectDenied(element);
+      expect(spendReads()).to.equal(0);
+    });
+
+    it('forgets a warmed page when the scope no longer matches', async () => {
+      const first = await mount();
+      first.remove();
+      routes['/cost/spend/groups/count'] = () => json({}, 409);
+      const again = await fixture<SpendConsole>(
+        html`<spend-console></spend-console>`
+      );
+      await waitUntil(() => cache.disposed);
+      await again.updateComplete;
+      expectDenied(again);
+    });
+
+    it('ignores a cached group from an older projection', async () => {
+      history.replaceState({}, '', '/console/spend?group=flow');
+      const filters = {
+        range: '',
+        month: '',
+        dimension: 'flow',
+        search: '',
+        sort: 'amount',
+        offset: 0,
+      };
+      await cache.read({ resource: 'spend.groups', filters }, async () => ({
+        ...groups(1),
+        dimension: 'flow',
+        groups: [group(0, { key: 'old', label: 'Old group' })],
+      })).refresh;
+      routes['/cost/spend/groups'] = () =>
+        new Promise<Response>(() => undefined);
+      const element = await fixture<SpendConsole>(
+        html`<spend-console></spend-console>`
+      );
+      expect(element.shadowRoot!.querySelector('tr.group')).to.equal(null);
+    });
+
+    it('clears open work and its links on a scope change', async () => {
+      const element = await mount();
+      element
+        .shadowRoot!.querySelector<HTMLButtonElement>('tr.group .name button')!
+        .click();
+      await waitUntil(() => element.shadowRoot!.querySelector('tr.work a'));
+      setConsoleSession(null);
+      await element.updateComplete;
+      expect(element.shadowRoot!.querySelector('tr.work a')).to.equal(null);
+      expect(element.shadowRoot!.querySelector('tr.group')).to.equal(null);
+    });
 
     it('sends no Spend read when the known profile already lacks view_cost', async () => {
       setConsoleSession({ enabled: true, permissions: ['view_agents'], cache });

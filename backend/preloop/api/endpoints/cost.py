@@ -17,6 +17,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Response,
     UploadFile,
 )
 from sqlalchemy.orm import Session
@@ -770,6 +771,7 @@ _RANGE = Query(
 @heavy_route
 @require_permission("view_cost")
 def get_spend_series(
+    response: Response,
     range_: Optional[SpendRange] = _RANGE,
     month: Optional[str] = _MONTH,
     db: Session = Depends(get_db_session),
@@ -780,6 +782,7 @@ def get_spend_series(
     The limit line is the account-wide limit whose period is exactly the
     window; unlike limits are never added, and with none the response says so.
     """
+    response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
     window = _spend_window(db, account, range_, month)
     return work_cost.build_series(db, account_id=str(account.id), window=window)
@@ -789,6 +792,7 @@ def get_spend_series(
 @heavy_route
 @require_permission("view_cost")
 def get_spend_groups(
+    response: Response,
     dimension: SpendDimension = Query("person"),
     range_: Optional[SpendRange] = _RANGE,
     month: Optional[str] = _MONTH,
@@ -804,6 +808,7 @@ def get_spend_groups(
     Each usage id counts once. Unassigned usage is its own group so the
     groups add up to the total. Groups whose amount is unknown are not ranked.
     """
+    response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
     window = _spend_window(db, account, range_, month)
     return work_cost.list_groups(
@@ -822,6 +827,7 @@ def get_spend_groups(
 @heavy_route
 @require_permission("view_cost")
 def count_spend_groups(
+    response: Response,
     dimension: SpendDimension = Query("person"),
     range_: Optional[SpendRange] = _RANGE,
     month: Optional[str] = _MONTH,
@@ -830,6 +836,7 @@ def count_spend_groups(
     current_user: models.User = Depends(get_current_active_user),
 ) -> SpendGroupCount:
     """Count the groups of a selection, independently of the page read."""
+    response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
     window = _spend_window(db, account, range_, month)
     return work_cost.count_groups(
@@ -845,6 +852,7 @@ def count_spend_groups(
 @heavy_route
 @require_permission("view_cost")
 def get_spend_work(
+    response: Response,
     dimension: SpendDimension = Query("person"),
     key: Optional[str] = Query(
         None, max_length=255, description="Group id; omit for unassigned work."
@@ -857,6 +865,7 @@ def get_spend_work(
     current_user: models.User = Depends(get_current_active_user),
 ) -> SpendWorkResponse:
     """The runs, sessions and lone requests behind one group."""
+    response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
     window = _spend_window(db, account, range_, month)
     return work_cost.list_work(
@@ -874,12 +883,14 @@ def get_spend_work(
 @heavy_route
 @require_permission("view_cost")
 def get_spend_attention(
+    response: Response,
     range_: Optional[SpendRange] = _RANGE,
     month: Optional[str] = _MONTH,
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> SpendAttentionResponse:
     """Crossed budget thresholds and price gaps, as one notice."""
+    response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
     window = _spend_window(db, account, range_, month)
     return work_cost.build_attention(db, account_id=str(account.id), window=window)

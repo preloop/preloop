@@ -16,6 +16,8 @@ from preloop.models import models
 from preloop.models.crud import briefing_snapshot
 from preloop.models.crud import overview_pulse as pulse
 from preloop.models.crud.console_inbox import InboxAccess
+from preloop.models.crud.session_supervision import _owned_sessions
+from preloop.models.crud.spend_visibility import ordinary_sessions
 from preloop.plugins import account_hooks
 
 RANGES = {"24h": 1, "7d": 7, "30d": 30, "1y": 365}
@@ -172,10 +174,21 @@ class Read:
     def flows(self) -> Any:
         """Only runs of authorized flows owned in this scope."""
         flow = models.Flow
-        condition = self.resource(flow, account_hooks.VISIBLE_FLOW)
+        condition = self.resource(
+            flow, account_hooks.VISIBLE_FLOW
+        ) & flow.builtin_agent.is_(False)
         if self.owner:
             condition &= flow.created_by_user_id == self.owner
         return condition
+
+    def sessions(self, column: Any, *conditions: Any) -> Any:
+        """Resolve the aliases in this report's window before counts and limits."""
+        candidates = select(column).where(column.is_not(None), *conditions)
+        if self.owner:
+            candidates = candidates.where(
+                column.in_(_owned_sessions(str(self.account), self.owner))
+            )
+        return ordinary_sessions(self.account, candidates)
 
     def history(
         self,
