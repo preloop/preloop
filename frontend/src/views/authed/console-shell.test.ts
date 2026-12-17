@@ -2253,6 +2253,41 @@ describe('ConsoleShell', () => {
       window.history.replaceState({}, '', originalPath);
     });
 
+    it('restores the offset each entry had on Back and Forward', async () => {
+      const originalPath = window.location.pathname;
+      const el = await mount();
+      await waitUntil(() => el.shadowRoot!.querySelector('.main-content slot'));
+      const main = el.shadowRoot!.querySelector('.main-content') as HTMLElement;
+      const filler = document.createElement('div');
+      filler.style.minHeight = '12000px';
+      el.appendChild(filler);
+      await el.updateComplete;
+      const go = (path: string, pop: boolean): void => {
+        if (pop) {
+          window.history.replaceState({}, '', path);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        } else window.history.pushState({}, '', path);
+        window.dispatchEvent(new CustomEvent(LOCATION_CHANGED));
+      };
+      go('/console/flows', false);
+      main.scrollTop = 8247;
+      // Open a detail and leave it unscrolled.
+      go('/console/flows/f-1', false);
+      expect(main.scrollTop).to.equal(0);
+      go('/console/flows', true);
+      expect(main.scrollTop).to.equal(8247);
+      go('/console/flows/f-1', true);
+      expect(main.scrollTop).to.equal(0);
+      // An actual detail offset survives a second Back and Forward.
+      main.scrollTop = 300;
+      go('/console/flows', true);
+      expect(main.scrollTop).to.equal(8247);
+      go('/console/flows/f-1', true);
+      expect(main.scrollTop).to.equal(300);
+
+      window.history.replaceState({}, '', originalPath);
+    });
+
     it('shows the loading line, not a blank page, while features load', async () => {
       const el = (await fixture(
         html`<console-shell></console-shell>`
