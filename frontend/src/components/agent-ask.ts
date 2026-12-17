@@ -23,29 +23,46 @@ export interface AskDetail {
   scope?: string;
 }
 
-let pending: { detail: AskDetail; at: number } | null = null;
+/**
+ * How many Asks may wait for the panel to mount. Asks made in quick
+ * succession (or in the same tick) before the panel loads all reach it in
+ * order, so none silently replaces another; beyond this the oldest wait
+ * longest and the newest is refused rather than overwriting it.
+ */
+export const PENDING_ASK_LIMIT = 6;
+
+let pending: Array<{ detail: AskDetail; at: number }> = [];
 
 export function askPreloopAgent(detail: AskDetail = {}): void {
-  pending = { detail, at: Date.now() };
+  const now = Date.now();
+  pending = pending.filter((p) => now - p.at <= PENDING_ASK_MS);
+  if (pending.length < PENDING_ASK_LIMIT) pending.push({ detail, at: now });
   window.dispatchEvent(new CustomEvent<AskDetail>(ASK_EVENT, { detail }));
 }
 
 /**
- * The Ask waiting for a panel, if it is recent and was made in this scope.
- * Taking it clears it, so one Ask opens the panel once.
+ * Every recent Ask waiting for a panel in this scope, oldest first. Taking
+ * them clears the queue, so one Ask opens the panel once.
  */
-export function takePendingAsk(scope: string): AskDetail | null {
+export function takePendingAsks(scope: string): AskDetail[] {
   const waiting = pending;
-  pending = null;
-  if (!waiting || Date.now() - waiting.at > PENDING_ASK_MS) return null;
-  const from = waiting.detail.scope;
-  if (from !== undefined && from !== scope) return null;
-  return waiting.detail;
+  pending = [];
+  const now = Date.now();
+  return waiting
+    .filter((p) => now - p.at <= PENDING_ASK_MS)
+    .filter((p) => p.detail.scope === undefined || p.detail.scope === scope)
+    .map((p) => p.detail);
 }
 
-/** Drop a waiting Ask, for example when the account changes. */
+/** The latest waiting Ask in this scope (the queue is cleared). */
+export function takePendingAsk(scope: string): AskDetail | null {
+  const waiting = takePendingAsks(scope);
+  return waiting[waiting.length - 1] ?? null;
+}
+
+/** Drop every waiting Ask, for example when the account changes. */
 export function clearPendingAsk(): void {
-  pending = null;
+  pending = [];
 }
 
 /** Window event: open Find with these words (cancelled when Find handled it). */
