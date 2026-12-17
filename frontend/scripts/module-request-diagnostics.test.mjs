@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { chromium } from 'playwright';
 import {
   createModuleRequestDiagnostics,
   httpStatusBucket,
@@ -61,45 +60,69 @@ test('reporter prints one aggregate line, and nothing when clean', () => {
   }
 });
 
-test('a real offline Chromium page reports only local module failures', async () => {
-  const server = createServer((req, res) => {
-    if (req.url === '/reset.js') return req.socket.destroy();
-    if (req.url === '/ok.js') {
-      res.writeHead(200, { 'content-type': 'text/javascript' });
-      return res.end('export default 1;');
-    }
-    if (req.url === '/') {
-      res.writeHead(200, { 'content-type': 'text/html' });
-      return res.end('<!doctype html><title>fixture</title>');
-    }
-    res.writeHead(404);
-    res.end();
+const observed = () => {
+  const diagnostics = createModuleRequestDiagnostics();
+  const handlers = {};
+  diagnostics.observe({ on: (event, fn) => { handlers[event] = fn; } });
+  return { diagnostics, handlers };
+};
+const failing = (url, errorText, resourceType = 'script') => ({
+  ...request(url, resourceType),
+  failure: () => (errorText === undefined ? null : { errorText }),
+});
+const answered = (req, status) => ({ status: () => status, request: () => req });
+
+test('an HTTP error and its follow-up abort count once, by status class', () => {
+  const { diagnostics, handlers } = observed();
+  const missing = failing('http://localhost:1/src/missing.ts', 'net::ERR_ABORTED');
+  handlers.response(answered(missing, 404));
+  handlers.requestfailed(missing);
+  handlers.requestfailed(missing);
+  const broken = failing('http://localhost:1/src/broken.ts', 'net::ERR_ABORTED');
+  handlers.response(answered(broken, 502));
+  handlers.requestfailed(broken);
+  handlers.response(answered(request('http://localhost:1/src/ok.ts'), 200));
+  assert.deepEqual(diagnostics.summary(), { http_4xx: 1, http_5xx: 1 });
+});
+
+test('network failures count by bounded type; other requests are ignored', () => {
+  const { diagnostics, handlers } = observed();
+  handlers.requestfailed(failing('http://localhost:1/src/a.ts', 'net::ERR_CONNECTION_RESET'));
+  handlers.requestfailed(failing('http://127.0.0.1:1/src/b.ts', 'net::ERR_EMPTY_RESPONSE'));
+  handlers.requestfailed(failing('http://localhost:1/src/c.ts', 'net::ERR_NEW_KIND'));
+  handlers.requestfailed(failing('http://localhost:1/src/d.ts', undefined));
+  handlers.requestfailed(failing('http://localhost:1/api/v1/x', 'net::ERR_FAILED'));
+  handlers.requestfailed(failing('https://example.com/a.js', 'net::ERR_FAILED'));
+  handlers.requestfailed(failing('http://localhost:1/data.json', 'net::ERR_FAILED', 'fetch'));
+  handlers.response(answered(request('http://localhost:1/api/v1/x'), 500));
+  handlers.response(answered(request('http://localhost:1/x.css', 'stylesheet'), 404));
+  assert.deepEqual(diagnostics.summary(), {
+    'net::ERR_CONNECTION_RESET': 1,
+    'net::ERR_EMPTY_RESPONSE': 1,
+    [UNKNOWN_NET_ERROR]: 2,
   });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  const browser = await chromium.launch();
+});
+
+test('pages share one aggregate and the line carries no request details', () => {
+  const lines = [];
+  const log = console.log;
+  console.log = line => lines.push(line);
   try {
-    const page = await browser.newPage();
-    // Keep the fixture offline: anything off the loopback server is aborted.
-    await page.route(url => !url.href.startsWith(origin), route => route.abort('connectionreset'));
     const diagnostics = createModuleRequestDiagnostics();
-    diagnostics.observe(page);
-    await page.goto(`${origin}/`);
-    await page.evaluate(async () => {
-      const load = url => import(url).catch(() => null);
-      await load('/ok.js');
-      await load('/missing.js');
-      await load('/reset.js');
-      await load('/api/v1/stub.js');
-      await load('https://example.com/remote.js');
-      await fetch('/missing-data.json').catch(() => null);
-    });
-    assert.deepEqual(diagnostics.summary(), {
-      'http_4xx': 1,
-      'net::ERR_EMPTY_RESPONSE': 1,
-    });
+    for (const port of [4100, 4200]) {
+      const handlers = {};
+      diagnostics.observe({ on: (event, fn) => { handlers[event] = fn; } });
+      handlers.requestfailed(failing(
+        `http://localhost:${port}/src/jane-doe.test.ts?token=secret`,
+        'net::ERR_CONNECTION_RESET at http://localhost/jane-doe',
+      ));
+    }
+    diagnostics.reporter().stop();
+    assert.deepEqual(lines, ['PRELOOP_MODULE_REQUEST_FAILURES {"net::ERR_CONNECTION_RESET":2}']);
+    for (const text of ['jane', 'secret', 'localhost', '4100', '/src']) {
+      assert.equal(lines[0].includes(text), false);
+    }
   } finally {
-    await browser.close();
-    server.close();
+    console.log = log;
   }
 });
