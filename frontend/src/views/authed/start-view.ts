@@ -15,6 +15,8 @@ import { pageTitle } from '../../utils/page-title';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
+import { findWords } from '../../components/agent-ask';
+import { DOCS_SITE } from '../../console-docs-search';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import {
@@ -399,6 +401,15 @@ export class StartView extends LitElement {
     }
   }
 
+  /**
+   * The same Find as everywhere else: local docs matches and, when the
+   * Preloop agent is available, Ask with these words as a new draft.
+   */
+  private searchHelp = (): void => {
+    if (!findWords(this.words.trim()))
+      window.open(DOCS_SITE, '_blank', 'noopener,noreferrer');
+  };
+
   private renderCard(card: (typeof OUTCOME_CARDS)[number]): unknown {
     const pressed = this.selected.has(card.choice);
     const running = this.chosen(card.choice);
@@ -463,6 +474,18 @@ export class StartView extends LitElement {
       <div class="hint" role="status">${hint}</div>
       <div class="hint">
         Add a model to describe an outcome in your own words.
+      </div>
+      <div class="hint">
+        Not sure how?
+        <button
+          class="look"
+          style="margin:0"
+          type="button"
+          data-testid="start-find-help"
+          @click=${this.searchHelp}
+        >
+          ${this.words.trim() ? 'Search help or ask about this' : 'Search help or ask'}
+        </button>
       </div>`;
   }
 

@@ -23,6 +23,13 @@ import {
 import type { Membership } from '../hierarchy-api';
 import type { SupportAssistant } from './support-assistant';
 import type { NavAccess, NavEntry } from './console-navigation';
+import { askPreloopAgent, FIND_EVENT } from './agent-ask';
+import {
+  DOCS_SITE,
+  loadDocsIndex,
+  searchDocs,
+  type DocsMatch,
+} from '../console-docs-search';
 
 /**
  * The top bar's launchers in the new console frame: Find (plain results
@@ -82,7 +89,7 @@ export function rankFindLabel(
 
 /** One result row of Find. */
 export type FindResult = {
-  kind: 'page' | 'object' | 'action';
+  kind: 'page' | 'object' | 'action' | 'doc';
   /** Stable id for de-duplication and ties. */
   id: string;
   label: string;
@@ -100,7 +107,27 @@ export type FindResult = {
   aliases?: readonly string[];
   /** Configured Help links open without navigating the console. */
   open?: () => void;
+  /** A short quote from a documentation page. */
+  excerpt?: string;
 };
+
+/**
+ * A documentation page as a Find row. It opens the public page in a new tab
+ * and never navigates the console; the address comes from the local index.
+ */
+export function docsResult(match: DocsMatch): FindResult {
+  const { page, heading } = match;
+  return {
+    kind: 'doc',
+    id: page.url,
+    label: page.title,
+    detail: `Docs · ${heading ?? page.section}`,
+    excerpt: page.excerpt,
+    icon: 'book',
+    href: page.url,
+    open: () => window.open(page.url, '_blank', 'noopener,noreferrer'),
+  };
+}
 
 export interface FindGroup {
   label: string;
@@ -972,6 +999,10 @@ export class ConsoleFindDialog extends LitElement {
   @property() scope = '';
   /** Offer Ask the Preloop agent; the panel explains when it cannot answer. */
   @property({ type: Boolean }) ask = false;
+  /** Why Ask is not offered here, shown instead of the Ask row. */
+  @property() askUnavailable = '';
+  @state() private _docs: DocsMatch[] = [];
+  @state() private _docsFailed = false;
 
   @state() private _open = false;
   @state() private _query = '';
@@ -1032,6 +1063,18 @@ export class ConsoleFindDialog extends LitElement {
       .item.ask:hover,
       .item.ask:focus-visible {
         background: var(--console-hover-tint);
+      }
+      .item.ask.unavailable {
+        cursor: default;
+      }
+      .item.ask.unavailable:hover {
+        background: none;
+      }
+      .meta.excerpt {
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
       }
       .kbd {
         padding: 1px 5px;
@@ -1188,6 +1231,7 @@ export class ConsoleFindDialog extends LitElement {
         ? document.activeElement
         : null);
     this._open = true;
+    this._loadDocs();
     await this.updateComplete;
     const dialog = this._dialog;
     if (dialog && !dialog.open) {
@@ -1204,6 +1248,7 @@ export class ConsoleFindDialog extends LitElement {
     this._open = false;
     this._query = '';
     this._objects = [];
+    this._docs = [];
     this._chosen = undefined;
     this._searchFailed = false;
     if (this._dialog?.open) this._dialog.close();
@@ -1221,10 +1266,21 @@ export class ConsoleFindDialog extends LitElement {
     super.connectedCallback();
     // A focused console select consumes keydown before it bubbles.
     document.addEventListener('keydown', this._onShortcut, true);
+    window.addEventListener(FIND_EVENT, this._onFindRequest);
   }
+
+  /** Another page (Start) asks Find to look for its words. */
+  private _onFindRequest = (event: Event): void => {
+    const words = (event as CustomEvent<{ query?: string }>).detail?.query;
+    event.preventDefault();
+    void this.open().then(() => {
+      if (words) this._onInput(words.slice(0, 200));
+    });
+  };
 
   override disconnectedCallback(): void {
     document.removeEventListener('keydown', this._onShortcut, true);
+    window.removeEventListener(FIND_EVENT, this._onFindRequest);
     this._cancelSearch();
     this._objects = [];
     this._chosen = undefined;
@@ -1334,6 +1390,8 @@ export class ConsoleFindDialog extends LitElement {
     this._chosen = undefined;
     this._searchFailed = false;
     this._cancelSearch();
+    // Local only: the docs index is a static module, so typing sends nothing.
+    this._docs = searchDocs(value);
     const q = this._searchWords;
     if (!q || !this.search) {
       this._objects = [];
@@ -1385,7 +1443,7 @@ export class ConsoleFindDialog extends LitElement {
   }
 
   private _warm(result: FindResult): void {
-    if (!result.href) return;
+    if (!result.href || result.kind === 'doc') return;
     warmDestination(result.href);
     this.warm?.(result.href);
   }
@@ -1412,13 +1470,27 @@ export class ConsoleFindDialog extends LitElement {
     }
   }
 
-  /** Hand the words to the panel as an editable draft. Never sends. */
+  /**
+   * Hand the words to the panel as the draft of a new conversation. Never
+   * sends; the open thread, if any, is left as it is.
+   */
   private _ask(): void {
     const text = this._query.trim();
     this._returnFocus = null;
     this.close();
-    window.dispatchEvent(
-      new CustomEvent('preloop-agent-ask', { detail: { text } })
+    askPreloopAgent({ text, fresh: true, scope: this.scope });
+  }
+
+  /** Load the local docs index once, then match the words typed so far. */
+  private _loadDocs(): void {
+    void loadDocsIndex().then(
+      () => {
+        this._docsFailed = false;
+        this._docs = searchDocs(this._query);
+      },
+      () => {
+        this._docsFailed = true;
+      }
     );
   }
 
@@ -1469,6 +1541,8 @@ export class ConsoleFindDialog extends LitElement {
           ...this._sessions,
         ])
       : [];
+    if (this._open && this._docs.length && normalizeFindText(this._query))
+      groups.push({ label: 'Docs', results: this._docs.map(docsResult) });
     const flat = groups.flatMap((group) => group.results);
     const chosen = this._chosen;
     const activeIndex = chosen
@@ -1579,8 +1653,20 @@ export class ConsoleFindDialog extends LitElement {
                                   ><span class="label">${result.label}</span
                                   ><span class="meta"
                                     >${result.detail}</span
-                                  ></span
-                                >
+                                  >${
+                                    result.excerpt
+                                      ? html`<span class="meta excerpt"
+                                          >${result.excerpt}</span
+                                        >`
+                                      : nothing
+                                  }</span
+                                >${
+                                  result.kind === 'doc'
+                                    ? html`<span class="sr-only"
+                                        >Opens in a new tab</span
+                                      >`
+                                    : nothing
+                                }
                                 ${
                                   isActive
                                     ? html`<sl-icon
@@ -1635,7 +1721,13 @@ export class ConsoleFindDialog extends LitElement {
                     !this._searching &&
                     this._sessionStatus === 'idle' &&
                     !this._searchFailed
-                      ? html`<p class="meta">No matches. Try a page name.</p>`
+                      ? html`<p class="meta" data-testid="find-no-match">
+                          No matches in pages or docs.${
+                            this.ask
+                              ? ' Ask the Preloop agent instead.'
+                              : ' Try a page name.'
+                          }
+                        </p>`
                       : nothing
                   }
                   ${
@@ -1650,11 +1742,50 @@ export class ConsoleFindDialog extends LitElement {
                           <span class="grow"
                             ><span class="label">Ask the Preloop agent</span
                             ><span class="meta"
-                              >${hasQuery ? `“${this._query.trim()}” · ` : ''}Review
+                              >${hasQuery ? `“${this._query.trim()}” · New conversation. ` : ''}Review
                               your words before sending.</span
                             ></span
                           >
                         </button>`
+                      : this.askUnavailable && hasQuery
+                        ? html`<div
+                            class="item ask unavailable"
+                            data-testid="find-ask-unavailable"
+                            role="note"
+                          >
+                            <sl-icon name="stars" aria-hidden="true"></sl-icon>
+                            <span class="grow"
+                              ><span class="label"
+                                >Ask the Preloop agent is not available</span
+                              ><span class="meta"
+                                >${this.askUnavailable}
+                                ${
+                                  this._docs.length
+                                    ? 'The docs above may answer it.'
+                                    : html`<a
+                                        href=${DOCS_SITE}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        >Browse the docs</a
+                                      >.`
+                                }</span
+                              ></span
+                            >
+                          </div>`
+                        : nothing
+                  }
+                  ${
+                    this._docsFailed && hasQuery
+                      ? html`<p class="meta" data-testid="find-docs-error">
+                          Docs could not load.
+                          <button
+                            class="retry"
+                            type="button"
+                            @click=${() => this._loadDocs()}
+                          >
+                            Retry
+                          </button>
+                        </p>`
                       : nothing
                   }
                   <div class="sr-only" role="status" aria-live="polite">

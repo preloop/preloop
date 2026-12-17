@@ -322,4 +322,37 @@ describe('Start: What should Preloop do first?', () => {
       'team',
     ]);
   });
+
+  it('hands the words to Find for docs and Ask, and saves nothing', async () => {
+    const view = await mount();
+    const before = sent.length;
+    const say = root(view).querySelector<HTMLInputElement>('#say')!;
+    say.value = 'How do I setup code review?';
+    say.dispatchEvent(new Event('input'));
+    await view.updateComplete;
+    let asked = '';
+    const find = (e: Event) => {
+      asked = (e as CustomEvent<{ query: string }>).detail.query;
+      e.preventDefault();
+    };
+    window.addEventListener('preloop-find', find);
+    const button = root(view).querySelector<HTMLButtonElement>(
+      '[data-testid="start-find-help"]'
+    )!;
+    expect(button.textContent).to.contain('Search help or ask about this');
+    button.click();
+    window.removeEventListener('preloop-find', find);
+    expect(asked).to.equal('How do I setup code review?');
+    expect(sent.length).to.equal(before);
+  });
+
+  it('opens the docs when no Find is mounted', async () => {
+    const view = await mount();
+    const open = sinon.stub(window, 'open').returns(null);
+    root(view)
+      .querySelector<HTMLButtonElement>('[data-testid="start-find-help"]')!
+      .click();
+    open.restore();
+    expect(open.calledOnceWith('https://docs.preloop.ai/')).to.equal(true);
+  });
 });
