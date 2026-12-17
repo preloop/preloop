@@ -19,6 +19,7 @@ from preloop.models import models
 from preloop.models.crud.api_usage import (
     exclude_customer_overhead_condition,
     gateway_action_condition,
+    unpriced_execution_condition,
 )
 from preloop.models.crud.fleet_work import ASSIGNED_LINKS
 
@@ -103,7 +104,7 @@ def spend_groups(
     key, label, joins = _key_and_label(dimension)
     current = and_(usage.timestamp >= start, usage.timestamp < end)
     prior = and_(usage.timestamp >= prior_start, usage.timestamp < start)
-    unpriced = and_(usage.estimated_cost.is_(None), usage.total_tokens > 0)
+    unpriced = unpriced_execution_condition()
     query = db.query(
         key.label("key"),
         label.label("label"),
@@ -213,7 +214,7 @@ def group_work(
         (usage.runtime_session_id.isnot(None), func.concat("session:", session)),
         else_=func.concat("request:", cast(usage.id, String)),
     )
-    unpriced = and_(usage.estimated_cost.is_(None), usage.total_tokens > 0)
+    unpriced = unpriced_execution_condition()
     base = (
         db.query(
             unit.label("unit"),
@@ -300,7 +301,7 @@ def daily_spend(
     """
     usage = models.ApiUsage
     day = func.date_trunc("day", usage.timestamp)
-    unpriced = and_(usage.estimated_cost.is_(None), usage.total_tokens > 0)
+    unpriced = unpriced_execution_condition()
     rows = (
         db.query(
             day.label("day"),
@@ -365,8 +366,7 @@ def unpriced_models(
             exclude_customer_overhead_condition(),
             usage.timestamp >= _naive(start),
             usage.timestamp < _naive(end),
-            usage.estimated_cost.is_(None),
-            usage.total_tokens > 0,
+            unpriced_execution_condition(),
         )
         .group_by(alias)
         .order_by(func.count(usage.id).desc(), alias.asc())
@@ -424,7 +424,7 @@ def traffic_coverage(
         ``unpriced_models``, ``priced``, ``actual`` and ``free`` counts.
     """
     usage = models.ApiUsage
-    unpriced = and_(usage.estimated_cost.is_(None), usage.total_tokens > 0)
+    unpriced = unpriced_execution_condition()
     row = (
         db.query(
             func.count(usage.id).label("requests"),
@@ -544,8 +544,7 @@ def _traffic_query(
     elif result == "unpriced":
         query = query.filter(
             usage.status_code < 400,
-            usage.estimated_cost.is_(None),
-            usage.total_tokens > 0,
+            unpriced_execution_condition(),
         )
     elif result == "allowed":
         query = query.filter(usage.status_code < 400)
@@ -669,6 +668,7 @@ def list_traffic(
             "estimated_cost": row.estimated_cost,
             "rate_source": row.cost_source,
             "unpriced": row.estimated_cost is None
+            and row.cost_source != "subscription"
             and int(row.total_tokens or 0) > 0
             and row.status_code < 400,
         }
