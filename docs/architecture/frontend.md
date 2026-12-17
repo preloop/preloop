@@ -210,11 +210,21 @@ Every console background comes from one surface ladder declared per theme at doc
 Each person can switch to the new console frame from the person menu
 (`console-frame-switch`). The choice is stored per person, never per browser,
 and the old frame stays the default. The router and shell share one in-memory
-read of the choice, profile, features and account label. Until it resolves,
-the console shows a neutral loading header. This matters on a direct link to
-`/console/sessions`, which opens runtime sessions in the new frame and
-conversations in the previous one. Explicit `view=continue`, `view=all` and
-session links keep their meaning in either frame.
+read of the choice, profile and features. Only a verified member who opted
+in starts the new navigation and account label reads. The opening page can
+reuse a matching account response once. Classic pages still request their
+own account data when needed.
+
+The neutral loading header stays up while the frame resolves. If the optional
+choice takes longer than 500 ms, startup continues in Classic with the usual
+identity and permission checks. A late reply cannot switch the open page.
+The next full load checks again.
+
+A bare `/console/sessions` opens conversations in Classic and runtime sessions
+in the new frame. On that path `view=continue` selects conversations and
+`view=all` selects runtime sessions in either frame. An explicit `sessionId`
+takes precedence over the view so a shared link keeps its selection.
+`/console/runtime-sessions` remains the runtime reader in both frames.
 
 - **Review Inbox** in the person menu (Alt+I) opens pending requests, notices
   and active runs over the current page. Help is in the same menu.
