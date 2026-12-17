@@ -439,3 +439,28 @@ async def test_stopped_launch_queues_off_loop() -> None:
     ):
         await orch._finish_stopped_launch()
     assert len(threads) == 1 and threads[0] != threading.get_ident()
+
+
+def test_recovery_end_is_scoped_and_independent_of_resource_visibility(
+    db: Session,
+) -> None:
+    """Only close the existing canonical session, once, without a public read."""
+    session = _session(db, OTHER_RUN)
+    with (
+        patch.object(crud.crud_runtime_session, "get_by_source", return_value=None),
+        patch.object(outbox, "enqueue_event") as queue,
+    ):
+        for account, run in ((UUID(int=42), OTHER_RUN), (ACCOUNT, RUN)):
+            assert not end_flow_execution_runtime_session(
+                db, account_id=account, execution_id=run, ended_at=NOW
+            )
+        assert session.ended_at is None
+        queue.assert_not_called()
+        assert end_flow_execution_runtime_session(
+            db, account_id=ACCOUNT, execution_id=OTHER_RUN, ended_at=NOW
+        )
+        assert not end_flow_execution_runtime_session(
+            db, account_id=ACCOUNT, execution_id=OTHER_RUN, ended_at=NOW.replace(day=2)
+        )
+        queue.assert_called_once()
+    assert session.ended_at == session.last_activity_at == NOW
