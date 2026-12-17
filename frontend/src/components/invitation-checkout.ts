@@ -1,7 +1,6 @@
 import {
   getUserProfile,
   hasPermission,
-  onApiCachesInvalidated,
   startCheckout,
   type UserProfile,
 } from '../api';
@@ -30,30 +29,17 @@ export function discardInviteDraft(page: InvitePage): void {
   history.replaceState(history.state, '', location.pathname + location.hash);
 }
 
-// A token subject alone does not distinguish memberships of the same person.
-export function sameMembership(
+/** Compare the membership that opened the editor with the current profile. */
+export function canInvite(
   profile: UserProfile,
-  owner: UserProfile
+  owner: UserProfile = profile
 ): boolean {
   return (
-    !!profile?.id &&
-    !!profile.account_id &&
+    !!profile &&
     !profile.enroll_only &&
     profile.id === owner.id &&
     profile.account_id === owner.account_id &&
-    (profile.person_id ?? profile.id) === (owner.person_id ?? owner.id)
-  );
-}
-
-export function canInvite(
-  profile: UserProfile,
-  owner: UserProfile = profile,
-  page?: InvitePage
-): boolean {
-  return (
-    sameMembership(profile, owner) &&
-    hasPermission(profile.permissions, 'invite_users') &&
-    (page !== 'users' || hasPermission(profile.permissions, 'view_users'))
+    hasPermission(profile.permissions, 'invite_users')
   );
 }
 
@@ -61,27 +47,17 @@ export function canInvite(
 export async function startTeamTrial(
   draft: Draft,
   owner: UserProfile,
-  current: () => boolean,
-  source?: InvitePage
+  current: () => boolean
 ): Promise<string | null> {
   const profile = await getUserProfile();
   if (!current()) return null;
-  if (
-    !canInvite(profile, owner, source) ||
-    (draft.teamIds.length && !hasPermission(profile.permissions, 'view_teams'))
-  )
+  if (!canInvite(profile, owner) || !profile.id || !profile.account_id)
     return 'Invitation access changed. Reopen Invitations to continue.';
-  const { id, account_id, person_id, permissions } = profile;
+  const { id, account_id, permissions } = profile;
   const page = hasPermission(permissions, 'view_users')
     ? 'users'
     : 'invitations';
-  const raw = JSON.stringify({
-    ...draft,
-    id,
-    account_id,
-    person_id,
-    created: Date.now(),
-  });
+  const raw = JSON.stringify({ ...draft, id, account_id, created: Date.now() });
   sessionStorage.setItem(STORAGE_KEY, raw);
   let redirected = false;
   try {
@@ -109,33 +85,13 @@ function ids(value: unknown): value is string[] {
 /** Resume once in the same tab, account and membership. Never send on return. */
 export async function takeInviteDraft(
   page: InvitePage = 'users',
-  current: () => boolean = () => true,
-  verified?: (profile: UserProfile) => void
+  current: () => boolean = () => true
 ): Promise<Draft | null> {
   if (!returning(page)) return null;
   const raw = sessionStorage.getItem(STORAGE_KEY);
   if (!raw) return null;
   // Keep the draft and return URL retryable if the profile is unavailable.
-  // A pre-renewal read may still resolve with the old profile. Only the
-  // latest read can consume this exact return, including its expiry check.
-  let renewed = false;
-  const unsubscribe = onApiCachesInvalidated((reason) => {
-    renewed = reason === 'refresh';
-  });
-  let profile: UserProfile;
-  try {
-    do {
-      renewed = false;
-      profile = await getUserProfile();
-    } while (
-      renewed &&
-      current() &&
-      returning(page) &&
-      sessionStorage.getItem(STORAGE_KEY) === raw
-    );
-  } finally {
-    unsubscribe();
-  }
+  const profile = await getUserProfile();
   if (
     !profile?.id ||
     !profile.account_id ||
@@ -145,22 +101,17 @@ export async function takeInviteDraft(
   )
     return null;
   discardInviteDraft(page);
-  let draft: Draft & {
-    id: string;
-    account_id: string;
-    person_id?: string;
-    created: number;
-  };
+  let draft: Draft & { id: string; account_id: string; created: number };
   try {
     draft = JSON.parse(raw);
   } catch {
     return null;
   }
   if (
-    !canInvite(profile, profile, page) ||
+    !canInvite(profile) ||
+    (page === 'users' && !hasPermission(profile.permissions, 'view_users')) ||
     draft?.id !== profile.id ||
     draft.account_id !== profile.account_id ||
-    (draft.person_id ?? draft.id) !== (profile.person_id ?? profile.id) ||
     typeof draft.created !== 'number' ||
     draft.created > Date.now() ||
     Date.now() - draft.created >= 60 * 60 * 1000 ||
@@ -169,6 +120,5 @@ export async function takeInviteDraft(
     !ids(draft.teamIds)
   )
     return null;
-  verified?.(profile);
   return draft;
 }

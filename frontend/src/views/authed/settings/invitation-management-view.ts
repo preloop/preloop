@@ -56,10 +56,10 @@ export class InvitationManagementView extends LitElement {
   private readonly editPermissions = new InvitationAccess(
     this,
     'invitations',
-    (keepEditor) => {
+    () => {
       ++this.requestId;
       this.invitations = [];
-      if (!keepEditor) this.isCreateModalOpen = false;
+      this.isCreateModalOpen = false;
       this.isLoading = true;
       this.error = null;
     },
@@ -196,54 +196,22 @@ export class InvitationManagementView extends LitElement {
 
   private loadDirectory(features?: FeaturesResponse): void {
     this.activeTab = this.tabFromUrl();
-    try {
-      const featuresResponse = await getFeatures();
-      if (
-        !featuresResponse.features?.['user_management'] &&
-        !(isNewConsole() && featuresResponse.features?.['team_management'])
-      ) {
-        this.featureEnabled = false;
-        this.isLoading = false;
-        return;
-      }
-    } catch {
-      // If features endpoint fails, proceed optimistically
+    this.featureEnabled = !features || !!features.features?.user_management;
+    this.isLoading = false;
+    if (!this.editPermissions.loaded) {
+      this.error = 'Could not verify access to invitations.';
+    } else if (
+      this.featureEnabled &&
+      this.editPermissions.allows('view_users')
+    ) {
+      void this.fetchInvitations();
     }
-    if (!this.combinedDirectory) void this.loadClassic();
   }
 
-  private async loadClassic(): Promise<void> {
-    this.activeTab = this.tabFromUrl();
-    this.isCreateModalOpen = false;
-    try {
-      const featuresResponse = await getFeatures();
-      if (!featuresResponse.features?.['user_management']) {
-        this.featureEnabled = false;
-        this.isLoading = false;
-        return;
-      }
-    } catch {
-      // If features endpoint fails, proceed optimistically
-    }
-    await this.fetchInvitations();
-    if (
-      isNewConsole() &&
-      !this.combinedDirectory &&
-      this.isConnected &&
-      new URLSearchParams(location.search).get('dialog') === 'invite' &&
-      this.editPermissions.allows('invite_users')
-    )
-      this.isCreateModalOpen = true;
-  }
-
-  private canAct(generation: number, invitation: UserInvitation): boolean {
+  private canAct(generation: number): boolean {
     return (
       this.editPermissions.current(generation) &&
       this.featureEnabled &&
-      this.editPermissions.inAccount(invitation) &&
-      this.invitations.some(
-        (row) => row.id === invitation.id && row.status === 'pending'
-      ) &&
       this.editPermissions.allows('view_users') &&
       this.editPermissions.allows('invite_users')
     );
@@ -289,16 +257,13 @@ export class InvitationManagementView extends LitElement {
 
   async handleResendInvitation(invitation: UserInvitation): Promise<void> {
     const generation = this.editPermissions.generation;
-    const current = (): boolean => this.canAct(generation, invitation);
-    if (!current()) return;
+    if (!this.canAct(generation)) return;
     try {
-      if (
-        !(await this.editPermissions.mayChangeInvitation(generation)) ||
-        !current()
-      )
-        return;
-      const delivery = await resendInvitation(invitation.id, current);
-      if (!current()) return;
+      if (!(await this.editPermissions.mayChangeInvitation(generation))) return;
+      const delivery = await resendInvitation(invitation.id, () =>
+        this.canAct(generation)
+      );
+      if (!this.canAct(generation)) return;
       if (delivery.email_sent) {
         showToast(`Invitation resent to ${invitation.email}.`, 'success');
       } else {
@@ -308,7 +273,7 @@ export class InvitationManagementView extends LitElement {
         );
       }
     } catch (error) {
-      if (!current()) return;
+      if (!this.canAct(generation)) return;
       this.error =
         error instanceof Error ? error.message : 'Failed to resend invitation';
     }
@@ -316,8 +281,7 @@ export class InvitationManagementView extends LitElement {
 
   async handleCancelInvitation(invitation: UserInvitation): Promise<void> {
     const generation = this.editPermissions.generation;
-    const current = (): boolean => this.canAct(generation, invitation);
-    if (!current()) return;
+    if (!this.canAct(generation)) return;
     const action = this.directory ? 'Revoke' : 'Cancel';
     const confirmed = await confirmDialog({
       title: `${action} invitation?`,
@@ -328,21 +292,17 @@ export class InvitationManagementView extends LitElement {
       cancelLabel: 'Keep invitation',
       variant: 'danger',
     });
-    if (!confirmed || !current()) {
+    if (!confirmed || !this.canAct(generation)) {
       return;
     }
 
     try {
-      if (
-        !(await this.editPermissions.mayChangeInvitation(generation)) ||
-        !current()
-      )
-        return;
-      await cancelInvitation(invitation.id, current);
-      if (!current()) return;
+      if (!(await this.editPermissions.mayChangeInvitation(generation))) return;
+      await cancelInvitation(invitation.id, () => this.canAct(generation));
+      if (!this.canAct(generation)) return;
       await this.fetchInvitations();
     } catch (error) {
-      if (!current()) return;
+      if (!this.canAct(generation)) return;
       this.error =
         error instanceof Error ? error.message : 'Failed to cancel invitation';
     }
@@ -409,7 +369,7 @@ export class InvitationManagementView extends LitElement {
       }
       ${this.renderList()}
       ${
-        canInvite || this.editPermissions.keepEditor
+        canInvite
           ? html`<preloop-invite-dialog
               resume="invitations"
               ?open=${this.isCreateModalOpen}
@@ -477,23 +437,6 @@ export class InvitationManagementView extends LitElement {
         </sl-tab-panel>
         <sl-tab-panel name="all"> ${this.renderInvitations()} </sl-tab-panel>
       </sl-tab-group>
-
-      <!-- Create Invitation Modal -->
-      <preloop-invite-dialog
-        .initialEmail=${this.initialEmail}
-        ?open=${this.isCreateModalOpen}
-        @close=${() => {
-          this.initialEmail = '';
-          this.isCreateModalOpen = false;
-        }}
-        @invitations-sent=${(e: CustomEvent) => {
-          if (!e.detail?.partial) {
-            this.initialEmail = '';
-            this.isCreateModalOpen = false;
-          }
-          this.fetchInvitations();
-        }}
-      ></preloop-invite-dialog>
     `;
   }
 

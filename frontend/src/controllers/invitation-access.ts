@@ -10,7 +10,6 @@ import {
 import {
   canInvite,
   discardInviteDraft,
-  sameMembership,
   type InvitePage,
 } from '../components/invitation-checkout';
 
@@ -26,8 +25,6 @@ export function visibleHost(host: HTMLElement): boolean {
 /** Keep directory requests and edit controls on the same verified profile. */
 export class InvitationAccess implements ReactiveController {
   private profile?: UserProfile;
-  private previous?: UserProfile;
-  private session: string | null = null;
   private unsubscribe?: () => void;
   private visible = false;
   private readonly observer = new ResizeObserver(() => {
@@ -41,18 +38,10 @@ export class InvitationAccess implements ReactiveController {
   constructor(
     private readonly host: LitElement,
     private readonly page: InvitePage,
-    private readonly clear: (keepEditor: boolean) => void,
+    private readonly clear: () => void,
     private readonly ready: (features?: FeaturesResponse) => void
   ) {
     host.addController(this);
-  }
-
-  // Only the editor may stay mounted. Row actions and directory reads
-  // have no authority until the new profile and features have resolved.
-  get keepEditor(): boolean {
-    return (
-      !!this.previous && canInvite(this.previous, this.previous, this.page)
-    );
   }
 
   get loaded(): boolean {
@@ -83,21 +72,13 @@ export class InvitationAccess implements ReactiveController {
   }
 
   current(generation: number): boolean {
-    return (
-      generation === this.generation &&
-      this.session === localStorage.getItem('accessToken') &&
-      visibleHost(this.host)
-    );
+    return generation === this.generation && visibleHost(this.host);
   }
 
   hostConnected(): void {
     this.observer.observe(this.host);
-    this.session = localStorage.getItem('accessToken');
-    this.unsubscribe = onApiCachesInvalidated((reason) => {
-      this.session = localStorage.getItem('accessToken');
-      this.reset(
-        reason === 'refresh' && !!this.session && visibleHost(this.host)
-      );
+    this.unsubscribe = onApiCachesInvalidated(() => {
+      this.reset();
       const generation = this.generation;
       // The API drops its cached profile after notifying reset hooks.
       queueMicrotask(() => {
@@ -117,11 +98,10 @@ export class InvitationAccess implements ReactiveController {
     this.reset();
   }
 
-  private reset(renewing = false): void {
+  private reset(): void {
     ++this.generation;
-    this.previous = renewing ? (this.profile ?? this.previous) : undefined;
     this.profile = undefined;
-    this.clear(this.keepEditor);
+    this.clear();
     this.host.requestUpdate();
   }
 
@@ -133,26 +113,14 @@ export class InvitationAccess implements ReactiveController {
       getFeatures().catch(() => undefined),
     ]);
     if (generation !== this.generation) return;
-    const previous = this.previous;
-    this.previous = undefined;
-    if (
-      previous &&
-      (!profile || !sameMembership(profile, previous) || !features?.features)
-    ) {
-      if (profile && !sameMembership(profile, previous))
-        discardInviteDraft(this.page);
-      this.clear(false);
-      this.ready();
-      this.host.requestUpdate();
-      return;
-    }
     if (
       profile &&
-      (!canInvite(profile, profile, this.page) ||
+      (!canInvite(profile) ||
+        (this.page === 'users' &&
+          !hasPermission(profile.permissions, 'view_users')) ||
         (features && !features.features?.user_management))
     ) {
       discardInviteDraft(this.page);
-      if (previous) this.clear(false);
     }
     if (!this.visible || !this.current(generation)) return;
     this.profile = profile?.enroll_only ? undefined : profile;

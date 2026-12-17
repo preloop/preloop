@@ -5,9 +5,7 @@ import {
   fetchWithAuth,
   getUserProfile,
   onApiCachesInvalidated,
-  type UserProfile,
 } from '../../api';
-import { sameMembership } from '../../components/invitation-checkout';
 import { REST_API_PREFIX } from '../../api-path';
 import { switchAccount } from '../../hierarchy-api';
 
@@ -45,24 +43,13 @@ export class JoinInvitationView extends LitElement {
   @state() private busy = false;
   @state() private error = '';
   @state() private joined = '';
-  @state() private checking = false;
-  private owner?: UserProfile;
-  private revision = 0;
-  private session: string | null = null;
   private token: string | null = null;
   private unsubscribe?: () => void;
   private generation = 0;
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.session = localStorage.getItem('accessToken');
-    this.unsubscribe = onApiCachesInvalidated((reason) => {
-      this.session = localStorage.getItem('accessToken');
-      if (reason !== 'refresh' || !this.session) return this.retire();
-      // The public lookup reads the profile once it has an eligible address.
-      if (this.workspace) void this.verify();
-      else if (this.checking) void this.load();
-    });
+    this.unsubscribe = onApiCachesInvalidated(() => this.retire());
     void this.load();
   }
 
@@ -75,8 +62,6 @@ export class JoinInvitationView extends LitElement {
   private retire(message = 'Open the invitation link in your email.'): void {
     ++this.generation;
     this.token = null;
-    this.owner = undefined;
-    this.checking = false;
     this.emailMatches = false;
     this.busy = false;
     this.workspace = this.email = this.joined = '';
@@ -85,12 +70,6 @@ export class JoinInvitationView extends LitElement {
 
   private current(generation: number): boolean {
     if (!this.isConnected || generation !== this.generation) return false;
-    // Another tab can replace storage before the browser delivers its
-    // event. Withhold the action until that event verifies or retires it.
-    if (this.session !== localStorage.getItem('accessToken')) {
-      this.checking = true;
-      return false;
-    }
     if (
       location.pathname.replace(/\/$/, '') !== '/join-invitation' ||
       sessionStorage.getItem('pendingInvitation') !== this.token
@@ -130,9 +109,16 @@ export class JoinInvitationView extends LitElement {
         );
         return;
       }
+      const user = localStorage.getItem('accessToken')
+        ? await getUserProfile().catch(() => null)
+        : null;
+      if (!this.current(generation)) return;
+      this.emailMatches =
+        !!user?.email &&
+        !user.enroll_only &&
+        user.email.toLowerCase() === info.email.toLowerCase();
       this.workspace = info.organization_name || 'the workspace';
       this.email = info.email;
-      await this.verify();
     } catch {
       if (generation === this.generation)
         this.retire('Could not load the invitation.');
@@ -163,12 +149,8 @@ export class JoinInvitationView extends LitElement {
 
   private async accept(): Promise<void> {
     const generation = this.generation;
-    const revision = this.revision;
     const current = (): boolean => this.current(generation);
-    // A refused write must not be replayed by the auth helper on renewal.
-    const requestCurrent = (): boolean =>
-      revision === this.revision && current();
-    if (this.busy || this.checking || !this.workspace || !current()) return;
+    if (this.busy || !this.workspace || !current()) return;
     if (!this.emailMatches) {
       localStorage.setItem('loginRedirect', '/join-invitation');
       this.navigate('/login');
@@ -183,7 +165,7 @@ export class JoinInvitationView extends LitElement {
           {
             method: 'POST',
             passive: true,
-            isCurrent: requestCurrent,
+            isCurrent: current,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ token: this.token }),
           }
@@ -192,10 +174,6 @@ export class JoinInvitationView extends LitElement {
         if (!current()) return;
         if (!response.ok) {
           if (response.status >= 500) throw new Error();
-          if (response.status === 401 && !requestCurrent()) {
-            this.error = 'Your session was renewed. Choose Join to try again.';
-            return;
-          }
           const detail = body?.detail;
           if (
             response.status === 409 &&
@@ -225,13 +203,7 @@ export class JoinInvitationView extends LitElement {
           );
         this.joined = body.account_id;
       }
-      // A confirmed Join consumes its proof even across renewal. Opening
-      // the workspace then needs a fresh explicit click.
-      if (requestCurrent())
-        await switchAccount(this.joined, this.navigate, requestCurrent);
-      if (current() && !requestCurrent())
-        this.error =
-          'Your session was renewed. Open the workspace to continue.';
+      await switchAccount(this.joined, this.navigate, current);
     } catch (error) {
       if (!current()) return;
       if (!this.joined) {
@@ -253,7 +225,7 @@ export class JoinInvitationView extends LitElement {
   render(): TemplateResult {
     return html`<section>
       <h1>
-        ${this.checking ? 'Invitation' : this.joined ? 'You joined ' + this.workspace : this.error && !this.workspace ? 'Invitation' : "You're invited!"}
+        ${this.joined ? 'You joined ' + this.workspace : this.error && !this.workspace ? 'Invitation' : "You're invited!"}
       </h1>
       ${this.error && !this.checking ? html`<p role="alert">${this.error}</p>` : nothing}
       ${

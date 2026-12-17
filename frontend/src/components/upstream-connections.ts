@@ -21,7 +21,7 @@ import {
   watchPendingSignIns,
   type ConnectionState,
 } from '../utils/mcp-sign-in';
-import { fetchWithAuth } from '../api';
+import { fetchWithAuth, type AuthFetchOptions } from '../api';
 import { parseUTCDate } from '../utils/date';
 import type { ApiKey } from '../types';
 import { REST_API_PREFIX } from '../api-path';
@@ -93,16 +93,18 @@ export function keyPrincipal(key: ApiKey): string | null {
 }
 
 const root = REST_API_PREFIX + '/upstream-connections';
+type RequestGuards = Pick<AuthFetchOptions, 'signal' | 'isCurrent'>;
+
 async function request(
   path: string,
   method = 'GET',
   body?: object,
-  signal?: AbortSignal
+  guards: RequestGuards = {}
 ) {
   const response = await fetchWithAuth(root + path, {
     method,
     passive: method === 'GET',
-    signal,
+    ...guards,
     cache: 'no-store',
     ...(body
       ? {
@@ -380,13 +382,13 @@ export class UpstreamConnections extends LitElement {
     );
   }
 
-  private async checkKey(signal?: AbortSignal): Promise<void> {
+  private async checkKey(guards: RequestGuards = {}): Promise<void> {
     if (!this.sourceKeyId) return;
     const response = await fetchWithAuth(
       REST_API_PREFIX +
         '/auth/api-keys/' +
         encodeURIComponent(this.sourceKeyId),
-      { cache: 'no-store', signal, passive: true }
+      { cache: 'no-store', ...guards, passive: true }
     );
     const key: ApiKey | null = response.ok ? await response.json() : null;
     if (
@@ -417,11 +419,12 @@ export class UpstreamConnections extends LitElement {
       this.current(generation) &&
       read === this.read &&
       (scroll || (!this.busy && !this.editing));
+    const guards = { signal, isCurrent: current };
     try {
       if (!current()) return;
-      if (!scroll && this.sourceKeyId) await this.checkKey(signal);
+      if (!scroll && this.sourceKeyId) await this.checkKey(guards);
       if (!current()) return;
-      const all: Connection[] = await request('', 'GET', undefined, signal);
+      const all: Connection[] = await request('', 'GET', undefined, guards);
       if (!current()) return;
       const eligible =
         this.inventory &&
@@ -477,7 +480,7 @@ export class UpstreamConnections extends LitElement {
                 '/' + row.server_id + '/members',
                 'GET',
                 undefined,
-                signal
+                guards
               );
             } catch (error) {
               if (this.principalId) throw error;
@@ -489,7 +492,7 @@ export class UpstreamConnections extends LitElement {
               this.path(row),
               'GET',
               undefined,
-              signal
+              guards
             );
             if (!current()) return;
             if (!this.matchesTarget(assignment))
@@ -600,13 +603,14 @@ export class UpstreamConnections extends LitElement {
   /** A service grant can outlive its assignment. Retry never assigns it again. */
   private async checkRetry(
     row: SignInTarget,
-    generation: number,
+    current: () => boolean,
     expected?: Assignment
   ): Promise<boolean> {
-    if (this.sourceKeyId) await this.checkKey();
-    if (!this.current(generation)) return false;
-    const all: Connection[] = await request('');
-    if (!this.current(generation)) return false;
+    const guards = { isCurrent: current };
+    if (this.sourceKeyId) await this.checkKey(guards);
+    if (!current()) return false;
+    const all: Connection[] = await request('', 'GET', undefined, guards);
+    if (!current()) return false;
     const fresh = all.find((item) => item.server_id === row.server_id);
     if (!fresh || fresh.name !== row.name || fresh.auth_type !== 'oauth')
       return false;
@@ -617,9 +621,14 @@ export class UpstreamConnections extends LitElement {
           signInError(row.state, row.sign_in_error)
       );
     if (fresh.can_administer !== true) return false;
-    const assignment: Assignment = await request(this.path(row));
+    const assignment: Assignment = await request(
+      this.path(row),
+      'GET',
+      undefined,
+      guards
+    );
     return (
-      this.current(generation) &&
+      current() &&
       this.matchesTarget(assignment) &&
       assignment.mode === 'service' &&
       !!assignment.id &&
@@ -643,18 +652,20 @@ export class UpstreamConnections extends LitElement {
     try {
       if (
         !current() ||
-        !(await this.checkRetry(row, generation, expected)) ||
+        !(await this.checkRetry(row, current, expected)) ||
         !current()
       )
         throw new Error('Connection changed.');
       const { authorize_token } = await request(
         scope + '/authorize-token',
-        'POST'
+        'POST',
+        undefined,
+        { isCurrent: current }
       );
       if (
         !current() ||
         !authorize_token ||
-        !(await this.checkRetry(row, generation, expected)) ||
+        !(await this.checkRetry(row, current, expected)) ||
         !current()
       )
         throw new Error('Connection changed.');

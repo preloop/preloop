@@ -581,6 +581,40 @@ describe('Your connections', () => {
     expect(root.querySelector('sl-button')).to.be.null;
   });
 
+  it('does not replay a refused Retry with a replacement session', async () => {
+    localStorage.setItem('accessToken', 'original');
+    let attempts = 0;
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (_, init) => {
+      if (init?.method === 'POST') {
+        attempts++;
+        if (attempts === 1) {
+          localStorage.setItem('accessToken', 'replacement');
+          window.dispatchEvent(new Event('auth-change'));
+        }
+        return new Response(null, { status: 401 });
+      }
+      return Response.json([
+        {
+          ...calendar,
+          auth_type: 'oauth',
+          state: 'reconnect_required',
+          sign_in_error: 'expired',
+        },
+      ]);
+    });
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections></upstream-connections>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('sl-button'));
+    root.querySelector('sl-button')!.click();
+    await waitUntil(() => attempts > 0 && !root.querySelector('sl-button'));
+    expect(attempts).to.equal(1);
+    expect(String(fetch.lastCall.args[0])).to.equal(
+      '/api/v1/upstream-connections/calendar/authorize-token'
+    );
+  });
+
   it('keeps the assignment draft through a passive update', async () => {
     localStorage.setItem('accessToken', 'inert');
     const fetch = sinon.stub(window, 'fetch').callsFake(async (url) => {

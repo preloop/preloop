@@ -606,12 +606,8 @@ export async function fetchWithTimeout(
  */
 export interface AuthFetchOptions extends RequestInit {
   passive?: boolean;
-  /** Only join reads started under the same profile. */
-  profileScoped?: boolean;
   /** A superseded operation must not be replayed after authentication. */
   isCurrent?: () => boolean;
-  /** A reviewed write must not be replayed under a refreshed session. */
-  retryAuth?: boolean;
 }
 
 /**
@@ -776,7 +772,6 @@ export async function fetchWithAuth(
     !options.body &&
     !options.signal &&
     !options.isCurrent &&
-    options.retryAuth !== false &&
     !options.headers &&
     options.cache !== 'reload' &&
     options.cache !== 'no-store';
@@ -853,15 +848,11 @@ async function performFetchWithAuth(
   accessToken = localStorage.getItem('accessToken')
 ): Promise<Response> {
   // Keep the console's effect and lifetime guards out of the fetch options.
-  const {
-    passive: isPassive,
-    profileScoped: _profileScoped,
-    isCurrent,
-    retryAuth = true,
-    ...options
-  } = requested;
+  const { passive: isPassive, isCurrent, ...options } = requested;
   const passive = isPassive === true;
-  const session = sessionEpoch;
+  // A response can arrive before abort while its body is still being parsed.
+  const current = (): boolean =>
+    !options.signal?.aborted && (!isCurrent || isCurrent());
   let accessToken = localStorage.getItem('accessToken');
 
   if (!accessToken) {
@@ -898,6 +889,7 @@ async function performFetchWithAuth(
   const overviewResponse = overviewRead ? await overviewRead : null;
   let response = overviewResponse ?? (await fetch(url, options));
 
+  if (!current()) return response;
   if (response.status === 401) {
     if (session !== sessionEpoch) return response;
     // Check if the 401 is actually a gateway upstream error (e.g., invalid Anthropic or OpenAI API key).
@@ -909,7 +901,9 @@ async function performFetchWithAuth(
       if (errorData?.detail?.code === 'step_up_required') {
         if (passive) return response;
         const { requestStepUp } = await import('./components/step-up-dialog');
+        if (!current()) return response;
         if (await requestStepUp(errorData.detail.methods || ['enroll'])) {
+          if (!current()) return response;
           headers.set(
             'Authorization',
             `Bearer ${localStorage.getItem('accessToken')}`
@@ -933,18 +927,15 @@ async function performFetchWithAuth(
       // Ignore parse errors, assume it's a normal access token expiration
     }
 
-    if (isUpstreamGatewayError || session !== sessionEpoch) {
+    if (isUpstreamGatewayError || !current()) {
       return response;
     }
 
     // If another tab or process already refreshed the token, use the new one directly
     const currentToken = localStorage.getItem('accessToken');
-    if (!currentToken) return response;
-    if (currentToken !== accessToken) {
-      // Storage events may arrive after the response. Never replay a
-      // previous membership's request under a different subject.
-      const subject = tokenSubject(accessToken);
-      if (!subject || subject !== tokenSubject(currentToken)) return response;
+    // Cross-tab storage events can arrive after this response.
+    if (isCurrent && currentToken !== accessToken) return response;
+    if (currentToken && currentToken !== accessToken) {
       headers.set('Authorization', `Bearer ${currentToken}`);
       options.headers = headers;
       return fetch(url, options);
@@ -969,7 +960,8 @@ async function performFetchWithAuth(
       return response;
 
     const refreshResult = await refreshToken();
-    if (refreshResult.token && session === sessionEpoch) {
+    if (!current()) return response;
+    if (refreshResult.token) {
       headers.set('Authorization', `Bearer ${refreshResult.token}`);
       options.headers = headers;
       // Retry the request with the new token
@@ -990,7 +982,7 @@ async function performFetchWithAuth(
       .json()
       .catch(() => null);
     if (
-      session === sessionEpoch &&
+      current() &&
       body?.detail?.code === 'strong_sign_in_required' &&
       body.detail.enroll_only === true
     ) {
@@ -10117,15 +10109,11 @@ export async function cancelInvitation(
 // ============================================================================
 
 export async function getRoles(
-  isCurrent?: () => boolean,
-  includePermissions = false
+  isCurrent?: () => boolean
 ): Promise<import('./types').RoleListResponse> {
-  const response = await fetchWithAuth(
-    REST_API_PREFIX +
-      '/roles' +
-      (includePermissions ? '?include_permissions=true' : ''),
-    { isCurrent }
-  );
+  const response = await fetchWithAuth(REST_API_PREFIX + '/roles', {
+    isCurrent,
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch roles');
   }

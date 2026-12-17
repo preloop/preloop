@@ -303,28 +303,6 @@ describe('Joining with an existing account', () => {
     expect(sessionStorage.getItem('pendingInvitation')).to.equal(null);
   });
 
-  it('does not apply a held switch after storage changes but before its event arrives', async () => {
-    localStorage.setItem('accessToken', 'current');
-    let reply!: (result: Response) => void;
-    const switches = requests.withArgs('/api/v1/auth/switch-account');
-    switches.returns(new Promise<Response>((resolve) => (reply = resolve)));
-    const root = await mount();
-    const view = root.host as JoinInvitationView;
-    const joining = view['accept']();
-    await waitUntil(() => switches.calledOnce);
-    localStorage.setItem('accessToken', 'replacement');
-    localStorage.setItem('refreshToken', 'replacement-pair');
-    reply(Response.json({ access_token: 'late', refresh_token: 'late-pair' }));
-    await joining;
-    await view.updateComplete;
-    expect(localStorage.getItem('accessToken')).to.equal('replacement');
-    expect(localStorage.getItem('refreshToken')).to.equal('replacement-pair');
-    expect(sessionStorage.getItem('pendingInvitation')).to.be.null;
-    expect(navigate.called).to.equal(false);
-    expect(!!root.querySelector('sl-button')).to.equal(false);
-    expect(switches.callCount).to.equal(1);
-  });
-
   it('does not apply a late switch after the page is gone', async () => {
     localStorage.setItem('accessToken', 'current');
     let finish!: (value: Response) => void;
