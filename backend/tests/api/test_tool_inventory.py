@@ -536,3 +536,35 @@ def test_assignment_cursor_and_scope_change(
         path + "/projection", json={**caller, "previous": wide["id"], "target": None}
     ).json()
     assert clear["selected"] == 0 and clear["limits"] == ["No tools"]
+
+
+def test_multi_select_bookmarks(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Values of one filter widen the match; different filters narrow it."""
+    servers = [seed(db_session, test_user, 20 + i, 3) for i in range(3)]
+    for server, enabled in ((servers[0], False), (servers[1], True)):
+        crud_tool_configuration.create(
+            db_session,
+            config_in=schemas.ToolConfigurationCreate.model_validate(
+                dict(
+                    tool_name=f"{server.tool_prefix}_lookup_000",
+                    tool_source="mcp",
+                    account_id=str(test_user.account_id),
+                    mcp_server_id=str(server.id),
+                    is_enabled=enabled,
+                )
+            ),
+        )
+    db_session.commit()
+    ids = ",".join(str(s.id) for s in servers[:2])
+    base = INVENTORY + "?tools=true&servers=" + ids
+    assert client.get(base + "&count=true").json()["matched"] == 6
+    union = base + "&statuses=disabled,unavailable"
+    page = client.get(union).json()["items"]
+    assert [r["name"] for r in page] == ["s20_lookup_000"]
+    assert client.get(union + "&count=true").json()["matched"] == 1
+    either = client.get(INVENTORY + "?servers=" + ids + "&count=true").json()
+    assert either["matched"] == 2
+    assert client.get(INVENTORY + "?coverages=nope").status_code == 422
+    assert client.get(INVENTORY + "?servers=not-an-id").status_code == 422

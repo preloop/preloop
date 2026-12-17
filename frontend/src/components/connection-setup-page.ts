@@ -1,0 +1,315 @@
+import { html, LitElement, nothing, type PropertyValues } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import {
+  fetchWithAuth,
+  getMCPServers,
+  getUserProfile,
+  scanMCPServer,
+  type UserProfile,
+} from '../api';
+import { REST_API_PREFIX } from '../api-path';
+import { type ConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
+import { Router } from '../router';
+import { type MemberAccess } from '../services/tool-sets';
+import type { ToolWithRules } from './tools-editor-component';
+import { pageTitle } from '../utils/page-title';
+import type { McpConnectionSetup } from './mcp-connection-setup';
+import { type MCPServer } from './mcp-server-card';
+import { DirectoryError, request, tabs, toolsStyles } from './tool-directory';
+import { setupState } from './tools-route';
+import './mcp-connection-setup';
+
+/** The key the old page used to come back to setup after provider sign-in. */
+export const SETUP_RESUME = 'preloop.tools.mcpSetup';
+const summary = '/tools/summary';
+
+/** Navigate in the app, also when no router outlet is mounted. */
+function go(path: string): void {
+  if (Router.go(path)) return;
+  history.pushState(null, '', path);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
+function remember(value: string | null): void {
+  try {
+    if (value) sessionStorage.setItem(SETUP_RESUME, value);
+    else sessionStorage.removeItem(SETUP_RESUME);
+  } catch {
+    // Storage is optional; sign-in still returns to Tools.
+  }
+}
+
+/**
+ * Connection setup in the new frame. It hosts the shared setup body, reads
+ * only, and writes nothing until a person chooses an action.
+ */
+@customElement('connection-setup-page')
+export class ConnectionSetupPage extends LitElement {
+  static styles = toolsStyles;
+  @property({ attribute: false }) session!: ConsoleSession;
+  @property() address = '';
+  @state() private user: UserProfile | null = null;
+  @state() private servers: MCPServer[] = [];
+  @state() private tools: ToolWithRules[] = [];
+  @state() private access: MemberAccess | null = null;
+  @state() private ready = false;
+  @state() private loading = true;
+  @state() private failed = false;
+  @state() private denied = false;
+  @state() private message = '';
+  private controller?: AbortController;
+
+  private get params(): URLSearchParams {
+    return new URL(this.address || location.href, location.href).searchParams;
+  }
+
+  private can(permission: string): boolean {
+    return hasPermission(this.session.permissions, permission);
+  }
+
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has('session')) void this.read();
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    document.title = pageTitle('Connection setup');
+    const hash = new URLSearchParams(location.hash.slice(1));
+    const result = hash.get('setup_mcp');
+    if (result) {
+      this.message =
+        result === 'success'
+          ? 'Provider sign-in completed. Check the last scan before making a call.'
+          : 'Provider sign-in did not finish. Choose the service and try again.';
+      history.replaceState(
+        history.state,
+        '',
+        location.pathname + location.search
+      );
+    }
+    if (this.hasUpdated) void this.read();
+  }
+
+  disconnectedCallback(): void {
+    this.controller?.abort();
+    super.disconnectedCallback();
+  }
+
+  /** Saved tools at once; servers and access always fresh. */
+  private async read(): Promise<void> {
+    if (!this.session || this.session.cache.disposed) return;
+    this.controller?.abort();
+    const controller = (this.controller = new AbortController());
+    const { signal } = controller;
+    if (!this.can('view_tools')) {
+      this.denied = true;
+      this.loading = false;
+      return;
+    }
+    this.failed = false;
+    this.loading = true;
+    const cached = this.session.cache.read(
+      { resource: summary },
+      (s) => request<ToolWithRules[]>(summary, { signal: s }),
+      signal
+    );
+    if (cached.hit) this.tools = cached.hit.value;
+    const access = this.session.cache.read(
+      { resource: '/tool-sets/mine' },
+      (s) => request<MemberAccess>('/tool-sets/mine', { signal: s }),
+      signal
+    );
+    if (access.hit) this.access = access.hit.value;
+    try {
+      const [tools, servers, user, mine] = await Promise.all([
+        cached.refresh,
+        // Server rows carry connection settings, so they stay out of the cache.
+        this.can('view_mcp_servers')
+          ? getMCPServers().catch(() => null)
+          : Promise.resolve([]),
+        getUserProfile().catch(() => null),
+        access.refresh.catch(() => null),
+      ]);
+      if (signal.aborted) return;
+      this.tools = tools;
+      this.ready = servers !== null;
+      this.servers = (servers ?? []).filter((row: MCPServer) => !!row.status);
+      this.user = user;
+      this.access = mine;
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof DirectoryError && [401, 403].includes(error.status))
+        this.denied = true;
+      else this.failed = true;
+    } finally {
+      if (!signal.aborted) this.loading = false;
+    }
+  }
+
+  async focusHeading(): Promise<void> {
+    await this.updateComplete;
+    const body = this.renderRoot.querySelector<McpConnectionSetup>(
+      'mcp-connection-setup'
+    );
+    await body?.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>('h1')?.focus();
+  }
+
+  private select(id: string): void {
+    const url = new URL(location.href);
+    if (id) url.searchParams.set('setup_service', id);
+    else url.searchParams.delete('setup_service');
+    history.replaceState(history.state, '', url);
+    this.address = url.href;
+  }
+
+  private close = (): void => {
+    remember(null);
+    go('/console/tools');
+  };
+
+  private async connect(id: string): Promise<void> {
+    remember('discovery:' + id);
+    try {
+      const response = await fetchWithAuth(
+        `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(id)}/oauth/authorize-token`,
+        { method: 'POST' }
+      );
+      if (!response.ok) throw new Error('authorize');
+      const { authorize_token: token } = await response.json();
+      window.location.assign(
+        `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(id)}/oauth/authorize?code=${encodeURIComponent(token)}`
+      );
+    } catch {
+      remember(null);
+      this.message =
+        'Preloop could not open provider sign-in. Refresh and try again.';
+    }
+  }
+
+  private async scan(id: string): Promise<void> {
+    this.message = 'Scanning the server…';
+    try {
+      await scanMCPServer(id);
+      this.message = 'Scan finished.';
+    } catch (error) {
+      this.message =
+        error instanceof Error ? error.message : 'Failed to scan MCP server';
+    }
+    this.session.cache.invalidate(summary);
+    await this.read();
+  }
+
+  render(): unknown {
+    const service = this.params.get('setup_service') || '';
+    return html`<div class="page">
+      <div class="links"><a href="/console/tools">← Tools</a></div>
+      <header>
+        <div>
+          <h1 tabindex="-1">Connection setup</h1>
+          <div class="state">${setupState}</div>
+        </div>
+      </header>
+      ${tabs('Servers')}
+      ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
+      ${
+        this.denied
+          ? html`<p role="alert">
+              You cannot set up connections here. An account admin can review
+              your access. <a href="/console">Home</a>
+            </p>`
+          : this.failed
+            ? html`<p role="alert">
+                Could not load connection setup.
+                <sl-button size="small" @click=${() => void this.read()}
+                  >Retry</sl-button
+                >
+              </p>`
+            : this.loading && !this.user
+              ? html`<div
+                  data-skeleton-facts
+                  role="status"
+                  aria-label="Loading"
+                >
+                  ${Array.from({ length: 5 }, () => html`<sl-skeleton effect="none"></sl-skeleton>`)}
+                </div>`
+              : html`<mcp-connection-setup
+                  .user=${this.user}
+                  .assignedSlug=${this.access?.assignments[0]?.slug ?? ''}
+                  .servers=${this.servers}
+                  .tools=${this.tools}
+                  .serverId=${service}
+                  .inventoryReady=${this.ready}
+                  .loading=${this.loading}
+                  @setup-close=${this.close}
+                  @setup-select-server=${(e: CustomEvent<string>) =>
+                    this.select(e.detail)}
+                  @setup-add-server=${() => {
+                    remember('discovery:');
+                    go('/console/tools?dialog=connect');
+                  }}
+                  @setup-connect-server=${(e: CustomEvent<string>) =>
+                    void this.connect(e.detail)}
+                  @setup-edit-server=${(e: CustomEvent<string>) =>
+                    go(
+                      '/console/tools?server=' +
+                        encodeURIComponent(e.detail) +
+                        '&section=connections'
+                    )}
+                  @setup-scan-server=${(e: CustomEvent<string>) =>
+                    void this.scan(e.detail)}
+                  @setup-refresh=${() => void this.read()}
+                  @setup-personal-action=${(e: CustomEvent<string>) =>
+                    remember('personal:' + e.detail)}
+                  @setup-personal-finished=${() => remember(null)}
+                  @setup-open-tool-sets=${() =>
+                    go('/console/tools?setup=access')}
+                ></mcp-connection-setup>`
+      }
+    </div>`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'connection-setup-page': ConnectionSetupPage;
+  }
+}
+
+/**
+ * After provider sign-in started from setup, return to setup for the same
+ * service. Returns the address to show, or null to leave the page as it is.
+ */
+export function resumeSetupAddress(href: string): string | null {
+  const url = new URL(href);
+  const oauth = new URLSearchParams(url.hash.slice(1));
+  const personal = url.searchParams.get('connect');
+  if (
+    url.searchParams.has('setup') ||
+    !(oauth.has('setup_mcp') || (personal && url.searchParams.has('result')))
+  )
+    return null;
+  let saved: string | null = null;
+  try {
+    saved = sessionStorage.getItem(SETUP_RESUME);
+    sessionStorage.removeItem(SETUP_RESUME);
+  } catch {
+    return null;
+  }
+  if (!saved) return null;
+  const [kind, id = ''] = saved.split(':', 2);
+  const discovery = oauth.get('server') || '';
+  const service =
+    kind === 'personal' && personal === id
+      ? id
+      : kind === 'discovery' &&
+          oauth.has('setup_mcp') &&
+          (!id || !discovery || discovery === id)
+        ? discovery || id
+        : '';
+  if (!service) return null;
+  url.searchParams.set('setup', 'mcp');
+  url.searchParams.set('setup_service', service);
+  return url.href;
+}
