@@ -154,7 +154,7 @@ export class AgentDictation extends LitElement {
       .live {
         min-height: 3em;
         margin: 8px 0 0;
-        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
       .interim {
         color: var(--console-meta-color);
