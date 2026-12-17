@@ -886,23 +886,34 @@ def test_navigation_and_title_search(
 
 @pytest.mark.asyncio
 async def test_routing_projections_and_retirement(
-    db_session: Session, reserved: models.Flow
+    db_session: Session, reserved: models.Flow, test_user: models.User
 ) -> None:
     """Check independent wire links and internal retirement on both host types."""
     from unittest.mock import AsyncMock
 
+    from preloop.schemas.auth import TokenData
+    from preloop.services import db_executor
     from preloop.services import realtime_visibility as routing
     from preloop.services.event_webhooks import outbox
+    from preloop.services.execution_event_cost import ExecutionRecipient
     from preloop.services.websocket_manager import WebSocketManager
 
     db, account = db_session, UUID(str(reserved.account_id))
     member, unbound = AsyncMock(), AsyncMock()
     manager = WebSocketManager()
-    await manager.connect_with_account(member, str(account))
+    key = await manager.connect_with_account(member, str(account))
+    # Execution frames reach only a connection with an authenticated reader.
+    test_user._auth_token_data = TokenData(  # type: ignore[attr-defined]
+        sub=str(test_user.id), gen=test_user.auth_generation
+    )
+    manager.execution_recipients[key] = ExecutionRecipient.from_user(test_user)
     await manager.connect(unbound)
     lookup = AsyncMock(side_effect=lambda operation: operation(db))
     shared = _flow(db, account, "second")
-    with patch.object(routing, "run_db_async", lookup):
+    with (
+        patch.object(routing, "run_db_async", lookup),
+        patch.object(db_executor, "run_db_async", lookup),
+    ):
         for flow in (shared, reserved):
             ordinary = flow is shared
             run = CRUDBase(models.FlowExecution).create(
