@@ -28,15 +28,31 @@ from preloop.models.crud import (
 from preloop.api.endpoints.access_requests import Reason, _status
 from preloop.api.endpoints.tool_sets import _translate_errors
 from preloop.models.db.session import get_db_session
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.services import action_inverse
+from preloop.services import agent_suggestions
 from preloop.services import builtin_conversation as agent
 from preloop.services.contribution_status import current_status
+from preloop.utils.permissions import user_holds_permission
 
 router = APIRouter(prefix="/agent", tags=["Preloop agent"])
 
 # The old frame and a disabled instance never expose the panel surface.
 HIDDEN = frozenset({"instance_off", "old_console"})
 PENDING = frozenset({"held", "ready"})
+
+
+class PanelSuggestion(BaseModel):
+    """A typed destination the person's own words asked for.
+
+    The console owns the route. Only the fields of the named form travel, and
+    opening it checks access and this revision again and writes nothing.
+    """
+
+    id: str = Field(min_length=32, max_length=32)
+    destination: agent_suggestions.Destination
+    draft: dict[str, str] = Field(default_factory=dict)
+    revision: str
 
 
 class PanelMessage(BaseModel):
@@ -48,6 +64,7 @@ class PanelMessage(BaseModel):
     text: str
     answer: str
     status: str
+    suggestion: PanelSuggestion | None = None
 
 
 class PanelHold(BaseModel):
@@ -149,6 +166,31 @@ def _sentence(row: models.AuditLog) -> str:
     return f"Changed {target}."
 
 
+def _suggestion(
+    db: Session, user: models.User, state: dict[str, Any], message: PanelMessage
+) -> PanelSuggestion | None:
+    """Offer a destination for the latest answered turn, from its words only."""
+    if not state["available"] or message.status in {"pending", "failed"}:
+        return None
+    authority = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+
+    def allowed(permission: str) -> bool:
+        return (
+            user_holds_permission(db, user, permission)
+            and authorize(authority, permission, None).allowed
+        )
+
+    found = agent_suggestions.suggest(message.text, allowed)
+    if not found:
+        return None
+    return PanelSuggestion(
+        id=found.key(str(message.id), state["revision"]),
+        destination=found.destination,
+        draft=found.draft,
+        revision=state["revision"],
+    )
+
+
 def _changes(
     db: Session, user: models.User, thread: models.FlowConversation
 ) -> list[PanelChange]:
@@ -225,6 +267,8 @@ def conversation_events(
         )
         for m in flow_conversation.messages(db, thread.id, limit=200)
     ]
+    if messages:
+        messages[-1].suggestion = _suggestion(db, current_user, state, messages[-1])
     now = datetime.now(UTC)
     holds = [
         PanelHold(
