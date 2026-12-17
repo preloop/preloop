@@ -281,6 +281,11 @@ ingress:
       hosts:
         - preloop.example.com
 
+# Optional browser security extension. Provide the name of a separate
+# Secret with PRELOOP_BROWSER_CORRELATION_SECRET for the API only.
+browserCorrelation:
+  existingSecret: ""
+
 # API server resources
 api:
   # When unset, falls back to top-level replicaCount.

@@ -1130,3 +1130,13 @@ The GitLab preview jobs also apply `ci-post-renderer.py`: preview Deployments
 use Recreate while preserving the chart's drain settings, allowing downtime while avoiding
 overlapping rollout pods. Ordinary chart consumers keep their rolling strategy.
 The renderer requires Python with PyYAML, installed by the preview jobs.
+
+### Optional browser security extension
+
+Leave `browserCorrelation.existingSecret` empty unless an installed extension
+uses the browser observation API. Set it to the name of a separate Secret in
+the release namespace with a `PRELOOP_BROWSER_CORRELATION_SECRET` key. Only
+the API receives that key. Use at least 32 random bytes, encoded as hex,
+shared across API replicas and unique per deployment. Never commit the secret
+or pass it via Helm values. Roll the API after changing a Secret. Rotating
+this key starts a separate correlation history.

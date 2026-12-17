@@ -11,6 +11,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
+from preloop.api.auth.observation import mark_auth_success
 from preloop.api.auth.jwt import (
     decode_token,
     get_current_active_user,
@@ -278,6 +279,8 @@ def verify(
         db, user=user, method=claims["amr"][0], succeeded=True, source_ip=source_ip
     )
     response.headers["Cache-Control"] = "no-store"
+    if not callback:
+        mark_auth_success(request, user.id, context)
     return {**mfa.token_pair(user, context), "cli_redirect_uri": callback}
 
 

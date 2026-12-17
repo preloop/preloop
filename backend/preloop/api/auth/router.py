@@ -35,6 +35,7 @@ from preloop.services.rate_limit import (
     record as record_rate_limit,
 )
 from preloop.api.auth import bootstrap
+from preloop.api.auth.observation import mark_auth_success
 from preloop.api.auth.identity import (
     login_membership,
     require_active_identity,
@@ -843,6 +844,7 @@ async def register(
         logger.info("[REGISTER] Registration complete, returning response")
         # A brand new user is in no team yet, so team_ids is empty here; the
         # identity fields still ship so the response matches AuthUserResponse.
+        mark_auth_success(request, new_user.id, registration=True)
         return {
             "id": new_user.id,
             "account_id": new_account.id,
@@ -1352,6 +1354,7 @@ async def login_form(
         auth_context=auth_context,
     )
 
+    mark_auth_success(request, user.id, auth_context)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -1418,6 +1421,7 @@ async def login_json(
         auth_context=auth_context,
     )
 
+    mark_auth_success(http_request, user.id, auth_context)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -1464,6 +1468,7 @@ def _with_session_end_reason(
 )
 def refresh_token(
     request: RefreshRequest,
+    http_request: Request,
     db: Session = Depends(get_db_session),
 ) -> Dict[str, str]:
     """Refresh an access token using a refresh token.
@@ -1566,6 +1571,7 @@ def refresh_token(
             auth_context=auth_context,
         )
 
+        mark_auth_success(http_request, user.id, auth_context)
         return {
             "access_token": access_token,
             "refresh_token": refresh_token,
