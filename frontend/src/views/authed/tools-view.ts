@@ -14,6 +14,7 @@ import { ConsoleStatus } from '../../controllers/console-status';
 import { replaceListFilters } from '../../utils/list-filter-url';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { keyed } from 'lit/directives/keyed.js';
 import {
   getTools,
   getToolsSummary,
@@ -314,6 +315,23 @@ export class ToolsView extends LitElement {
   @state() private showSetupDialog = false;
   @state() private features: { [key: string]: boolean | string[] } = {};
   @state() private selectedToolSet: ToolSet | null = null;
+  @state() private lostToolSet = false;
+
+  private get setupBlocked(): boolean {
+    return this.lostToolSet || (this.refreshing && !!this.selectedToolSet);
+  }
+
+  private openSetupDialog(): void {
+    if (!this.setupBlocked) this.showSetupDialog = true;
+  }
+
+  private async reviewToolSet(): Promise<void> {
+    if (!this.memberAccess) return this.loadData();
+    this.lostToolSet = false;
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>('[data-connect-agent]')?.focus();
+  }
+
   @state() private activeTab: ToolsTab = 'mcp';
   @state() private viewMode: ListViewMode = loadViewMode(VIEW_MODE_KEY);
   @state() private filters: ToolsFilters = { ...EMPTY_FILTERS };
@@ -992,7 +1010,10 @@ export class ToolsView extends LitElement {
           /* Storage is optional. */
         }
       }
-      if (this.currentUser?.id !== currentUser?.id) {
+      const membershipChanged =
+        this.currentUser?.id !== currentUser?.id ||
+        this.currentUser?.account_id !== currentUser?.account_id;
+      if (membershipChanged) {
         this.fullCatalogue = false;
         this.mcpSetupComplete = false;
         this.guideExpanded = false;
@@ -1009,6 +1030,15 @@ export class ToolsView extends LitElement {
       }
       this.currentUser = currentUser;
       this.memberAccess = member ? access : null;
+      if (
+        this.selectedToolSet &&
+        (membershipChanged || !this.canManageConnections)
+      ) {
+        // Losing a selection is not a request for an unscoped setup.
+        this.selectedToolSet = null;
+        this.showSetupDialog = false;
+        this.lostToolSet = true;
+      }
       this.toolsContextLoading = false;
       this.features = featuresResponse.features || {};
       this.tools = tools.map((tool) => ({
@@ -3728,7 +3758,9 @@ export class ToolsView extends LitElement {
       <sl-button
         size="small"
         variant="primary"
-        @click=${() => (this.showSetupDialog = true)}
+        data-connect-agent
+        ?disabled=${this.setupBlocked}
+        @click=${this.openSetupDialog}
         >Connect an agent</sl-button
       >
       <sl-dropdown hoist placement="bottom-end">
@@ -3834,7 +3866,12 @@ export class ToolsView extends LitElement {
               : nothing
           }
 
-          <sl-button size="small" @click=${() => (this.showSetupDialog = true)}>
+          <sl-button
+            size="small"
+            data-connect-agent
+            ?disabled=${this.setupBlocked}
+            @click=${this.openSetupDialog}
+          >
             Connect an agent
           </sl-button>
 
@@ -4004,6 +4041,19 @@ export class ToolsView extends LitElement {
           }
           ${this._renderMcpSetup()}
           ${
+            this.lostToolSet
+              ? html`<p role="alert">
+                  The selected tool set is no longer available for setup.
+                  <sl-button
+                    size="small"
+                    ?loading=${this.refreshing}
+                    @click=${this.reviewToolSet}
+                    >${this.memberAccess ? 'Continue without a direct tool set' : 'Refresh tool set access'}</sl-button
+                  >
+                </p>`
+              : nothing
+          }
+          ${
             !this.detailId && this.assignments.length
               ? html` <section aria-label="Your tool sets">
                   <strong>Your tool sets</strong>
@@ -4038,13 +4088,22 @@ export class ToolsView extends LitElement {
                   tabindex="-1"
                   aria-label="Tool sets"
                 >
-                  <tool-sets-panel
-                    .tools=${this.tools}
-                    .servers=${this.mcpServers}
-                    @tool-set-changed=${(e: CustomEvent<ToolSet | null>) => {
-                      this.selectedToolSet = e.detail;
-                    }}
-                  ></tool-sets-panel>
+                  ${keyed(
+                    JSON.stringify([
+                      this.currentUser?.account_id,
+                      this.currentUser?.id,
+                    ]),
+                    html`<tool-sets-panel
+                      .tools=${this.tools}
+                      .servers=${this.mcpServers}
+                      @tool-set-changed=${(e: CustomEvent<ToolSet | null>) => {
+                        if (!(e.currentTarget as HTMLElement).isConnected)
+                          return;
+                        this.selectedToolSet = e.detail;
+                        this.lostToolSet = false;
+                      }}
+                    ></tool-sets-panel>`
+                  )}
                 </div>`
               : nothing
           }
