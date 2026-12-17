@@ -872,7 +872,16 @@ export class ConsoleShell extends LitElement {
       !location.hash &&
       !params.has('sessionId') &&
       !params.has('view') &&
-      (['/console/runs', '/console/sessions'].includes(location.pathname) ||
+      ([
+        '/console/runs',
+        '/console/sessions',
+        // People, Roles and Connections draw their titles after a read.
+        '/console/people',
+        '/console/people/invitations',
+        '/console/people/roles',
+        '/console/settings/roles',
+        '/console/agents/connections',
+      ].includes(location.pathname) ||
         // Trackers, a tracker and Set up review draw their own titles.
         /^\/console\/(flows\/)?trackers(\/[^/]+)?\/?$/.test(
           location.pathname
@@ -2019,7 +2028,9 @@ export class ConsoleShell extends LitElement {
     const find = (root: Element | DocumentFragment): HTMLElement | null => {
       if (
         root instanceof Element &&
-        (root.tagName === 'VIEW-HEADER' || root.tagName === 'WORK-CASE')
+        (root.tagName === 'VIEW-HEADER' ||
+          root.tagName === 'WORK-CASE' ||
+          root.tagName === 'CONSOLE-ROUTE-SKELETON')
       ) {
         return root.shadowRoot?.querySelector<HTMLElement>('h1') ?? null;
       }
@@ -2064,6 +2075,22 @@ export class ConsoleShell extends LitElement {
         ? view.shadowRoot?.querySelector('h1')
         : find(this);
     if (!heading) return; // A loading view will emit heading-ready after it renders.
+    // A late skeleton title never takes a control the person or a Back
+    // restore has already focused inside the page.
+    const late =
+      (heading.getRootNode() as ShadowRoot).host?.localName ===
+      'console-route-skeleton';
+    let active: Element | null = late ? document.activeElement : null;
+    while (active?.shadowRoot?.activeElement)
+      active = active.shadowRoot.activeElement;
+    let node: Node | null =
+      active && active !== view && !active.matches('h1') ? active : null;
+    while (node && node !== view)
+      node = node.parentNode ?? (node as ShadowRoot).host ?? null;
+    if (view && node === view) {
+      this._pendingFocusPath = null;
+      return;
+    }
     if (this._initialListFocus) {
       this._initialListFocus = false;
       if (!this._newFrame || document.activeElement !== document.body) {
