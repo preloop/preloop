@@ -59,6 +59,11 @@ export class ConsolePager<Row extends { id: string }> {
       : cache.onDispose(() => this.reset());
   }
 
+  /** Keep response metadata available even for a page with no rows. */
+  get pages(): readonly CursorPage<Row>[] {
+    return this.blocks;
+  }
+
   get ready(): boolean {
     return this.blocks.length > 0;
   }

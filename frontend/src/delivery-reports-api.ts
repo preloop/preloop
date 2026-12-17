@@ -7,7 +7,7 @@
  */
 import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
-import { permissionErrorFromResponse } from './permissions';
+import { PermissionError, permissionErrorFromResponse } from './permissions';
 
 export type PurposeVerdict =
   'covered' | 'partial' | 'unverified' | 'no_criteria';
@@ -26,9 +26,11 @@ export interface DeliveryReportRow {
   closed: number;
   closed_unverified: number;
   proposals: number;
-  cost_usd: number | null;
+  cost_usd?: number | null;
   cost_per_pr?: number | null;
   delivered?: boolean;
+  /** Older servers leave the reason for a missing price unspecified. */
+  cost_withheld?: boolean;
 }
 
 /** A report flow whose latest scheduled runs failed in a row. */
@@ -160,14 +162,19 @@ export interface ReviewerWeekReference {
   as_of: string;
 }
 
-export function getReviewerWeek(ref: ReviewerWeekReference): Promise<unknown> {
+export async function getReviewerWeek(
+  ref: ReviewerWeekReference
+): Promise<unknown> {
   const query = new URLSearchParams({
     reviewer_flow_id: ref.reviewer_flow_id,
     as_of: ref.as_of,
   });
-  return getJson(
+  const result = await getJson<{ cost_withheld?: boolean }>(
     `${REST_API_PREFIX}/projects/${encodeURIComponent(ref.project_id)}/reviewer-week?${query}`
   );
+  if (result.cost_withheld)
+    throw new PermissionError('Spend is restricted.', 'view_cost');
+  return result;
 }
 
 export interface DeliveryReportDocument {
@@ -236,7 +243,7 @@ export interface ExecutionPullRequest {
 }
 
 async function getJson<T>(url: string): Promise<T> {
-  const response = await fetchWithAuth(url);
+  const response = await fetchWithAuth(url, { cache: 'no-store' });
   if (response.status === 403)
     throw await permissionErrorFromResponse(response);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
