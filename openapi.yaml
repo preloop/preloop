@@ -41584,15 +41584,16 @@ paths:
       - Flows
       summary: Get Flow Execution Metrics
       description: "Get execution metrics including tool calls, API usage, and costs.\n\
-        \nRequires ``view_cost`` in addition to ``view_flows``.\n\nReturns:\n    Dictionary\
-        \ with:\n    - tool_calls: Number of MCP tool calls made\n    - api_requests:\
-        \ Number of API requests made during execution\n    - token_usage: Token usage\
-        \ statistics\n    - estimated_cost: Estimated cost in USD, or null when no\
-        \ usage could\n      be priced (never a placeholder 0.0, which would misreport\
-        \ real\n      spend as free)\n    - has_pricing: Whether any request could\
-        \ be priced\n    - cost_is_partial: Whether estimated_cost excludes unpriced\
-        \ requests\n    - unpriced_requests: Requests that could not be priced\n \
-        \   - unpriced_tokens: Token volume behind the unpriced requests\n    - limits:\
+        \nWithout view_cost the response keeps counters and nonmonetary limits,\n\
+        sets cost_withheld, and omits pricing details and USD limits.\n\nReturns:\n\
+        \    Dictionary with:\n    - tool_calls: Number of MCP tool calls made\n \
+        \   - api_requests: Number of API requests made during execution\n    - token_usage:\
+        \ Token usage statistics\n    - estimated_cost: Estimated cost in USD, or\
+        \ null when no usage could\n      be priced (never a placeholder 0.0, which\
+        \ would misreport real\n      spend as free)\n    - has_pricing: Whether any\
+        \ request could be priced\n    - cost_is_partial: Whether estimated_cost excludes\
+        \ unpriced requests\n    - unpriced_requests: Requests that could not be priced\n\
+        \    - unpriced_tokens: Token volume behind the unpriced requests\n    - limits:\
         \ Effective per-execution ceilings (only keys that are set),\n      defaults\
         \ included\n    - limit_sources: Where each ceiling came from (``flow``,\n\
         \      ``environment`` or ``default``)\n    - limit_status: Current usage\
@@ -63850,8 +63851,6 @@ components:
           - type: number
           - type: 'null'
           title: Total Estimated Cost
-          description: Null without view_cost.
-          default: 0.0
         total_tool_calls:
           type: integer
           title: Total Tool Calls

@@ -121,8 +121,11 @@ from preloop.services.execution_metrics import (
     project_resume_lineage,
 )
 from preloop.services.execution_visibility import (
-    mask_execution_usage,
-    without_event_usage,
+    can_view_execution_cost,
+    project_group_cost,
+    withhold_execution_cost,
+    without_event_cost,
+    without_metric_cost,
 )
 from preloop.services.gateway_event_history import (
     elide_replayed_history,
@@ -2630,15 +2633,13 @@ def read_flow_executions(
     # Tool calls and cost from the same aggregation the execution page shows,
     # so a row and the page it opens never state different numbers.
     project_execution_totals(db, executions)
-    cost_visible = work_selection.holds_permission(db, current_user, "view_cost")
-    project_resume_lineage(
-        db, executions, account_id=current_user.account_id, include_totals=cost_visible
-    )
-    if cost_visible:
+    project_resume_lineage(db, executions, account_id=current_user.account_id)
+
+    if not executions or can_view_execution_cost(db, current_user):
         return executions
     rows = [schemas.FlowExecutionListResponse.model_validate(row) for row in executions]
     for item in rows:
-        mask_execution_usage(item)
+        withhold_execution_cost(item)
     return rows
 
 
@@ -2776,9 +2777,17 @@ def read_batch_executions(
     _project_models_used(db, executions, account_id=current_user.account_id)
     _project_execution_runners(db, executions, resolve_pool_from_flow=True)
 
-    cost_visible = work_selection.holds_permission(db, current_user, "view_cost")
+    by_status: Dict[str, int] = {}
+    total_tokens = 0
+    total_tool_calls = 0
+    completed = 0
     items = []
     for execution in executions:
+        by_status[execution.status] = by_status.get(execution.status, 0) + 1
+        total_tokens += execution.total_tokens or 0
+        total_tool_calls += execution.tool_calls_count or 0
+        if execution.status in _TERMINAL_EXECUTION_STATUSES:
+            completed += 1
         cell = (execution.trigger_event_details or {}).get(MATRIX_OVERRIDES_KEY)
         item = schemas.BatchExecutionListItem.model_validate(execution)
         if not cost_visible:
@@ -2809,7 +2818,14 @@ def read_batch_executions(
     return schemas.BatchExecutionsResponse(
         batch_id=batch_id,
         flow_id=executions[0].flow_id,
-        rollup=_execution_rollup(items, cost_visible=cost_visible),
+        rollup=schemas.BatchRollup(
+            total=len(executions),
+            by_status=by_status,
+            completed=completed,
+            total_tokens=total_tokens,
+            total_estimated_cost=project_group_cost(items, allowed=cost_visible),
+            total_tool_calls=total_tool_calls,
+        ),
         executions=items,
     )
 
@@ -2944,23 +2960,40 @@ def read_execution_tree(
                 next_frontier.append(row.id)
         frontier = next_frontier
 
-    cost_visible = work_selection.holds_permission(db, current_user, "view_cost")
+    by_status: Dict[str, int] = {}
+    total_tokens = 0
+    total_tool_calls = 0
+    completed = 0
+    for row in subtree:
+        by_status[row.status] = by_status.get(row.status, 0) + 1
+        total_tokens += row.total_tokens or 0
+        total_tool_calls += row.tool_calls_count or 0
+        if row.status in _TERMINAL_EXECUTION_STATUSES:
+            completed += 1
+
+    cost_visible = can_view_execution_cost(db, current_user)
+    parent = _tree_node(
+        execution,
+        label=_label_from_trigger_details(execution.trigger_event_details),
+    )
+    if not cost_visible:
+        withhold_execution_cost(parent)
     nodes = [
-        _tree_node(
-            row, label=getattr(row, "delegation_label", None), cost_visible=cost_visible
-        )
-        for row in subtree
+        _tree_node(row, label=getattr(row, "delegation_label", None)) for row in subtree
     ]
     return schemas.ExecutionTreeResponse(
         execution_id=execution.id,
         root_execution_id=root_execution_id,
-        execution=_tree_node(
-            execution,
-            label=_label_from_trigger_details(execution.trigger_event_details),
-            cost_visible=cost_visible,
-        ),
+        execution=parent,
         executions=nodes,
-        rollup=_execution_rollup(nodes, cost_visible=cost_visible),
+        rollup=schemas.BatchRollup(
+            total=len(subtree),
+            by_status=by_status,
+            completed=completed,
+            total_tokens=total_tokens,
+            total_estimated_cost=project_group_cost(nodes, allowed=cost_visible),
+            total_tool_calls=total_tool_calls,
+        ),
         truncated=truncated,
     )
 
@@ -3102,11 +3135,11 @@ def read_flow_execution(
         db, execution_id=execution.id, account_id=current_user.account_id
     )
 
-    if not cost_visible:
-        item = schemas.FlowExecutionResponse.model_validate(execution)
-        mask_execution_usage(item)
-        return item
-    return execution
+    if can_view_execution_cost(db, current_user):
+        return execution
+    item = schemas.FlowExecutionResponse.model_validate(execution)
+    withhold_execution_cost(item)
+    return item
 
 
 #: Marks "not fetched yet" apart from a fetch that failed (None).
@@ -4704,12 +4737,12 @@ async def get_flow_execution_logs(
     elif execution.execution_logs and isinstance(execution.execution_logs, list):
         # Legacy fallback for executions logged before the migration
         logs = execution.execution_logs
+        has_more = False
     else:
-        logs = []
-    if logs and not work_selection.holds_permission(db, current_user, "view_cost"):
+        return {"logs": [], "source": "database", "has_more": False}
+    if not can_view_execution_cost(db, current_user):
         logs = [
-            without_event_usage(entry) if isinstance(entry, dict) else entry
-            for entry in logs
+            without_event_cost(row) if isinstance(row, dict) else row for row in logs
         ]
     return {"logs": logs, "source": "database", "has_more": has_more}
 
@@ -4955,9 +4988,11 @@ def get_flow_execution_gateway_event(
         "type": row.log_type or "log",
         "payload": {**(row.metadata_ or {}), "message": row.message},
     }
-    if not work_selection.holds_permission(db, current_user, "view_cost"):
-        return without_event_usage(event)
-    return event
+    return (
+        event
+        if can_view_execution_cost(db, current_user)
+        else without_event_cost(event)
+    )
 
 
 @router.get("/flows/executions/{execution_id}/metrics")
@@ -4970,7 +5005,8 @@ def get_flow_execution_metrics(
 ) -> Dict[str, Any]:
     """Get execution metrics including tool calls, API usage, and costs.
 
-    Requires ``view_cost`` in addition to ``view_flows``.
+    Without view_cost the response keeps counters and nonmonetary limits,
+    sets cost_withheld, and omits pricing details and USD limits.
 
     Returns:
         Dictionary with:
@@ -5001,10 +5037,7 @@ def get_flow_execution_metrics(
     if not execution:
         raise HTTPException(status_code=404, detail="Flow execution not found")
 
-    if not work_selection.holds_permission(db, current_user, "view_cost"):
-        raise HTTPException(403, "Cost access required")
-
-    # Calculate metrics
+    cost_visible = can_view_execution_cost(db, current_user)
     metrics_service = ExecutionMetricsService(db)
     try:
         metrics = metrics_service.get_execution_metrics(

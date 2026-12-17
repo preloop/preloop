@@ -6818,8 +6818,8 @@ export interface ExecutionRollup {
   total: number;
   by_status: Record<string, number>;
   completed: number;
-  total_tokens: number | null;
-  total_estimated_cost: number | null;
+  total_tokens: number;
+  total_estimated_cost?: number | null;
   total_tool_calls: number;
 }
 

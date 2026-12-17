@@ -289,10 +289,7 @@ export class RunInvestigation extends LitElement {
     const spend = this.spend;
     if (
       this.hideCost ||
-      !this.costs.allowed ||
-      sessionCostWithheld(row) ||
-      this.refused.has(row) ||
-      spend.has(row) ||
+      spend.has(id) ||
       !hasPermission(this.permissions, 'view_cost') ||
       !/^[a-zA-Z0-9_-]+$/.test(id)
     )
@@ -439,7 +436,7 @@ export class RunInvestigation extends LitElement {
         >Artifacts${count ? ' (' + count + ')' : ''}</a
       >
       ${
-        hasPermission(this.permissions, 'view_cost')
+        !this.hideCost && hasPermission(this.permissions, 'view_cost')
           ? html`<details
               @toggle=${(event: Event) => {
                 if ((event.currentTarget as HTMLDetailsElement).open) {

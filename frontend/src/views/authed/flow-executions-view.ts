@@ -1,9 +1,9 @@
-import { pressConsoleLink } from '../../console-transition';
 import {
-  isNewConsole,
-  preparedConsoleFrame,
-  subscribeConsolePreferences,
-} from '../../utils/console-preferences';
+  canReadCost,
+  executionPermissions,
+  visibleExecution,
+} from './execution-cost';
+import { hasPermission } from '../../permissions';
 import { consoleHref } from '../../console-route-aliases';
 import { hasPermission } from '../../permissions';
 import { currentConsoleSession } from '../../console-session';
@@ -672,8 +672,19 @@ export class FlowExecutionsView extends AuthedElement {
       if (reason === 'revoked') this.scopeChanged();
     });
     const generation = this.requestGeneration;
-    await consoleSessionReady();
+    const session = await consoleSessionReady();
     if (!this.isConnected || generation !== this.requestGeneration) return;
+    const permissions = session
+      ? session.permissions
+      : await executionPermissions();
+    if (!this.isConnected || generation !== this.requestGeneration) return;
+    if (
+      session?.cache !== currentConsoleSession()?.cache ||
+      !hasPermission(permissions, 'view_flows')
+    ) {
+      this.scopeChanged();
+      return;
+    }
     this.applyQueryParams();
     if (this.access.signal.aborted) this.access = new AbortController();
     this.connectWebSocket();
@@ -930,9 +941,8 @@ export class FlowExecutionsView extends AuthedElement {
    */
   async loadExecutions(): Promise<void> {
     if (!this.isConnected) return;
-    this.unbindScope ??= currentConsoleSession()?.cache.onDispose(
-      this.scopeChanged
-    );
+    const session = currentConsoleSession();
+    this.unbindScope ??= session?.cache.onDispose(this.scopeChanged);
     const generation = ++this.requestGeneration;
     this.executionsAbort?.abort();
     const controller = new AbortController();
@@ -959,6 +969,14 @@ export class FlowExecutionsView extends AuthedElement {
       });
       const resolved = await permissions;
       if (generation !== this.requestGeneration) return;
+      if (
+        session?.cache !== currentConsoleSession()?.cache ||
+        !hasPermission(resolved, 'view_flows')
+      ) {
+        this.scopeChanged();
+        return;
+      }
+      const allowed = canReadCost(resolved);
       if (this.access.signal.aborted) {
         this.access = new AbortController();
         this.connectWebSocket();
@@ -2037,17 +2055,11 @@ export class FlowExecutionsView extends AuthedElement {
     const resumeOf = exec.resume_of;
     const totals = this.canViewCost ? exec.resume_totals : null;
     if (!resumeOf && !totals) return nothing;
-    const chain = totals
-      ? html`${
-          Number.isFinite(totals.total_tokens)
-            ? html` · ${formatTokenCount(totals.total_tokens)}`
-            : nothing
-        }${
-          !exec.cost_withheld
-            ? html` · ${formatEstimatedCost(totals.estimated_cost)}`
-            : nothing
-        }`
-      : nothing;
+    const chain =
+      totals != null
+        ? html` ·
+          ${formatTokenCount(totals.total_tokens)}${exec.cost_withheld ? nothing : html` · ${formatEstimatedCost(totals.estimated_cost)}`}`
+        : nothing;
     if (resumeOf) {
       const href = router.urlForPath(
         consoleHref(`/console/flows/executions/${resumeOf}`)
