@@ -1,14 +1,20 @@
 """Frozen management workflows on isolated PostgreSQL with local HTTP decisions."""
 
+from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Self, cast
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import APIRouter, FastAPI
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from pytest_mock import MockerFixture
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from preloop.api.auth.ci_policy import effective_routes
 from preloop.api.auth.jwt import create_access_token
 from preloop.models import models, schemas
 from preloop.models.crud import (
@@ -24,12 +30,63 @@ from preloop.tools.builtin_defs import CALL_OPERATION
 from tests.api.test_access_requests import member
 from tests.endpoints.test_approval_decision_routing import api as api_fixture
 from tests.permission_helpers import grant_permission
+from tests.services import test_agent_injection
 from tests.services.test_action_plans import dry, path_for
 from tests.services.test_agent_injection import Fixture, PAUSE, rig  # noqa: F401
 from tests.services.test_agent_panel import _flow, _undo, panel as panel_fixture
 
 panel = panel_fixture
 approval_api = api_fixture
+
+
+@pytest.fixture(scope="module", autouse=True)
+def workflow_schema() -> Iterator[None]:
+    """Reuse only the fixed rig's schema. Each bridge still indexes its own app."""
+    schemas: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+    class WorkflowApp(FastAPI):
+        """A fresh workflow app with a private copy of its route schema."""
+
+        def openapi(self) -> dict[str, Any]:
+            """Keep the later panel mount separate from the bridge's routes."""
+            routes = tuple(
+                (route.path, frozenset(route.methods), route.unique_id, route.endpoint)
+                for route in effective_routes(self)
+                if isinstance(getattr(route, "original_route", route), APIRoute)
+                and route.include_in_schema
+            )
+            if routes not in schemas:
+                document = super().openapi()
+                schemas[routes] = deepcopy(document)
+                return document
+            return deepcopy(schemas[routes])
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(test_agent_injection, "FastAPI", WorkflowApp)
+        yield
+
+
+def test_workflow_schema_isolation(mocker: MockerFixture) -> None:
+    """Generate a fixed schema once and give each app independent nested data."""
+    generated = mocker.spy(FastAPI, "openapi")
+    router = APIRouter()
+
+    @router.get("/probe")
+    def probe() -> bool:
+        """Expose a synthetic operation with a response schema."""
+        return True
+
+    # Mutate both the first result and a cache hit before reading the next copy.
+    for _ in range(3):
+        app = test_agent_injection.FastAPI()
+        app.include_router(router)
+        operation = app.openapi()["paths"]["/probe"]["get"]
+        assert operation["responses"]
+        operation.clear()
+    assert generated.call_count == 1
+
+    app.include_router(router, prefix="/extra")
+    assert "/extra/probe" in app.openapi()["paths"]
 
 
 def reviewer(fx: Fixture) -> models.User:
