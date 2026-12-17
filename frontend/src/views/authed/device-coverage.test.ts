@@ -1183,6 +1183,118 @@ describe('Devices coverage (new console)', () => {
     ).to.equal(false);
   });
 
+  describe('Back into the list', () => {
+    const deepActive = (): Element | null => {
+      let active: Element | null = document.activeElement;
+      while (active?.shadowRoot?.activeElement)
+        active = active.shadowRoot.activeElement;
+      return active;
+    };
+    /** Leave by the Last seen link, then come Back to a fresh list. */
+    async function leaveAndReturn(
+      before?: (el: DeviceCoverage) => void
+    ): Promise<ShadowRoot> {
+      history.replaceState(null, '', '/console/devices?runner=online');
+      const root = await mount();
+      const link = root.querySelector<HTMLAnchorElement>('p.last-seen a')!;
+      const stop = (e: Event) => e.preventDefault();
+      window.addEventListener('click', stop);
+      link.click();
+      window.removeEventListener('click', stop);
+      root.host.remove();
+      history.pushState(null, '', link.href);
+      return back(before);
+    }
+    /** Browser Back; like the router, mount the list during popstate. */
+    async function back(
+      before?: (el: DeviceCoverage) => void
+    ): Promise<ShadowRoot> {
+      (document.activeElement as HTMLElement | null)?.blur();
+      const el = document.createElement('device-coverage') as DeviceCoverage;
+      const popped = new Promise<void>((resolve) =>
+        window.addEventListener(
+          'popstate',
+          () => {
+            before?.(el);
+            document.body.append(el);
+            resolve();
+          },
+          { once: true }
+        )
+      );
+      history.back();
+      await popped;
+      return el.shadowRoot!;
+    }
+
+    it('returns focus to the link that left the list', async () => {
+      api = mockApi({ routes: routes() });
+      const root = await leaveAndReturn();
+      await waitUntil(
+        () => deepActive() === root.querySelector('p.last-seen a'),
+        `focus on the Last seen link, not ${deepActive()?.tagName}`
+      );
+      root.host.remove();
+    });
+
+    it('takes focus from the heading of the page being left', async () => {
+      api = mockApi({ routes: routes() });
+      // The Last seen frame focused its heading on entry; it is still there
+      // while the list renders after Back.
+      const left = document.createElement('h1');
+      left.tabIndex = -1;
+      document.body.append(left);
+      const root = await leaveAndReturn(() => left.focus());
+      await waitUntil(
+        () => deepActive() === root.querySelector('p.last-seen a'),
+        `focus on the Last seen link, not ${deepActive()?.tagName}`
+      );
+      left.remove();
+      root.host.remove();
+    });
+
+    it('lands on the heading when Back returns to an entry entered directly', async () => {
+      api = mockApi({ routes: routes() });
+      history.replaceState(null, '', '/console/devices?runner=online');
+      history.pushState(null, '', '/console/devices?sort=last_seen');
+      const root = await back();
+      const el = root.host;
+      const h1 = (): Element | null | undefined =>
+        root
+          .querySelector('console-route-skeleton')
+          ?.shadowRoot?.querySelector('h1');
+      await waitUntil(
+        () => h1() && deepActive() === h1(),
+        `focus on the heading, not ${deepActive()?.tagName}`
+      );
+      el.remove();
+    });
+
+    it('keeps focus the person moved while the list loaded', async () => {
+      api = mockApi({ routes: routes() });
+      const other = document.createElement('button');
+      document.body.append(other);
+      const root = await leaveAndReturn();
+      other.focus();
+      await waitUntil(() => root.querySelector('p.last-seen a'));
+      await new Promise((r) => setTimeout(r, 300));
+      expect(document.activeElement).to.equal(other);
+      other.remove();
+      root.host.remove();
+    });
+
+    it('does not move focus on a fresh load', async () => {
+      api = mockApi({ routes: routes() });
+      history.replaceState(null, '', '/console/devices?runner=online');
+      (document.activeElement as HTMLElement | null)?.blur();
+      const root = await mount();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(deepActive() === root.querySelector('p.last-seen a')).to.equal(
+        false
+      );
+    });
+  });
+
   describe('Ask owners dismissal', () => {
     const evidence = {
       path: /\/evidence$/,
