@@ -2887,6 +2887,8 @@ export class FlowsView extends LitElement {
           grouped
             ? html`<console-flow-groups
                 .session=${this.consoleSession}
+                .visit=${paged.groupVisit}
+                .range=${this.range}
                 .by=${this.groupBy as FlowGroupBy}
                 .filters=${this.groupedFilters}
                 .triggerLabel=${(flow: FlowItem) =>

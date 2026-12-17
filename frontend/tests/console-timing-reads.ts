@@ -459,11 +459,27 @@ export function auditReads(
     ? [...refresh, ...pick('members', 'sort')].filter((r) => !r.member)
     : refresh;
   const first = chain('visit', active, exercise);
+  // The unfiltered Flows journey requests the last 30 days afresh on
+  // entry. Only these two separate visits may have different cutoffs.
+  // Counts, continuations, members and Back still match the exact instant.
+  function defaultWindow(read: Read, start: Phase): boolean {
+    const boundary = boundaries.find((b) => b.phase === start);
+    const anchor = Date.parse(read.since) + 30 * 86400000;
+    return (
+      name === 'Grouped Flows' &&
+      read.filter === JSON.stringify({ 'url.stats_since': [read.since] }) &&
+      !!boundary &&
+      anchor >= Math.floor(boundary.at) &&
+      anchor <= read.at
+    );
+  }
   if (
     first &&
     warm &&
     (!primed ||
-      !same(primed, first) ||
+      primed.scope !== first.scope ||
+      (primed.filter !== first.filter &&
+        !(defaultWindow(primed, 'prime') && defaultWindow(first, 'intent'))) ||
       first.group !== primed.group ||
       first.sort !== primed.sort)
   )

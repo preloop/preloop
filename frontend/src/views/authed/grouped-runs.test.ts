@@ -1,10 +1,11 @@
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import { defaultRunsState, runFilters } from './grouped-runs';
 import type { WorkSelectionRequest } from '../../run-groups-api';
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import type { FlowExecutionsView } from './flow-executions-view';
 import './flow-executions-view';
@@ -105,6 +106,7 @@ describe('Runs grouped behind the personal switch', () => {
   afterEach(() => {
     sinon.restore();
     cache.dispose();
+    setConsoleSession(null);
     localStorage.clear();
     invalidateApiCaches();
     // The page mirrors its tab and filters into the address; start clean.
@@ -472,6 +474,87 @@ describe('Runs grouped behind the personal switch', () => {
       'Cause'
     );
     expect(location.hash).to.equal('#work');
+  });
+
+  it('restores the saved offset without adding the moving outlet position', async () => {
+    history.replaceState(null, '', '/console/runs?group=flow#work');
+    setConsoleSession({ enabled: true, cache, permissions: ['view_flows'] });
+    const mountPage = (entering: boolean) =>
+      fixture<HTMLElement>(
+        html` <main style="height:550px; overflow:auto">
+          <flow-executions-view
+            style=${entering ? 'display:block;transform:translateY(8px)' : 'display:block'}
+            .consoleSession=${{ enabled: true, cache, permissions: ['view_flows'], transitioned: true }}
+          >
+          </flow-executions-view>
+        </main>`
+      );
+    const main = await mountPage(false);
+    const root = page(
+      main.querySelector<FlowExecutionsView>('flow-executions-view')!
+    )!.shadowRoot!;
+    await waitUntil(() => root.querySelector('button.toggle'));
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('a.case'));
+    root.querySelector<HTMLButtonElement>('[data-more=members]')!.click();
+    await waitUntil(() =>
+      root.querySelector('.group-tools')!.textContent!.includes('100')
+    );
+    main.scrollTop = Math.floor(main.scrollHeight * 0.75);
+    const visibleLink = () =>
+      [...root.querySelectorAll<HTMLAnchorElement>('.member a.case')].find(
+        (a) => {
+          const top = a.getBoundingClientRect().top;
+          return top > 100 && top < 450;
+        }
+      );
+    await waitUntil(visibleLink);
+    await nextFrame();
+    const link = visibleLink()!;
+    link.focus();
+    link.addEventListener('click', (event) => event.preventDefault());
+    link.click();
+    const offset = main.scrollTop;
+    main.remove();
+    // A cached first page can be ready long before the saved window exists.
+    sinon
+      .stub(cache, 'peek')
+      .callThrough()
+      .withArgs(sinon.match({ resource: 'runs.group.runs', cursor: '50' }))
+      .returns(undefined);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const suffix = (window.fetch as sinon.SinonStub)
+      .withArgs(sinon.match(/cursor=50/))
+      .callsFake(async () => {
+        await gate;
+        return json({
+          items: Array.from({ length: 50 }, (_, i) => run(50 + i)),
+          next_cursor: '100',
+        });
+      });
+    suffix.resetHistory();
+    calls.length = 0;
+    const back = await mountPage(true);
+    const restored = page(
+      back.querySelector<FlowExecutionsView>('flow-executions-view')!
+    )!.shadowRoot!;
+    await waitUntil(() => suffix.called);
+    await nextFrame();
+    await nextFrame();
+    expect(restored.activeElement?.matches('a.case')).not.to.equal(true);
+    release();
+    await waitUntil(() => restored.activeElement?.matches('a.case'));
+    await nextFrame();
+    expect((restored.activeElement as HTMLAnchorElement).href).to.equal(
+      link.href
+    );
+    expect(back.scrollTop).to.equal(offset);
+    expect(suffix.callCount).to.equal(1);
+    expect(calls.filter((url) => url.pathname.includes('/cases/run/'))).to.be
+      .empty;
   });
 
   it('keeps 44px targets, keyboard menus, filters and focus return at 390px', async () => {

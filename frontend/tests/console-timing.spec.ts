@@ -1937,6 +1937,47 @@ test('probe partitions late prime, Back, intent and actual refresh by start', ()
   expect(check([visit, visit, fresh])).toContain('visit broken cursor chain');
 });
 
+test('probe accepts a renewed default group window only between unfiltered visits', () => {
+  const name = 'Grouped Flows';
+  const windowAt = (at: number) => new Date(at - 30 * 86400000).toISOString();
+  const pair = (at: number, since: string, extra = '') => {
+    const params = 'stats_since=' + encodeURIComponent(since) + extra;
+    return [
+      syntheticRead(name, 'flows/groups?by=preset&limit=50&' + params, at),
+      syntheticRead(name, 'flows/count?' + params, at + 1, { matched: 1 }),
+    ];
+  };
+  const prime = pair(2, windowAt(1));
+  const visit = pair(11, windowAt(10));
+  const check = (reads: Read[]) =>
+    auditReads(name, reads, boundaries, true, true, false);
+  expect(check([...prime, ...visit])).toEqual([]);
+  expect(check([...prime, ...pair(11, windowAt(5))])).toContain(
+    'prime and visit differ'
+  );
+  expect(check([...prime, ...pair(11, windowAt(10 + 7 * 86400000))])).toContain(
+    'prime and visit differ'
+  );
+  expect(
+    check([...prime, ...pair(11, windowAt(10), '&search=other')])
+  ).toContain('prime and visit differ');
+  expect(
+    check([...prime, { ...visit[0], scope: 'other' }, visit[1]])
+  ).toContain('prime and visit differ');
+  expect(
+    check([
+      ...pair(2, windowAt(1), '&status=failing'),
+      ...pair(11, windowAt(10), '&status=failing'),
+    ])
+  ).toContain('prime and visit differ');
+  expect(check([...prime, visit[0], { ...prime[1], at: 12 }])).toContain(
+    'visit count predicate mismatch'
+  );
+  expect(check([...prime, ...visit, { ...prime[0], at: 16 }])).toContain(
+    'visit page predicate changed'
+  );
+});
+
 test('probe compares effective filters, POST bodies and scope without persisting values', () => {
   const name = 'Grouped Flows';
   const page = syntheticRead(
