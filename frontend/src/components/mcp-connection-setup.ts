@@ -170,7 +170,8 @@ export class McpConnectionSetup extends LitElement {
       this.serverId !== this.personalServerId ||
       target?.connection_mode !== 'per_member' ||
       target.status === 'disabled' ||
-      target.member_connection_state == null
+      !personalServer(target) ||
+      !knownState(target.member_connection_state)
     ) {
       this.personalServerId = '';
       this.send('setup-personal-finished');
@@ -430,8 +431,9 @@ export class McpConnectionSetup extends LitElement {
           ${
             this.inventoryReady &&
             member &&
-            server?.member_connection_state != null &&
-            server.status !== 'disabled'
+            server &&
+            personalServer(server) &&
+            knownState(server.member_connection_state)
               ? html`<sl-button
                   size="small"
                   @click=${() => {
@@ -588,7 +590,7 @@ export class McpConnectionSetup extends LitElement {
     }
     if (
       server.connection_mode === 'per_member' &&
-      server.member_connection_state == null
+      (!personalServer(server) || !knownState(server.member_connection_state))
     )
       return 'Your connection status is unavailable. Refresh setup status.';
     if (server.connection_mode === 'per_member' && !member?.connected)

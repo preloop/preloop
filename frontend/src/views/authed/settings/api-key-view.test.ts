@@ -247,209 +247,26 @@ describe('ApiKeyView', () => {
     expect(panel.textContent).to.contain('Assign member');
   });
 
-  for (const enabled of [false, true])
-    describe((enabled ? 'New' : 'Classic') + ' provider binding', () => {
-      const base = '/api/v1/upstream-connections';
-      let original: string;
-      let cache: ConsoleReadCache;
-      beforeEach(() => {
-        original = location.href;
-        history.replaceState({}, '', '?assign=calendar');
-        cache = new ConsoleReadCache({
-          person: 'self',
-          effectivePerson: 'self',
-          account: 'account',
-          scope: 'own',
-          accessRevision: 'one',
-        });
-        setConsoleSession({
-          enabled,
-          cache,
-          permissions: ['manage_account', 'view_agents'],
-        });
-        setNewConsoleForTest(enabled);
-      });
-      afterEach(() => {
-        setConsoleSession(null);
-        resetConsolePreferencesForTest();
-        history.replaceState({}, '', original);
-      });
-      function connections(mode: string): void {
-        fetchStub.withArgs(base + '?server_id=calendar').callsFake(async () =>
-          json([
-            {
-              server_id: 'calendar',
-              name: 'Calendar',
-              auth_type: 'oauth',
-              can_administer: true,
-              state: 'connected',
-            },
-          ])
-        );
-        fetchStub
-          .withArgs(base + '/calendar/members')
-          .callsFake(async () =>
-            json([
-              { user_id: 'self', username: 'Member A', state: 'disconnected' },
-            ])
-          );
-        fetchStub
-          .withArgs(sinon.match(/\/assignments\//))
-          .callsFake(async () => json({ mode, user_id: 'self' }));
-        fetchStub
-          .withArgs(sinon.match(/\/agents\/worker\?/))
-          .callsFake(async () =>
-            json({
-              agent: {
-                id: 'worker',
-                owner_user_id: 'self',
-                lifecycle_state: 'active',
-              },
-            })
-          );
-      }
-      const assignments = (): string[] =>
-        fetchStub
-          .getCalls()
-          .map((c) => String(c.args[0]))
-          .filter((s) => s.includes('/assignments/'));
-      for (const binding of [
-        { managed_agent_id: 'worker' },
-        {
-          runtime_principal_type: 'managed_agent',
-          runtime_principal_id: 'worker',
-        },
-      ])
-        it(
-          'uses the agent once for ' +
-            Object.keys(binding)[0] +
-            ' and forgets it on scope loss',
-          async () => {
-            fetchStub = createFetchStub({ key: binding });
-            connections('unassigned');
-            const el = await mount();
-            const panel = el.shadowRoot!.querySelector('upstream-connections')!;
-            await waitUntil(
-              () => !!panel.shadowRoot!.querySelector('sl-button')
-            );
-            expect(assignments()).to.deep.equal([
-              base + '/calendar/assignments/agent/worker',
-            ]);
-            expect(panel.shadowRoot!.activeElement).to.have.attribute(
-              'data-server',
-              'calendar'
-            );
-            panel.shadowRoot!.querySelector('sl-button')!.click();
-            await waitUntil(() => !!panel.shadowRoot!.querySelector('form'));
-            cache.dispose();
-            await el.updateComplete;
-            expect(el.shadowRoot!.querySelector('upstream-connections')).to.be
-              .null;
-          }
-        );
-      it('keeps a marked personal binding read-only even on an assignment link', async () => {
-        fetchStub = createFetchStub();
-        connections('personal');
-        const el = await mount();
-        const panel = el.shadowRoot!.querySelector(
-          'upstream-connections'
-        )!.shadowRoot!;
-        await waitUntil(() =>
-          panel.textContent?.includes('Signed-in member’s own connection')
-        );
-        expect(panel.querySelector('sl-button,form')).to.be.null;
-        expect(panel.activeElement).to.be.null;
-        expect(panel.querySelector('a')?.getAttribute('href')).to.equal(
-          '/console/tools?connect=calendar'
-        );
-      });
-      for (const key of [
-        { expires_at: '2000-01-01T00:00:00' },
-        { activity_status: 'revoked' },
-      ])
-        it('withholds assignments for ' + Object.keys(key)[0], async () => {
-          fetchStub = createFetchStub({ key });
-          connections('unassigned');
-          const el = await mount();
-          expect(el.shadowRoot!.querySelector('upstream-connections')).to.be
-            .null;
-          expect(assignments()).to.be.empty;
-        });
-      it('removes controls on a refused key refresh', async () => {
-        const options = { keyFails: false };
-        fetchStub = createFetchStub(options);
-        connections('unassigned');
-        const el = await mount();
-        const panel = el.shadowRoot!.querySelector(
-          'upstream-connections'
-        )!.shadowRoot!;
-        await waitUntil(() => !!panel.querySelector('sl-button'));
-        options.keyFails = true;
-        fetchStub
-          .withArgs(sinon.match(/agents\/connections\?/))
-          .callsFake(async (url: string) =>
-            json(
-              url.includes('count=true')
-                ? { can_manage: true }
-                : {
-                    items: [
-                      {
-                        id: 'key:key-1',
-                        kind: 'key',
-                        user_id: 'self',
-                        state: 'active',
-                      },
-                    ],
-                  }
-            )
-          );
-        const load = el.loadData();
-        await el.updateComplete;
-        expect(el.shadowRoot!.querySelector('upstream-connections')).to.be.null;
-        await load;
-        await el.updateComplete;
-        expect(el.shadowRoot!.querySelector('upstream-connections, a')).to.be
-          .null;
-      });
-      it('recovers another owner’s visible key only through confirmed management', async () => {
-        fetchStub = createFetchStub({ keyFails: true });
-        connections('unassigned');
-        fetchStub
-          .withArgs(sinon.match(/agents\/connections\?/))
-          .callsFake(async (url: string) =>
-            json(
-              url.includes('count=true')
-                ? { can_manage: true }
-                : {
-                    items: [
-                      {
-                        id: 'key:key-1',
-                        kind: 'key',
-                        state: 'active',
-                        user_id: 'other',
-                        agent_id: 'worker',
-                      },
-                    ],
-                  }
-            )
-          );
-        const el = await mount();
-        if (enabled)
-          expect(
-            el.shadowRoot!.querySelector('a')?.getAttribute('href')
-          ).to.equal(
-            '/console/agents/connections?identify=key%3Akey-1&assign=calendar'
-          );
-        else {
-          await waitUntil(() => assignments().length === 1);
-          expect(assignments()[0]).to.equal(
-            base + '/calendar/assignments/agent/worker'
-          );
-        }
-        expect(el.shadowRoot!.querySelector('tools-editor-component')).to.be
-          .null;
-      });
+  it('uses only the bound agent for a managed key', async () => {
+    fetchStub = createFetchStub({ key: { managed_agent_id: 'agent' } });
+    const el = await mount();
+    const panel = el.shadowRoot!.querySelector('upstream-connections')!;
+    expect(panel).to.have.property('principalId', 'agent');
+    expect(panel).to.have.property('kind', 'agent');
+    expect(panel).to.have.property('sourceKeyId', 'key-1');
+  });
+
+  for (const key of [
+    { activity_status: 'revoked' },
+    { expires_at: '2000-01-01T00:00:00Z' },
+    { runtime_principal_type: 'managed_agent' },
+  ]) {
+    it(`does not offer an assignment for ${Object.keys(key)[0]}`, async () => {
+      fetchStub = createFetchStub({ key });
+      const el = await mount();
+      expect(el.shadowRoot!.querySelector('upstream-connections')).to.be.null;
     });
+  }
 
   it('loads and renders API key details', async () => {
     fetchStub = createFetchStub();

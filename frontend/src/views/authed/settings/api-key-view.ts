@@ -15,7 +15,7 @@ import type { Connection } from '../connections-view';
 import { assignableKey, boundAgent, readKeyFacts } from './key-facts';
 import { settingsStyles } from './settings-sections';
 import { consoleHref } from '../../../console-route-aliases';
-import '../../../components/upstream-connections';
+import { keyPrincipal } from '../../../components/upstream-connections';
 import { apiKeyDisplayName } from '../../../utils/api-key-name';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, css, html, unsafeCSS, nothing } from 'lit';
@@ -982,7 +982,14 @@ export class ApiKeyView extends LitElement {
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
             <strong>Error loading API key</strong><br />
             ${this.error}
-            ${isNewConsole() ? html`<sl-button @click=${this.loadData}>Retry</sl-button>` : nothing}
+            ${
+              new URLSearchParams(location.search).has('assign')
+                ? html`<p>
+                    Ask the key owner and an account administrator to check the
+                    assignment.
+                  </p>`
+                : nothing
+            }
           </sl-alert>
           ${this.renderRecovery()}
           <div style="margin-top: var(--sl-spacing-medium)">
@@ -1172,36 +1179,39 @@ export class ApiKeyView extends LitElement {
               </div>
             </sl-card>
 
-            ${this.renderAssignment()}
             ${
-              isNewConsole() &&
-              this.usageSummary &&
-              !this.usageSummary.usage_by_session?.length
-                ? html`<sl-card data-observer-empty>
-                    <h2 class="section-header">Session observer</h2>
-                    <p class="quiet-panel">
-                      No sessions used this key in the selected range. Sessions
-                      appear here once a call is made with it.
-                    </p>
-                  </sl-card>`
-                : html`<sl-card>
-                    <h2 class="section-header">Session observer</h2>
-                    <preloop-session-observer
-                      scope="api_key"
-                      .scopeId=${this.keyId || ''}
-                      .sessions=${this.usageSummary?.usage_by_session || []}
-                      layout="embedded"
-                      defaultReplayMode="timeline"
-                      .features=${{
-                        summaries: true,
-                        optimization:
-                          this.featureFlags.session_optimization === true,
-                        auditLinks: true,
-                        liveFollow: true,
-                      }}
-                    ></preloop-session-observer>
-                  </sl-card>`
+              principal && this.keyId
+                ? principal !== this.keyId && returnedToKey
+                  ? html`<p role="status">
+                      This key now uses an agent assignment.
+                      <a
+                        href=${consoleHref('/console/agents/' + encodeURIComponent(principal) + '?tab=tools')}
+                        >Review the agent’s connections</a
+                      >
+                    </p>`
+                  : html`<upstream-connections
+                      .kind=${principal === this.keyId ? 'key' : 'agent'}
+                      .sourceKeyId=${this.keyId}
+                      .principalId=${principal}
+                    ></upstream-connections>`
+                : nothing
             }
+            <sl-card>
+              <h2 class="section-header">Session observer</h2>
+              <preloop-session-observer
+                scope="api_key"
+                .scopeId=${this.keyId || ''}
+                .sessions=${this.usageSummary?.usage_by_session || []}
+                layout="embedded"
+                defaultReplayMode="timeline"
+                .features=${{
+                  summaries: true,
+                  optimization: this.featureFlags.session_optimization === true,
+                  auditLinks: true,
+                  liveFollow: true,
+                }}
+              ></preloop-session-observer>
+            </sl-card>
           </div>
 
           <div

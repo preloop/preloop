@@ -103,8 +103,6 @@ class OAuthSnapshot:
     assignment_id: str | None = None
     initiator_id: UUID | None = None
     auth_generation: int | None = None
-    fallback_metadata: dict[str, Any] | None = field(default=None, repr=False)
-    discovery_only: bool = False
 
 
 def digest(value: str) -> str:
@@ -412,7 +410,6 @@ class CRUDUpstreamMCPOAuth:
         service_id: UUID | None = None,
         *,
         assignment_id: str | None = None,
-        expected_grant_revision: str | None = None,
     ) -> OAuthSnapshot:
         """Start from the server registration without copying its discovery grant."""
         from . import upstream_connections as connections
@@ -455,7 +452,15 @@ class CRUDUpstreamMCPOAuth:
                 "token_endpoint_auth_method",
             }
         }
-        if service_id is None:
+        if service_id is not None:
+            row = self._selected(db, server, service_id)
+            if (
+                not isinstance(row, models.UpstreamConnection)
+                or row.user_id is not None
+            ):
+                raise OAuthContextError("Service connection unavailable.")
+            assignment_id = self._service_binding(db, server, row, assignment_id)
+        else:
             row = connections.owned(db, server, {"user_id": user_id}, create=True)
         assert row is not None
         snapshot = OAuthSnapshot(
@@ -604,26 +609,15 @@ class CRUDUpstreamMCPOAuth:
             raise OAuthContextError(
                 "OAuth configuration changed. Start authorization again."
             )
-        if snapshot.initiator_id is not None:
-            if (
-                not snapshot.fallback_metadata
-                or fallback_metadata is not None
-                or user_id != snapshot.initiator_id
-                or switch_shared != snapshot.switch_shared
-                or server_url != snapshot.url
-                or config["issuer"] != snapshot.config["issuer"]
-                or config["redirect_uri"] != snapshot.config["redirect_uri"]
-            ):
-                raise OAuthContextError("OAuth registration context changed.")
-            user = self._check_callback(db, server, row, snapshot)
-        else:
-            user = self._initiator(db, server, user_id, auth_generation)
-            if (switch_shared and not snapshot.discovery_only) or (
-                snapshot.connection_id is None
-                and snapshot.discovery_only != (server.connection_mode == "per_member")
-            ):
-                raise OAuthContextError("Connection mode changed. Start sign-in again.")
-            self._check_grant(db, server, row, user, snapshot.assignment_id)
+        user = (
+            db.query(models.User)
+            .filter_by(id=user_id, account_id=server.account_id, is_active=True)
+            .one_or_none()
+        )
+        if user is None:
+            raise OAuthContextError("OAuth initiating principal is unavailable.")
+        if isinstance(row, models.UpstreamConnection) and not row.user_id:
+            self._service_binding(db, server, row, snapshot.assignment_id)
         if server_url and server_url != server.url:
             # Member consent must never change the account's transport.
             if snapshot.connection_id is not None:
@@ -682,7 +676,6 @@ class CRUDUpstreamMCPOAuth:
                             "connection_mode": server.connection_mode,
                             "server_url": server_url,
                             "assignment_id": snapshot.assignment_id,
-                            "fallback_metadata": fallback_metadata,
                         }
                     )
                 ),
@@ -751,11 +744,11 @@ class CRUDUpstreamMCPOAuth:
             raise OAuthContextError(
                 "OAuth authorization context is expired or mismatched."
             )
-        user = self._initiator(
-            db, server, transaction.user_id, transaction.auth_generation
-        )
-        binding = context.get("assignment_id")
-        self._check_grant(db, server, row, user, binding)
+        binding = None
+        if isinstance(row, models.UpstreamConnection) and not row.user_id:
+            binding = self._service_binding(
+                db, server, row, context.get("assignment_id")
+            )
         # Consuming the one-use transaction precedes network I/O. Give the
         # exchange a bounded lease so open tabs keep watching until it finishes.
         if isinstance(row, models.UpstreamConnection):
@@ -775,7 +768,6 @@ class CRUDUpstreamMCPOAuth:
             assignment_id=binding,
             initiator_id=user.id,
             auth_generation=transaction.auth_generation,
-            switch_shared=context.get("switch_shared") is True,
             agent_id=row.agent_id
             if isinstance(row, models.UpstreamConnection)
             else None,
@@ -802,8 +794,29 @@ class CRUDUpstreamMCPOAuth:
         if row.version != snapshot.version or row.lease_id != snapshot.lease_id:
             db.commit()
             return False
-        if snapshot.initiator_id is not None:
-            self._check_callback(db, server, row, snapshot)
+        if snapshot.initiator_id is not None and isinstance(
+            row, models.UpstreamConnection
+        ):
+            from .tool_sets import can_manage
+
+            user = (
+                db.query(models.User)
+                .filter_by(
+                    id=snapshot.initiator_id,
+                    account_id=server.account_id,
+                    is_active=True,
+                )
+                .populate_existing()
+                .one_or_none()
+            )
+            if (
+                user is None
+                or (user.auth_generation or 0) != snapshot.auth_generation
+                or (not row.user_id and not can_manage(db, user))
+            ):
+                raise OAuthContextError("Sign-in is no longer available.")
+            if not row.user_id:
+                self._service_binding(db, server, row, snapshot.assignment_id)
         if snapshot.connection_id is None:
             server.status = "active"
             server.last_error = None

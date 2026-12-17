@@ -6541,73 +6541,30 @@ export class AgentDetailView extends LitElement {
               </sl-tab-group>
             </div>
 
-            ${this.renderTabBodies()}
-          `;
-        })()}
-      </div>
-
-      ${this.renderDialogs()}
-    `;
-  }
-
-  private providerAssignments(): TemplateResult | typeof nothing {
-    const agent = this.agent;
-    if (
-      !agent ||
-      agent.id !== this.agentId ||
-      agent.is_shared ||
-      agent.lifecycle_state !== 'active' ||
-      (isNewConsole() && this.pageIdentity)
-    )
-      return nothing;
-    if (this.assignmentStatus !== 'ready')
-      return this.assignmentStatus === 'checking'
-        ? html`<sl-skeleton></sl-skeleton>`
-        : html`<p role="status">
-            Provider assignments unavailable.
-            <sl-button size="small" @click=${() => this.loadData(true)}
-              >Check again</sl-button
-            >
-          </p>`;
-    return html`<upstream-connections
-      .principalId=${agent.id}
-      .focusServer=${this.assignmentTarget}
-      .ownerId=${agent.owner_user_id ?? null}
-    ></upstream-connections>`;
-  }
-
-  /** Both console frames render the open tab here. */
-  private renderTabBodies(): TemplateResult {
-    if (!this.agent) return html``;
-    const allowedModelAliases = this.getAllowedModelAliases();
-    return html`
-      ${this.activeTab === 'sessions' ? this.renderSessionsTab() : nothing}
-      ${
-        (this.activeTab === 'tools' || this.activeTab === 'models') &&
-        !this.editorContextReady
-          ? html`<p role="status">
-                ${this.editorContextError || 'Loading governance and model settings…'}
-              </p>
-              ${this.activeTab === 'tools' && this.editorContextError ? this.providerAssignments() : nothing}`
-          : nothing
-      }
-      ${
-        this.activeTab === 'tools' && this.editorContextReady
-          ? html`
-              <sl-card
-                class="tools-card"
-                style="width: 100%; overflow: auto; max-height: 800px; display: flex; flex-direction: column; border: none; box-shadow: 0 10px 32px rgba(19,27,46,0.03); border-radius: var(--sl-border-radius-large);"
-              >
-                <div
-                  class="stack"
-                  style="overflow-y: auto; overflow-x: hidden; height: 100%; padding: var(--sl-spacing-large);"
-                >
-                  <div
-                    class="hero"
-                    style="flex-shrink: 0; margin-bottom: var(--sl-spacing-medium);"
-                  >
-                    <div
-                      style="display: flex; justify-content: space-between; align-items: center; width: 100%;"
+            ${this.activeTab === 'sessions' ? this.renderSessionsTab() : nothing}
+            ${
+              this.activeTab === 'tools' &&
+              this.agent?.id &&
+              !this.agent.is_shared
+                ? html`<upstream-connections
+                    .principalId=${this.agent.id}
+                  ></upstream-connections>`
+                : nothing
+            }
+            ${
+              (this.activeTab === 'tools' || this.activeTab === 'models') &&
+              !this.editorContextReady
+                ? html`<p role="status">
+                    ${this.editorContextError || 'Loading governance and model settings…'}
+                  </p>`
+                : nothing
+            }
+            ${
+              this.activeTab === 'tools' && this.editorContextReady
+                ? html`
+                    <sl-card
+                      class="tools-card"
+                      style="width: 100%; overflow: auto; max-height: 800px; display: flex; flex-direction: column; border: none; box-shadow: 0 10px 32px rgba(19,27,46,0.03); border-radius: var(--sl-border-radius-large);"
                     >
                       <div>
                         <div class="hero-title">Tools & governance</div>
@@ -6615,6 +6572,222 @@ export class AgentDetailView extends LitElement {
                           Agent-specific configurations overrides applying only
                           to this agent.
                         </div>
+
+                        <div
+                          class="stat-card"
+                          style="display: flex; flex-direction: column; gap: var(--sl-spacing-small); flex-shrink: 0; margin-bottom: var(--sl-spacing-medium);"
+                        >
+                          <div
+                            style="display: flex; align-items: center; justify-content: space-between; gap: var(--sl-spacing-medium);"
+                          >
+                            <div>
+                              <div
+                                class="stat-label"
+                                style="display: flex; align-items: center; gap: 6px;"
+                              >
+                                <sl-icon name="shield-lock"></sl-icon>
+                                Native tool approvals
+                              </div>
+                              <div class="meta-line">
+                                Whether this agent's native tool calls (e.g.
+                                shell commands, file edits) require human
+                                approval, and which workflow decides. The
+                                account default is configured in
+                                <a href="/console/tools">Tools</a>.
+                              </div>
+                            </div>
+                            <div
+                              style="display: flex; align-items: center; gap: var(--sl-spacing-medium); flex-shrink: 0;"
+                            >
+                              <sl-select
+                                aria-label="Native tool approval mode"
+                                id="agent-native-tool-approvals-mode"
+                                size="small"
+                                hoist
+                                style="min-width: 250px;"
+                                .value=${
+                                  this.governance.native_tool_approvals ?? ''
+                                }
+                                @sl-change=${(e: Event) => {
+                                  this.saveNativeToolApprovalsMode(
+                                    (e.target as HTMLSelectElement).value
+                                  );
+                                }}
+                              >
+                                <sl-option value="">
+                                  Inherit account default
+                                  (${
+                                    this.accountNativeApprovalDefault === 'off'
+                                      ? 'currently: Off'
+                                      : this.accountNativeApprovalDefault ===
+                                          'enforce'
+                                        ? 'currently: Enforce'
+                                        : 'Enforce'
+                                  })
+                                </sl-option>
+                                <sl-option value="enforce">
+                                  Enforce: always require approval
+                                </sl-option>
+                                <sl-option value="off">
+                                  Off: auto-approve (recorded)
+                                </sl-option>
+                              </sl-select>
+                              <sl-select
+                                aria-label="Approval workflow"
+                                id="agent-approval-workflow-select"
+                                size="small"
+                                hoist
+                                style=${
+                                  this.effectiveNativeToolApprovals() === 'off'
+                                    ? 'min-width: 280px; opacity: 0.5;'
+                                    : 'min-width: 280px;'
+                                }
+                                ?disabled=${
+                                  this.effectiveNativeToolApprovals() === 'off'
+                                }
+                                .value=${
+                                  this.governance.approval_workflow_id ?? ''
+                                }
+                                @sl-change=${(e: Event) => {
+                                  const value = (e.target as HTMLSelectElement)
+                                    .value;
+                                  this.saveApprovalWorkflowSelection(
+                                    value || null
+                                  );
+                                }}
+                              >
+                                <sl-option value=""
+                                  >Account default workflow</sl-option
+                                >
+                                ${this.approvalWorkflows.map(
+                                  (workflow: any) => html`
+                                    <sl-option value=${workflow.id}>
+                                      ${workflow.name}${
+                                        workflow.is_default
+                                          ? ' (account default)'
+                                          : ''
+                                      }
+                                    </sl-option>
+                                  `
+                                )}
+                              </sl-select>
+                            </div>
+                          </div>
+                          ${
+                            this.canViewApprovalReadiness
+                              ? html`<approval-readiness
+                                  .agentId=${this.agentId}
+                                  .workflowId=${this.governance.approval_workflow_id || ''}
+                                  .enforced=${this.effectiveNativeToolApprovals() !== 'off'}
+                                ></approval-readiness>`
+                              : nothing
+                          }
+                          ${
+                            this.effectiveNativeToolApprovals() === 'off'
+                              ? html`
+                                  <sl-alert
+                                    id="agent-native-tool-approvals-off-note"
+                                    variant="warning"
+                                    open
+                                  >
+                                    <sl-icon
+                                      slot="icon"
+                                      name="exclamation-triangle"
+                                    ></sl-icon>
+                                    Approvals are bypassed server-side: Preloop
+                                    now auto-approves this agent's escalated
+                                    tool calls without asking anyone. They are
+                                    still recorded in Approvals, marked
+                                    auto-approved and excluded from your
+                                    approval stats, so you keep the audit trail.
+                                    ${
+                                      // The local hook, and the command that
+                                      // removes it, only exist for agents the
+                                      // CLI onboarded. A custom agent has no
+                                      // hook to disable, so telling its owner
+                                      // to re-onboard would send them at a
+                                      // command that cannot find it.
+                                      isCliOnboardableAgentKind(
+                                        this.agent?.agent_kind ||
+                                          this.agent?.session_source_type
+                                      )
+                                        ? html`The local hook installed at
+                                            onboarding still adds a network
+                                            round-trip to Preloop on every tool
+                                            call.
+                                            <sl-details
+                                              summary="How to fully disable the hook locally"
+                                              style="margin-top: var(--sl-spacing-small);"
+                                            >
+                                              <div class="meta-line">
+                                                Re-onboard without approvals:
+                                                <code
+                                                  >preloop agents offboard
+                                                  &lt;agent&gt;</code
+                                                >
+                                                then
+                                                <code
+                                                  >preloop agents onboard
+                                                  &lt;agent&gt;</code
+                                                >
+                                                without
+                                                <code>--approvals</code>. Or
+                                                remove the hook entry by hand:
+                                                delete the Preloop PreToolUse
+                                                entry from
+                                                <code
+                                                  >~/.claude/settings.json</code
+                                                >
+                                                (Claude Code), or the Preloop
+                                                entries in
+                                                <code
+                                                  >~/.cursor/hooks.json</code
+                                                >
+                                                (Cursor) /
+                                                <code>~/.codex/hooks.json</code>
+                                                (Codex CLI).
+                                              </div>
+                                            </sl-details>`
+                                        : html`This agent is started by you, so
+                                          there is no Preloop hook on a machine
+                                          to remove.`
+                                    }
+                                  </sl-alert>
+                                `
+                              : nothing
+                          }
+                        </div>
+
+                        <tools-editor-component
+                          mode="scoped"
+                          ?collapseByDefault=${true}
+                          .tools=${this.toolCatalog}
+                          .mcpServers=${this.mcpServers}
+                          .scopedToolRules=${this.scopedToolRules}
+                          .toolEnabledOverrides=${this.toolEnabledOverrides}
+                          .approvalPolicies=${this.approvalWorkflows}
+                          .features=${this.featureFlags}
+                          @save-rule=${(e: CustomEvent) =>
+                            this.saveScopedToolRule(
+                              e.detail.tool.name,
+                              e.detail.existingRule || e.detail.rule,
+                              e.detail.formData,
+                              e.detail
+                            )}
+                          @delete-rule=${(e: CustomEvent) =>
+                            this.deleteScopedToolRule(
+                              e.detail.tool.name,
+                              e.detail.rule.id
+                            )}
+                          @reorder-rules=${(e: CustomEvent) =>
+                            this.reorderScopedToolRules(
+                              e.detail.tool.name,
+                              e.detail.reorderedRules
+                            )}
+                          @toggle-enabled=${this.toggleToolEnabledOverride}
+                          @revert-tool=${this.revertScopedTool}
+                          @policy-created=${() => this.loadData()}
+                        ></tools-editor-component>
                       </div>
                     </div>
                   </div>

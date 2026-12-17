@@ -414,7 +414,7 @@ def _service_token(
     selector = {"agent_id" if kind == "agent" else "api_key_id": principal_id}
     row = connections.owned(db, server, selector)
     binding = connections.service_assignment_id(db, server, row) if row else None
-    if not row or row.is_service_key or not binding or binding != assignment["id"]:
+    if not row or not binding:
         raise HTTPException(404, "Assign a service connection before signing in.")
     if review:
         return mint_authorize_token(

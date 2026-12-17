@@ -243,11 +243,30 @@ def service_assignment_id(
     """Find the current dedicated binding under the server lifecycle lock."""
     if row.user_id is not None or server.connection_mode != "per_member":
         return None
-    try:
-        _, _, personal = principal(db, server, row.agent_id, row.api_key_id)
-    except ConnectionUnavailableError:
-        return None
-    if personal:
+    if row.api_key_id is not None:
+        key = (
+            db.query(models.ApiKey)
+            .filter_by(id=row.api_key_id, account_id=server.account_id)
+            .populate_existing()
+            .one_or_none()
+        )
+        if not key or not key.is_valid():
+            return None
+        context = key.context_data or {}
+        runtime = context.get("runtime_principal") or {}
+        if (
+            context.get("managed_agent_id")
+            or (isinstance(runtime, dict) and runtime.get("type") == "managed_agent")
+            or (
+                key.user_id and context.get("interactive_member_id") == str(key.user_id)
+            )
+        ):
+            return None
+    elif (
+        not db.query(models.ManagedAgent.id)
+        .filter_by(id=row.agent_id, account_id=server.account_id)
+        .first()
+    ):
         return None
     binding_id: UUID | None = (
         db.query(models.UpstreamAssignment.id)

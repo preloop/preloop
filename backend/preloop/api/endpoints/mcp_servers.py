@@ -1730,8 +1730,6 @@ def mint_authorize_token(
     permission: str,
     connection_id: UUID | None = None,
     assignment_id: UUID | None = None,
-    *,
-    grant_revision: UUID | None = None,
 ) -> dict[str, str]:
     """Bind the browser exchange to the authorized credential scope."""
     from datetime import timedelta
@@ -1749,7 +1747,6 @@ def mint_authorize_token(
             "permission": permission,
             **({"connection_id": str(connection_id)} if connection_id else {}),
             **({"assignment_id": str(assignment_id)} if assignment_id else {}),
-            **({"grant_revision": str(grant_revision)} if grant_revision else {}),
         },
         expires_delta=timedelta(seconds=MCP_OAUTH_AUTHORIZE_TTL_SECONDS),
         auth_generation=user_auth_generation(current_user),
@@ -1932,7 +1929,6 @@ async def mcp_server_oauth_authorize(
                     current_user.id,
                     service_id,
                     assignment_id=payload.get("assignment_id"),
-                    expected_grant_revision=grant_revision,
                 )
             )
         else:

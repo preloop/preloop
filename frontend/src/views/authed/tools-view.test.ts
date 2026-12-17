@@ -417,6 +417,170 @@ describe('ToolsView (approvals + conditions)', () => {
     });
   }
 
+  it('updates the directory and Your connections when an open sign-in expires', async () => {
+    const server = {
+      id: 'calendar',
+      name: 'Calendar',
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      member_connection_state: 'connecting',
+      member_sign_in_error: null as string | null,
+    };
+    const servers = fetchStub
+      .withArgs('/api/v1/mcp-servers')
+      .callsFake(async () => Response.json([server]));
+    fetchStub.withArgs('/api/v1/upstream-connections').callsFake(async () =>
+      Response.json([
+        {
+          server_id: server.id,
+          name: server.name,
+          auth_type: 'oauth',
+          state: server.member_connection_state,
+          sign_in_error: server.member_sign_in_error,
+        },
+      ])
+    );
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await clock.tickAsync(100);
+      const root = el.shadowRoot!;
+      const summary = () =>
+        root
+          .querySelector('tools-editor-component')
+          ?.shadowRoot?.querySelector('upstream-connections')?.shadowRoot;
+      expect(summary()?.textContent).to.contain('Sign-in in progress');
+      server.member_connection_state = 'reconnect_required';
+      server.member_sign_in_error = 'expired';
+      await clock.tickAsync(30100);
+      for (const row of [
+        summary(),
+        root.querySelector('upstream-connections')?.shadowRoot,
+      ]) {
+        expect(row?.textContent).to.contain('Request expired');
+        expect(row?.textContent).to.contain('Retry');
+      }
+      const requests = servers.callCount;
+      await clock.tickAsync(60000);
+      expect(servers.callCount).to.equal(requests);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('prioritizes a personal return over a remembered tab', async () => {
+    localStorage.setItem('preloop.tools.tab', 'native');
+    history.replaceState(
+      {},
+      '',
+      '/console/tools?connect=calendar&result=failed'
+    );
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    expect((el as any).activeTab).to.equal('mcp');
+    localStorage.removeItem('preloop.tools.tab');
+  });
+
+  for (const result of ['null', 'removed', 'refused', 'signed out']) {
+    it(`drops an obsolete sign-in after the refresh is ${result}`, async () => {
+      const row = {
+        id: 'calendar',
+        name: 'Calendar',
+        auth_type: 'oauth',
+        connection_mode: 'per_member',
+        status: 'active',
+        member_connection_state: 'connecting',
+      };
+      const servers = fetchStub.withArgs('/api/v1/mcp-servers');
+      servers.onFirstCall().resolves(Response.json([row]));
+      servers
+        .onSecondCall()
+        .resolves(
+          result === 'refused'
+            ? new Response(null, { status: 403 })
+            : Response.json(
+                result === 'removed'
+                  ? []
+                  : [{ ...row, member_connection_state: null }]
+              )
+        );
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await clock.tickAsync(100);
+        expect((el as any).mcpServers[0].member_connection_state).to.equal(
+          'connecting'
+        );
+        if (result === 'signed out') {
+          localStorage.removeItem('accessToken');
+          window.dispatchEvent(new Event('auth-change'));
+        }
+        await clock.tickAsync(30100);
+        expect((el as any).mcpServers[0]?.member_connection_state ?? null).to.be
+          .null;
+        await clock.tickAsync(60000);
+        expect(servers.callCount).to.equal(result === 'signed out' ? 1 : 2);
+      } finally {
+        clock.restore();
+      }
+    });
+  }
+
+  it('only invalidates represented grants and replaces an equal-state reason', async () => {
+    const row = {
+      name: 'Calendar',
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      member_connection_state: 'reconnect_required',
+      member_sign_in_error: 'expired',
+    };
+    fetchStub
+      .withArgs('/api/v1/mcp-servers')
+      .callsFake(async () =>
+        Response.json(['one', 'two'].map((id) => ({ ...row, id })))
+      );
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => (el as any).mcpServers.length === 2);
+    const second = (el as any).mcpServers[1];
+    (el as any).editingMCPServer = (el as any).mcpServers[0];
+    const update = (state: string | null) =>
+      el.shadowRoot!.querySelector('.main-column')!.dispatchEvent(
+        new CustomEvent('member-connections-changed', {
+          detail: [{ server_id: 'one', state, sign_in_error: 'invalid_scope' }],
+        })
+      );
+    update('reconnect_required');
+    expect((el as any).editingMCPServer.member_sign_in_error).to.equal(
+      'invalid_scope'
+    );
+    update(null);
+    expect((el as any).mcpServers[0].member_sign_in_error).to.be.null;
+    expect((el as any).editingMCPServer.member_connection_state).to.be.null;
+    expect((el as any).mcpServers[1]).to.equal(second);
+  });
+
+  for (const result of ['changed scope', 'unknown outcome']) {
+    it(`ignores the saved personal target on ${result}`, async () => {
+      sessionStorage.setItem('preloop.tools.mcpSetup', 'personal:calendar');
+      if (result === 'changed scope')
+        sessionStorage.setItem('preloop.tools.mcpSetup.scope', 'other');
+      const outcome = result === 'changed scope' ? 'failed' : 'unknown';
+      history.replaceState(
+        {},
+        '',
+        '/console/tools?connect=calendar&result=' + outcome
+      );
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      expect(el.shadowRoot!.querySelector('mcp-connection-setup')).to.be.null;
+      expect(sessionStorage.getItem('preloop.tools.mcpSetup')).to.be.null;
+    });
+  }
+
   it('keeps the directory and Your connections in sync after token changes', async () => {
     const server = {
       id: 'calendar',

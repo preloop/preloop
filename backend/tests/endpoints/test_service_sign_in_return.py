@@ -41,7 +41,7 @@ async def test_service_sign_in_return(
     monkeypatch.setenv("PRELOOP_URL", "https://example.com")
 
     response = await mcp_servers.mcp_server_oauth_callback(
-        Request({"type": "http", "headers": [], "query_string": b"state=fixture"}),
+        Request({"type": "http", "headers": []}),
         state="fixture",
         code=None if denied else "synthetic",
         error="access_denied" if denied else None,
@@ -50,7 +50,7 @@ async def test_service_sign_in_return(
         db=db_session,
     )
     path = (
-        f"/console/agents/{target}?tab=credentials&assign={server}"
+        f"/console/agents/{target}?tab=tools&assign={server}"
         if kind == "agent"
         else f"/console/settings/api-keys/{target}?assign={server}"
     )
@@ -58,8 +58,7 @@ async def test_service_sign_in_return(
         exchange.assert_not_awaited()
         store.complete.assert_not_called()
         assert response.status_code == 400
-        label = "Back to agent" if kind == "agent" else "Back to API key"
-        assert f'href="{path}">{label}</a>' in unescape(bytes(response.body).decode())
+        assert f'href="{path}"' in unescape(bytes(response.body).decode())
     else:
         exchange.assert_awaited_once()
         store.complete.assert_called_once_with(db_session, snapshot, {})
