@@ -10,12 +10,14 @@ import {
 } from './flow-execution-view';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
+  usePricedExecutions,
   FINISHED_EXECUTION,
   FINISHED_EXECUTION_COST,
   FINISHED_EXECUTION_TOOL_CALLS,
 } from './test-finished-execution';
 
 describe('FlowExecutionView', () => {
+  usePricedExecutions();
   let fetchStub: sinon.SinonStub;
   /** Held to keep the metadata-only gateway fetch in flight during a test. */
   let gatewayEventsGate: Promise<void> | null;
@@ -1087,6 +1089,8 @@ describe('FlowExecutionView', () => {
       element.remove();
       await element.updateComplete;
       parent.append(element);
+      // A detached view drops the previous membership's run and reads it again.
+      await waitUntil(() => view.execution?.id === 'exec-running');
       await element.updateComplete;
       const interval = view.durationTickIntervalId;
       expect(interval).to.be.a('number');
