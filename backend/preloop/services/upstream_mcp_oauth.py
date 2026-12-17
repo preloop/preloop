@@ -300,7 +300,7 @@ class OAuthHTTP:
                 raise OAuthError("OAuth challenge unavailable.") from None
         if response.status_code != 401:
             return ""
-        return response.headers.get("www-authenticate", "")
+        return str(response.headers.get("www-authenticate", ""))
 
     async def public_client_document(self, url: str) -> dict[str, Any]:
         """Read the exact public URL once without credentials or redirects."""
