@@ -58,10 +58,63 @@ export function savedShapes(
   return;
 }
 
+/**
+ * The measured rows of the last visit: the strip's width and each row's
+ * shape and height to a tenth of a pixel. No titles, ids or facts.
+ */
+export interface SavedSizes {
+  w: number;
+  rows: [string, number][];
+}
+
+/** The saved row heights of the last visit, or undefined when unusable. */
+export function savedSizes(
+  cache: ConsoleReadCache | undefined
+): SavedSizes | undefined {
+  const key = shapesKey(cache);
+  if (!key) return;
+  try {
+    const raw = JSON.parse(
+      localStorage.getItem(`${key}:size`) ?? 'null'
+    ) as SavedSizes | null;
+    if (
+      raw &&
+      Number.isInteger(raw.w) &&
+      raw.w > 0 &&
+      Array.isArray(raw.rows) &&
+      raw.rows.length <= NEEDS_YOU_LIMIT &&
+      raw.rows.every(
+        (r) =>
+          Array.isArray(r) &&
+          SHAPES.includes(r[0]) &&
+          Number.isFinite(r[1]) &&
+          r[1] > 0 &&
+          r[1] < 2000
+      )
+    )
+      return raw;
+  } catch {
+    /* A broken entry is the same as none. */
+  }
+  return;
+}
+
+function saveSizes(cache: ConsoleReadCache | undefined, sizes: SavedSizes) {
+  const key = shapesKey(cache);
+  if (!key) return;
+  try {
+    localStorage.setItem(`${key}:size`, JSON.stringify(sizes));
+  } catch {
+    /* Storage full or refused: the next visit falls back to the shapes. */
+  }
+}
+
 function saveShapes(cache: ConsoleReadCache | undefined, shapes: string[]) {
   const key = shapesKey(cache);
   if (!key) return;
   try {
+    // Nothing waiting or access ended: no measurement outlives the rows.
+    if (!shapes.length) localStorage.removeItem(`${key}:size`);
     localStorage.setItem(key, JSON.stringify(shapes));
   } catch {
     /* Storage full or refused: the next visit falls back to the count. */
@@ -91,6 +144,10 @@ export class InboxNeedsYou extends LitElement {
   @state() private partial = false;
   @state() private loaded = false;
   @state() private failed = false;
+  /** The last visit's measured rows, used only at the same strip width. */
+  private sizes?: SavedSizes;
+  private fit = false;
+  private observer?: ResizeObserver;
   private abort?: AbortController;
   /** The shapes came from the ordered page, not a guess. */
   private pageShapes = false;
@@ -102,6 +159,7 @@ export class InboxNeedsYou extends LitElement {
     // Nothing to reserve once the session or access ends: hide, rather
     // than hold a placeholder no read will fill.
     this.shapes = [];
+    this.sizes = undefined;
     this.pageShapes = false;
     this.total = 0;
     this.loaded = false;
@@ -372,6 +430,9 @@ export class InboxNeedsYou extends LitElement {
     window.addEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.addEventListener(INBOX_COUNT_EVENT, this.onCount);
     this.shapes = this.cache?.disposed ? [] : savedShapes(this.cache);
+    this.sizes = this.cache?.disposed ? undefined : savedSizes(this.cache);
+    this.observer = new ResizeObserver(() => this.measure());
+    this.observer.observe(this);
     this.pageShapes = false;
     const counts = this.cache?.peek<InboxCounts>(inboxCountKey({}))?.value;
     if (counts) this.reserve(counts);
@@ -419,6 +480,7 @@ export class InboxNeedsYou extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.unbind?.();
+    this.observer?.disconnect();
     this.clear();
     window.removeEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.removeEventListener(INBOX_COUNT_EVENT, this.onCount);
@@ -527,6 +589,7 @@ export class InboxNeedsYou extends LitElement {
       (this.loaded || this.failed)
     )
       this.dispatchEvent(new Event('inbox-ready'));
+    if (changed.has('rows') && this.loaded) this.measure();
   }
 
   private body(row: InboxRow): unknown {
@@ -596,7 +659,43 @@ export class InboxNeedsYou extends LitElement {
     >`;
   }
 
+  /** Remember the settled rows' heights at this width for the next visit. */
+  private measure(): void {
+    if (!this.loaded || this.failed || this.hidden || !this.total) return;
+    const rows = [
+      ...(this.shadowRoot?.querySelectorAll<HTMLElement>(
+        '.rows > article[data-id]'
+      ) ?? []),
+    ];
+    const w = Math.round(this.getBoundingClientRect().width);
+    if (!rows.length || !w) return;
+    saveSizes(this.cache, {
+      w,
+      rows: rows.map((a) => [
+        a.className,
+        // Tenths of a pixel: whole pixels would drift by the rounding.
+        Math.round(a.getBoundingClientRect().height * 10) / 10,
+      ]),
+    });
+  }
+
+  /** The prior height of a placeholder row, when width and shape match. */
+  private prior(shape: string, i: number): string | typeof nothing {
+    const saved = this.fit ? this.sizes?.rows[i] : undefined;
+    return saved?.[0] === shape
+      ? `box-sizing:border-box;height:${saved[1]}px`
+      : nothing;
+  }
+
   protected willUpdate(): void {
+    // The host's width does not depend on its rows: read it before paint.
+    if (!this.loaded && this.sizes)
+      this.fit =
+        Math.round(this.getBoundingClientRect().width) === this.sizes.w;
+    this.toggleAttribute(
+      'data-estimating',
+      !this.loaded && !this.failed && this.shapes === undefined
+    );
     // Nothing waiting and nothing to say: leave no gap on Home.
     this.hidden =
       (!this.failed && !this.loaded && this.shapes?.length === 0) ||
@@ -623,9 +722,10 @@ export class InboxNeedsYou extends LitElement {
             // Before the count arrives, three compact rows: the smallest
             // shape three items take, so the count only adds to it.
             (this.shapes ?? UNKNOWN_SHAPES).map(
-              (shape) =>
+              (shape, i) =>
                 html`<article
                   class=${shape}
+                  style=${this.prior(shape, i)}
                   data-skeleton-row
                   aria-hidden="true"
                 >
