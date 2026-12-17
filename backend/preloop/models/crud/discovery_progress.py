@@ -414,6 +414,44 @@ def _with_fleet(
     ).cte()
 
 
+INVENTORY_FILTERS = ("needs_decision", "not_allowed", "content_changed", "none")
+
+
+def _inventory(account: UUID, fingerprint: Any, verdict: str) -> Any:
+    """Match machines by the decision on their present extensions, in SQL.
+
+    The same verdicts as each row's ``extensions`` counts, so a filtered
+    machine always shows a matching count.
+    """
+    from preloop.models.crud import crud_discovered_extension
+
+    if verdict == "none":
+        return ~fingerprint.in_(
+            crud_discovered_extension.device_fingerprints(
+                account_id=account, verdict="present"
+            )
+        )
+    return fingerprint.in_(
+        crud_discovered_extension.device_fingerprints(
+            account_id=account, verdict=verdict, require_evidence=True
+        )
+    )
+
+
+def _inventory_totals(db: Session, account: UUID, source: Any) -> dict[str, int]:
+    """Count machines per inventory filter in the filtered scope."""
+    s = source.c
+    row = db.execute(
+        select(
+            *(
+                func.count().filter(_inventory(account, s.id, name))
+                for name in INVENTORY_FILTERS
+            )
+        ).select_from(source)
+    ).one()
+    return dict(zip(INVENTORY_FILTERS, (int(n) for n in row), strict=True))
+
+
 def device_facts(
     db: Session,
     user: models.User,
@@ -610,6 +648,8 @@ def progress(
         filters.append(s.runner_state == q.runner)
     if q.findings:
         filters.append(s.open_findings > 0)
+    if q.inventory:
+        filters.append(_inventory(account, s.id, q.inventory))
     if q.query:
         criteria = [
             s.label.icontains(q.query, autoescape=True),
@@ -644,6 +684,7 @@ def progress(
                 db, scoped, runners=runner_state is not None, findings=findings
             )
         )
+        result["inventory"] = _inventory_totals(db, account, scoped)
         if q.installation_id:
             result["decision_receipt"] = decision_for_installation(
                 db,

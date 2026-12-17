@@ -457,6 +457,45 @@ class CRUDDiscoveredExtension:
             ).all()
         ]
 
+    def device_fingerprints(
+        self,
+        *,
+        account_id: UUID,
+        verdict: str,
+        require_evidence: bool = False,
+    ) -> Any:
+        """Select the devices with a present extension in one verdict.
+
+        The statement is composable, so a paged device list filters and
+        counts by it in SQL instead of reading every device's counts.
+
+        Args:
+            account_id: Account whose reports count.
+            verdict: ``needs_decision``, ``not_allowed``, ``content_changed``
+                or ``present`` (any present extension).
+            require_evidence: Require readable hashes for exact approvals.
+
+        Returns:
+            A select of distinct ``workstation_fingerprint`` values.
+        """
+        model = models.DiscoveredExtension
+        query = (
+            select(model.workstation_fingerprint)
+            .where(model.account_id == account_id, model.present.is_(True))
+            .distinct()
+        )
+        if verdict == "present":
+            return query
+        state = effective_state_sql(require_evidence=require_evidence)
+        states = {
+            "needs_decision": tuple(EXTENSION_VERDICT_STATES["needs_decision"]),
+            "not_allowed": ("unapproved",),
+            "content_changed": ("content_changed",),
+        }[verdict]
+        return query.outerjoin(models.ExtensionApproval, approval_join()).where(
+            state.in_(states)
+        )
+
     def _count_legacy(self, db: Session, *, account_id: UUID) -> int:
         """Count present identities whose approval predates content pinning."""
         model = models.DiscoveredExtension
