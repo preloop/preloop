@@ -834,6 +834,15 @@ export class InboxNotice extends LitElement {
       </div>`;
   }
 
+  /** Focus the first way to act on the notice (a link before a dismissal). */
+  focusDecision(options?: FocusOptions): boolean {
+    const target =
+      this.renderRoot.querySelector<HTMLElement>('a[href]') ??
+      this.renderRoot.querySelector<HTMLElement>('sl-button:not([disabled])');
+    target?.focus(options);
+    return Boolean(target);
+  }
+
   render(): unknown {
     if (this.finding) return this.renderMcp();
     if (!this.row) return nothing;
