@@ -17,7 +17,7 @@ import {
   type ConnectionState,
 } from '../utils/mcp-sign-in';
 import { currentConsoleSession } from '../console-session';
-import { fetchWithAuth, getAccountAgent } from '../api';
+import { fetchWithAuth, getAccountAgent, onApiCachesInvalidated } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 
 interface Assignment {
@@ -270,10 +270,18 @@ export class UpstreamConnections extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.disposed = false;
-    this.release = currentConsoleSession()?.cache.onDispose(() => {
+    const retire = (): void => {
       this.disposed = true;
       this.clear();
+    };
+    const releaseSession = currentConsoleSession()?.cache.onDispose(retire);
+    const releaseApi = onApiCachesInvalidated((reason) => {
+      if (reason !== 'refresh') retire();
     });
+    this.release = () => {
+      releaseSession?.();
+      releaseApi();
+    };
     if (this.hasUpdated) this.requestUpdate('principalId');
   }
 
@@ -444,7 +452,10 @@ export class UpstreamConnections extends LitElement {
   }
 
   private async act(work: () => Promise<unknown>): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || !this.isConnected || this.disposed) return;
+    const previous = this.summary
+      ? [this.summary.id]
+      : this.rows.map((row) => row.server_id);
     let generation = this.generation;
     this.busy = true;
     this.error = '';
@@ -466,13 +477,16 @@ export class UpstreamConnections extends LitElement {
       if (this.principalId) {
         this.dispatchEvent(new Event('assignment-changed'));
       } else {
+        const states = new Map(
+          this.rows.map((row) => [row.server_id, row.state])
+        );
         this.dispatchEvent(
           new CustomEvent('member-connections-changed', {
             bubbles: true,
             composed: true,
-            detail: this.rows.map(({ server_id, state }) => ({
+            detail: previous.map((server_id) => ({
               server_id,
-              state,
+              state: states.get(server_id) ?? null,
             })),
           })
         );
@@ -575,6 +589,12 @@ export class UpstreamConnections extends LitElement {
   }
 
   private save(row: SignInTarget, form: HTMLFormElement): Promise<void> {
+    if (
+      !form.isConnected ||
+      this.editing !== row.server_id ||
+      !form.checkValidity()
+    )
+      return Promise.resolve();
     const data = new FormData(form);
     const token = data.get('token');
     if (this.principalId) {

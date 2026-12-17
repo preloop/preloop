@@ -59,6 +59,7 @@ export class McpConnectionSetup extends LitElement {
   @state() private discovery = false;
   @state() private managed = false;
   @property({ type: Boolean }) inventoryReady = false;
+  @property({ type: Boolean }) setupBlocked = false;
   @property({ type: Boolean }) loading = false;
   @property() assignedSlug = '';
   @property({ attribute: false }) assignments: MemberAccess['assignments'] = [];
@@ -76,6 +77,7 @@ export class McpConnectionSetup extends LitElement {
   @state() private clientError = false;
   @state() private checking = false;
   private generation = 0;
+  private refreshingFor: UserProfile | null = null;
 
   static styles = css`
     :host {
@@ -185,6 +187,7 @@ export class McpConnectionSetup extends LitElement {
         'sets',
         'loading',
         'inventoryReady',
+        'setupBlocked',
       ].some((key) => changed.has(key))
     ) {
       this.discovery = this.managed = false;
@@ -199,6 +202,9 @@ export class McpConnectionSetup extends LitElement {
     }
     if (
       changed.has('user') ||
+      !this.user?.id ||
+      this.user.enroll_only ||
+      this.personalServerId !== this.serverId ||
       !this.inventoryReady ||
       !this.servers.some(
         (s) =>
@@ -209,27 +215,47 @@ export class McpConnectionSetup extends LitElement {
           memberConnection(s.member_connection_state).action
       )
     ) {
+      if (this.personalServerId) this.send('setup-personal-finished');
       this.personalServerId = '';
     }
     if (changed.has('serverId')) {
       this.slug = this.selectionId = '';
       this.personalServerId = '';
+    }
+    if (
+      changed.has('serverId') ||
+      changed.has('user') ||
+      changed.has('memberAccess') ||
+      changed.has('assignedSlug') ||
+      changed.has('slug')
+    ) {
+      this.clientRevision++;
+      this.checking = false;
       this.clients = null;
       this.clientError = false;
     }
   }
 
   disconnectedCallback(): void {
+    this.generation++;
+    this.clientRevision++;
+    this.checking = false;
     this.discovery = this.managed = false;
     super.disconnectedCallback();
   }
 
   protected updated(changed: PropertyValues<this>): void {
     if (changed.has('user')) {
-      this.clients = null;
-      this.clientError = false;
-      void this.refreshAccess();
+      // The profile can expire while the guide's own refresh is in flight.
+      if (
+        !this.refreshingFor ||
+        this.refreshingFor.id !== this.user?.id ||
+        this.refreshingFor.account_id !== this.user?.account_id ||
+        this.refreshingFor.enroll_only !== this.user?.enroll_only
+      )
+        void this.refreshAccess();
     }
+    if (!this.loading) this.refreshingFor = null;
   }
 
   focusHeading(): void {
@@ -244,12 +270,12 @@ export class McpConnectionSetup extends LitElement {
     return !!this.user && hasPermission(this.user.permissions, permission);
   }
 
-  private async refreshAccess(): Promise<void> {
+  private async refreshAccess(request?: Promise<ToolSet[]>): Promise<void> {
     const generation = ++this.generation;
     this.sets = null;
     this.setStatus = 'loading';
     if (!this.user || this.user.enroll_only) return;
-    await toolSetRequest<ToolSet[]>()
+    await (request ?? toolSetRequest<ToolSet[]>())
       .then((sets) => {
         if (generation !== this.generation) return;
         if (!Array.isArray(sets)) {
@@ -258,6 +284,8 @@ export class McpConnectionSetup extends LitElement {
         }
         this.sets = sets;
         this.setStatus = 'ready';
+        if (!request && this.isConnected)
+          this.dispatchEvent(new CustomEvent('setup-sets', { detail: sets }));
       })
       .catch((error: unknown) => {
         if (generation !== this.generation) return;
@@ -268,14 +296,14 @@ export class McpConnectionSetup extends LitElement {
       });
   }
 
+  private clientRevision = 0;
+
   private async checkClient(): Promise<void> {
     if (this.checking || !this.user) return;
-    const user = this.user;
-    const userId = user.id;
+    const revision = ++this.clientRevision;
+    const userId = this.user.id;
     const current = (): boolean =>
-      this.memberAccess === undefined
-        ? this.user?.id === userId
-        : this.user === user;
+      this.isConnected && revision === this.clientRevision;
     this.checking = true;
     this.clientError = false;
     try {
@@ -288,7 +316,7 @@ export class McpConnectionSetup extends LitElement {
         this.clientError = true;
       }
     } finally {
-      this.checking = false;
+      if (current()) this.checking = false;
     }
   }
 
@@ -476,9 +504,12 @@ export class McpConnectionSetup extends LitElement {
   }
 
   private async refresh(): Promise<void> {
-    if (this.loading) return;
-    this.send('setup-refresh');
-    await this.refreshAccess();
+    if (this.loading || !this.user || this.user.enroll_only) return;
+    // The guide and the saved-set editor must see the same refresh.
+    this.refreshingFor = this.user;
+    const sets = toolSetRequest<ToolSet[]>('', 'GET', undefined, 'no-store');
+    this.dispatchEvent(new CustomEvent('setup-refresh', { detail: sets }));
+    await this.refreshAccess(sets);
   }
 
   private renderScope(tools: ToolWithRules[], sets: ToolSet[]) {
@@ -600,10 +631,16 @@ export class McpConnectionSetup extends LitElement {
     ) {
       return 'Connect this service for discovery first.';
     }
+    if (
+      server.connection_mode === 'per_member' &&
+      server.member_connection_state == null
+    )
+      return 'Your connection status is unavailable. Refresh setup status.';
     if (server.connection_mode === 'per_member' && !member?.connected)
       return 'Authorize your own provider sign-in first.';
     if (!discovered)
       return 'Enable or discover at least one tool for this service.';
+    if (this.setupBlocked) return 'Check tool set access before connecting.';
     if (!eligible)
       return 'No tools from this service are confirmed in all your assigned sets. Check What you can call or ask an account admin.';
     if (this.setStatus === 'loading') return 'Checking tool set access…';
@@ -654,6 +691,7 @@ export class McpConnectionSetup extends LitElement {
               <preloop-deploy-wizard
                 .initialPath=${'custom'}
                 .initialUsage=${'mcp'}
+                .initialSet=${set ?? null}
                 .initialSetSlug=${set?.slug ?? ''}
                 .initialSetId=${set?.id ?? ''}
                 .discovery=${this.discovery}

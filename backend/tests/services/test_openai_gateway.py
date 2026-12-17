@@ -8,7 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.models.api_usage import ApiUsage
 from preloop.models.models.runtime_session import RuntimeSession
 from preloop.models.crud import (
@@ -25,6 +27,7 @@ from preloop.services.model_gateway_errors import ModelGatewayAPIError
 from preloop.services.openai_gateway import OpenAIGatewayService
 from preloop.services.openai_gateway import LiteLLMModelGatewayBackend
 from preloop.services.secret_service import CredentialRefreshError
+from tests.flow_fixtures import flow_run
 
 
 @pytest.fixture(autouse=True)
@@ -718,7 +721,9 @@ def test_create_response_requires_gateway_enabled_default_when_model_omitted(
     mock_completion.assert_not_called()
 
 
-def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
+def test_create_response_normalizes_and_calls_litellm(
+    db_session: Session, test_user: models.User
+) -> None:
     """Responses API should normalize input and return OpenAI-style response output."""
     ai_model = crud_ai_model.create_with_account(
         db=db_session,
@@ -741,23 +746,9 @@ def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
             },
             "is_default": True,
         },
-        account_id=test_user.account_id,
+        account_id=str(test_user.account_id),
     )
-    from preloop.models import crud, models
-
-    flow = crud.CRUDBase(models.Flow).create(
-        db_session,
-        obj_in=dict(
-            account_id=test_user.account_id,
-            name="Test Flow",
-            prompt_template="",
-            agent_config={},
-        ),
-        commit=False,
-    )
-    run = crud.CRUDBase(models.FlowExecution).create(
-        db_session, obj_in=dict(flow_id=flow.id, status="RUNNING"), commit=False
-    )
+    flow, execution = flow_run(db_session, test_user.account_id)
     runtime_api_key, _ = crud_api_key.create_runtime_key(
         db_session,
         name="Gateway Runtime Token",
@@ -771,16 +762,16 @@ def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
                     session_source_type="custom",
                     session_source_id="gateway-test-session",
                     runtime_principal_type="flow_execution",
-                    runtime_principal_id=str(run.id),
-                    runtime_principal_name="Test Flow",
+                    runtime_principal_id=str(execution.id),
+                    runtime_principal_name=str(flow.name),
                     started_at=ai_model.created_at,
                     last_activity_at=ai_model.created_at,
                 ).id
             ),
             "runtime_principal": {
                 "type": "flow_execution",
-                "id": str(run.id),
-                "name": "Test Flow",
+                "id": str(execution.id),
+                "name": flow.name,
             },
         },
     )
@@ -842,8 +833,8 @@ def test_create_response_normalizes_and_calls_litellm(db_session, test_user):
     # The endpoint returns this as X-Preloop-Usage-Id for smoke checks.
     assert service.last_usage_id == str(usage_row.id)
     assert usage_row.runtime_principal_type == "flow_execution"
+    assert usage_row.runtime_principal_id == str(execution.id)
     assert usage_row.runtime_principal_name == "Test Flow"
-    assert usage_row.runtime_principal_id == str(run.id)
 
 
 def test_create_response_uses_litellm_pricing_when_metadata_missing(

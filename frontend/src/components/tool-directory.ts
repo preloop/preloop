@@ -1,7 +1,7 @@
 import { css, html, nothing, unsafeCSS, type LitElement } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import { toolsLayout } from './tools-route';
-import { fetchWithAuth, getUserProfile } from '../api';
+import { fetchWithAuth, getUserProfile, type UserProfile } from '../api';
 import { currentConsoleSession } from '../console-session';
 import { knownState, type ConnectionState } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
@@ -104,7 +104,7 @@ export async function withMemberStates<
     MCPServer,
     'id' | 'status' | 'is_shared' | 'member_connection_state'
   > & { connection_mode?: string },
->(servers: T[], signal: AbortSignal): Promise<T[]> {
+>(servers: T[], signal: AbortSignal, viewer?: UserProfile): Promise<T[]> {
   const session = currentConsoleSession();
   const missing = servers.filter(
     (row) =>
@@ -114,18 +114,20 @@ export async function withMemberStates<
       row.status !== 'disabled' &&
       row.member_connection_state === undefined
   );
-  if (!session?.enabled || signal.aborted || !missing.length) return servers;
+  if ((!session?.enabled && !viewer) || signal.aborted || !missing.length)
+    return servers;
   const targets = new Set(missing);
   try {
-    const user = await getUserProfile();
-    const scope = session.cache.scope;
+    const user = viewer ?? (await getUserProfile());
+    const scope = session?.cache.scope;
     if (
       signal.aborted ||
-      session.cache.disposed ||
+      session?.cache.disposed ||
       !user?.id ||
       user.enroll_only ||
-      user.id !== scope.effectivePerson ||
-      user.account_id !== scope.account
+      (scope &&
+        (user.id !== scope.effectivePerson ||
+          user.account_id !== scope.account))
     )
       return servers;
     const suffix =
@@ -136,7 +138,7 @@ export async function withMemberStates<
       '/upstream-connections' + suffix,
       { signal, cache: 'no-store' }
     );
-    if (signal.aborted || session.cache.disposed) return servers;
+    if (signal.aborted || session?.cache.disposed) return servers;
     const states = new Map(
       own
         .filter((row) => knownState(row.state))

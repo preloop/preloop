@@ -11,6 +11,7 @@ import './upstream-connections';
 import type { MCPServer } from './mcp-server-card';
 import './preloop-deploy-wizard';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import type { ToolSet } from '../services/tool-sets';
 import type { ConsoleSession } from '../console-session';
 import { knownState, type ConnectionState } from '../utils/mcp-sign-in';
 import { request } from './tool-directory';
@@ -202,6 +203,7 @@ export class MCPSetupDialog extends LitElement {
   @property() inheritedSlug = '';
   @property() setSlug = '';
   @property() setId = '';
+  @property({ attribute: false }) selectedSet: ToolSet | null = null;
   @property() setName = '';
   @property() setupBlocker = '';
   @property({ type: Boolean }) open = false;
@@ -225,7 +227,9 @@ export class MCPSetupDialog extends LitElement {
     if (changed.has('open')) this.scopeChanged = false;
     else if (
       this.open &&
-      ['setSlug', 'setId', 'inheritedSlug'].some((key) => changed.has(key))
+      ['setSlug', 'setId', 'inheritedSlug', 'selectedSet'].some((key) =>
+        changed.has(key)
+      )
     )
       this.scopeChanged = true;
     if ((changed.has('open') && !this.open) || this.blocker) {
@@ -241,6 +245,7 @@ export class MCPSetupDialog extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.open = false;
     this.generation++;
     this.key = this.error = '';
     this.pending = this.custom = this.discovery = false;
@@ -303,7 +308,7 @@ export class MCPSetupDialog extends LitElement {
       label="Connect an agent"
       ?open=${this.open}
       @sl-hide=${(event: Event) => {
-        if (event.target === event.currentTarget)
+        if (this.isConnected && event.target === event.currentTarget)
           this.dispatchEvent(new CustomEvent('close'));
       }}
     >
@@ -315,6 +320,7 @@ export class MCPSetupDialog extends LitElement {
                 initial-path="custom"
                 initial-usage="mcp"
                 .discovery=${this.discovery && (!!this.setSlug || !this.inheritedSlug)}
+                .initialSet=${this.selectedSet}
                 .initialSetSlug=${this.setSlug}
                 .initialSetId=${this.setId}
                 @deploy-cancel=${() => (this.custom = false)}
@@ -326,6 +332,7 @@ export class MCPSetupDialog extends LitElement {
   }
 
   private renderClientSetup() {
+    if (!this.open) return nothing;
     const personal = this.servers.filter(
       (server) =>
         server.connection_mode === 'per_member' &&

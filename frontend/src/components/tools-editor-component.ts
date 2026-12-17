@@ -1256,6 +1256,12 @@ export class ToolsEditorComponent extends LitElement {
   private _renderGroupActions(group: ToolGroup, readOnly: boolean) {
     const server = group.server;
     const discovery = server?.connection_mode === 'per_member';
+    const canEdit =
+      (!discovery || this.canManageDiscovery) && this.can('edit_mcp_servers');
+    const canScan =
+      server?.status !== 'disabled' &&
+      (!discovery || this.canManageDiscovery) &&
+      this.can('manage_mcp_servers');
     return html` ${
       group.type === 'imported' &&
       this.mode === 'global' &&
@@ -1281,12 +1287,10 @@ export class ToolsEditorComponent extends LitElement {
       server &&
       this.mode === 'global' &&
       !readOnly &&
-      [
-        'edit_mcp_servers',
-        'manage_mcp_servers',
-        'delete_mcp_servers',
-        'manage_tools',
-      ].some((p) => this.can(p))
+      (canEdit ||
+        canScan ||
+        this.can('delete_mcp_servers') ||
+        this.can('manage_tools'))
         ? html`
             <div
               class="section-actions"
@@ -1314,10 +1318,9 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    this.can('edit_mcp_servers') &&
+                    canEdit &&
                     server.auth_type === 'oauth' &&
-                    server.status !== 'disabled' &&
-                    (!discovery || this.canManageDiscovery)
+                    server.status !== 'disabled'
                       ? html`
                           <sl-menu-item
                             data-testid=${discovery ? 'discovery-connect' : 'oauth-connect'}
@@ -1349,10 +1352,7 @@ export class ToolsEditorComponent extends LitElement {
                       : ''
                   }
                   ${
-                    this.can('manage_mcp_servers') &&
-                    server?.status !== 'disabled' &&
-                    (server?.connection_mode !== 'per_member' ||
-                      this.canManageDiscovery)
+                    canScan
                       ? html`<sl-menu-item
                           data-action="refresh"
                           aria-label="Refresh tools"
@@ -1372,8 +1372,7 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    this.can('edit_mcp_servers') &&
-                    (!discovery || this.canManageDiscovery)
+                    canEdit
                       ? html`<sl-menu-item
                           data-action="edit"
                           aria-label=${`Edit server ${group.name}`}

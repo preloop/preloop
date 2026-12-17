@@ -234,6 +234,25 @@ describe('MCP connection setup', () => {
     expect(copy(el)).to.be.null;
   });
 
+  for (const change of ['server', 'member', 'inventory']) {
+    it(`closes the old personal panel on a change of ${change}`, async () => {
+      const el = await mount(user, {
+        ...server,
+        connection_mode: 'per_member',
+        member_connection_state: 'connected',
+      });
+      button(el, 'Manage my provider sign-in')!.click();
+      await el.updateComplete;
+      const panel = () => el.shadowRoot!.querySelector('upstream-connections');
+      expect(panel()).to.exist;
+      if (change === 'server') el.serverId = 'other';
+      if (change === 'member') el.user = { ...user, id: 'other' };
+      if (change === 'inventory') el.inventoryReady = false;
+      await el.updateComplete;
+      expect(panel()).to.be.null;
+    });
+  }
+
   it('can retry without waiting for the abandoned callback to expire', async () => {
     const el = await mount(
       user,
@@ -365,6 +384,24 @@ describe('MCP connection setup', () => {
     await waitUntil(() => content(el).includes(readSet.name));
     expect(content(el)).not.to.contain('tool sets could not be loaded');
   });
+
+  for (const change of ['service', 'account']) {
+    it(`ignores client activity from a previous ${change}`, async () => {
+      let finish!: (response: Response) => void;
+      fetch
+        .withArgs('/api/v1/connected-mcp-clients')
+        .callsFake(() => new Promise((resolve) => (finish = resolve)));
+      const el = await mount();
+      const pending = el['checkClient']();
+      await waitUntil(() => !!finish);
+      if (change === 'service') el.serverId = 'next';
+      else el.user = { ...user, account_id: 'next' };
+      await el.updateComplete;
+      finish(json([{ client_name: 'Old client', user_id: user.id }]));
+      await pending;
+      expect(el['clients']).to.equal(null);
+    });
+  }
 
   it('recovers from a temporary client activity failure on retry', async () => {
     let fail = true;

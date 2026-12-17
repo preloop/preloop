@@ -273,6 +273,17 @@ def db_session(db_engine) -> Generator[Session, None, None]:
     connection.close()
 
 
+@pytest.fixture
+def realtime_reads(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run realtime lookups in separate sessions that can see the test rows."""
+    bind = db_session.get_bind()
+
+    def sessions() -> Generator[Session, None, None]:
+        yield Session(bind=bind, join_transaction_mode="create_savepoint")
+
+    monkeypatch.setattr("preloop.services.db_executor.get_db_session", sessions)
+
+
 @pytest.fixture(scope="function")
 def test_user(db_session: Session) -> User:
     """Create and persist a test user for authentication with owner role."""

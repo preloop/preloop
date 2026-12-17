@@ -814,6 +814,15 @@ export class MCPServerForm extends LitElement {
 
   async handleSave(connect = false) {
     if (this.isLoading || this.oauthConnecting || this.probing) return;
+    if (
+      !this.canManageDiscovery &&
+      (this.connectionMode === 'per_member' ||
+        this.server?.connection_mode === 'per_member')
+    ) {
+      this.errorMessage =
+        'An account administrator must configure individual sign-in.';
+      return;
+    }
     const connectRequested = connect === true;
     this.isLoading = true;
     this.errorMessage = '';

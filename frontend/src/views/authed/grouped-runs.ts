@@ -957,7 +957,13 @@ export class ConsoleRunsPage extends LitElement {
 
   private async stop(run: RunRow): Promise<void> {
     if (!this.canExecute || this.pending.has(run.id)) return;
-    if (!(await confirmStopExecution({ flow_name: run.flow_name }))) return;
+    if (
+      !(await confirmStopExecution(
+        { flow_name: run.flow_name },
+        this.lifetime.signal
+      ))
+    )
+      return;
     if (
       !this.canExecute ||
       !this.isConnected ||
@@ -980,13 +986,16 @@ export class ConsoleRunsPage extends LitElement {
 
   private async again(run: RunRow): Promise<void> {
     if (!this.canExecute || this.pending.has(run.id)) return;
-    const confirmed = await confirmRetryExecution({
-      status: run.status,
-      flow_name: run.flow_name,
-      failure_category: run.failure_category,
-      agent_type: run.agent_type ?? undefined,
-      model_name: run.model_alias ?? undefined,
-    });
+    const confirmed = await confirmRetryExecution(
+      {
+        status: run.status,
+        flow_name: run.flow_name,
+        failure_category: run.failure_category,
+        agent_type: run.agent_type ?? undefined,
+        model_name: run.model_alias ?? undefined,
+      },
+      this.lifetime.signal
+    );
     if (
       !confirmed ||
       this.cache.disposed ||

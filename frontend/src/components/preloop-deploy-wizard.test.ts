@@ -12,7 +12,28 @@ import { getUserProfile, invalidateUserProfileCache } from '../api';
 import { Router } from '../router';
 import type { PreloopDeployWizard } from './preloop-deploy-wizard';
 
+const memberProfile = {
+  id: 'member-a',
+  account_id: 'workspace',
+  permissions: null,
+};
+
 describe('PreloopDeployWizard custom agent path', () => {
+  function stubProfile(admin = false): void {
+    fetchStub
+      .withArgs(sinon.match(/\/auth\/users\/me$/))
+      .callsFake(async () =>
+        Response.json({ ...memberProfile, is_account_owner: admin })
+      );
+  }
+
+  function stubChoices(): sinon.SinonStub {
+    stubProfile(true);
+    return fetchStub.withArgs(
+      sinon.match(/\/(tool-sets(\/callers)?|tools\/summary|mcp-servers)$/)
+    );
+  }
+
   let fetchStub: sinon.SinonStub;
   let confirmStub: sinon.SinonStub;
 
@@ -28,6 +49,8 @@ describe('PreloopDeployWizard custom agent path', () => {
           headers: { 'Content-Type': 'application/json' },
         })
     );
+    invalidateUserProfileCache();
+    stubProfile();
     confirmStub = sinon.stub(window, 'confirm');
   });
 
@@ -283,6 +306,12 @@ describe('PreloopDeployWizard custom agent path', () => {
     return findCardByText(el, 'In my own application');
   }
 
+  async function enterCustom(el: PreloopDeployWizard): Promise<void> {
+    (await findCustomCard(el))!.click();
+    await el.updateComplete;
+    await waitUntil(() => !(el as any).customChoicesLoading);
+  }
+
   it('choose screen shows two cards: govern existing and deploy new', async () => {
     const el = await createWizard();
     expect((el as any).onboardingPath).to.equal('choose');
@@ -398,20 +427,9 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   async function governAs(permissions: string[]) {
     invalidateUserProfileCache();
-    fetchStub.callsFake(async (input: RequestInfo | URL) => {
-      const body = String(input).includes('/auth/users/me')
-        ? {
-            id: 'user-1',
-            username: 'jane',
-            email: 'jane@example.com',
-            permissions,
-          }
-        : [];
-      return new Response(JSON.stringify(body), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    });
+    fetchStub
+      .withArgs(sinon.match(/\/auth\/users\/me$/))
+      .callsFake(async () => Response.json({ ...memberProfile, permissions }));
     const el = (await fixture(
       html`<preloop-deploy-wizard
         initial-path="govern"
@@ -478,33 +496,30 @@ describe('PreloopDeployWizard custom agent path', () => {
   });
 
   it('happy path: registers, mints credential, and keeps the key separate from the example', async () => {
-    const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
-
-    el.isAdmin = true;
-    await waitUntil(
-      () => !(el as any).customChoicesLoading && (el as any).choicesReady
-    );
-    (el as any).customOwners = [{ id: 'member-1', name: 'Team member' }];
-    (el as any).customOwner = 'member-1';
-    (el as any).customTools = [{ name: 'list_projects', source: 'builtin' }];
-    (el as any).customSets = [
-      {
-        id: 'set-1',
-        slug: 'support',
-        enabled: true,
-        include_builtins: true,
-        members: [],
-      },
-    ];
-    stubApi({
-      agentId: 'agent-xyz',
-      token: 'pl_gw_TESTTOKEN',
-      selection: el['customSets'][0],
-      owners: ['member-1'],
+    const selection = {
+      id: 'set-1',
+      name: 'Support',
+      slug: 'support',
+      enabled: true,
+      include_builtins: true,
+      members: [],
+    };
+    stubApi({ agentId: 'agent-xyz', token: 'pl_gw_TESTTOKEN', selection });
+    stubChoices().callsFake(async (url: string) => {
+      if (url.endsWith('/tool-sets/callers'))
+        return Response.json([
+          { kind: 'users', id: 'member-1', name: 'Team member' },
+        ]);
+      if (url.endsWith('/tool-sets')) return Response.json([selection]);
+      return Response.json([{ name: 'list_projects', source: 'builtin' }]);
     });
-    (el as any).selectCustomSet('set-1');
+    const el = await createWizard();
+    await enterCustom(el);
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[value="member-1"]'));
+    enter(root, '[label="Owner"]', 'member-1');
+    enter(root, '[label="Tool set"]', 'set-1');
+    await waitUntil(() => !(el as any).catalogueLoading);
     (el as any).customDisplayName = 'Support agent';
     await (el as any).handleCustomRegister();
     await el.updateComplete;
@@ -578,8 +593,7 @@ describe('PreloopDeployWizard custom agent path', () => {
   it('revokes an unpresented key if the wizard closes mid-mint', async () => {
     const el = await createWizard();
     stubApi({ onMint: () => el.remove() });
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
     (el as any).customDisplayName = 'Application';
     await (el as any).handleCustomRegister();
     expect((el as any).customCredentialToken).to.equal(null);
@@ -596,8 +610,7 @@ describe('PreloopDeployWizard custom agent path', () => {
   it('base_url is built from window.location.origin and carried on a copy button', async () => {
     stubApi();
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
     (el as any).customDisplayName = 'A';
     await (el as any).handleCustomRegister();
     await el.updateComplete;
@@ -626,8 +639,7 @@ describe('PreloopDeployWizard custom agent path', () => {
   it('register failure shows an inline error and allows retry', async () => {
     stubApi({ failRegister: true });
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
 
     (el as any).customDisplayName = 'A';
     await (el as any).handleCustomRegister();
@@ -648,8 +660,7 @@ describe('PreloopDeployWizard custom agent path', () => {
   it('mint failure shows an inline error', async () => {
     stubApi({ failMint: true });
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
 
     (el as any).customDisplayName = 'A';
     await (el as any).handleCustomRegister();
@@ -663,8 +674,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     it(`${failure}: rolls back the just-registered agent so it is not orphaned`, async () => {
       stubApi({ agentId: 'agent-orphan', [failure]: true });
       const el = await createWizard();
-      (await findCustomCard(el))!.click();
-      await el.updateComplete;
+      await enterCustom(el);
       (el as any).customDisplayName = 'A';
       (el as any).aiModels = [gatewayModel('m-1', 'gpt-5', 'gpt-5')];
       (el as any).customSelectedModelIds = ['m-1'];
@@ -687,8 +697,7 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   it('blocks register when the display name is empty', async () => {
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
 
     (el as any).customDisplayName = '   ';
     await (el as any).handleCustomRegister();
@@ -704,8 +713,7 @@ describe('PreloopDeployWizard custom agent path', () => {
   it('back from result confirms before discarding the token; cancel keeps it', async () => {
     stubApi({ token: 'pl_gw_KEEP' });
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
     (el as any).customDisplayName = 'A';
     await (el as any).handleCustomRegister();
     await el.updateComplete;
@@ -729,8 +737,7 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   it('back from the name substep returns to the govern sub-choice', async () => {
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
     expect((el as any).onboardingPath).to.equal('custom');
 
     (el as any).handleBack();
@@ -746,9 +753,8 @@ describe('PreloopDeployWizard custom agent path', () => {
     models: Record<string, unknown>[]
   ): Promise<PreloopDeployWizard> {
     const el = await createWizard();
+    await enterCustom(el);
     (el as any).aiModels = models;
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
     (el as any).customDisplayName = 'Support agent';
     (el as any).handleCustomContinueToModels();
     await el.updateComplete;
@@ -816,7 +822,8 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   for (const unavailable of ['tools/summary', 'mcp-servers']) {
     it(`keeps registration available without ${unavailable}`, async () => {
-      fetchStub.callsFake(async (url: string) => {
+      stubApi();
+      stubChoices().callsFake(async (url: string) => {
         if (url.endsWith('/' + unavailable))
           return new Response(null, { status: 403 });
         if (url.endsWith('/tool-sets/callers'))
@@ -872,7 +879,7 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   it('checks effective access on the set selected in Tools and resets acknowledgement on change', async () => {
     const set = { enabled: true, members: [], include_builtins: true };
-    fetchStub.callsFake(async (url: string) => {
+    stubChoices().callsFake(async (url: string) => {
       if (url.endsWith('/tool-sets'))
         return Response.json([
           { ...set, id: '1', name: 'Reads', slug: 'reads', read_only: true },
@@ -914,7 +921,9 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   it('keeps agent fields through set cancellation, a failed save and creation', async () => {
     let attempts = 0;
-    fetchStub.callsFake(async (url: string, init?: RequestInit) => {
+    let saved: unknown;
+    stubApi();
+    stubChoices().callsFake(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/tool-sets/callers'))
         return Response.json([{ kind: 'users', id: 'member', name: 'Member' }]);
       if (url.endsWith('/tools/summary'))
@@ -925,12 +934,10 @@ describe('PreloopDeployWizard custom agent path', () => {
             { detail: 'Slug already taken' },
             { status: 409 }
           );
-        return Response.json({
-          ...JSON.parse(init.body as string),
-          id: 'new-set',
-        });
+        saved = { ...JSON.parse(init.body as string), id: 'new-set' };
+        return Response.json(saved);
       }
-      return Response.json([]);
+      return Response.json(saved ? [saved] : []);
     });
     const el = await fixture<PreloopDeployWizard>(
       html`<preloop-deploy-wizard
@@ -1121,8 +1128,7 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   it('renders the optional tags input on the name substep', async () => {
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
-    await el.updateComplete;
+    await enterCustom(el);
     expect((el as any).customSubStep).to.equal('name');
 
     const tagsInput = el.shadowRoot?.querySelector('sl-input[name="tags"]');
@@ -1512,6 +1518,9 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
           headers: { 'Content-Type': 'application/json' },
         })
     );
+    fetchStub
+      .withArgs(sinon.match(/\/auth\/users\/me$/))
+      .callsFake(async () => Response.json(memberProfile));
   });
 
   afterEach(() => {
