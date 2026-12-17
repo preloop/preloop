@@ -1,10 +1,9 @@
 """Grouped gateway spend for the Spend page.
 
 One aggregate per dimension (person, agent, flow, model) over the selected
-window and the equal prior window, read in a single pass. Every usage row is
-one ``api_usage`` id, so a row counts once however many groups or retries
-reference the same piece of work. Rows with no owner in a dimension form the
-``None`` group, which keeps unassigned work in the total.
+window and the equal prior window. Each usage id counts once however many
+groups or retries reference the same piece of work. Unassigned work and
+withheld identities share the ``None`` group so totals still reconcile.
 """
 
 from __future__ import annotations
@@ -22,6 +21,7 @@ from preloop.models.crud.api_usage import (
     unpriced_execution_condition,
 )
 from preloop.models.crud.fleet_work import ASSIGNED_LINKS
+from preloop.models.crud.spend_visibility import ordinary_usage
 
 SpendDimension = Literal["person", "agent", "flow", "model"]
 
@@ -36,7 +36,9 @@ def _naive(value: datetime) -> datetime:
     return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _key_and_label(dimension: SpendDimension) -> tuple[Any, Any, list[Any]]:
+def _key_and_label(
+    dimension: SpendDimension, account_id: str, selection: Any
+) -> tuple[Any, Any, list[Any]]:
     """Return the group key, its label expression and outer joins."""
     usage = models.ApiUsage
     if dimension == "person":
@@ -52,16 +54,21 @@ def _key_and_label(dimension: SpendDimension) -> tuple[Any, Any, list[Any]]:
             ],
         )
     if dimension == "agent":
+        visible = and_(
+            usage.runtime_principal_id.is_not(None),
+            ordinary_usage(account_id, selection),
+        )
         return (
-            usage.runtime_principal_id,
-            func.max(usage.runtime_principal_name),
+            case((visible, usage.runtime_principal_id)),
+            func.max(case((visible, usage.runtime_principal_name))),
             [],
         )
     if dimension == "flow":
         flow = models.Flow
+        visible = ordinary_usage(account_id, selection)
         return (
-            cast(usage.flow_id, String),
-            func.max(flow.name),
+            case((visible, cast(usage.flow_id, String))),
+            func.max(case((visible, flow.name))),
             [
                 (
                     flow,
@@ -101,7 +108,14 @@ def spend_groups(
     """
     usage = models.ApiUsage
     start, end, prior_start = _naive(start), _naive(end), _naive(prior_start)
-    key, label, joins = _key_and_label(dimension)
+    selection = and_(
+        gateway_action_condition(),
+        usage.account_id == account_id,
+        exclude_customer_overhead_condition(),
+        usage.timestamp >= prior_start,
+        usage.timestamp < end,
+    )
+    key, label, joins = _key_and_label(dimension, account_id, selection)
     current = and_(usage.timestamp >= start, usage.timestamp < end)
     prior = and_(usage.timestamp >= prior_start, usage.timestamp < start)
     unpriced = unpriced_execution_condition()
@@ -124,13 +138,7 @@ def spend_groups(
     for target, condition in joins:
         query = query.outerjoin(target, condition)
     rows = (
-        query.filter(
-            gateway_action_condition(),
-            usage.account_id == account_id,
-            exclude_customer_overhead_condition(),
-            usage.timestamp >= prior_start,
-            usage.timestamp < end,
-        )
+        query.filter(selection)
         .group_by(key)
         .having(func.count(usage.id).filter(current) > 0)
         .all()
@@ -215,6 +223,14 @@ def group_work(
         else_=func.concat("request:", cast(usage.id, String)),
     )
     unpriced = unpriced_execution_condition()
+    selection = and_(
+        gateway_action_condition(),
+        usage.account_id == account_id,
+        exclude_customer_overhead_condition(),
+        usage.timestamp >= _naive(start),
+        usage.timestamp < _naive(end),
+        _group_condition(dimension, key),
+    )
     base = (
         db.query(
             unit.label("unit"),
@@ -230,24 +246,21 @@ def group_work(
             func.max(usage.timestamp).label("last_at"),
         )
         .outerjoin(
+            models.FlowExecution, models.FlowExecution.id == usage.flow_execution_id
+        )
+        .outerjoin(
             attribution,
             and_(
                 attribution.account_id == usage.account_id,
                 attribution.execution_id == usage.flow_execution_id,
+                attribution.flow_id == models.FlowExecution.flow_id,
                 attribution.link.in_(ASSIGNED_LINKS),
             ),
         )
         .outerjoin(
             flow, and_(flow.id == usage.flow_id, flow.account_id == usage.account_id)
         )
-        .filter(
-            gateway_action_condition(),
-            usage.account_id == account_id,
-            exclude_customer_overhead_condition(),
-            usage.timestamp >= _naive(start),
-            usage.timestamp < _naive(end),
-            _group_condition(dimension, key),
-        )
+        .filter(selection, ordinary_usage(account_id, selection))
         .group_by(unit)
     )
     total = base.order_by(None).count()
@@ -520,6 +533,13 @@ def _traffic_query(
     usage = models.ApiUsage
     flow = models.Flow
     key = models.ApiKey
+    selection = and_(
+        gateway_action_condition(),
+        usage.account_id == account_id,
+        exclude_customer_overhead_condition(),
+        usage.timestamp >= _naive(start),
+        usage.timestamp < _naive(end),
+    )
     query = (
         db.query(*columns)
         .select_from(usage)
@@ -529,13 +549,7 @@ def _traffic_query(
         .outerjoin(
             key, and_(key.id == usage.api_key_id, key.account_id == usage.account_id)
         )
-        .filter(
-            gateway_action_condition(),
-            usage.account_id == account_id,
-            exclude_customer_overhead_condition(),
-            usage.timestamp >= _naive(start),
-            usage.timestamp < _naive(end),
-        )
+        .filter(selection)
     )
     if result == "rate_limited":
         query = query.filter(usage.status_code == 429)
@@ -567,7 +581,12 @@ def _traffic_query(
                 cast(usage.id, String).ilike(pattern),
             )
         )
-    return query
+    candidates = (
+        query.with_entities(usage.runtime_session_id)
+        .filter(usage.runtime_session_id.is_not(None))
+        .statement
+    )
+    return query.filter(ordinary_usage(account_id, selection, candidates=candidates))
 
 
 def list_traffic(
@@ -584,7 +603,7 @@ def list_traffic(
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """List every gateway request in a window, newest first.
+    """List reportable gateway requests in a window, newest first.
 
     Unlike the interaction search this reads the usage rows themselves, so
     requests whose content was never captured are listed too.

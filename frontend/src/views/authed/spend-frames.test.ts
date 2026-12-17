@@ -32,6 +32,14 @@ describe('Spend and Gateway traffic frames', () => {
   let previous: string;
 
   beforeEach(() => {
+    const cache = new ConsoleReadCache({
+      person: 'self',
+      effectivePerson: 'self',
+      scope: 'scope',
+      accessRevision: '1',
+      account: 'account',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
     previous = location.href;
@@ -46,6 +54,7 @@ describe('Spend and Gateway traffic frames', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
     fetchStub.restore();
     resetConsolePreferencesForTest();
     history.replaceState({}, '', previous);
