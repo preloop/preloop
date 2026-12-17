@@ -7,7 +7,23 @@ import type {
   SpeechRecognitionLike,
 } from './speech-capture';
 
+/** Permission and recognition can change independently. */
+export class FakeMicrophonePermission
+  extends EventTarget
+  implements PermissionStatus
+{
+  readonly name = 'microphone' as PermissionName;
+  onchange = null;
+  state: PermissionState = 'prompt';
+
+  change(state: PermissionState): void {
+    this.state = state;
+    this.dispatchEvent(new Event('change'));
+  }
+}
+
 export class FakeRecognition implements SpeechRecognitionLike {
+  static permission = new FakeMicrophonePermission();
   static instances: FakeRecognition[] = [];
   static get last(): FakeRecognition | undefined {
     return FakeRecognition.instances[FakeRecognition.instances.length - 1];
@@ -68,6 +84,13 @@ export function installFakeRecognition(): () => void {
     Object.getOwnPropertyDescriptor(window, 'SpeechRecognition'),
     Object.getOwnPropertyDescriptor(window, 'webkitSpeechRecognition'),
   ] as const;
+  const permissions = Object.getOwnPropertyDescriptor(navigator, 'permissions');
+  const permission = new FakeMicrophonePermission();
+  FakeRecognition.permission = permission;
+  Object.defineProperty(navigator, 'permissions', {
+    configurable: true,
+    value: { query: async () => permission },
+  });
   FakeRecognition.instances = [];
   Object.defineProperty(window, 'SpeechRecognition', {
     configurable: true,
@@ -75,6 +98,9 @@ export function installFakeRecognition(): () => void {
     value: FakeRecognition,
   });
   return () => {
+    if (permissions)
+      Object.defineProperty(navigator, 'permissions', permissions);
+    else Reflect.deleteProperty(navigator, 'permissions');
     for (const [name, old] of [
       ['SpeechRecognition', saved[0]],
       ['webkitSpeechRecognition', saved[1]],

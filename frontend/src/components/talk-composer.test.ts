@@ -2515,6 +2515,99 @@ describe('talk-composer remote control parity', () => {
       expect(byId(el, 'composer-voice-server')).to.exist;
     });
 
+    it('leaves the classic composer permission flow unchanged', async () => {
+      setConsoleSession({ enabled: false, permissions: null, cache });
+      const query = sinon.spy(navigator.permissions, 'query');
+      const el = await mount(agent());
+      mic(el).click();
+      await el.updateComplete;
+      expect(query.called).to.be.false;
+      expect(shown(el)).to.contain('Allow the microphone');
+      expect(mic(el).getAttribute('variant')).to.equal('danger');
+      mic(el).click();
+      expect(FakeRecognition.last!.aborted).to.equal(1);
+    });
+
+    it('never restores a draft cleared while dictation was starting', async () => {
+      FakeRecognition.permission.state = 'granted';
+      const el = await mount(agent());
+      await type(el, 'typed');
+      mic(el).click();
+      await el.updateComplete;
+      const r = FakeRecognition.last!;
+      // Sending or recalling history can replace the draft without sl-input.
+      await type(el, '');
+      r.say('late');
+      r.end();
+      await el.updateComplete;
+      expect(message(el)).to.equal('');
+      expect(r.aborted).to.equal(1);
+      expect(shown(el)).not.to.contain('Waiting for dictation');
+    });
+
+    it('allows manual Stop with an unsupported query and respects a denied retry', async () => {
+      const query = sinon
+        .stub(navigator.permissions, 'query')
+        .rejects(new TypeError());
+      const el = await mount(agent());
+      mic(el).click();
+      await el.updateComplete;
+      expect(shown(el)).to.contain('Waiting for dictation');
+      expect(mic(el).getAttribute('variant')).to.equal('default');
+      expect(mic(el).getAttribute('aria-label')).to.equal('Stop dictation');
+      mic(el).click();
+      await el.updateComplete;
+      expect(FakeRecognition.last!.aborted).to.equal(1);
+      query.restore();
+      FakeRecognition.permission.state = 'denied';
+      mic(el).click();
+      await Promise.resolve();
+      await el.updateComplete;
+      expect(shown(el)).to.contain('Microphone access is blocked');
+      expect(byId(el, 'composer-voice-server')).to.be.null;
+      expect(recorder.requests()).to.equal(0);
+    });
+
+    it('keeps the mic neutral and recovers when a grant never starts recognition', async () => {
+      const el = await mount(agent());
+      await type(el, 'typed');
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      mic(el).click();
+      await el.updateComplete;
+      FakeRecognition.permission.change('granted');
+      window.dispatchEvent(new Event('focus'));
+      await el.updateComplete;
+      const waiting = shown(el);
+      const variant = mic(el).getAttribute('variant');
+      const pressed = mic(el).getAttribute('aria-pressed');
+      clock.tick(22_300);
+      clock.restore();
+      await el.updateComplete;
+      expect(shown(el)).to.contain('Dictation didn’t start');
+      expect(waiting).to.contain('Microphone allowed');
+      expect(waiting).not.to.contain('Listening');
+      expect(variant).to.equal('default');
+      expect(pressed).to.equal('false');
+      expect(message(el)).to.equal('typed');
+      expect(mic(el).closest('sl-tooltip')!.disabled).to.be.true;
+      expect(byId(el, 'composer-voice-server')).to.exist;
+      await type(el, 'edited');
+      byId(el, 'composer-voice-retry')!.click();
+      const retry = FakeRecognition.last!;
+      retry.allow();
+      await el.updateComplete;
+      expect(mic(el).getAttribute('variant')).to.equal('danger');
+      retry.say('and spoken');
+      retry.end();
+      await el.updateComplete;
+      expect(message(el)).to.equal('edited and spoken');
+      expect(recorder.requests()).to.equal(0);
+      expect(uploads()).to.be.empty;
+      expect(controlCalls(fetchStub)).to.be.empty;
+    });
+
     for (const reason of ['Stop', 'aborted', 'stall']) {
       it(`recovers from an empty ${reason} without end or an upload`, async () => {
         const el = await mount(agent());

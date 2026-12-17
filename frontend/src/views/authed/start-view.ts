@@ -31,6 +31,7 @@ import {
   serverTranscriptionAllowed,
   SpeechCapture,
   speechRecognition,
+  startupMessage,
   watchPageLeave,
   type CaptureSnapshot,
 } from '../../utils/speech-capture';
@@ -215,6 +216,10 @@ export class StartView extends LitElement {
         flex-basis: 100%;
       }
       @media (max-width: 767px), (pointer: coarse) {
+        .dictation {
+          /* Leave room for the retry row without scrolling on expiry. */
+          scroll-margin-block-end: var(--sl-spacing-x-large);
+        }
         .mic,
         .voice .look {
           min-width: 44px;
@@ -374,6 +379,7 @@ export class StartView extends LitElement {
   }
 
   private onWords(value: string): void {
+    if (this.voice?.phase === 'starting') this.stopListening();
     this.words = value;
   }
 
@@ -429,6 +435,15 @@ export class StartView extends LitElement {
     this.draftBeforeVoice = this.words;
     this.leftDuringVoice = false;
     this.capture.start();
+    // Reveal the field and its feedback together on the initiating tap.
+    // The shell's scrollport already excludes the tabs and safe area.
+    void this.updateComplete.then(() => {
+      if (!this.isConnected || !this.voice) return;
+      this.renderRoot.querySelector('.dictation')?.scrollIntoView({
+        block: 'nearest',
+        behavior: 'instant',
+      });
+    });
   }
 
   private get offerRecording(): boolean {
@@ -478,7 +493,7 @@ export class StartView extends LitElement {
                   this.startCapture();
                   this.renderRoot
                     .querySelector<HTMLButtonElement>('.mic')
-                    ?.focus();
+                    ?.focus({ preventScroll: true });
                 }}
               >
                 Try again
@@ -517,7 +532,7 @@ export class StartView extends LitElement {
         : nothing;
     const line =
       voice.phase === 'starting'
-        ? 'Allow the microphone when the browser asks. Listening starts after that.'
+        ? startupMessage(voice.permission)
         : voice.phase === 'listening'
           ? 'Listening. Speak, then press the microphone again to stop.'
           : voice.phase === 'stopping'
@@ -568,6 +583,7 @@ export class StartView extends LitElement {
   private renderSay(): unknown {
     const matches = matchOutcomes(this.words);
     const canSpeak = Boolean(speechRecognition());
+    const live = this.voice?.phase === 'listening';
     let hint: unknown =
       'Your browser matches words to the five outcomes without a model.';
     if (this.words.trim() && !matches.length)
@@ -586,7 +602,7 @@ export class StartView extends LitElement {
           maxlength="500"
           placeholder="Hold refunds over £100"
           .value=${this.words}
-          ?readonly=${this.listening}
+          ?readonly=${this.listening && this.voice?.phase !== 'starting'}
           @input=${(e: Event) =>
             this.onWords((e.target as HTMLInputElement).value)}
           @keydown=${(e: KeyboardEvent) => {
@@ -599,10 +615,13 @@ export class StartView extends LitElement {
                 class="mic"
                 type="button"
                 aria-label=${this.listening ? 'Stop dictation' : 'Dictate'}
-                aria-pressed=${this.listening ? 'true' : 'false'}
+                aria-pressed=${live ? 'true' : 'false'}
                 @click=${this.listen}
               >
-                <sl-icon name="mic" aria-hidden="true"></sl-icon>
+                <sl-icon
+                  name=${this.voice?.phase === 'starting' ? 'stop-fill' : 'mic'}
+                  aria-hidden="true"
+                ></sl-icon>
               </button>`
             : nothing
         }
@@ -679,7 +698,7 @@ export class StartView extends LitElement {
               <button class="look" type="button" @click=${this.lookAround}>
                 Look around first
               </button>
-              ${this.renderSay()}`
+              <div class="dictation">${this.renderSay()}</div>`
       }
     </div>`;
   }
