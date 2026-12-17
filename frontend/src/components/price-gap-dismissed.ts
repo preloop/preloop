@@ -1,5 +1,6 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
@@ -79,6 +80,7 @@ export class PriceGapDismissed extends LitElement {
       [role='alert'],
       [role='status'] {
         margin: var(--sl-spacing-x-small) 0;
+        overflow-wrap: anywhere;
       }
     `,
   ];
@@ -132,6 +134,12 @@ export class PriceGapDismissed extends LitElement {
     this.message = '';
   }
 
+  /** Losing spend access also removes any alias in the restore receipt. */
+  private readFailed(error: unknown): void {
+    if (error instanceof PriceGapError && error.status === 403) this.clear();
+    else this.failed = true;
+  }
+
   /**
    * Read this person's count of dismissed price notices, and the rows only
    * while the list is open. Rows come from the server 50 at a time, so an
@@ -159,11 +167,7 @@ export class PriceGapDismissed extends LitElement {
       if (rows) this.gaps = page.items.filter((gap) => gap.dismissed);
     } catch (error) {
       if (controller.signal.aborted || generation !== this.generation) return;
-      // Access gone: show nothing rather than a list the person may not see.
-      if (error instanceof PriceGapError && error.status === 403) {
-        this.gaps = [];
-        this.total = null;
-      } else this.failed = true;
+      this.readFailed(error);
     } finally {
       if (generation === this.generation) this.loading = false;
     }
@@ -190,9 +194,9 @@ export class PriceGapDismissed extends LitElement {
         ...page.items.filter((gap) => gap.dismissed && !seen.has(gap.id)),
       ];
       this.total = page.total;
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted || generation !== this.generation) return;
-      this.failed = true;
+      this.readFailed(error);
     } finally {
       if (generation === this.generation) this.loading = false;
     }
@@ -224,6 +228,9 @@ export class PriceGapDismissed extends LitElement {
     const busy = new Set(this.busy);
     busy.delete(gap.id);
     this.busy = busy;
+    // Check focus at reply time. The person may have moved to another row.
+    const focused =
+      this.shadowRoot?.activeElement?.closest('li')?.dataset.id === gap.id;
     if (outcome === 'restored') {
       this.gaps = this.gaps.filter((g) => g.id !== gap.id);
       if (this.total !== null) this.total = Math.max(0, this.total - 1);
@@ -234,14 +241,19 @@ export class PriceGapDismissed extends LitElement {
       } finally {
         this.announcing = false;
       }
-      return;
+    } else {
+      this.message =
+        outcome === 'refused'
+          ? 'Could not restore this notice. It stays dismissed for you.'
+          : 'It is not known whether this notice was restored. Checking again.';
+      // Re-read so the list shows what the server holds now.
+      if (outcome === 'unknown') void this.load();
     }
-    this.message =
-      outcome === 'refused'
-        ? 'Could not restore this notice. It stays dismissed for you.'
-        : 'It is not known whether this notice was restored. Checking again.';
-    // Re-read so the list shows what the server holds now.
-    if (outcome === 'unknown') void this.load();
+    // A removed row must never leave Enter aimed at another Restore button.
+    if (focused && outcome !== 'refused') {
+      await this.updateComplete;
+      this.renderRoot.querySelector<HTMLElement>('[role="status"]')?.focus();
+    }
   }
 
   render(): unknown {
@@ -255,11 +267,7 @@ export class PriceGapDismissed extends LitElement {
         Unpriced models you dismissed. Others still see them, and a new unpriced
         request or a change shows them again.
       </p>
-      ${
-        this.message
-          ? html`<p role="status" aria-live="polite">${this.message}</p>`
-          : nothing
-      }
+      <p role="status" aria-live="polite" tabindex="-1">${this.message}</p>
       ${
         this.open && this.loading && !this.gaps.length
           ? html`<ul aria-busy="true" aria-label="Loading dismissed notices">
@@ -269,7 +277,9 @@ export class PriceGapDismissed extends LitElement {
               )}
             </ul>`
           : html`<ul>
-              ${this.gaps.map(
+              ${repeat(
+                this.gaps,
+                (gap) => gap.id,
                 (gap) =>
                   html`<li data-id=${gap.id}>
                     <span class="alias">${gap.model_alias}</span>

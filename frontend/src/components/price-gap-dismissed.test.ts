@@ -1,9 +1,10 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { sendKeys } from '@web/test-runner-commands';
+import { sendKeys, setViewport } from '@web/test-runner-commands';
 import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import './price-gap-dismissed';
 import type { PriceGapDismissed } from './price-gap-dismissed';
 import './price-gap-fix';
@@ -186,12 +187,122 @@ describe('price-gap-dismissed', () => {
     expect(element.shadowRoot!.querySelector('li[data-id]')).not.to.exist;
   });
 
+  it('keeps a second Enter from restoring the next notice', async () => {
+    items = [gap('example/one', true), gap('example/two', true)];
+    const element = await mount();
+    await open(element);
+    const root = element.shadowRoot!;
+    root.querySelector<HTMLElement>('li sl-button')!.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => text(element).includes('shows in your Inbox again'));
+    await sendKeys({ press: 'Enter' });
+    expect(deletes()).to.deep.equal([
+      '/api/v1/console/price-gaps/dismissals/price:example/one',
+    ]);
+    expect(root.activeElement?.getAttribute('role')).to.equal('status');
+    expect(root.activeElement?.matches(':focus-visible')).to.equal(true);
+    expect(root.querySelector('.alias')!.textContent).to.equal('example/two');
+    await sendKeys({ press: 'Tab' });
+    expect(root.activeElement).to.equal(
+      root.querySelector<HTMLElement>('li sl-button')
+    );
+  });
+
+  it('keeps focus on a different row chosen during a pending restore', async () => {
+    items = [gap('example/one', true), gap('example/two', true)];
+    let finish!: (response: Response) => void;
+    restoreReply = () => new Promise((resolve) => (finish = resolve));
+    const element = await mount();
+    await open(element);
+    const root = element.shadowRoot!;
+    const [first, second] = root.querySelectorAll<HTMLElement>('li sl-button');
+    first.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => deletes().length === 1);
+    second.focus();
+    finish(json(null, 204));
+    await waitUntil(() => text(element).includes('shows in your Inbox again'));
+    expect(second.matches(':focus-within')).to.equal(true);
+    expect(second.getAttribute('aria-label')).to.equal('Restore example/two');
+  });
+
+  for (const [kind, alias] of [
+    ['Latin', 'X'.repeat(255)],
+    ['Unicode', 'a/?#%' + '𐐷'.repeat(250)],
+  ]) {
+    it(`wraps a 255-character ${kind} alias in the row and restore status`, async () => {
+      await loadShoelaceTokens();
+      expect(Array.from(alias)).to.have.length(255);
+      items = [gap(alias, true), gap('example/next', true)];
+      const element = await mount();
+      // Like the shell, this scroller can overflow even when the document fits.
+      const scroller = element.parentElement!;
+      scroller.style.overflow = 'auto';
+      await open(element);
+      const root = element.shadowRoot!;
+      const check = async (
+        target: HTMLElement,
+        expected: string
+      ): Promise<void> => {
+        expect(target.textContent).to.equal(expected);
+        for (const width of [390, 820, 1280, 1440]) {
+          await setViewport({ width, height: width === 390 ? 844 : 900 });
+          for (const box of [
+            document.documentElement,
+            document.body,
+            scroller,
+            target,
+            ...root.querySelectorAll('li'),
+          ]) {
+            expect(
+              box.scrollWidth,
+              `${box.localName} at ${width}`
+            ).to.be.at.most(box.clientWidth);
+          }
+          const range = document.createRange();
+          range.selectNodeContents(target);
+          const bounds = target.getBoundingClientRect();
+          const lines = [...range.getClientRects()];
+          expect(lines.length).to.be.greaterThan(1);
+          for (const line of lines) {
+            expect(line.left).to.be.at.least(bounds.left - 1);
+            expect(line.right).to.be.at.most(bounds.right + 1);
+            expect(line.top).to.be.at.least(bounds.top - 1);
+            expect(line.bottom).to.be.at.most(bounds.bottom + 1);
+          }
+        }
+      };
+      try {
+        await check(root.querySelector<HTMLElement>('.alias')!, alias);
+        const restore = root.querySelector<HTMLElement>('li sl-button')!;
+        expect(restore.getAttribute('aria-label')).to.equal(`Restore ${alias}`);
+        restore.click();
+        await waitUntil(() =>
+          text(element).includes('shows in your Inbox again')
+        );
+        await check(
+          root.querySelector<HTMLElement>('[role="status"]')!,
+          `${alias} shows in your Inbox again.`
+        );
+        expect(deletes()).to.deep.equal([
+          `/api/v1/console/price-gaps/dismissals/price:${alias}`,
+        ]);
+      } finally {
+        await setViewport({ width: 1280, height: 900 });
+      }
+    });
+  }
+
   it('keeps the notice dismissed when the restore is refused', async () => {
     restoreReply = () => json({ detail: 'no' }, 403);
     const element = await mount();
     await open(element);
-    element.shadowRoot!.querySelector<HTMLElement>('li sl-button')!.click();
+    const restore =
+      element.shadowRoot!.querySelector<HTMLElement>('li sl-button')!;
+    restore.focus();
+    await sendKeys({ press: 'Enter' });
     await waitUntil(() => text(element).includes('It stays dismissed for you'));
+    expect(element.shadowRoot!.activeElement).to.equal(restore);
     expect(element.shadowRoot!.querySelector('li[data-id]')).to.exist;
   });
 
@@ -203,11 +314,32 @@ describe('price-gap-dismissed', () => {
     };
     const element = await mount();
     await open(element);
-    element.shadowRoot!.querySelector<HTMLElement>('li sl-button')!.click();
+    const root = element.shadowRoot!;
+    root.querySelector<HTMLElement>('li sl-button')!.focus();
+    await sendKeys({ press: 'Enter' });
     await waitUntil(() => text(element).includes('not known whether'));
     await waitUntil(() => !element.shadowRoot!.querySelector('li[data-id]'));
+    expect(root.activeElement?.getAttribute('role')).to.equal('status');
     expect(text(element)).not.to.contain('shows in your Inbox again');
   });
+
+  for (const read of ['refresh', 'next page']) {
+    it(`clears the restore status and rows on a denied ${read}`, async () => {
+      items = Array.from({ length: 51 }, (_, i) => gap(`example/${i}`, true));
+      const element = await mount();
+      await open(element);
+      const root = element.shadowRoot!;
+      root.querySelector<HTMLElement>('li sl-button')!.click();
+      await waitUntil(() =>
+        text(element).includes('shows in your Inbox again')
+      );
+      fetchStub.callsFake(async () => json({}, 403));
+      if (read === 'refresh') await element.load();
+      else root.querySelector<HTMLElement>('details > sl-button')!.click();
+      await waitUntil(() => !root.querySelector('details'));
+      expect(text(element)).not.to.contain('example/');
+    });
+  }
 
   it('shows nothing without spend access and clears on a new identity', async () => {
     const none = await mount(['view_agents']);
