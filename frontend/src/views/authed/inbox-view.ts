@@ -17,6 +17,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import {
   dismissAttentionItem,
   getUserProfile,
@@ -195,7 +196,18 @@ export class InboxView extends LitElement {
   /** A visible status that is not the end: a failed or fruitless scan. */
   @state() private reviewShown = false;
   private reviewBusy = false;
+  /** A press is reading more pages: the visible and spoken busy cue. */
+  @state() private reviewLoading = false;
+  /**
+   * Ids that followed the row last shown, and its position, so the next
+   * press continues from the same place after a decided row leaves the list.
+   */
+  private reviewFollow: string[] = [];
+  private reviewPos = -1;
   private reviewToken = 0;
+  /** The header is pinned to the top while the list scrolls under it. */
+  @state() private stuck = false;
+  private headerHeight = 0;
   @state() private reviewSaid = '';
   @state() private notice = '';
   @state() private linkedFinding?: LinkedFinding;
@@ -281,6 +293,7 @@ export class InboxView extends LitElement {
     const port =
       this.assignedSlot?.closest<HTMLElement>('.main-content') ?? undefined;
     if (port === this.scroller) return;
+    this.releaseScroller();
     (this.scroller ?? window).removeEventListener('scroll', this.onScroll);
     if (this.scroller) this.observer.unobserve(this.scroller);
     this.scroller = port;
@@ -290,10 +303,40 @@ export class InboxView extends LitElement {
     });
   }
 
+  /**
+   * Keep what scrolls into view (a revealed row, a control reached by Tab)
+   * clear of the pinned header, and draw its edge only once rows pass
+   * under it.
+   */
+  private syncHeader(): void {
+    const header = this.renderRoot.querySelector<HTMLElement>('header');
+    const port = this.scroller;
+    if (!header || !port) return;
+    const height = Math.ceil(header.getBoundingClientRect().height);
+    if (height !== this.headerHeight) {
+      this.headerHeight = height;
+      port.style.scrollPaddingTop = `${height}px`;
+    }
+    const top = `${-(parseFloat(getComputedStyle(port).paddingTop) || 0)}px`;
+    if (header.style.getPropertyValue('--inbox-header-top') !== top)
+      header.style.setProperty('--inbox-header-top', top);
+    const stuck =
+      port.scrollTop > 0 &&
+      header.getBoundingClientRect().top - port.getBoundingClientRect().top < 1;
+    if (stuck !== this.stuck) this.stuck = stuck;
+  }
+
+  private releaseScroller(): void {
+    if (this.headerHeight)
+      this.scroller?.style.removeProperty('scroll-padding-top');
+    this.headerHeight = 0;
+  }
+
   private scheduleWindow = (): void => {
     if (this.frame || !this.isConnected) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
+      this.syncHeader();
       const list = this.renderRoot.querySelector<HTMLElement>('.list');
       if (!list || !this.pager) return;
       this.bindViewport();
@@ -340,11 +383,27 @@ export class InboxView extends LitElement {
       .page {
         padding: 0 0 var(--sl-spacing-3x-large);
       }
+      /* Title and count on the left, actions on the right. The header stays
+         at the top of the page while the list scrolls under it, so Review
+         next is in reach however far a press has moved down the list. */
       header {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: var(--sl-spacing-medium);
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-auto-columns: auto;
+        align-items: start;
+        column-gap: var(--sl-spacing-medium);
+        position: sticky;
+        /* The page scroller pins sticky boxes inside its top padding; the
+           view sets this to minus that padding so the header meets the
+           top edge and nothing shows above it. */
+        top: var(--inbox-header-top, 0);
+        z-index: 2;
+        margin-top: calc(-1 * var(--sl-spacing-x-small));
+        padding: var(--sl-spacing-x-small) 0;
+        background: var(--console-page);
+      }
+      header.stuck {
+        box-shadow: 0 1px 0 var(--console-hairline);
       }
       /* A heading focused on arrival is a reading position, not a control. */
       h1[tabindex]:focus,
@@ -359,14 +418,18 @@ export class InboxView extends LitElement {
         outline: none;
       }
       .state {
+        grid-area: 2 / 1;
         margin-top: 4px;
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
         min-height: 1.5em;
         min-inline-size: min(21ch, 100%);
       }
-      header > div:first-child {
-        flex: 1;
+      .review-shown sl-spinner {
+        font-size: var(--console-text-meta);
+        --track-width: 2px;
+        vertical-align: -0.125em;
+        margin-inline-end: var(--sl-spacing-x-small);
       }
       /* Reserve the right edge for the secondary link while the first
          page determines whether there is a primary action. */
@@ -375,6 +438,10 @@ export class InboxView extends LitElement {
       }
       .header-actions > * {
         flex-shrink: 0;
+        grid-row: 1 / span 2;
+      }
+      h1 {
+        grid-area: 1 / 1;
       }
       .header-actions sl-dropdown {
         display: none;
@@ -518,9 +585,13 @@ export class InboxView extends LitElement {
         text-align: left;
         cursor: pointer;
       }
-      .row:hover,
-      article.current .row {
+      /* Hover tints; the row Review next last opened carries an accent
+         edge instead, so the two never look alike. */
+      .row:hover {
         background: var(--console-hover-tint);
+      }
+      article.current .row {
+        box-shadow: inset 2px 0 0 var(--sl-color-primary-600);
       }
       .row:focus-visible {
         outline: 2px solid var(--sl-color-primary-600);
@@ -679,10 +750,19 @@ export class InboxView extends LitElement {
           padding: 0 0 var(--sl-spacing-x-large);
         }
         header {
-          gap: var(--sl-spacing-x-small);
+          grid-template-columns: minmax(0, 1fr) repeat(2, auto);
+          column-gap: var(--sl-spacing-x-small);
         }
+        /* Below the title and the actions, the count line has the full
+           width, so a status stays on one line instead of pushing the
+           list down. */
         .state {
+          grid-column: 1 / -1;
+          grid-row: 2;
           min-inline-size: 0;
+        }
+        .header-actions > * {
+          grid-row: 1;
         }
         .header-actions sl-dropdown {
           display: inline-block;
@@ -872,6 +952,7 @@ export class InboxView extends LitElement {
     clearTimeout(this.searchTimer);
     this.setFinding(undefined);
     this.permissions = undefined;
+    this.releaseScroller();
     if (this.ownCache) this.cache?.dispose();
   }
 
@@ -1222,7 +1303,7 @@ export class InboxView extends LitElement {
         this.expanded = new Set(back?.expanded ?? [target.id]);
         // The opened row counts as shown: the first Review next moves on.
         if (target.eligible && this.filters.state === 'waiting')
-          this.reviewAt = target.id;
+          this.markReviewed(target.id);
         if (linked) {
           const index = pager.rows.indexOf(target);
           this.filtersOpen = back?.filtersOpen ?? this.filtersOpen;
@@ -1353,10 +1434,39 @@ export class InboxView extends LitElement {
   private resetReview(): void {
     this.reviewToken++;
     this.reviewBusy = false;
+    this.reviewLoading = false;
     this.reviewAt = undefined;
+    this.reviewFollow = [];
+    this.reviewPos = -1;
     this.reviewEnd = false;
     this.reviewShown = false;
     this.reviewSaid = '';
+  }
+
+  /** Remember the row just shown and what followed it in the list. */
+  private markReviewed(id: string): void {
+    const rows = this.pager?.rows ?? [];
+    const index = rows.findIndex((row) => row.id === id);
+    this.reviewAt = id;
+    this.reviewPos = index;
+    this.reviewFollow = rows.slice(index + 1).map((row) => row.id);
+  }
+
+  /**
+   * Index of the row last shown. When it left the list (decided, then
+   * refreshed away) the press continues before the first row that followed
+   * it, so it never jumps back to the top of the queue.
+   */
+  private reviewAnchor(rows: InboxRow[]): number {
+    if (this.reviewAt === undefined) return -1;
+    const at = rows.findIndex((row) => row.id === this.reviewAt);
+    if (at >= 0) return at;
+    const position = new Map(rows.map((row, i) => [row.id, i]));
+    for (const id of this.reviewFollow) {
+      const next = position.get(id);
+      if (next !== undefined) return next - 1;
+    }
+    return Math.min(this.reviewPos, rows.length) - 1;
   }
 
   /**
@@ -1373,8 +1483,10 @@ export class InboxView extends LitElement {
     const pager = this.pager;
     if (!pager || this.reviewBusy) return;
     const token = this.reviewToken;
+    const cache = this.cache;
+    // A refused read (lost access) disposes the cache: the press is over.
     const live = (): boolean =>
-      this.pager === pager && this.reviewToken === token;
+      this.pager === pager && this.reviewToken === token && !cache?.disposed;
     if (this.filters.state === 'decided') {
       const latest = pager.rows[0];
       if (latest) await this.reveal(latest, 0, live);
@@ -1383,15 +1495,25 @@ export class InboxView extends LitElement {
     this.reviewBusy = true;
     try {
       const after = (): number => {
-        const from = this.reviewEnd
-          ? -1
-          : pager.rows.findIndex((row) => row.id === this.reviewAt);
+        const from = this.reviewEnd ? -1 : this.reviewAnchor(pager.rows);
         return pager.rows.findIndex((row, i) => i > from && row.eligible);
       };
+      // Say at once that the press is working, and drop the stale
+      // "Reviewing ..." text, whenever it has to wait for a read.
+      const loading = (): void => {
+        this.reviewLoading = true;
+        this.reviewSaid = 'Loading more items…';
+      };
       // A read already in flight (scrolling, refresh) may hold the next row.
-      if (pager.loading) await pager.settled();
+      if (pager.loading) {
+        loading();
+        await pager.settled();
+      }
       // The status asked for another press after a failed read: retry it.
-      if (pager.pageFailed && this.reviewShown) await pager.retry();
+      if (pager.pageFailed && this.reviewShown) {
+        loading();
+        await pager.retry();
+      }
       if (!live()) return;
       let index = after();
       let reads = 0;
@@ -1402,35 +1524,38 @@ export class InboxView extends LitElement {
         reads < REVIEW_SCAN_PAGES
       ) {
         reads++;
+        loading();
         await pager.loadMore();
         if (pager.loading) await pager.settled();
         if (!live()) return;
         index = after();
       }
       const target = pager.rows[index];
+      if (!live()) return;
       if (!target) {
         if (pager.pageFailed) {
-          this.reviewSaid =
-            'Could not load more items. Press Review next to try again.';
+          this.reviewSaid = 'Could not load more items.';
         } else if (pager.hasMore) {
-          this.reviewSaid =
-            'None of the next items can be reviewed here. Press Review next to keep looking.';
+          this.reviewSaid = 'None of the next items can be reviewed here.';
         } else {
           this.reviewEnd = true;
-          this.reviewSaid =
-            'No more items to review. Press Back to first to start again.';
+          this.reviewSaid = 'No more items to review.';
           return;
         }
         this.reviewShown = true;
         return;
       }
-      this.reviewAt = target.id;
+      this.markReviewed(target.id);
       this.reviewEnd = false;
       this.reviewShown = false;
       this.reviewSaid = `Reviewing ${target.title}`;
       await this.reveal(target, index, live);
     } finally {
-      if (this.reviewToken === token) this.reviewBusy = false;
+      if (this.reviewToken === token) {
+        this.reviewBusy = false;
+        this.reviewLoading = false;
+        if (!live()) this.reviewSaid = '';
+      }
     }
   }
 
@@ -1753,16 +1878,34 @@ export class InboxView extends LitElement {
       this.permissions !== undefined &&
       hasPermission(this.permissions, 'view_approvals');
     const href = inboxHref({ ...this.filters, kind: 'approvals' });
-    return html`<header>
-      <div>
-        <h1 tabindex="-1">Inbox</h1>
-        <div class="state" role="status">${this.sentence()}</div>
-        <div class="review-said" role="status" aria-live="polite">
-          ${this.reviewEnd || this.reviewShown ? this.reviewSaid : nothing}<span
-            class="sr-only"
-            >${this.reviewEnd || this.reviewShown ? nothing : this.reviewSaid}</span
-          >
-        </div>
+    // A press that is reading, failed, found nothing or reached the end says
+    // so in the line under the title, in place of the count (which the list
+    // repeats), so the tabs and the list below never move.
+    const shown = this.reviewLoading || this.reviewEnd || this.reviewShown;
+    const label = decided
+      ? 'Open latest'
+      : this.reviewEnd
+        ? 'Back to first'
+        : this.reviewShown
+          ? this.pager?.pageFailed
+            ? 'Try again'
+            : 'Keep looking'
+          : 'Review next';
+    return html`<header class=${this.stuck ? 'stuck' : ''}>
+      <h1 tabindex="-1">Inbox</h1>
+      <div class="state">
+        <span role="status" class=${shown ? 'sr-only' : ''}
+          >${shown ? nothing : this.sentence()}</span
+        >${
+          shown
+            ? html`<span class="review-shown" aria-hidden="true"
+                >${this.reviewLoading ? html`<sl-spinner></sl-spinner>` : nothing}${this.reviewSaid}</span
+              >`
+            : nothing
+        }
+      </div>
+      <div class="review-said sr-only" role="status" aria-live="polite">
+        ${this.reviewSaid}
       </div>
       <div class="header-actions">
         ${
@@ -1770,14 +1913,9 @@ export class InboxView extends LitElement {
             ? html`<sl-button
                 variant="primary"
                 size="medium"
+                aria-busy=${this.reviewLoading ? 'true' : 'false'}
                 @click=${() => this.reviewNext()}
-                >${
-                  decided
-                    ? 'Open latest'
-                    : this.reviewEnd
-                      ? 'Back to first'
-                      : 'Review next'
-                }</sl-button
+                >${label}</sl-button
               >`
             : nothing
         }
