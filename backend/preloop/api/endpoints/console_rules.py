@@ -77,6 +77,45 @@ def require(db: Session, user: models.User, permission: str) -> None:
         raise HTTPException(403, "An account admin can review your access.")
 
 
+def may_write_rules(db: Session, user: models.User) -> bool:
+    """Check direct tool writes independently of reads and case suggestions."""
+    return all(
+        may(db, user, permission)
+        for permission in ("manage_tools", "manage_policies", "view_approvals")
+    )
+
+
+def check_agent(db: Session, user: models.User, agent_id: UUID) -> None:
+    """Resolve the selected agent in the same scope for a case or editor."""
+    ensure_can_manage_agent(db, user, agent_id)
+    if not crud_managed_agent.get_for_account(
+        db, account_id=str(user.account_id), agent_id=str(agent_id)
+    ):
+        raise HTTPException(404, "Agent unavailable.")
+
+
+def may_write_case_rule(
+    db: Session, user: models.User, case: models.ApprovalRequest
+) -> bool:
+    """A rule from an agent call starts as an override for that exact agent."""
+    if not may_write_rules(db, user):
+        return False
+    if case.managed_agent_id:
+        if not may(db, user, "manage_own_agents"):
+            return False
+        try:
+            check_agent(db, user, case.managed_agent_id)
+        except HTTPException:
+            return False
+    return True
+
+
+def require_rule_write(db: Session, user: models.User) -> None:
+    """Check the current grants again for each reviewed write."""
+    if not may_write_rules(db, user):
+        raise HTTPException(403, "An account admin can review your access.")
+
+
 def account_for(db: Session, user: models.User, lock: bool = False) -> models.Account:
     """Read or lock the caller's current account."""
     account = (
@@ -148,11 +187,18 @@ def _show_usage(
     visible = may(db, user, "view_tools") and may(db, user, "view_policies")
     manage = may(db, user, "manage_approval_workflows")
     usage = store.workflow_usage(db, user) if visible else {}
+    can_rebind = manage and may_write_rules(db, user)
+    can_replace_default = manage and may(db, user, "manage_tools")
     for item in items:
         if manage:
             # Even a tool with no visible holds can require a replacement.
             # Do not expose counts of references outside the visible index.
             item["requires_replacement"] = bool(item["used"] or item["default"])
+            item["can_remove"] = (
+                can_rebind
+                if item["used"]
+                else not item["default"] or can_replace_default
+            )
         used, labels = usage.get(item["id"], (0, []))
         item.update(
             used=used if visible else None,
@@ -425,9 +471,10 @@ def rule_source(
     case, target = from_case(
         db, current_user, case_id, inventory(db, current_user), proposal_id
     )
-    manage = may(db, current_user, "manage_tools")
-    if not manage:
-        require(db, current_user, "decide_approvals")
+    # A tools manager can still inspect or acknowledge a suggestion.
+    suggest = may(db, current_user, "decide_approvals")
+    if not suggest:
+        require(db, current_user, "manage_tools")
     pending = store.proposal(db, current_user, case_id)
     context = case.rule_context or {}
     anchor = (
@@ -438,7 +485,8 @@ def rule_source(
     return dict(
         tool=rules.project(target),
         outcome=case.status,
-        can_save=manage,
+        can_save=may_write_case_rule(db, current_user, case),
+        can_propose=suggest,
         agent_id=case.managed_agent_id,
         workflow_id=case.approval_workflow_id,
         rule_id=anchor,
@@ -483,11 +531,7 @@ def check_caller(db: Session, user: models.User, change: rules.RuleChange) -> No
     if change.agent_id:
         if change.member_id:
             raise HTTPException(422, "Choose a single caller.")
-        ensure_can_manage_agent(db, user, change.agent_id)
-        if not crud_managed_agent.get_for_account(
-            db, account_id=str(user.account_id), agent_id=str(change.agent_id)
-        ):
-            raise HTTPException(404, "Agent unavailable.")
+        check_agent(db, user, change.agent_id)
     if change.member_id and change.member_id != user.id:
         require(db, user, "view_users")
         if not tool_sets.can_manage(db, user) or not can_view_others_work(db, user):
@@ -501,8 +545,7 @@ def review(
     db: Session, user: models.User, change: rules.RuleChange, *, lock: bool = False
 ) -> tuple[models.Account, list[dict[str, Any]], rules.Routing, str]:
     """Re-resolve the full proposed scope and route at both review and save."""
-    require(db, user, "manage_tools")
-    require(db, user, "view_approvals")
+    require_rule_write(db, user)
     account = account_for(db, user, lock)
     check_caller(db, user, change)
     if change.agent_only:
@@ -801,13 +844,17 @@ def native_change(
     from preloop.api.endpoints.account import _governance_defaults_response
 
     preset = change.mode == "preset"
-    require(db, current_user, "manage_tools" if preset else "manage_policies")
+    if preset:
+        require_rule_write(db, current_user)
+    else:
+        require(db, current_user, "manage_policies")
     account = account_for(db, current_user, bool(change.revision))
     defaults = _governance_defaults_response(db, account)
     route = None
     items = []
     if change.mode != "off":
-        require(db, current_user, "view_approvals")
+        if not preset:
+            require(db, current_user, "view_approvals")
         routing = rules.Routing(db, current_user, account, lock=bool(change.revision))
         try:
             route = routing.require(change.workflow_id)
@@ -914,8 +961,12 @@ def remove_workflow(
             409,
             "Choose another workflow on the dependent agent, default or escalation first.",
         )
-    if routing.dependencies.get(workflow_id) or workflow.is_default:
-        require(db, current_user, "manage_tools")
+    bindings = routing.dependencies.get(workflow_id)
+    if bindings or workflow.is_default:
+        if bindings:
+            require_rule_write(db, current_user)
+        else:
+            require(db, current_user, "manage_tools")
         if not change.replacement or change.replacement == workflow_id:
             raise HTTPException(409, "Choose a replacement for dependent calls.")
         try:
@@ -924,7 +975,8 @@ def remove_workflow(
             raise HTTPException(409, str(exc)) from exc
         if replacement["unanswered"] == "Approve":
             raise HTTPException(409, "Choose a workflow that refuses unanswered calls.")
-        store.replace_bindings(db, account.id, workflow_id, change.replacement)
+        if bindings:
+            store.replace_bindings(db, account.id, workflow_id, change.replacement)
         if workflow.is_default:
             workflow.is_default = False
             routing.flows[change.replacement].is_default = True

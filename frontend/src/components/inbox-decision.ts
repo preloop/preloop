@@ -1,3 +1,5 @@
+import { hasPermission } from '../permissions';
+import { canReviewToolRule } from '../utils/rule-authority';
 import { currentConsoleSession } from '../console-session';
 import { visibleApprovalArguments } from '../utils/approval-identity';
 import { pressConsoleLink } from '../console-transition';
@@ -619,7 +621,12 @@ export class InboxDecision extends LitElement {
   }
 
   private renderCaseLinks(evidence: ApprovalEvidence): unknown {
-    const rule = ruleFromCallHref(evidence);
+    const permissions = currentConsoleSession()?.permissions;
+    const direct = canReviewToolRule(permissions);
+    const suggest =
+      hasPermission(permissions, 'view_approvals') &&
+      hasPermission(permissions, 'decide_approvals');
+    const rule = direct || suggest ? ruleFromCallHref(evidence) : null;
     const id = encodeURIComponent(evidence.request_id);
     return html`<a
         data-case
@@ -627,7 +634,7 @@ export class InboxDecision extends LitElement {
         href=${`/console/approvals/${id}`}
         >Open case</a
       >
-      ${rule ? html`<a href=${rule}>Create a rule from this call</a>` : nothing}
+      ${rule ? html`<a href=${rule}>${direct ? 'Rule from this call' : 'Propose a rule from this call'}</a>` : nothing}
       <a href=${`/console/audit?approval_id=${id}`}>Audit log</a>
       ${
         evidence.runtime_session_id

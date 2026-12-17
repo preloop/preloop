@@ -1,3 +1,4 @@
+import { canReviewToolRule } from '../utils/rule-authority';
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -127,7 +128,8 @@ export class CodeRulePresets extends LitElement {
       !s ||
       (s.enabled &&
         !s.cache.disposed &&
-        ['view_tools', 'manage_tools', 'view_policies'].every((p) =>
+        canReviewToolRule(s.permissions) &&
+        ['view_tools', 'view_policies'].every((p) =>
           hasPermission(s.permissions, p)
         ))
     );

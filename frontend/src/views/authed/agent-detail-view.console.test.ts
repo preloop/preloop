@@ -1014,6 +1014,81 @@ describe('AgentDetailView in the new console', () => {
     });
   });
 
+  it('resumes a waiting CLI setup in Onboard agents for a manager only', async () => {
+    const el = await mount();
+    const view = el as unknown as {
+      agent: Record<string, unknown>;
+      canManageAgents: boolean;
+      renderManualSetup(): unknown;
+    };
+    view.agent = {
+      ...view.agent,
+      onboarding_state: 'waiting_for_local_config',
+      read_only: false,
+      is_shared: false,
+    };
+    const link = (): HTMLAnchorElement | null => {
+      const host = document.createElement('div');
+      litRender(html`${view.renderManualSetup()}`, host);
+      return host.querySelector('[data-onboard-resume]');
+    };
+    view.canManageAgents = false;
+    expect(link(), 'no manage permission').to.equal(null);
+    view.canManageAgents = true;
+    const href = new URL(link()!.href);
+    expect(href.pathname).to.equal('/console/agents');
+    expect(Object.fromEntries(href.searchParams)).to.deep.equal({
+      dialog: 'onboard',
+      source: 'cli',
+      step: '2',
+      agent: 'agent-1',
+    });
+    // The old manual setup stays beside the link.
+    const host = document.createElement('div');
+    litRender(html`${view.renderManualSetup()}`, host);
+    expect(host.querySelector('agent-manual-setup')).to.exist;
+    view.agent = { ...view.agent, read_only: true };
+    expect(link(), 'read-only').to.equal(null);
+    view.agent = {
+      ...view.agent,
+      read_only: false,
+      onboarding_state: 'fully_onboarded',
+    };
+    expect(link(), 'set up').to.equal(null);
+    setConsoleSession(null);
+    view.agent = {
+      ...view.agent,
+      onboarding_state: 'waiting_for_local_config',
+    };
+    expect(link(), 'switch off').to.equal(null);
+  });
+
+  it('requires both grants for a direct agent rule link', async () => {
+    const permissions = currentConsoleSession()!.permissions!;
+    permissions.push('manage_own_agents', 'manage_tools');
+    fetchStub.callsFake(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/account/governance-defaults'))
+          return json({ defaults: { native_tool_approvals: 'off' } });
+        if (
+          /\/(tools|approval-workflows|ai-models|mcp-servers)$/.test(
+            String(input)
+          )
+        )
+          return json([]);
+        return route(input, init);
+      }
+    );
+    const el = await mount('?tab=rules');
+    const link = () => $(el, 'a[href*="rules/edit?agent_id="]');
+    await waitUntil(() => $(el, 'a[href="/console/tools/native"]'));
+    expect(link()).not.to.exist;
+    permissions.push('manage_policies');
+    el.requestUpdate();
+    await el.updateComplete;
+    expect(link()).to.exist;
+  });
+
   it('keeps Cursor guidance in Rules and More', async () => {
     world.agent = agent({
       agent_kind: 'cursor',

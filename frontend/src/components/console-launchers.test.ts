@@ -78,6 +78,7 @@ const ALL_PERMISSIONS = new Set([
   'invite_users',
   'view_tools',
   'manage_tools',
+  'view_approvals',
   'create_mcp_servers',
   'view_ai_models',
   'create_ai_models',
@@ -104,6 +105,16 @@ function access(permissions: Iterable<string> = ALL_PERMISSIONS): NavAccess {
     ciSetup: false,
   };
 }
+
+it('offers the reviewed rule editor only with all of its grants', () => {
+  for (const grant of ['manage_tools', 'manage_policies', 'view_approvals']) {
+    const held = new Set(ALL_PERMISSIONS);
+    held.delete(grant);
+    expect(
+      launchers(access(held)).actions.some((a) => a.id === 'rule.create')
+    ).to.equal(false);
+  }
+});
 
 function launchers(a: NavAccess) {
   const tree = navigationTree(a);

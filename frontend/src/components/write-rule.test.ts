@@ -302,7 +302,24 @@ describe('Write a rule · inspection and account settings', () => {
     expect(changes()).to.be.empty;
   });
 
+  for (const lost of ['manage_tools', 'manage_policies', 'view_approvals'])
+    it(
+      'does not install a displayed inspection preset after losing ' + lost,
+      async () => {
+        const node = await mount('?source=reports&tool=reports_run_query');
+        const panel = () =>
+          node.shadowRoot!.querySelector('code-rule-presets')?.shadowRoot;
+        await waitUntil(() => !!panel()?.querySelector('summary'));
+        panel()!.querySelector('summary')!.click();
+        session.permissions = session.permissions!.filter((p) => p !== lost);
+        panel()!.querySelector('sl-button')!.click();
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        expect(changes()).to.be.empty;
+      }
+    );
+
   it('omits unsupported tools and never broadens agent scope', async () => {
+    session.permissions!.push('manage_own_agents');
     offered = [];
     const node = await mount(
       '?source=reports&tool=reports_run_query&agent_id=agent'
@@ -319,7 +336,7 @@ describe('Write a rule · inspection and account settings', () => {
     expect(changes()).to.be.empty;
   });
 
-  it('separates policy read and write authority from workflow management', async () => {
+  it('keeps workflow management separate from rule and inspection authority', async () => {
     session.permissions = [
       'manage_tools',
       'view_tools',
@@ -327,17 +344,17 @@ describe('Write a rule · inspection and account settings', () => {
       'view_approvals',
     ];
     const node = await mount('?source=reports&tool=reports_run_query');
-    await waitUntil(() => !!node.shadowRoot!.querySelector('rule-picker'));
+    expect(node.shadowRoot!.textContent).to.contain('cannot save');
     expect(defaults()).to.be.empty;
     expect(intent(node)?.querySelector('sl-select')).not.to.exist;
     session.permissions.push('view_policies');
     mode = 'optional';
     const viewer = await mount('?source=reports&tool=reports_run_query');
-    await waitUntil(() => !!intent(viewer)?.querySelector('sl-select'));
-    expect(intent(viewer)!.querySelector('sl-select')!.disabled).to.equal(true);
-    setMode(viewer, 'required');
+    expect(viewer.shadowRoot!.textContent).to.contain('cannot save');
+    expect(viewer.shadowRoot!.querySelector('code-rule-presets')).not.to.exist;
+    expect(viewer.shadowRoot!.querySelector('rule-picker')).not.to.exist;
     expect(changes()).to.be.empty;
-    expect(suggestions()).to.have.length(1);
+    expect(suggestions()).to.be.empty;
   });
 
   it('starts Off, checks the response and sends only the account choice on a hold', async () => {

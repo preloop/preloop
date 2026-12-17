@@ -32,6 +32,7 @@ from preloop.api.auth.approval_credentials import (
     key_has_decision_scope,
     requester_denial,
 )
+from preloop.api.endpoints import console_rules
 from preloop.api.endpoints.approval_requests import (
     _check_approval_permission,
     _require_approval_permission,
@@ -657,14 +658,28 @@ def read_approval_case(
         )
 
     draft = None
-    if row.item_kind != "question" and _may(db, current_user, "manage_policies"):
-        args = row.tool_args if isinstance(row.tool_args, dict) else {}
-        draft = RuleDraft(
-            tool_name=row.tool_name,
-            server_name=row.server_name,
-            fields=sorted(key for key in args if not str(key).startswith("_"))[:20],
-            href=f"/console/rule-editor?from_approval={row.id}",
-        )
+    from preloop.models.crud import owner_consent
+
+    if (
+        not row.item_kind
+        and row.tool_name not in ("ask_user", "owner_consent")
+        and not owner_consent.has_binding(db, approval_id=row.id)
+    ):
+        manage_rules = console_rules.may_write_case_rule(db, current_user, row)
+        suggest = console_rules.may(
+            db, current_user, "view_approvals"
+        ) and console_rules.may(db, current_user, "decide_approvals")
+        if manage_rules or suggest:
+            args = row.tool_args if isinstance(row.tool_args, dict) else {}
+            draft = RuleDraft(
+                tool_name=row.tool_name,
+                server_name=row.server_name,
+                propose_only=not manage_rules,
+                fields=sorted(key for key in args if not str(key).startswith("_"))[:20]
+                if manage_rules
+                else [],
+                href=f"/console/rule-editor?from_approval={row.id}",
+            )
 
     correlation_id = row.correlation_id
     own_refusal = (

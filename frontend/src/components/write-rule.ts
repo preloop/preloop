@@ -1,3 +1,4 @@
+import { canReviewToolRule } from '../utils/rule-authority';
 import { focusRulesPage } from './rule-navigation';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -13,7 +14,7 @@ import {
   operatorWords,
 } from '../utils/rule-page-draft';
 import { confirmDialog } from './confirm-dialog';
-import { request, focusTitle } from './tool-directory';
+import { DirectoryError, request, focusTitle } from './tool-directory';
 import {
   actions,
   boundary,
@@ -134,6 +135,7 @@ export class WriteRule extends LitElement {
   @state() private error = '';
   @state() private review?: Review;
   @state() private previewing = false;
+  @state() private writeDenied = false;
   @state() private readback: Result[] = [];
   @state() private counts?: Counts;
   @state() private workflow = false;
@@ -151,9 +153,31 @@ export class WriteRule extends LitElement {
       this.params.get('from_approval') || this.params.get('fromCase') || ''
     );
   }
+  private get canOverride(): boolean {
+    return hasPermission(this.session.permissions, 'manage_own_agents');
+  }
   private get manager(): boolean {
     return (
-      this.source?.can_save ??
+      !this.writeDenied &&
+      canReviewToolRule(this.session.permissions) &&
+      (!this.data.agent_only || this.canOverride) &&
+      (!this.caseId || this.source?.can_save === true)
+    );
+  }
+  private get canSuggest(): boolean {
+    return !!(
+      this.source &&
+      !this.params.has('proposal') &&
+      this.source.can_propose !== false &&
+      hasPermission(this.session.permissions, 'view_approvals') &&
+      hasPermission(this.session.permissions, 'decide_approvals')
+    );
+  }
+  private get canAcknowledge(): boolean {
+    return !!(
+      this.source &&
+      this.params.get('proposal') &&
+      hasPermission(this.session.permissions, 'view_approvals') &&
       hasPermission(this.session.permissions, 'manage_tools')
     );
   }
@@ -168,6 +192,12 @@ export class WriteRule extends LitElement {
       : '/console/rules';
   }
   private get heading(): string {
+    if (this.source && !this.manager) {
+      if (this.canAcknowledge) return 'Review rule proposal';
+      return this.canSuggest && !this.receipt
+        ? 'Propose a rule from this call'
+        : 'Rule from this call';
+    }
     return this.caseId
       ? 'Create a rule from this call'
       : this.full
@@ -178,7 +208,8 @@ export class WriteRule extends LitElement {
     if (
       changes.has('address') ||
       (changes.has('session') &&
-        changes.get('session')?.cache !== this.session.cache)
+        (changes.get('session')?.cache !== this.session.cache ||
+          changes.get('session')?.permissions !== this.session.permissions))
     ) {
       this.stop?.();
       this.stop = this.session.cache.onDispose(() => {
@@ -196,6 +227,7 @@ export class WriteRule extends LitElement {
     ++this.version;
     this.controller?.abort();
     this.data = blank();
+    this.writeDenied = false;
     this.selected = undefined;
     this.detail = undefined;
     this.source = undefined;
@@ -234,6 +266,8 @@ export class WriteRule extends LitElement {
     const tool = this.params.get('tool') || '';
     const source = this.params.get('source') || '';
     const agent = this.params.get('agent_id') || undefined;
+    if (!this.caseId && agent)
+      this.data = { ...this.data, agent_id: agent, agent_only: true };
     this.full = !this.overlay && !this.caseId;
     this.data.source = this.params.get('server') || '';
     this.loading = true;
@@ -295,8 +329,7 @@ export class WriteRule extends LitElement {
           this.loadDetail(result, rule);
           if (rule && this.manager && !this.saving) void this.check(true);
         }
-      } else if (agent)
-        this.data = { ...this.data, agent_id: agent, agent_only: true };
+      }
     } catch (e) {
       if (!signal.aborted) this.error = (e as Error).message;
     } finally {
@@ -446,8 +479,20 @@ export class WriteRule extends LitElement {
           ' · ' +
           (this.selected?.name || this.data.pattern);
   }
+  private writeError(error: unknown): void {
+    this.error = (error as Error).message;
+    if (
+      error instanceof DirectoryError &&
+      error.status === 403 &&
+      !this.receipt
+    ) {
+      this.writeDenied = true;
+      this.review = undefined;
+      this.step = 0;
+    }
+  }
   private async check(background = false): Promise<void> {
-    if (this.saving) return;
+    if (this.saving || !this.manager) return;
     const version = ++this.version;
     this.error = '';
     this.saving = !background;
@@ -459,7 +504,7 @@ export class WriteRule extends LitElement {
         send<Review>('/review', draft, signal),
         send<Counts>('/review?count=true', { ...draft, samples: [] }, signal),
       ]);
-      if (signal.aborted || version !== this.version) return;
+      if (signal.aborted || version !== this.version || !this.manager) return;
       if (review.revision !== counts.revision)
         throw Error('Matches changed. Check them again.');
       this.data = draft;
@@ -471,8 +516,7 @@ export class WriteRule extends LitElement {
         this.renderRoot.querySelector<HTMLElement>('#comparison')?.focus();
       }
     } catch (e) {
-      if (!signal.aborted && this.version === version)
-        this.error = (e as Error).message;
+      if (!signal.aborted && this.version === version) this.writeError(e);
     } finally {
       if (!signal.aborted) {
         if (this.version === version) this.previewing = false;
@@ -481,7 +525,7 @@ export class WriteRule extends LitElement {
     }
   }
   private async save(): Promise<void> {
-    if (!this.review || this.saving) return;
+    if (!this.manager || !this.review || this.saving) return;
     const reviewed = this.review;
     const signal = this.controller!.signal;
     const draft = this.data;
@@ -495,7 +539,13 @@ export class WriteRule extends LitElement {
       }))
     )
       return;
-    if (signal.aborted || this.saving || this.review !== reviewed) return;
+    if (
+      signal.aborted ||
+      this.saving ||
+      !this.manager ||
+      this.review !== reviewed
+    )
+      return;
     this.saving = true;
     this.error = '';
     try {
@@ -556,23 +606,30 @@ export class WriteRule extends LitElement {
       }
     } catch (e) {
       if (!signal.aborted) {
-        this.error = (e as Error).message;
+        this.writeError(e);
         this.review = undefined;
-        if (this.step !== 3) this.step = 1;
+        if (this.step !== 3 && !this.writeDenied) this.step = 1;
       }
     } finally {
       if (!signal.aborted) this.saving = false;
     }
   }
   private async proposal(close = false): Promise<void> {
-    if (this.saving) return;
+    if (this.saving || !this.source || this.controller?.signal.aborted) return;
+    const acknowledge = this.canAcknowledge;
+    const id = this.params.get('proposal') || this.source.proposal_id;
+    if (
+      close
+        ? !id || (this.params.has('proposal') && !acknowledge)
+        : !this.canSuggest
+    )
+      return;
     const signal = this.controller!.signal;
     this.saving = true;
-    const id = this.params.get('proposal') || this.source?.proposal_id;
     try {
       const result = await send<{ id: string }>(
         close
-          ? '/proposal/' + id + '/close?withdraw=' + !this.manager
+          ? '/proposal/' + id + '/close?withdraw=' + !acknowledge
           : '/case/' + encodeURIComponent(this.caseId) + '/proposal',
         {},
         signal
@@ -580,7 +637,7 @@ export class WriteRule extends LitElement {
       if (signal.aborted) return;
       if (this.source) this.source = { ...this.source, proposal_id: result.id };
       this.receipt = close
-        ? this.manager
+        ? acknowledge
           ? 'Proposal reviewed.'
           : 'Proposal withdrawn.'
         : 'Proposal waiting for an account admin.';
@@ -615,7 +672,7 @@ export class WriteRule extends LitElement {
       d.ids[0] !== tool.id ||
       !hasPermission(this.session.permissions, 'view_tools') ||
       !hasPermission(this.session.permissions, 'view_policies') ||
-      !hasPermission(this.session.permissions, 'manage_tools')
+      !this.manager
     )
       return nothing;
     // The directory key is server/upstream. Suggestions use the exposed name.
@@ -735,9 +792,9 @@ export class WriteRule extends LitElement {
             >`
           : nothing
       }
-      ${hasPermission(this.session.permissions, 'view_agents') ? html`<rule-picker kind="agents" .label=${this.edit ? 'Test as agent' : 'Agent'} .placeholder=${this.edit ? 'No agent selected' : 'All agents'} .session=${this.session} .selected=${d.agent_id || ''} @choose=${(e: CustomEvent) => this.patch({ agent_id: e.detail?.id, member_id: undefined, agent_only: !!e.detail && !this.edit })}></rule-picker>` : nothing}
+      ${hasPermission(this.session.permissions, 'view_agents') ? html`<rule-picker kind="agents" .label=${this.edit || !this.canOverride ? 'Test as agent' : 'Agent'} .placeholder=${this.edit || !this.canOverride ? 'No agent selected' : 'All agents'} .session=${this.session} .selected=${d.agent_id || ''} @choose=${(e: CustomEvent) => this.patch({ agent_id: e.detail?.id, member_id: undefined, agent_only: !!e.detail && !this.edit && this.canOverride })}></rule-picker>` : nothing}
       ${
-        d.agent_id && !this.edit
+        d.agent_id && !this.edit && this.canOverride
           ? html`<label class="check"
                 ><input
                   type="checkbox"
@@ -1038,10 +1095,7 @@ export class WriteRule extends LitElement {
     return this.sample ? 'Your sample' : 'No arguments';
   }
   private next(): void {
-    if (this.source && !this.manager) {
-      void this.proposal();
-      return;
-    }
+    if (!this.manager || this.controller?.signal.aborted) return;
     if (this.step === 2 && this.review) {
       void this.save();
       return;
@@ -1084,14 +1138,16 @@ export class WriteRule extends LitElement {
                 >View rules</sl-button
               >`
             : nothing
-          : html`<sl-button
-              size="small"
-              variant=${this.review && this.data.remove ? 'danger' : 'primary'}
-              ?outline=${!!this.review && this.data.remove}
-              ?disabled=${this.loading || busy || (!this.manager && !this.source) || (!!this.caseId && !this.source)}
-              @click=${this.next}
-              >${this.saving ? 'Checking…' : !this.manager ? 'Propose rule' : this.review ? (this.data.remove ? 'Delete rule' : 'Save rule') : this.full || this.step === 1 ? 'Review rule' : 'Continue'}</sl-button
-            >`
+          : !this.manager && !this.canSuggest
+            ? nothing
+            : html`<sl-button
+                size="small"
+                variant=${this.review && this.data.remove ? 'danger' : 'primary'}
+                ?outline=${!!this.review && this.data.remove}
+                ?disabled=${this.loading || busy}
+                @click=${this.manager ? this.next : () => this.proposal()}
+                >${this.saving ? 'Checking…' : !this.manager ? 'Propose rule' : this.review ? (this.data.remove ? 'Delete rule' : 'Save rule') : this.full || this.step === 1 ? 'Review rule' : 'Continue'}</sl-button
+              >`
       }
     </footer>`;
   }
@@ -1111,10 +1167,14 @@ export class WriteRule extends LitElement {
         ${this.receipt}
         ${this.readback.map((row, i) => html`<div class="line"><strong>${this.sampleLabel(i)}</strong>${effect(row)}</div>`)}
         ${this.detail?.case && !this.data.remove && !this.data.agent_only ? html`<p><a href=${'/console/approvals/' + this.detail.case.id}>Open first matching approval</a></p>` : nothing}
-        ${this.source?.proposal_id ? html`<sl-button size="small" @click=${() => this.proposal(true)}>Withdraw pending proposal</sl-button>` : nothing}
+        ${this.source?.proposal_id && !this.params.has('proposal') ? html`<sl-button size="small" @click=${() => this.proposal(true)}>Withdraw pending proposal</sl-button>` : nothing}
       </div>`;
-    if (this.source && this.step === 0 && !this.full)
-      return originalCase(this.caseId, this.source);
+    if (this.source && (!this.manager || (this.step === 0 && !this.full)))
+      return originalCase(this.caseId, {
+        ...this.source,
+        can_save: this.manager,
+        can_propose: this.canSuggest,
+      });
     if (this.full)
       return html`<div class="layout">
         <div class="surface fields">
@@ -1131,27 +1191,28 @@ export class WriteRule extends LitElement {
   render(): unknown {
     if (!this.session?.enabled || this.session.cache.disposed) return nothing;
     const sheet = this.overlay || this.caseId;
-    const workflow = this.workflow
-      ? html`<approval-workflow-dialog
-          open
-          reviewed
-          @saved=${(e: CustomEvent) => {
-            invalidateRules(this.session);
-            this.patch({ workflow_id: e.detail.policy.id });
-          }}
-          @close=${(e: Event) => {
-            e.stopPropagation();
-            this.workflow = false;
-          }}
-        ></approval-workflow-dialog>`
-      : nothing;
+    const workflow =
+      this.workflow && this.manager
+        ? html`<approval-workflow-dialog
+            open
+            reviewed
+            @saved=${(e: CustomEvent) => {
+              invalidateRules(this.session);
+              this.patch({ workflow_id: e.detail.policy.id });
+            }}
+            @close=${(e: Event) => {
+              e.stopPropagation();
+              this.workflow = false;
+            }}
+          ></approval-workflow-dialog>`
+        : nothing;
     const content = html`<div
       class="sheet"
       ?inert=${this.saving || this.settingPending}
       @setting-pending=${(e: CustomEvent<boolean>) => (this.settingPending = e.detail)}
     >
-      ${this.error ? html`<div role="alert">${this.error} ${!this.dirty ? html`<sl-button size="small" @click=${() => this.start()}>Retry</sl-button>` : nothing}</div>` : nothing}
-      ${this.params.get('proposal') && this.manager && this.source && this.receipt !== 'Proposal reviewed.' ? html`<sl-button size="small" @click=${() => this.proposal(true)}>Mark proposal reviewed</sl-button>` : nothing}
+      ${this.error ? html`<div role="alert">${this.error} ${!this.dirty && (this.manager || (this.caseId && !this.source)) ? html`<sl-button size="small" @click=${() => this.start()}>Retry</sl-button>` : nothing}</div>` : nothing}
+      ${this.canAcknowledge && this.receipt !== 'Proposal reviewed.' ? html`<sl-button size="small" @click=${() => this.proposal(true)}>Mark proposal reviewed</sl-button>` : nothing}
       ${this.body()}
     </div>`;
     return html`${
@@ -1168,9 +1229,13 @@ export class WriteRule extends LitElement {
             }}
           >
             <div slot="label">
-              <div class="steps">
-                ${this.full ? 'Review matches before saving' : 'Step ' + (this.step + 1) + ' of 4 · ' + [this.caseId ? 'Source' : 'Match', this.caseId ? 'Match' : 'Decision', 'Review', 'Verify'][this.step]}
-              </div>
+              ${
+                this.manager
+                  ? html`<div class="steps">
+                      ${this.full ? 'Review matches before saving' : 'Step ' + (this.step + 1) + ' of 4 · ' + [this.caseId ? 'Source' : 'Match', this.caseId ? 'Match' : 'Decision', 'Review', 'Verify'][this.step]}
+                    </div>`
+                  : nothing
+              }
               ${this.heading}
             </div>
             ${content}
@@ -1180,9 +1245,13 @@ export class WriteRule extends LitElement {
             <header>
               <div>
                 <h1 tabindex="-1">Rule editor</h1>
-                <div class="state">
-                  Review matches and calls left out before saving.
-                </div>
+                ${
+                  this.manager
+                    ? html`<div class="state">
+                        Review matches and calls left out before saving.
+                      </div>`
+                    : nothing
+                }
               </div>
               ${this.controls()}
             </header>

@@ -148,6 +148,35 @@ describe('inbox-decision', () => {
     expect(consequence).to.contain('Without a decision it expires in 4 min.');
   });
 
+  it('offers the separate case suggestion only to a decider without direct authority', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    const permissions = ['view_approvals', 'manage_tools'];
+    setConsoleSession({ enabled: true, cache, permissions });
+    try {
+      const el = await mount(row({ status: 'approved' }, { state: 'decided' }));
+      const link = () =>
+        el.shadowRoot!.querySelector('a[href*="from_approval"]');
+      expect(link()).not.to.exist;
+      permissions.push('decide_approvals');
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(link()?.textContent).to.contain('Propose a rule');
+      permissions.push('manage_policies');
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(link()?.textContent).to.equal('Rule from this call');
+      expect(posts).to.be.empty;
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
   it('drops a decision control with the membership that supplied it', async () => {
     const cache = new ConsoleReadCache({
       scope: 'current',
