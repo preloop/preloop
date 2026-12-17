@@ -24,6 +24,7 @@ import {
   ciRoute,
 } from './views/authed/agent-routes';
 import { decisionRoute, flowsRoute } from './views/authed/flows-route';
+import { devicesShape, deviceShape } from './views/authed/device-routes';
 
 export function trackerRoute(path: string): ConsoleRouteShape | undefined {
   const match =
@@ -84,6 +85,23 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
       }),
       () => Router.go(path + location.search + location.hash)
     );
+  }
+  const deviceSearch = new URLSearchParams(slot.search ?? '');
+  if (
+    hasPermission(session.permissions, 'view_agents') &&
+    deviceSearch.get('classic') !== '1'
+  ) {
+    const devices =
+      path === '/console/devices' &&
+      !['roster', 'settings'].includes(deviceSearch.get('tab') ?? '') &&
+      !deviceSearch.get('device') &&
+      deviceSearch.get('view') !== 'canvas';
+    const device = /^\/console\/devices\/[0-9a-f]{64}$/.test(path);
+    if (devices || device)
+      return consoleLoadingRenderer(
+        () => (devices ? devicesShape(session.permissions) : deviceShape(path)),
+        () => Router.go(path + (slot.search ?? '') + (slot.hash ?? ''))
+      );
   }
   const directory =
     path === '/console/agents/extensions'
