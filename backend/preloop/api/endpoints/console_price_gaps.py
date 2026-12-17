@@ -7,7 +7,7 @@ Nothing here writes usage, spend or prices.
 """
 
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, Field
@@ -18,6 +18,10 @@ from preloop.api.auth.permissions import get_user_permissions
 from preloop.models import models
 from preloop.models.crud import price_gap
 from preloop.models.db.session import get_db_session
+from preloop.models.gateway_usage import (
+    MODEL_ALIAS_MAX_LENGTH,
+    PRICE_GAP_ITEM_ID_MAX_LENGTH,
+)
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
 from preloop.services.configuration_gating import configuration_capabilities
@@ -25,6 +29,10 @@ from preloop.services.price_gap_access import model_access
 from preloop.utils.permissions import members_have_full_access
 
 router = APIRouter()
+
+PriceGapItemId = Annotated[
+    str, Path(min_length=7, max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH, pattern=r"^price:")
+]
 
 
 class PriceGapDismissRequest(BaseModel):
@@ -149,8 +157,12 @@ def list_price_gaps(
             "total": total,
             "complete": True,
         }
-    if alias is not None and any(not a or len(a) > 255 for a in alias):
-        raise HTTPException(422, "Name each alias in 1 to 255 characters.")
+    if alias is not None and any(
+        not a or len(a) > MODEL_ALIAS_MAX_LENGTH for a in alias
+    ):
+        raise HTTPException(
+            422, f"Name each alias in 1 to {MODEL_ALIAS_MAX_LENGTH} characters."
+        )
     gaps = price_gap.diagnosed_gaps(
         db,
         account_id=user.account_id,
@@ -197,7 +209,7 @@ def _current(db: Session, user: models.User, item_id: str) -> price_gap.PriceGap
 @router.put("/price-gaps/dismissals/{item_id:path}")
 def dismiss_price_gap(
     payload: PriceGapDismissRequest,
-    item_id: str = Path(min_length=7, max_length=255, pattern=r"^price:"),
+    item_id: PriceGapItemId,
     user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
@@ -235,7 +247,7 @@ def dismiss_price_gap(
 
 @router.delete("/price-gaps/dismissals/{item_id:path}", status_code=204)
 def restore_price_gap(
-    item_id: str = Path(min_length=7, max_length=255, pattern=r"^price:"),
+    item_id: PriceGapItemId,
     user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> Response:
