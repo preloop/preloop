@@ -526,6 +526,32 @@ describe('Agents and connections directories', () => {
           ?.includes('show as cards')
       );
       await setViewport({ width: 1280, height: 900 });
+      // Without view_cost the sentence does not promise cost figures.
+      permitted(['view_agents']);
+      history.replaceState({}, '', '/console/agents?view=metrics');
+      const plain = await fixture(html`<agents-view></agents-view>`);
+      await waitUntil(() => plain.shadowRoot!.querySelector('.mode-switch'));
+      const said = plain
+        .shadowRoot!.querySelector('view-header')!
+        .getAttribute('description')!;
+      expect(said).to.contain('Requests and tokens');
+      expect(said).not.to.contain('cost');
+      expect(
+        plain.shadowRoot!.querySelector('[data-mode="metrics"]')!.textContent
+      ).to.equal('Usage');
+      // Leaving the view (List link, Back) restores the new list frame.
+      history.replaceState({}, '', '/console/agents');
+      (plain as unknown as { onAfterEnter(): void }).onAfterEnter();
+      await waitUntil(
+        () => !plain.shadowRoot!.querySelector('.mode-switch'),
+        'list'
+      );
+      history.replaceState({}, '', '/console/agents?view=metrics');
+      (plain as unknown as { onAfterEnter(): void }).onAfterEnter();
+      await waitUntil(
+        () => plain.shadowRoot!.querySelector('.mode-switch'),
+        'forward'
+      );
       // Without manage_own_agents there is no Add an agent.
       permitted(['view_agents']);
       history.replaceState({}, '', '/console/agents?view=cards');
@@ -535,6 +561,102 @@ describe('Agents and connections directories', () => {
       expect(
         root.querySelector('sl-button[href="/console/agents?dialog=add"]')
       ).to.equal(null);
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
+  it('never paints withheld or absent spend as a zero in any view', async () => {
+    const base = {
+      agent_kind: 'claude_code',
+      lifecycle_state: 'active',
+      activity_status: 'idle',
+      last_seen_at: '2026-09-06T10:00:00Z',
+      total_requests: 3,
+    };
+    const rowsFor = (costs: boolean) => [
+      {
+        ...base,
+        id: 'agent-w',
+        display_name: 'Withheld agent',
+        ...(costs
+          ? { estimated_cost: 0.42 }
+          : { estimated_cost: null, cost_withheld: true }),
+      },
+      { ...base, id: 'agent-z', display_name: 'Zero agent', estimated_cost: 0 },
+      { ...base, id: 'agent-u', display_name: 'Unknown agent' },
+    ];
+    let items = rowsFor(false);
+    api = mockApi({
+      routes: [
+        page(agents, rows),
+        { path: summary, body: {} },
+        {
+          path: '/api/v1/agents',
+          body: () => ({ items, total: 3, limit: 50, offset: 0 }),
+        },
+      ],
+    });
+    await import('./agents-view');
+    setNewConsoleForTest(true);
+    const unit = (root: ShadowRoot, name: string): Element => {
+      const all = root.querySelectorAll('tbody tr, .agent-card, .agent-node');
+      return Array.from(all).find((el) => el.textContent?.includes(name))!;
+    };
+    const open = async (mode: string): Promise<ShadowRoot> => {
+      history.replaceState({}, '', `/console/agents?view=${mode}`);
+      const host = await fixture(html`<agents-view></agents-view>`);
+      const root = host.shadowRoot!;
+      await waitUntil(() => unit(root, 'Unknown agent'), mode);
+      return root;
+    };
+    try {
+      // A reader without view_cost: requests and tokens, never a $0.00.
+      setConsoleSession({ ...session, permissions: ['view_agents'] });
+      for (const mode of ['metrics', 'cards', 'canvas']) {
+        const root = await open(mode);
+        const withheld = unit(root, 'Withheld agent');
+        expect(withheld.textContent, mode).not.to.contain('$');
+        expect(withheld.textContent, mode).to.contain('3');
+        if (mode === 'metrics')
+          expect(
+            withheld.querySelector('[data-testid="spend-absent"]')!.textContent
+          ).to.contain('Cost not shown to you');
+        else
+          expect(
+            withheld.querySelector(
+              '[data-testid="card-spend"], [data-testid="canvas-spend"]'
+            ),
+            mode
+          ).to.equal(null);
+        // A real zero stays a zero; an unmeasured figure stays unknown.
+        expect(unit(root, 'Zero agent').textContent, mode).to.contain('$0.00');
+        const unknown = unit(root, 'Unknown agent');
+        expect(unknown.textContent, mode).not.to.contain('$');
+        expect(unknown.textContent, mode).to.contain('No spend recorded');
+        if (mode === 'cards')
+          expect(
+            root.querySelector('view-header')!.getAttribute('description')
+          ).not.to.contain('cost');
+      }
+      // The authorized reader sees the real figure in every view.
+      items = rowsFor(true);
+      setConsoleSession({
+        ...session,
+        permissions: ['view_agents', 'view_cost'],
+      });
+      for (const mode of ['metrics', 'cards', 'canvas']) {
+        const root = await open(mode);
+        // A saved page may paint first; the refreshed read carries the cost.
+        await waitUntil(
+          () => unit(root, 'Withheld agent')?.textContent?.includes('$0.42'),
+          `${mode} refreshed cost`
+        );
+        if (mode === 'cards')
+          expect(
+            root.querySelector('view-header')!.getAttribute('description')
+          ).to.contain('cost');
+      }
     } finally {
       setConsoleSession(null);
       resetConsolePreferencesForTest();
