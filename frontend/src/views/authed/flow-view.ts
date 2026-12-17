@@ -534,7 +534,7 @@ export class FlowView extends LitElement {
           font-size: var(--console-text-meta);
           margin: 0;
         }
-        .flow-page .gitlab-projects {
+        .gitlab-projects {
           overflow-wrap: anywhere;
         }
         .tool-list {
@@ -590,6 +590,7 @@ export class FlowView extends LitElement {
   /** Whether the viewer may edit flows; gates the posting card's controls. */
   @state()
   private canEditFlows = false;
+  @state() private canCreateFlows = false;
   @state() private canRunFlows = false;
   @state() private canDeleteFlows = false;
   @state() private profileCostAccess = false;
@@ -603,10 +604,17 @@ export class FlowView extends LitElement {
       : !this.costScope?.disposed && this.profileCostAccess;
   }
 
+  /** Editors must drop the previous session's writable draft in either frame. */
+  private get sessionBoundFlow(): boolean {
+    return (
+      this.consolePage || (!isNewConsole() && (this.isEditing || this.isNew))
+    );
+  }
+
   protected willUpdate(): void {
     const scope = currentConsoleSession()?.cache;
     if (scope && this.costScope !== scope) {
-      const replaced = this.costScope?.disposed && this.consolePage;
+      const replaced = this.costScope?.disposed && this.sessionBoundFlow;
       if (replaced) {
         this.permissionsKnown = false;
         this.readPermissions();
@@ -615,7 +623,7 @@ export class FlowView extends LitElement {
       this.removeCostListener?.();
       this.costScope = scope;
       this.removeCostListener = scope.onDispose(() => {
-        if (this.consolePage) {
+        if (this.sessionBoundFlow) {
           this.flowLoadGeneration++;
           this.casesRead?.abort();
           this.resetEdit();
@@ -639,6 +647,7 @@ export class FlowView extends LitElement {
           this.flow = { name: '', agent_type: 'codex' };
           this.newWebhookSecret = null;
           this.canEditFlows = false;
+          this.canCreateFlows = false;
           this.canDeleteFlows = false;
           this.canRunFlows = false;
           this.profileCostAccess = false;
@@ -822,6 +831,7 @@ export class FlowView extends LitElement {
         this.canDeleteFlows = hasPermission(permissions, 'delete_flows');
         this.profileCostAccess = hasPermission(permissions, 'view_cost');
         this.canEditFlows = hasPermission(permissions, 'edit_flows');
+        this.canCreateFlows = hasPermission(permissions, 'create_flows');
       } catch (error) {
         if (!active()) return;
         console.error('Failed to get current user:', error);
@@ -1608,7 +1618,10 @@ export class FlowView extends LitElement {
       return this.isEditing
         ? this.renderConsoleEdit()
         : this.renderConsolePage();
-    if (!this.flowReady) {
+    if (
+      !this.flowReady ||
+      ((this.isNew || this.isEditing) && !this.permissionsKnown)
+    ) {
       return html`
         <div
           style="display: flex; justify-content: center; padding: var(--sl-spacing-2x-large);"
@@ -1626,6 +1639,15 @@ export class FlowView extends LitElement {
       // View mode - show flow details
       return this.renderFlowDetails();
     }
+
+    // Direct links bypass the action menu. Check the same rights before
+    // mounting a writable trigger, including a saved project restriction.
+    if (this.isNew && !this.canCreateFlows)
+      return html`<p role="alert">
+        You cannot create flows. <a href="/console/flows">Open flows</a>
+      </p>`;
+    if (!this.isNew && (!this.canEditFlows || this.flow.retired_at))
+      return this.renderEditDenied();
 
     // Edit/Create mode - show form
     return html`
@@ -2908,6 +2930,16 @@ export class FlowView extends LitElement {
     </p>`;
   }
 
+  private renderEditDenied(): TemplateResult {
+    return html`<p role="alert">
+      This flow cannot be edited.
+      <a
+        href=${consoleHref(`/console/flows/${encodeURIComponent(this.flowId || '')}`)}
+        >Open flow</a
+      >
+    </p>`;
+  }
+
   private renderConsoleEdit() {
     const loading = !this.permissionsKnown || !this.flowReady;
     const requested = new URLSearchParams(this._routeSearch).get('revision');
@@ -2922,13 +2954,7 @@ export class FlowView extends LitElement {
       !this.loadError &&
       (!this.canEditFlows || this.flow.retired_at)
     )
-      return html`<p role="alert">
-        This flow cannot be edited.
-        <a
-          href=${consoleHref(`/console/flows/${encodeURIComponent(this.flowId || '')}`)}
-          >Open flow</a
-        >
-      </p>`;
+      return this.renderEditDenied();
     const step = this.editStep;
     const flowHref = `/console/flows/${encodeURIComponent(this.flowId || '')}`;
     return html`<div class="flow-page flow-edit">
@@ -3222,9 +3248,7 @@ export class FlowView extends LitElement {
 
   /** Flow details: agent, model, trigger, scope, limits and state. */
   private renderDetailsCard() {
-    const projects = this.consolePage
-      ? gitLabProjectSummary(this.flow.trigger_config)
-      : '';
+    const projects = gitLabProjectSummary(this.flow.trigger_config);
     return html`
       <sl-card data-flow-details>
         <div slot="header">
@@ -4243,7 +4267,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       (instanceId) => instanceId,
       () => html`
         <preloop-flow-form
-          .flow=${editable ? guard([this.flow], () => this.flow) : this.flow}
+          .flow=${guard([this.flow], () => this.flow)}
           .reviewChanges=${editable}
           submitLabel=${editable ? 'Continue' : ''}
           .loadFlows=${this.loadEditorFlows}
