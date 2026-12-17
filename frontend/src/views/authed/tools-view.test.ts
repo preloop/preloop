@@ -294,6 +294,11 @@ describe('ToolsView (approvals + conditions)', () => {
   });
 
   it('uses the personal read only for a prior server response missing member state', async () => {
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () =>
+        Response.json({ id: 'user-1', account_id: 'account' })
+      );
     history.replaceState(
       {},
       '',
@@ -2854,6 +2859,11 @@ describe('ToolsView – tabs and toolbar', () => {
   });
 
   it('resumes a saved MCP service when the add dialog closes before provider sign-in', async () => {
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () =>
+        Response.json({ id: 'user-1', account_id: 'account' })
+      );
     const previous = location.href;
     history.replaceState({}, '', '/console/tools?setup=mcp');
     const saved = {
