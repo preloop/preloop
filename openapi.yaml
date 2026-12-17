@@ -7692,6 +7692,51 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use:
+    get:
+      tags:
+      - Account
+      summary: Get Managed Agent Credential First Use
+      description: Check the issuing member's custom setup without returning traffic
+        details.
+      operationId: get_managed_agent_credential_first_use_api_v1_agents__agent_id__credentials__credential_id__first_use_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      - name: credential_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Credential Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedAgentCredentialFirstUse'
+        '403':
+          description: Credential setup unavailable
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/{agent_id}/credentials/{credential_id}:
     delete:
       tags:
@@ -66227,6 +66272,45 @@ components:
       - token
       title: ManagedAgentCredentialCreateResponse
       description: One-time response payload for a newly created agent credential.
+    ManagedAgentCredentialFirstUse:
+      properties:
+        agent_id:
+          type: string
+          format: uuid
+          title: Agent Id
+        owner_user_id:
+          type: string
+          format: uuid
+          title: Owner User Id
+        credential_id:
+          type: string
+          format: uuid
+          title: Credential Id
+        api_key_id:
+          type: string
+          format: uuid
+          title: Api Key Id
+        last_issued_at:
+          type: string
+          format: date-time
+          title: Last Issued At
+        model_succeeded:
+          type: boolean
+          title: Model Succeeded
+        mcp_succeeded:
+          type: boolean
+          title: Mcp Succeeded
+      type: object
+      required:
+      - agent_id
+      - owner_user_id
+      - credential_id
+      - api_key_id
+      - last_issued_at
+      - model_succeeded
+      - mcp_succeeded
+      title: ManagedAgentCredentialFirstUse
+      description: Completed calls since issuance, scoped to one current setup credential.
     ManagedAgentCredentialSummary:
       properties:
         id:
@@ -67506,10 +67590,6 @@ components:
       description: Operator-driven updates for one managed agent.
     ManagedAgentUsageAggregate:
       properties:
-        model_requests:
-          type: integer
-          title: Model Requests
-          default: 0
         session_count:
           type: integer
           title: Session Count

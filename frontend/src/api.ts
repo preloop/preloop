@@ -1,3 +1,4 @@
+import { getConsoleAuthIdentity } from './utils/console-auth-identity';
 import { measureSession } from './utils/session-timing';
 import type { RunnerDiscoveryStatus } from './utils/discovery-freshness';
 import {
@@ -334,20 +335,24 @@ export function isTokenRefresh(event: Event): boolean {
   );
 }
 
+function notifyTokenChange(previous: string | null, next: string | null): void {
+  const refresh =
+    tokenSubject(previous) !== null &&
+    getConsoleAuthIdentity(previous) === getConsoleAuthIdentity(next);
+  window.dispatchEvent(
+    new CustomEvent('auth-change', {
+      bubbles: true,
+      composed: true,
+      detail: refresh ? { reason: 'refresh' } : undefined,
+    })
+  );
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
-    // Notify the app when the accessToken is changed by another tab. Another
-    // tab's refresh keeps the same subject; anything else is a new identity.
-    if (event.key === 'accessToken') {
-      const old = tokenSubject(event.oldValue);
-      const refresh = old !== null && old === tokenSubject(event.newValue);
-      window.dispatchEvent(
-        new CustomEvent('auth-change', {
-          bubbles: true,
-          composed: true,
-          detail: refresh ? { reason: 'refresh' } : undefined,
-        })
-      );
+    // Notify the app when the accessToken is changed by another tab
+    if (event.key === 'accessToken' || event.key === null) {
+      notifyTokenChange(event.oldValue, event.newValue);
     }
   });
   window.addEventListener('auth-change', (event) => {
@@ -439,6 +444,7 @@ async function refreshToken(): Promise<RefreshResult> {
   // Start a new refresh
   refreshPromise = (async (): Promise<RefreshResult> => {
     try {
+      const previous = localStorage.getItem('accessToken');
       const refreshTokenValue = localStorage.getItem('refreshToken');
       if (!refreshTokenValue) {
         console.error('No refresh token available');
@@ -494,19 +500,18 @@ async function refreshToken(): Promise<RefreshResult> {
       }
 
       const data = await response.json();
+      // A newer sign-in or logout can win while reading the response body.
+      if (
+        localStorage.getItem('accessToken') !== previous ||
+        localStorage.getItem('refreshToken') !== refreshTokenValue
+      ) {
+        return { token: null, terminal: false };
+      }
       localStorage.setItem('accessToken', data.access_token);
       localStorage.setItem('refreshToken', data.refresh_token);
 
       if (typeof window !== 'undefined') {
-        // Dispatch to current window. A refresh keeps the same person, so
-        // listeners may keep what they show (see isTokenRefresh).
-        window.dispatchEvent(
-          new CustomEvent('auth-change', {
-            bubbles: true,
-            composed: true,
-            detail: { reason: 'refresh' },
-          })
-        );
+        notifyTokenChange(previous, data.access_token);
       }
 
       return { token: data.access_token, terminal: false };
@@ -679,7 +684,7 @@ export async function signOut(options: SignOutOptions = {}): Promise<string> {
 
   localStorage.removeItem('accessToken');
   localStorage.removeItem('refreshToken');
-  invalidateApiCaches();
+  // The synchronous auth-change listener invalidates the caches once.
   window.dispatchEvent(
     new CustomEvent('auth-change', { bubbles: true, composed: true })
   );
@@ -3297,6 +3302,7 @@ export interface ManagedAgentCredentialSummary {
   key_prefix?: string | null;
   status: string;
   created_at: string;
+  last_issued_at?: string;
   last_used_at?: string | null;
   expires_at?: string | null;
 }
@@ -3332,6 +3338,42 @@ export async function createManagedAgentCredential(
     );
   }
   return response.json();
+}
+
+interface ManagedAgentCredentialFirstUse {
+  agent_id: string;
+  owner_user_id: string;
+  credential_id: string;
+  api_key_id: string;
+  last_issued_at: string;
+  model_succeeded: boolean;
+  mcp_succeeded: boolean;
+}
+
+/** Older servers have no first-use proof. Distinguish that from lost access. */
+export async function getManagedAgentCredentialFirstUse(
+  agentId: string,
+  credentialId: string,
+  signal: AbortSignal
+): Promise<ManagedAgentCredentialFirstUse | 'denied' | 'unknown'> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/credentials/${encodeURIComponent(credentialId)}/first-use`,
+    { signal, cache: 'no-store', passive: true }
+  );
+  if (response.status === 401 || response.status === 403) return 'denied';
+  if (response.status !== 200) return 'unknown';
+  const data = await response.json().catch(() => null);
+  if (
+    !data?.agent_id ||
+    !data.owner_user_id ||
+    !data.credential_id ||
+    !data.api_key_id ||
+    !data.last_issued_at ||
+    typeof data.model_succeeded !== 'boolean' ||
+    typeof data.mcp_succeeded !== 'boolean'
+  )
+    return 'unknown';
+  return data;
 }
 
 /** List metadata only; the full key is never returned by this endpoint. */
