@@ -1020,6 +1020,16 @@ new-console choice are separate checks. The account needs one visible, priced
 default language model on the gateway, hosted checkpoint storage, and a positive
 daily USD cap. `PRELOOP_AGENT_DAILY_USD` can supply the initial cap.
 
+The account's own default model always wins, even when the person cannot see
+it. Only when the account has no default of its own, and the deployment provides
+hosted models, the agent uses the single enabled, non-retired built-in default
+whose tariff the hosted metering plugin accepts. Two candidates are ambiguous and
+nothing is guessed. Built-in requests pass the gateway's hosted allowance
+reservation as well as the per-person daily reservation. When the metering plugin
+reports the account allowance spent (optional `allowance_exhausted` hook), new
+sends are refused with the `allowance` reason; an unknown answer leaves the
+gateway reservation to decide.
+
 Each turn binds the authenticated owner, thread, worker attempt and permitted
 effects before retrieval. The broker keeps the owner's encrypted session outside
 the harness until the turn finishes. A held request requires a fresh human
