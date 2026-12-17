@@ -8,7 +8,10 @@ import type { DeviceEvidence } from '../../components/device-evidence';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import { request, DirectoryError } from '../../components/tool-directory';
 import type { ConsoleSession } from '../../console-session';
-import { pressConsoleLink } from '../../console-transition';
+import {
+  focusConsoleHeading,
+  pressConsoleLink,
+} from '../../console-transition';
 import { hasPermission } from '../../permissions';
 import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -299,6 +302,38 @@ export class DevicePage extends LitElement {
   protected updated(changed: Map<string, unknown>): void {
     if (changed.has('fingerprint') && changed.get('fingerprint') !== undefined)
       void this.load();
+    if (changed.has('tab') && changed.get('tab') !== undefined) this.focusTab();
+  }
+
+  /** The control that left each tab, so Back can return focus to it. */
+  private returnFocus = new Map<DeviceTab, HTMLElement>();
+
+  /** The focused element inside this page, or null when focus is elsewhere. */
+  private focusedInside(): HTMLElement | null {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement)
+      active = active.shadowRoot.activeElement;
+    let node: Node | null = active;
+    while (node && node !== this)
+      node = node.parentNode ?? (node as ShadowRoot).host ?? null;
+    return node ? (active as HTMLElement) : null;
+  }
+
+  /**
+   * A tab change keeps the path, so the frame does not hand focus over.
+   * Entering a tab focuses the page heading; returning to one through history
+   * focuses the control that left it. Focus moved outside the page is kept.
+   */
+  private focusTab(): void {
+    const active = document.activeElement;
+    if (active && active !== document.body && !this.focusedInside()) return;
+    const back = this.returnFocus.get(this.tab);
+    this.returnFocus.delete(this.tab);
+    if (back?.isConnected) back.focus({ preventScroll: true });
+    else {
+      const heading = this.renderRoot.querySelector<HTMLElement>('h1');
+      if (heading) focusConsoleHeading(heading);
+    }
   }
 
   private get root(): string {
@@ -394,6 +429,8 @@ export class DevicePage extends LitElement {
   }
 
   private go(tab: DeviceTab): void {
+    const from = this.focusedInside();
+    if (from) this.returnFocus.set(this.tab, from);
     this.dispatchEvent(
       new CustomEvent('device-tab', {
         detail: tab,
