@@ -27,6 +27,39 @@ PRICED = {
 }
 
 
+def set_aside_ambient_defaults(db: Session) -> int:
+    """Stop deployment defaults seeded before this test from being defaults.
+
+    A database prepared with a provider key (the CI template, a dev stack)
+    already holds an account-less default from the operator seed. These tests
+    count defaults, so that row would turn one synthetic default into an
+    ambiguous pair. The change is flushed inside the test's transaction, which
+    the ``db_session`` fixture rolls back; the shared row is never committed,
+    deleted or edited outside it.
+
+    Args:
+        db: The test's rollback-only session.
+
+    Returns:
+        How many pre-existing defaults were set aside.
+    """
+    rows = (
+        db.query(models.AIModel)
+        .filter(models.AIModel.account_id.is_(None), models.AIModel.is_default)
+        .all()
+    )
+    for row in rows:
+        row.is_default = False
+    db.flush()
+    return len(rows)
+
+
+@pytest.fixture(autouse=True)
+def no_ambient_defaults(db_session: Session) -> None:
+    """Give every test here only the synthetic deployment defaults it stores."""
+    set_aside_ambient_defaults(db_session)
+
+
 def built_in(db: Session, name: str = "Hosted example", **meta: Any) -> models.AIModel:
     """Store one deployment-owned default, as an operator seed would."""
     row = models.AIModel(
@@ -110,6 +143,23 @@ def test_built_in_default_when_account_has_none(
     flow = crud_flow.get(rig.db, id=UUID(state["flow_id"]), include_builtin=True)
     assert flow and flow.ai_model_id == model.id
     assert "credentials" not in str(state) and "secret" not in str(state)
+
+
+def test_seeded_default_is_set_aside_only_inside_the_test(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An operator-seeded default makes the pair ambiguous until set aside."""
+    no_own_default(rig)
+    seeded = built_in(rig.db, "Operator seed", pricing={})
+    model = built_in(rig.db)
+    hosted(monkeypatch, meter=Meter())
+    assert agent.default_model(rig.db, rig.user) == (None, "ambiguous")
+    assert set_aside_ambient_defaults(rig.db) == 2
+    assert not seeded.is_default
+    model.is_default = True
+    rig.db.flush()
+    assert agent.default_model(rig.db, rig.user) == (model, "ready")
 
 
 def test_explicit_account_choice_wins(
