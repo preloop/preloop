@@ -75,6 +75,7 @@ class OAuthSnapshot:
     verifier: str | None = field(default=None, repr=False)
     connection_id: UUID | None = None
     switch_shared: bool = False
+    discovery_only: bool = False
 
 
 def digest(value: str) -> str:
@@ -396,6 +397,7 @@ class CRUDUpstreamMCPOAuth:
         verifier: str,
         config: dict[str, Any],
         switch_shared: bool = False,
+        server_url: str | None = None,
     ) -> None:
         server = self._server(db, snapshot.server_id, snapshot.account_id)
         row = self._selected(db, server, snapshot.connection_id)
@@ -410,6 +412,15 @@ class CRUDUpstreamMCPOAuth:
         )
         if user is None:
             raise OAuthContextError("OAuth initiating principal is unavailable.")
+        if server_url and server_url != server.url:
+            # Member consent must never change the account's transport.
+            if snapshot.connection_id is not None:
+                raise OAuthContextError(
+                    "Ask an administrator to reconnect without the trailing slash."
+                )
+            base, separator, query = server.url.partition("?")
+            if not base.endswith("/") or server_url != base[:-1] + separator + query:
+                raise OAuthContextError("Invalid OAuth transport change.")
         self.cleanup(db)
         db.query(models.UpstreamMCPOAuthTransaction).filter_by(
             server_id=server.id, connection_id=snapshot.connection_id
@@ -454,6 +465,7 @@ class CRUDUpstreamMCPOAuth:
                             "config": context,
                             "verifier": verifier,
                             "switch_shared": switch_shared,
+                            "server_url": server_url,
                         }
                     )
                 ),
@@ -536,12 +548,17 @@ class CRUDUpstreamMCPOAuth:
             server.id,
             server.account_id,
             row.version,
-            server.url,
+            context.get("server_url") or server.url,
             server.transport,
             context["config"],
             verifier=context["verifier"],
             connection_id=transaction.connection_id,
             switch_shared=context.get("switch_shared") is True,
+            discovery_only=(
+                server.connection_mode == "per_member"
+                and transaction.connection_id is None
+                and not context.get("switch_shared")
+            ),
         )
         db.delete(transaction)
         self.cleanup(db)
@@ -565,11 +582,16 @@ class CRUDUpstreamMCPOAuth:
                 raise OAuthContextError(
                     "Connection mode changed. Start authorization again."
                 )
+            server.connection_mode = "shared"
+        if snapshot.switch_shared or (
+            snapshot.connection_id is None and snapshot.url != server.url
+        ):
+            # A transport change invalidates grants bound to the old URL.
+            server.url = snapshot.url
             db.query(models.UpstreamConnection).filter_by(server_id=server.id).delete(
                 synchronize_session=False
             )
             server.grant_revision = uuid4()
-            server.connection_mode = "shared"
         self._store(db, server, row, config)
         row.version += 1
         row.state = "connected"

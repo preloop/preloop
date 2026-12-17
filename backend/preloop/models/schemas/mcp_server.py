@@ -304,6 +304,11 @@ def introspection_auth_error(auth_type: Any, auth_config: Any) -> Optional[str]:
     return "introspection requires bearer or oauth authentication"
 
 
+ConnectionState = Literal[
+    "disconnected", "connecting", "connected", "reconnect_required"
+]
+
+
 class MCPServerResponse(MCPServerBase):
     """Schema for MCP server response."""
 
@@ -320,11 +325,13 @@ class MCPServerResponse(MCPServerBase):
     created_at: datetime
     updated_at: datetime
     added_by: str | None = Field(None, description="Recorded server creator")
-    connection_state: (
-        Literal["disconnected", "connecting", "connected", "reconnect_required"] | None
-    ) = Field(
+    connection_state: ConnectionState | None = Field(
         None,
         description="OAuth state: disconnected, connecting, connected, reconnect_required",
+    )
+    member_connection_state: ConnectionState | None = Field(
+        None,
+        description="Signed-in member's personal state for a per-member server.",
     )
     warnings: List[str] = Field(
         default_factory=list,

@@ -1429,6 +1429,7 @@ When configuring tracker triggers, you can add filters to narrow when flows trig
 | Reviewer | PR/MR only | Requested reviewer |
 | Labels (`labels`) | All | At least one of the specified labels. On a labeled/unlabeled event, the label the event carries |
 | Labels, all of (`labels_all`) | All | The issue must carry every specified label (current list, after the change). Combines with `labels`; see [Route by tags](issue-triage.md#route-by-tags) |
+| GitLab project ID (`gitlab_project_id`) | GitLab | Match the numeric ID in the webhook's `project.id` field |
 | Milestone | GitHub/GitLab | Milestone name |
 | Priority | Jira only | Priority level |
 | Issue Type | Jira only | Issue type name |
@@ -1446,6 +1447,24 @@ When configuring tracker triggers, you can add filters to narrow when flows trig
 - **Empty filters match everything**
 
 ### Example Filter Combinations
+
+**Limit GitLab events to selected projects**
+
+For a flow that can run against several repositories, use GitLab project IDs
+to narrow which tracker events start the flow. Renaming a project or changing
+its description leaves the filter intact.
+
+```yaml
+trigger_config:
+  gitlab_project_id: [123, 456]
+  draft: false
+```
+
+Use a single positive integer for one project or a list for several.
+These are GitLab IDs within the configured tracker. Keep the Preloop project
+UUIDs in `trigger_project_ids`. Events without a numeric `project.id` do
+not match. This filter applies to tracker events. Direct authenticated
+flow runs can still select any project permitted by the flow.
 
 **Only critical bugs from team members:**
 ```yaml

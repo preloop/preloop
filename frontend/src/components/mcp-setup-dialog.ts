@@ -7,6 +7,10 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
+import './upstream-connections';
+import type { MCPServer } from './mcp-server-card';
+import './preloop-deploy-wizard';
+import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
 import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
@@ -90,6 +94,9 @@ export class MCPSetupDialog extends LitElement {
       a {
         color: var(--sl-color-primary-700);
       }
+      sl-switch {
+        margin-top: var(--sl-spacing-medium);
+      }
       .scope {
         max-width: 18rem;
         margin-block: var(--sl-spacing-medium);
@@ -107,12 +114,15 @@ export class MCPSetupDialog extends LitElement {
       }
     `,
   ];
+  @property({ attribute: false }) servers: MCPServer[] = [];
   @property({ attribute: false }) assignedSets: string[] = [];
   @property() setSlug = '';
   @property({ type: Boolean }) open = false;
   @state() private client: McpSetupClientId = 'claude-code';
+  @state() private custom = false;
   @state() private scope: ClaudeMcpScope = 'project';
   @state() private key = '';
+  @state() private discovery = false;
   @state() private pending = false;
   @state() private error = '';
   private generation = 0;
@@ -120,6 +130,8 @@ export class MCPSetupDialog extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>) {
     if (changed.has('open') && !this.open) {
       this.generation++;
+      this.custom = false;
+      this.discovery = false;
       this.key = '';
       this.error = '';
       this.pending = false;
@@ -171,12 +183,36 @@ export class MCPSetupDialog extends LitElement {
   }
 
   render() {
+    return html`<sl-dialog
+      label="Connect an agent"
+      ?open=${this.open}
+      @sl-hide=${(event: Event) => {
+        if (event.target === event.currentTarget)
+          this.dispatchEvent(new CustomEvent('close'));
+      }}
+    >
+      ${
+        this.custom && this.open
+          ? html`<preloop-deploy-wizard
+              initial-path="custom"
+              initial-usage="mcp"
+              .discovery=${this.discovery}
+              .initialSetSlug=${this.setSlug}
+              @deploy-cancel=${() => (this.custom = false)}
+              @deploy-wizard-done=${() => this.dispatchEvent(new CustomEvent('close'))}
+            ></preloop-deploy-wizard>`
+          : this.renderClientSetup()
+      }
+    </sl-dialog>`;
+  }
+
+  private renderClientSetup() {
+    const personal = this.servers.filter(
+      (server) => server.connection_mode === 'per_member'
+    );
     const origin = window.location.origin;
     const client = MCP_SETUP_CLIENTS[this.client];
-    const url =
-      origin +
-      '/mcp/v1' +
-      (this.setSlug ? '/sets/' + encodeURIComponent(this.setSlug) : '');
+    const url = mcpEndpoint(this.setSlug, this.discovery);
     const signIn = mcpSignInSetup(client, origin, this.scope, url);
     const connector = client === 'Claude Desktop / Claude web';
     const agentName =
@@ -189,21 +225,21 @@ export class MCPSetupDialog extends LitElement {
       this.open && this.key && !connector
         ? mcpSetupCommand(client, this.key, origin, url)
         : '';
-    return html`<sl-dialog
-      label="Connect an agent"
-      ?open=${this.open}
-      @sl-hide=${(event: Event) => {
-        if (event.target === event.currentTarget)
-          this.dispatchEvent(new CustomEvent('close'));
-      }}
-    >
-      ${
+    return html` ${
         this.assignedSets.length
           ? html`<p>
                 Access is limited to tools shared by all your assigned sets
                 (${this.assignedSets.join(', ')}).
               </p>
-              <code>${url}</code>`
+              ${this.discovery ? nothing : html`<code>${url}</code>`}`
+          : nothing
+      }
+      ${
+        this.open && personal.length
+          ? html`<section>
+              <h3>Your connections</h3>
+              ${personal.map((server) => html`<p><strong>${server.name}</strong> · <upstream-connections .summary=${server}></upstream-connections></p>`)}
+            </section>`
           : nothing
       }
       <sl-select
@@ -211,8 +247,9 @@ export class MCPSetupDialog extends LitElement {
         .value=${this.client}
         ?disabled=${this.pending}
         @sl-change=${(e: Event) => {
-          this.client = (e.target as HTMLSelectElement)
-            .value as McpSetupClientId;
+          const value = (e.target as HTMLSelectElement).value;
+          if (value === 'custom') this.custom = true;
+          else this.client = value as McpSetupClientId;
           this.key = '';
           this.error = '';
         }}
@@ -220,7 +257,14 @@ export class MCPSetupDialog extends LitElement {
         ${Object.entries(MCP_SETUP_CLIENTS).map(
           ([id, name]) => html`<sl-option value=${id}>${name}</sl-option>`
         )}
+        <sl-option value="custom">Custom agent or any MCP client</sl-option>
       </sl-select>
+      ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
+      ${
+        this.discovery && !connector
+          ? this.renderCommand(url, 'Copy discovery URL')
+          : nothing
+      }
       <section>
         <h3>MCP tools only, without the Preloop CLI</h3>
         <p>
@@ -308,7 +352,6 @@ export class MCPSetupDialog extends LitElement {
         ${this.renderCommand(cliInstallCommand(origin, agentName), 'Copy install command')}
         <p>Already installed?</p>
         ${this.renderCommand(`preloop agents onboard ${shellQuote(agentName)}`, 'Copy onboarding command')}
-      </sl-details>
-    </sl-dialog>`;
+      </sl-details>`;
   }
 }

@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.loop_safety import run_db_off_loop
-from preloop.models.crud import crud_mcp_server
+from preloop.models.crud import crud_mcp_server, upstream_connections
 from preloop.models.db.session import get_db_session
 from preloop.models import models
 from preloop.models.crud.upstream_mcp_oauth import (
@@ -50,6 +50,7 @@ from preloop.services.upstream_mcp_oauth import (
 from preloop.utils.secret_scrubbing import scrub_secrets
 
 from preloop.models.schemas.mcp_server import (
+    ConnectionState,
     MCPServerCreate,
     MCPServerResponse,
     MCPServerUpdate,
@@ -264,7 +265,7 @@ async def create_mcp_server(
                     )
                     # Don't fail the creation if scan fails - user can manually rescan
 
-        return _server_response(db, new_server)
+        return _server_response(db, new_server, current_user)
 
     except Exception as e:
         db.rollback()
@@ -788,13 +789,20 @@ def list_mcp_servers(
             db, account_id=current_user.account_id, resource_type="mcp_server"
         )
         states = crud_upstream_mcp_oauth.states_for_servers(db, servers)
+        member_states = _member_states(db, servers, current_user)
         creators = crud_mcp_server.creators(
             db, account_id=current_user.account_id, server_ids=[s.id for s in servers]
         )
         rows: List[SharedResourceRead | MCPServerResponse] = [
             *[
                 _server_response(
-                    db, server, warnings_by_server, states, creators.get(str(server.id))
+                    db,
+                    server,
+                    current_user,
+                    warnings_by_server=warnings_by_server,
+                    states=states,
+                    added_by=creators.get(str(server.id)),
+                    member_states=member_states,
                 )
                 for server in servers
             ],
@@ -856,16 +864,32 @@ async def get_mcp_server(
     creators = crud_mcp_server.creators(
         db, account_id=current_user.account_id, server_ids=[server.id]
     )
-    return _server_response(db, server, added_by=creators.get(str(server.id)))
+    return _server_response(
+        db, server, current_user, added_by=creators.get(str(server.id))
+    )
+
+
+def _member_states(
+    db: Session, servers: list[MCPServer], current_user: User
+) -> dict[UUID, ConnectionState]:
+    """Never present a machine credential's owner as the signed-in member."""
+    if (
+        not isinstance(current_user, User)
+        or getattr(current_user, "_auth_api_key", None) is not None
+    ):
+        return {}
+    return upstream_connections.member_states(db, servers, current_user.id)
 
 
 def _server_response(
     db: Session,
     server: MCPServer,
+    current_user: User,
     warnings_by_server: Dict[str, List[str]] | None = None,
     states: dict[UUID, str | None] | None = None,
     added_by: str | None = None,
-) -> SharedResourceRead | MCPServerResponse:
+    member_states: dict[UUID, ConnectionState] | None = None,
+) -> MCPServerResponse:
     """Server response with its tool-collision warnings (#1135).
 
     Lists batch warnings and states and use the stored public OAuth config.
@@ -873,6 +897,9 @@ def _server_response(
     """
     response = MCPServerResponse.model_validate(server)
     response.added_by = added_by
+    if member_states is None:
+        member_states = _member_states(db, [server], current_user)
+    response.member_connection_state = member_states.get(server.id)
     response.connection_state = (
         states[server.id]
         if states is not None
@@ -1035,7 +1062,7 @@ async def update_mcp_server(
             f"Updated MCP server {server_id} for account {current_user.account_id}"
         )
 
-        return _server_response(db, server)
+        return _server_response(db, server, current_user)
 
     except HTTPException:
         raise
@@ -1524,6 +1551,7 @@ async def mcp_server_oauth_authorize(
                 verifier=verifier,
                 config=config,
                 switch_shared=purpose == "switch_shared",
+                server_url=metadata.get("server_url"),
             )
         )
         response = RedirectResponse(destination, status_code=302)
@@ -1656,8 +1684,9 @@ return to Tools and start sign-in again.</p>
                 "Post-OAuth scan failed; credentials saved. Rescan from Tools setup."
             )
     frontend = os.getenv("PRELOOP_URL", "http://localhost:8000").rstrip("/")
+    result = "discovery" if snapshot.discovery_only else "success"
     location = (
-        "/console/tools#setup_mcp=success"
+        f"/console/tools#setup_mcp={result}"
         if success
         else _oauth_failure_location(str(snapshot.server_id), snapshot.url, stage)
     )
@@ -1726,4 +1755,4 @@ def disconnect_mcp_oauth(
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
     )
-    return _server_response(db, server)
+    return _server_response(db, server, current_user)
