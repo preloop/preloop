@@ -2225,8 +2225,12 @@ describe('Device fleet', () => {
       setup(true, ['view_device_fleet']);
       await setViewport({ width: 390, height: 844 });
       try {
+        (document.activeElement as HTMLElement | null)?.blur();
         const view = await mount();
         expect(await heading(view)).to.equal('Last seen');
+        // Entered from a link, focus fell to the page: the heading takes it.
+        const h1 = frame(view).shadowRoot.querySelector('h1');
+        await waitUntil(() => frame(view).shadowRoot.activeElement === h1);
         expect(view.shadowRoot.querySelector('view-header')).to.equal(null);
         const sort = view.shadowRoot.querySelector('#sort-filter');
         expect(sort.value).to.equal('last_seen:desc');

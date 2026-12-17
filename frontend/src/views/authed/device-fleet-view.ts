@@ -895,30 +895,38 @@ export class DeviceFleetView extends LitElement {
   onAfterEnter(): void {
     this.entering = false;
   }
-  /** The fleet device whose heading took focus after Enter on its row. */
+  /** The entry whose section heading already took focus. */
   private headingFocusedFor = '';
   /**
-   * A fleet device opened in the frame from a list row: once its name is the
-   * heading, focus it, as the rebuilt device page does. Focus the person
-   * moved elsewhere is kept.
+   * A Devices section entered from a link or a row: once its body shows, focus
+   * its heading (a fleet device's name), as the rebuilt device page does.
+   * Focus the person moved elsewhere is kept, and a linked rule wins.
    */
   private focusDeviceHeading(): void {
-    const device = this.device;
+    const section = this.frameSection;
+    if (!section || !this.active || this.error) return;
     if (
-      this.frameSection !== 'fleet_device' ||
-      !device ||
-      this.loading ||
-      this.headingFocusedFor === device.device_key
+      section === 'fleet_device'
+        ? !this.device || this.loading
+        : section === 'map'
+          ? this.mapLoading
+          : this.loading
     )
       return;
-    // The row that was pressed is gone, so focus fell to the page.
+    if (location.hash.startsWith('#rule-')) return;
+    const key = section + this.routeSearch;
+    if (this.headingFocusedFor === key) return;
+    this.headingFocusedFor = key;
+    // The link or row that was pressed is gone, so focus fell to the page.
     const active = document.activeElement;
     if (active && active !== document.body) return;
-    this.headingFocusedFor = device.device_key;
     const frame = this.shadowRoot?.querySelector<ConsoleRouteSkeleton>(
       'console-route-skeleton'
     );
-    void frame?.updateComplete.then(() => frame.focusHeading());
+    void frame?.updateComplete.then(() => {
+      const now = document.activeElement;
+      if (!now || now === document.body) frame.focusHeading();
+    });
   }
   protected updated(changes: Map<PropertyKey, unknown>): void {
     this.focusLinkedRule();
