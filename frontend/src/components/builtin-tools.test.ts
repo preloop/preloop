@@ -141,6 +141,33 @@ describe('Console Preloop tools', () => {
       .to.exist;
   });
 
+  it('sorts by known keys and falls back to name for unknown ones', async () => {
+    const byName = ['estimate', 'get_issue', 'search', 'update_issue'];
+    await start('?mcp_server=preloop&mcp_sort=rules');
+    await waitUntil(() => host() && names().length === 4);
+    expect(names()).to.deep.equal([
+      'estimate',
+      'get_issue',
+      'update_issue',
+      'search',
+    ]);
+    view.remove();
+    for (const sort of [
+      '__defineGetter__',
+      '__proto__',
+      'constructor',
+      'toString',
+      'hasOwnProperty',
+      '',
+      'n%20ame',
+    ]) {
+      await start('?mcp_server=preloop&mcp_sort=' + encodeURIComponent(sort));
+      await waitUntil(() => host() && names().length === 4);
+      expect(names(), sort).to.deep.equal(byName);
+      view.remove();
+    }
+  });
+
   it('shows an error with retry and no access separately', async () => {
     status = 503;
     await start('?mcp_server=preloop');
