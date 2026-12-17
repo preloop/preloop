@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Union
 import httpx
 import httpx2
 import anyio
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
@@ -39,6 +40,12 @@ from mcp.types import (
 
 from preloop.api.auth.key_scopes import mcp_scope_allowed
 from preloop.schemas.management_tools import MANAGEMENT_NAMES
+from preloop.services.mcp_discovery import (
+    CallTool,
+    SearchTools,
+    discovery_tools,
+    search_tools,
+)
 from preloop.services.approval_outcome import ApprovalOutcome, mcp_approval_outcomes
 from preloop.services.audit.async_writer import outbox_enabled
 
@@ -2037,10 +2044,16 @@ class DynamicFastMCP(FastMCP):
 
             raise MCPError(code=-32004, message="Tool set unavailable")
         surface = getattr(user_context, "tool_surface", None)
-        if run_middleware and (self._restricted_protocol() or surface):
+        discovery = getattr(user_context, "discovery_mode", False) is True
+        if run_middleware and (self._restricted_protocol() or surface or discovery):
             # FastMCP re-enters this override with run_middleware=False. Start
             # the batch there so one request checks one authority snapshot.
-            return list(await super().list_tools(run_middleware=True))
+            visible = list(await super().list_tools(run_middleware=True))
+            # Only change the protocol list. Dispatch and approval replay use
+            # the full caller-specific catalogue, including its route metadata.
+            if discovery and not _invocation_catalogue.get() and visible:
+                return discovery_tools()
+            return visible
         logger.info("!!! list_tools called - ENTRY POINT !!!")
 
         logger.debug("User context available: %s", user_context is not None)
@@ -2383,7 +2396,7 @@ class DynamicFastMCP(FastMCP):
 
         except Exception as e:
             logger.error(f"Error loading proxied tools: {type(e).__name__}")
-            if surface is not None or self._restricted_protocol():
+            if discovery or surface is not None or self._restricted_protocol():
                 return []
             # Continue with just default tools
 
@@ -2539,7 +2552,7 @@ class DynamicFastMCP(FastMCP):
             logger.error(
                 f"Error filtering tools through subject governance: {type(e).__name__}"
             )
-            if surface is not None or self._restricted_protocol():
+            if discovery or surface is not None or self._restricted_protocol():
                 return []
 
         if self._restricted_protocol() and not any(
@@ -3077,12 +3090,49 @@ async def proxied_tool_wrapper({params_str}):
         """
         arguments = arguments or {}
 
+        # Unwrap once, before any policy, justification or audit decisions.
+        # FastMCP re-entry and translated proxy names are already dispatched.
+        caller = self._get_current_user_context()
+        discovery = (
+            run_middleware
+            and caller is not None
+            and getattr(caller, "discovery_mode", False) is True
+            and not _is_proxy_translation_var.get(False)
+        )
+        search = None
+        if discovery:
+            try:
+                if name == "search_tools":
+                    search = SearchTools.model_validate(arguments)
+                elif name == "call_tool":
+                    target = CallTool.model_validate(arguments)
+                    name, arguments = target.name, target.arguments
+                else:
+                    return _tool_error_result(
+                        "Use search_tools or call_tool on this endpoint"
+                    )
+            except ValidationError:
+                return _tool_error_result(f"Invalid arguments for {name}")
+
         # Check even on FastMCP re-entry and approval replay. Scope grants do
         # not replace the account, tool, runtime or policy checks below.
         if not self._api_key_scope_allowed("mcp:write"):
             denial = "Access denied: API key requires mcp:write"
             self._record_attributed_refusal(name, arguments, denial)
             return _tool_error_result(denial)
+
+        if search is not None and caller is not None:
+            if not self._api_key_scope_allowed("mcp:read"):
+                return _tool_error_result("Access denied: API key requires mcp:read")
+            # FastMCP applies list middleware and re-enters list_tools with
+            # run_middleware=False, just like a direct catalogue request.
+            visible = list(await super().list_tools(run_middleware=True))
+            return search_tools(
+                search,
+                visible,
+                caller.mcp_proxy_server_names or {},
+                BUILTIN_SERVER_NAME,
+            )
 
         # FastMCP's middleware re-enters this override with
         # run_middleware=False after the outer call has already authorized
@@ -3285,6 +3335,9 @@ async def proxied_tool_wrapper({params_str}):
         finally:
             _invocation_catalogue.reset(catalogue_token)
         listed = any(tool.name == name for tool in available_tools)
+        if discovery and not listed:
+            # Do not reveal configuration or justification rules for a hidden tool.
+            return await _refuse("Access denied: tool is not available")
         proxy_names = user_context.mcp_proxy_server_names
         # A caller-supplied catalogue has no route metadata.
         is_proxied = listed and name in (
@@ -5891,6 +5944,7 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             auth_user.access_token, "oauth_token_id", None
         )
         user_context.tool_set_slug = scope.get("preloop.tool_set_slug")
+        user_context.discovery_mode = scope.get("preloop.discovery_mode") is True
         bound_id = getattr(api_key, "tool_set_id", None)
         if api_key is None and isinstance(user_context.oauth_client_id, str):
             bound_id = tool_sets.client_binding(

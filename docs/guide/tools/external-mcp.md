@@ -416,6 +416,50 @@ curl -X POST https://preloop.ai/api/v1/tool-configurations/{config_id}/access-ru
 
 ## Tool Discovery
 
+### Discovery mode for agents
+
+If a client loads hundreds of tools at startup, give it a discovery URL.
+The agent sees only `search_tools` and `call_tool` when tools are available.
+It can look up schemas as it works, even if the client never refreshes its
+tool list.
+
+1. Open **Tools** and choose **All tools** or a [tool set](tool-sets.md).
+2. Choose **Connect an agent** and turn on **Discovery mode**.
+3. Copy the URL or use the updated setup command for your client.
+
+The setting travels with the URL. Use `https://example.com/mcp/v1/discovery`
+for the account or `https://example.com/mcp/v1/sets/support/discovery` for
+a set. Remove `/discovery` to return to the full visible list. Existing
+connections stay as configured.
+
+For example, to find meeting notes across several servers, the agent can
+call `search_tools` with `{"query": "meeting notes"}`. Preloop matches words
+in tool names, descriptions and server names across the caller's visible
+tools. Add `"server": "Archive"` to limit the search to that server. An empty
+query browses all visible tools. Each page contains up to ten matches with
+their names, servers, descriptions and input schemas. Pass `next_offset` as
+`offset` with the same query to continue until `next_offset` is null.
+
+If the search returns `find_notes`, the agent can call `call_tool` with
+arguments like these, following the returned schema.
+
+```json
+{
+  "name": "find_notes",
+  "arguments": {
+    "topic": "planning",
+    "justification": "Prepare the agenda for the next meeting"
+  }
+}
+```
+
+Search grants no access. Each call checks the target tool's current rules,
+assignments, read-only limits and upstream identity. Approval requests and
+audit entries identify the target tool. If the result is `pending_approval`,
+follow the polling interval and use `call_tool` with
+`{"name":"get_approval_status","arguments":{"request_id":"<request_id>"}}`.
+Use the returned request ID and avoid resubmitting the original call.
+
 ### Automatic Discovery
 
 When you click **Scan for tools** (or **Refresh tools** on a server that

@@ -6,6 +6,7 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
+import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
@@ -89,6 +90,9 @@ export class MCPSetupDialog extends LitElement {
       a {
         color: var(--sl-color-primary-700);
       }
+      sl-switch {
+        margin-top: var(--sl-spacing-medium);
+      }
       .scope {
         max-width: 18rem;
         margin-block: var(--sl-spacing-medium);
@@ -112,6 +116,7 @@ export class MCPSetupDialog extends LitElement {
   @state() private client: McpSetupClientId = 'claude-code';
   @state() private scope: ClaudeMcpScope = 'project';
   @state() private key = '';
+  @state() private discovery = false;
   @state() private pending = false;
   @state() private error = '';
   private generation = 0;
@@ -119,6 +124,7 @@ export class MCPSetupDialog extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>) {
     if (changed.has('open') && !this.open) {
       this.generation++;
+      this.discovery = false;
       this.key = '';
       this.error = '';
       this.pending = false;
@@ -175,7 +181,8 @@ export class MCPSetupDialog extends LitElement {
     const url =
       origin +
       '/mcp/v1' +
-      (this.setSlug ? '/sets/' + encodeURIComponent(this.setSlug) : '');
+      (this.setSlug ? '/sets/' + encodeURIComponent(this.setSlug) : '') +
+      (this.discovery ? '/discovery' : '');
     const signIn = mcpSignInSetup(client, origin, this.scope, url);
     const connector = client === 'Claude Desktop / Claude web';
     const agentName =
@@ -202,7 +209,7 @@ export class MCPSetupDialog extends LitElement {
                 Access is limited to tools shared by all your assigned sets
                 (${this.assignedSets.join(', ')}).
               </p>
-              <code>${url}</code>`
+              ${this.discovery ? nothing : html`<code>${url}</code>`}`
           : nothing
       }
       <sl-select
@@ -220,6 +227,19 @@ export class MCPSetupDialog extends LitElement {
           ([id, name]) => html`<sl-option value=${id}>${name}</sl-option>`
         )}
       </sl-select>
+      <sl-switch
+        .checked=${this.discovery}
+        help-text="Let the agent search for tools as needed. The same access and approval rules apply."
+        @sl-change=${(event: Event) => {
+          this.discovery = (event.target as HTMLInputElement).checked;
+        }}
+        >Discovery mode</sl-switch
+      >
+      ${
+        this.discovery && !connector
+          ? this.renderCommand(url, 'Copy discovery URL')
+          : nothing
+      }
       <section>
         <h3>MCP tools only, without the Preloop CLI</h3>
         <p>

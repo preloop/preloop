@@ -53,6 +53,33 @@ describe('Connect an agent', () => {
     ).to.include('Register automatically');
   });
 
+  it('opts into discovery for just the chosen endpoint and copies its URL', async () => {
+    for (const slug of ['', 'support']) {
+      const el = await fixture<MCPSetupDialog>(
+        html`<mcp-setup-dialog open .setSlug=${slug}></mcp-setup-dialog>`
+      );
+      const root = el.shadowRoot!;
+      const url = location.origin + '/mcp/v1' + (slug ? '/sets/' + slug : '');
+      expect(root.textContent).to.include(url);
+      expect(root.textContent).not.to.include('/discovery');
+      const toggle = root.querySelector<HTMLInputElement>('sl-switch')!;
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+      const copy = root.querySelector<HTMLInputElement>(
+        'sl-copy-button[copy-label="Copy discovery URL"]'
+      );
+      expect(copy?.value).to.equal(url + '/discovery');
+      const signIn = root.querySelector<HTMLInputElement>(
+        'sl-copy-button[copy-label="Copy sign-in command"]'
+      );
+      expect(signIn?.value).to.include(url + '/discovery');
+      el.open = false;
+      await el.updateComplete;
+      expect(root.textContent).not.to.include('/discovery');
+    }
+  });
+
   it('links to client management without loading client records', async () => {
     const fetch = sinon.stub(window, 'fetch');
     const el = await fixture<MCPSetupDialog>(

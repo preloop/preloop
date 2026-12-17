@@ -39,6 +39,14 @@ claude mcp add \
   https://YOUR_PRELOOP_URL/mcp
 ```
 
+Appending `/discovery` to an account or tool set URL opts that connection into
+[discovery mode](../guide/tools/external-mcp.md#discovery-mode-for-agents).
+The HTTP rewrite preserves the selected slug and marks the request context.
+DynamicFastMCP presents two tools on the wire. Search uses the filtered list
+and its caller-specific server names. Dispatch unwraps the target once before
+the normal checks. Internal lookups for authorization and approval replay
+still use the filtered catalogue.
+
 ## What happens on a tool call
 
 1. **Authentication.** The client presents an API key or runtime credential.
