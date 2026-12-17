@@ -12,6 +12,7 @@ from typing import Any, Iterator
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -22,6 +23,7 @@ from preloop.models.crud import (
     crud_approval_workflow,
     crud_flow,
     crud_flow_execution,
+    crud_runtime_session,
     crud_user,
     crud_work_case,
 )
@@ -81,8 +83,11 @@ def _request(
     """Store a held refund call routed to ``approvers``."""
     workflow = crud_approval_workflow.create(
         db,
-        obj_in=ApprovalWorkflowCreate(
-            name=f"Refund approvers {uuid.uuid4().hex[:8]}", approval_type="manual"
+        obj_in=ApprovalWorkflowCreate.model_validate(
+            {
+                "name": f"Refund approvers {uuid.uuid4().hex[:8]}",
+                "approval_type": "manual",
+            }
         ),
         account_id=str(account_id),
     )
@@ -401,6 +406,7 @@ def test_two_votes_keep_the_first_rule_snapshot(
         db_session.flush()
 
     evidence = row.decision_evidence
+    assert evidence is not None
     assert evidence["version"] == 1
     assert evidence["rule"]["rule_name"] == "Refunds over 100"
     assert [vote["decision"] for vote in evidence["votes"]] == ["approved", "declined"]
@@ -455,6 +461,7 @@ def test_decline_endpoint_freezes_evidence(
 
     assert response.status_code == 200, response.text
     db_session.refresh(row)
+    assert row.decision_evidence is not None
     assert row.decision_evidence["votes"][0]["decision"] == "declined"
     assert row.decision_evidence["votes"][0]["channel"] == "console"
 
@@ -499,6 +506,476 @@ def _metrics(**overrides: Any) -> dict[str, Any]:
         "unpriced_requests": 0,
         **overrides,
     }
+
+
+def _captured_approval(
+    db: Session, user: models.User, *, native: bool = False
+) -> tuple[Any, ApprovalRequest, models.RuntimeSessionActivity]:
+    """Record the gateway or hook identifiers used on the execution timeline."""
+    run = _run(db, _flow(db, user))
+    session = models.RuntimeSession(
+        account_id=user.account_id,
+        session_source_type="flow_execution",
+        session_source_id=str(run.id),
+        runtime_principal_type="flow_execution",
+        runtime_principal_id=str(run.id),
+        started_at=_now(),
+    )
+    db.add(session)
+    db.flush()
+    request = _request(db, user.account_id, status="approved")
+    request.execution_id = str(run.id)
+    request.runtime_session_id = session.id
+    request.correlation_id = None if native else str(uuid.uuid4())
+    request.approval_scope = "once"
+    request.resolved_at = request.requested_at + timedelta(seconds=20)
+    request.rule_context = {
+        "source": "rule_evaluation_error",
+        "decision": "require_approval",
+    }
+    request.decision_evidence = {
+        "version": 1,
+        "status": "approved",
+        "rule": {
+            "source": "tool_access_rule",
+            "decision": "require_approval",
+            "rule_name": "private condition",
+            "expression": "private expression",
+        },
+        "votes": [{"actor_id": "private voter"}],
+    }
+    call = models.RuntimeSessionActivity(
+        account_id=user.account_id,
+        flow_execution_id=run.id,
+        runtime_session_id=session.id,
+        activity_type="tool_call",
+        tool_name=request.tool_name,
+        server_name=request.server_name,
+        status="approved" if native else "failed",
+        summary="private summary",
+        metadata_=(
+            {
+                "origin": "native_hook",
+                "decision": "allow",
+                "approval_request_id": str(request.id),
+            }
+            if native
+            else {"correlation_id": request.correlation_id}
+        ),
+    )
+    db.add(call)
+    db.flush()
+    return run, request, call
+
+
+def test_run_evidence_snapshot_and_outcome(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A frozen match and approval can precede a failed call."""
+    run, request, _ = _captured_approval(db_session, test_user)
+    case = client.get(f"/api/v1/cases/run/{run.id}").json()
+    (item,) = case["evidence"]
+    assert item["source"] == "decision" and item["rule"] == "matched"
+    assert item["status"] == "approved" and item["scope"] == "once"
+    assert item["outcome"] == "failed" and item["enforcement"] is None
+    assert item["approval_id"] == str(request.id)
+    assert item["tool_name"] == request.tool_name
+    assert item["wait_seconds"] == 20
+    assert [link["href"] for link in case["links"] if link["kind"] == "approval"] == [
+        f"/console/approvals/{request.id}"
+    ]
+    assert "private" not in str(case) and "cus_example" not in str(case)
+    assert "votes" not in str(case) and "rule_name" not in str(case)
+
+
+@pytest.mark.parametrize(
+    ("reason", "ai", "expected"),
+    [
+        ("timeout", False, "timeout"),
+        ("bypass", False, "unreviewed"),
+        (None, True, "ai"),
+    ],
+)
+def test_run_evidence_automatic_decision(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    reason: str | None,
+    ai: bool,
+    expected: str,
+) -> None:
+    """Unreviewed approvals and AI decisions never imply a human grant."""
+    run, request, _ = _captured_approval(db_session, test_user)
+    request.decided_by_ai = ai
+    request.auto_approved_reason = reason
+    db_session.flush()
+    (item,) = client.get(f"/api/v1/cases/run/{run.id}").json()["evidence"]
+    assert item["automatic"] == expected
+    assert item["scope"] is None
+
+
+def test_run_evidence_refused_role(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The same global denial as the approval case suppresses even the read."""
+    run, request, _ = _captured_approval(db_session, test_user)
+    with (
+        patch(
+            "preloop.api.endpoints.approval_requests.ensure_permission_in_oss",
+            side_effect=HTTPException(403, "Restricted"),
+        ),
+        patch.object(crud_work_case, "run_approvals") as read,
+    ):
+        assert client.get(f"/api/v1/cases/approval/{request.id}").status_code == 403
+        response = client.get(f"/api/v1/cases/run/{run.id}")
+        assert response.status_code == 200 and response.json()["evidence"] == []
+        assert str(request.id) not in response.text
+        assert request.tool_name not in response.text
+        read.assert_not_called()
+
+
+def test_run_evidence_mixed_scope(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An identical execution string or renamed private consent grants no access."""
+    run, request, call = _captured_approval(db_session, test_user)
+    other = crud_account.create(db_session, obj_in={"organization_name": "Other"})
+    foreign = _request(db_session, other.id)
+    foreign.correlation_id = request.correlation_id
+    private = _request(db_session, test_user.account_id)
+    private.correlation_id = str(uuid.uuid4())
+    db_session.add(
+        models.OwnerConsent(
+            account_id=test_user.account_id,
+            owner_user_id=_member(db_session, test_user.account_id).id,
+            action="control",
+            subject_id="device",
+            request_key="intent",
+            approval_request_id=private.id,
+        )
+    )
+    for row in [foreign, private]:
+        row.execution_id = str(run.id)
+        row.runtime_session_id = call.runtime_session_id
+        db_session.add(
+            models.RuntimeSessionActivity(
+                account_id=row.account_id,
+                runtime_session_id=call.runtime_session_id,
+                flow_execution_id=run.id,
+                activity_type="tool_call",
+                tool_name=row.tool_name,
+                status="pending_approval",
+                metadata_={"correlation_id": row.correlation_id},
+            )
+        )
+    db_session.flush()
+    case = client.get(f"/api/v1/cases/run/{run.id}").json()
+    assert [item["approval_id"] for item in case["evidence"]] == [str(request.id)]
+    assert str(private.id) not in str(case) and str(foreign.id) not in str(case)
+    assert [link["id"] for link in case["links"] if link["kind"] == "approval"] == [
+        str(request.id)
+    ]
+
+
+def test_run_evidence_native_enforcement(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Hook permission is not a tool receipt, even with an approval."""
+    run, request, call = _captured_approval(db_session, test_user, native=True)
+    request.approval_scope = "session"
+    db_session.flush()
+    path = f"/api/v1/cases/run/{run.id}"
+    (item,) = client.get(path).json()["evidence"]
+    assert item["enforcement"] == "allowed" and item["outcome"] is None
+    assert item["scope"] == "session"
+    call.status = "declined"
+    assert call.metadata_ is not None
+    call.metadata_ = {**call.metadata_, "decision": "deny"}
+    db_session.flush()
+    (item,) = client.get(path).json()["evidence"]
+    assert item["status"] == "approved" and item["enforcement"] == "denied"
+    assert item["outcome"] is None
+
+
+def test_run_evidence_bound_agent_and_key(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A managed requester must match the dispatch and its session principal."""
+    run, request, call = _captured_approval(db_session, test_user, native=True)
+    session = crud_runtime_session.get_account_session(
+        db_session,
+        account_id=str(test_user.account_id),
+        runtime_session_id=str(call.runtime_session_id),
+    )
+    assert session
+    agent = models.ManagedAgent(
+        account_id=test_user.account_id,
+        session_source_type="managed",
+        session_source_id=str(uuid.uuid4()),
+        agent_kind="local",
+        display_name="private",
+        lifecycle_updated_at=datetime.now(UTC),
+        last_seen_at=datetime.now(UTC),
+    )
+    session.session_source_type = session.runtime_principal_type = (
+        agent.session_source_type
+    )
+    session.session_source_id = session.runtime_principal_id = agent.session_source_id
+    db_session.add(agent)
+    db_session.flush()
+    request.managed_agent_id = agent.id
+    key = models.ApiKey(
+        account_id=test_user.account_id,
+        name="private",
+        context_data={
+            "managed_agent_id": str(agent.id),
+            "runtime_session_id": str(session.id),
+            "runtime_principal": {
+                "type": agent.session_source_type,
+                "id": agent.session_source_id,
+            },
+        },
+    )
+    db_session.add(key)
+    db_session.flush()
+    request.api_key_id = call.api_key_id = key.id
+    run.trigger_event_details = {
+        "_agent_control": {
+            "managed_agent_id": str(agent.id),
+            "history_session_id": str(session.id),
+        }
+    }
+    db_session.flush()
+    path = f"/api/v1/cases/run/{run.id}"
+    case = client.get(path).json()
+    assert case["evidence"][0]["approval_id"] == str(request.id)
+    assert "private" not in str(case)
+    session.runtime_principal_id = str(uuid.uuid4())
+    db_session.flush()
+    assert client.get(path).json()["evidence"] == []
+
+
+def test_run_evidence_pending_and_legacy(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An expired deadline, missing snapshot and current context are distinct."""
+    run, request, call = _captured_approval(db_session, test_user)
+    path = f"/api/v1/cases/run/{run.id}"
+    request.status = "pending"
+    request.resolved_at = None
+    request.expires_at = _now() - timedelta(seconds=1)
+    request.decision_evidence = None
+    call.status = "pending_approval"
+    db_session.flush()
+    (item,) = client.get(path).json()["evidence"]
+    assert item["status"] == "pending" and item["deadline_passed"]
+    assert item["scope"] is None and item["wait_seconds"] is None
+    assert item["source"] == "request" and item["rule"] == "error"
+    assert item["enforcement"] == "held" and item["outcome"] is None
+    request.status = "declined"
+    request.rule_context = {
+        "source": "tool_access_rule",
+        "decision": "require_approval",
+    }
+    for evidence in (
+        None,
+        {"version": 99, "rule": request.rule_context},
+        {"version": 1, "rule": "[redacted]"},
+    ):
+        request.decision_evidence = evidence
+        db_session.flush()
+        (item,) = client.get(path).json()["evidence"]
+        assert item["rule"] == "unavailable" and item["source"] is None
+        assert item["scope"] is None and item["status"] == "declined"
+
+
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        "unlinked",
+        "other-run",
+        "session",
+        "agent",
+        "key",
+        "flow",
+        "principal",
+        "wrong-space",
+        "ambiguous",
+        "mixed-keys",
+        "duplicate-request",
+        "redacted",
+    ],
+)
+def test_run_evidence_requires_binding(
+    client: TestClient, db_session: Session, test_user: models.User, mismatch: str
+) -> None:
+    """Same labels and timestamps cannot repair a missing or conflicting key."""
+    run, request, call = _captured_approval(db_session, test_user)
+    if mismatch == "unlinked":
+        call.metadata_ = {}
+    elif mismatch == "other-run":
+        call.flow_execution_id = _run(db_session, _flow(db_session, test_user)).id
+    elif mismatch == "session":
+        request.runtime_session_id = uuid.uuid4()
+    elif mismatch == "agent":
+        request.managed_agent_id = uuid.uuid4()
+    elif mismatch in ("key", "flow", "principal"):
+        context = {
+            "flow_execution_id": str(run.id),
+            "flow_id": str(uuid.uuid4() if mismatch == "flow" else run.flow_id),
+            "runtime_principal": {
+                "type": "flow_execution",
+                "id": str(uuid.uuid4() if mismatch == "principal" else run.id),
+            },
+        }
+        key = models.ApiKey(
+            account_id=test_user.account_id, name="Flow", context_data=context
+        )
+        db_session.add(key)
+        db_session.flush()
+        request.api_key_id = key.id
+        if mismatch != "key":
+            call.api_key_id = key.id
+    elif mismatch == "wrong-space":
+        call.metadata_ = {"correlation_id": str(request.id)}
+    elif mismatch in ("ambiguous", "mixed-keys"):
+        metadata = dict(call.metadata_ or {})
+        if mismatch == "mixed-keys":
+            metadata["approval_request_id"] = str(uuid.uuid4())
+        db_session.add(
+            models.RuntimeSessionActivity(
+                account_id=test_user.account_id,
+                flow_execution_id=run.id,
+                runtime_session_id=call.runtime_session_id,
+                activity_type="tool_call",
+                tool_name=call.tool_name,
+                metadata_=metadata,
+                status="succeeded",
+            )
+        )
+    elif mismatch == "duplicate-request":
+        duplicate = _request(db_session, test_user.account_id)
+        duplicate.execution_id = request.execution_id
+        duplicate.runtime_session_id = request.runtime_session_id
+        duplicate.correlation_id = request.correlation_id
+    elif mismatch == "redacted":
+        request.correlation_id = "[redacted]"
+        call.metadata_ = {"correlation_id": request.correlation_id}
+    db_session.flush()
+    case = client.get(f"/api/v1/cases/run/{run.id}").json()
+    assert case["evidence"] == []
+    assert not any(link["kind"] == "approval" for link in case["links"])
+
+
+def test_run_evidence_large_history(
+    db_session: Session, test_user: models.User
+) -> None:
+    """The run read stays at one bounded projection for a long history."""
+    run, request, call = _captured_approval(db_session, test_user)
+    for index in range(1000):
+        correlation = str(uuid.uuid4())
+        db_session.add_all(
+            [
+                models.ApprovalRequest(
+                    account_id=test_user.account_id,
+                    execution_id=str(run.id),
+                    runtime_session_id=request.runtime_session_id,
+                    tool_name=request.tool_name,
+                    approval_workflow_id=request.approval_workflow_id,
+                    correlation_id=correlation,
+                    requested_at=request.requested_at - timedelta(seconds=index + 1),
+                    status="pending",
+                ),
+                models.RuntimeSessionActivity(
+                    account_id=test_user.account_id,
+                    runtime_session_id=call.runtime_session_id,
+                    flow_execution_id=run.id,
+                    activity_type="tool_call",
+                    tool_name=call.tool_name,
+                    status="pending_approval",
+                    metadata_={"correlation_id": correlation},
+                ),
+            ]
+        )
+    db_session.flush()
+    with patch.object(db_session, "execute", wraps=db_session.execute) as reads:
+        rows = crud_work_case.run_approvals(
+            db_session, account_id=test_user.account_id, execution=run
+        )
+        assert len(rows) == 5 and rows[0].id == request.id
+        assert reads.call_count == 1
+        for read in reads.call_args_list:
+            sql = str(read.args[0])
+            assert "LIMIT" in sql and "tool_args" not in sql and "responses" not in sql
+
+    # Older collisions on either side cannot be discarded by either limit.
+    old = _now() - timedelta(days=3)
+    db_session.add(
+        models.ApprovalRequest(
+            account_id=test_user.account_id,
+            execution_id=str(run.id),
+            runtime_session_id=request.runtime_session_id,
+            tool_name=request.tool_name,
+            approval_workflow_id=request.approval_workflow_id,
+            correlation_id=request.correlation_id,
+            requested_at=old,
+            status="pending",
+        )
+    )
+    db_session.flush()
+    rows = crud_work_case.run_approvals(
+        db_session, account_id=test_user.account_id, execution=run
+    )
+    assert len(rows) == 5 and all(row.id != request.id for row in rows)
+    first = rows[0]
+    db_session.add(
+        models.RuntimeSessionActivity(
+            account_id=test_user.account_id,
+            runtime_session_id=call.runtime_session_id,
+            flow_execution_id=run.id,
+            activity_type="tool_call",
+            tool_name=call.tool_name,
+            status="succeeded",
+            timestamp=old,
+            metadata_={"correlation_id": first.reference},
+        )
+    )
+    db_session.flush()
+    rows = crud_work_case.run_approvals(
+        db_session, account_id=test_user.account_id, execution=run
+    )
+    assert len(rows) == 5 and all(row.id != first.id for row in rows)
+
+
+@pytest.mark.parametrize("binding", ["flow_execution_id", "runtime_session_id"])
+def test_run_evidence_managed_caller(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    as_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    binding: str,
+) -> None:
+    """A runtime credential cannot inherit approval links from its owner."""
+    run, request, _ = _captured_approval(db_session, test_user)
+    monkeypatch.setattr(
+        test_user,
+        "_auth_api_key",
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            context_data={
+                binding: str(
+                    run.id
+                    if binding == "flow_execution_id"
+                    else request.runtime_session_id
+                )
+            },
+        ),
+        raising=False,
+    )
+    as_user(test_user)
+    case = client.get(f"/api/v1/cases/run/{run.id}").json()
+    assert case["evidence"] == [] and str(request.id) not in str(case)
 
 
 def test_run_case_links_attempts_both_ways_and_counts_cost_once(

@@ -99420,6 +99420,101 @@ components:
       - EXCLUDE
       title: RuleType
       description: Enum for rule types.
+    RunApprovalEvidence:
+      properties:
+        approval_id:
+          type: string
+          title: Approval Id
+        tool_name:
+          type: string
+          title: Tool Name
+        called_at:
+          type: string
+          format: date-time
+          title: Called At
+        rule:
+          type: string
+          enum:
+          - matched
+          - default
+          - hook
+          - error
+          - unavailable
+          title: Rule
+          default: unavailable
+        source:
+          anyOf:
+          - type: string
+            enum:
+            - decision
+            - request
+          - type: 'null'
+          title: Source
+        status:
+          type: string
+          enum:
+          - pending
+          - approved
+          - declined
+          - expired
+          - cancelled
+          title: Status
+        scope:
+          anyOf:
+          - type: string
+            enum:
+            - once
+            - session
+            - always
+          - type: 'null'
+          title: Scope
+        automatic:
+          anyOf:
+          - type: string
+            enum:
+            - ai
+            - timeout
+            - unreviewed
+          - type: 'null'
+          title: Automatic
+        wait_seconds:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Wait Seconds
+        deadline_passed:
+          type: boolean
+          title: Deadline Passed
+          default: false
+        enforcement:
+          anyOf:
+          - type: string
+            enum:
+            - allowed
+            - denied
+            - held
+            - timed_out
+          - type: 'null'
+          title: Enforcement
+        outcome:
+          anyOf:
+          - type: string
+            enum:
+            - succeeded
+            - failed
+            - refused
+            - cancelled
+          - type: 'null'
+          title: Outcome
+      type: object
+      required:
+      - approval_id
+      - tool_name
+      - called_at
+      - status
+      title: RunApprovalEvidence
+      description: A recorded gate and its call, without private rule or decision
+        payloads.
     RunAttempt:
       properties:
         id:
@@ -99508,6 +99603,14 @@ components:
           - type: string
           - type: 'null'
           title: Failure Category
+        evidence:
+          items:
+            $ref: '#/components/schemas/RunApprovalEvidence'
+          type: array
+          title: Evidence
+          description: Up to five linked calls from the latest 50 eligible tool requests.
+            An empty list means no verified evidence is available to this reader.
+            It cannot establish that no approval was required.
         attempts:
           items:
             $ref: '#/components/schemas/RunAttempt'

@@ -15,6 +15,7 @@ export const CHAIN_LABELS: Record<CaseKind, string[]> = {
     'Triggered by',
     'Flow',
     'Rules evaluated',
+    'Approval',
     'Calls',
     'Result',
     'Cost',
