@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -15,9 +16,11 @@ from preloop.models.crud import (
     crud_account,
     crud_account_sso_connection,
     crud_account_verified_domain,
+    crud_person,
     crud_role,
     crud_team,
     crud_user,
+    crud_user_invitation,
     crud_user_role,
 )
 from preloop.plugins.base import get_plugin_manager
@@ -292,3 +295,112 @@ def test_invite_people_browser(
         "manage_account",
         "create_mcp_servers",
     } & set(permissions)
+
+
+@pytest.mark.parametrize(
+    ("gate", "detail"),
+    [
+        (
+            "enforce_seat_available",
+            {
+                "code": "seat_limit_reached",
+                "plan_id": "free",
+                "upgrade_plan_id": "pro",
+                "max_users": 1,
+            },
+        ),
+        ("validate_invitation_roles", {"code": "upgrade_required", "feature": "rbac"}),
+    ],
+)
+def test_invitation_plan_refusal(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    delivery: MagicMock,
+    gate: str,
+    detail: dict[str, object],
+) -> None:
+    """Both commercial gates identify the first plan that supports a teammate."""
+    with patch(
+        f"preloop.api.endpoints.invitations.{gate}",
+        side_effect=HTTPException(402, detail),
+    ):
+        response = client.post(API, json={"email": EMAIL, "role_ids": [str(uuid4())]})
+    assert response.status_code == 402
+    body = response.json()["detail"]
+    assert body["code"] == detail["code"]
+    assert body["required_plan"] == "team"
+    assert body.get("upgrade_plan_id", "team") == "team"
+    assert body["message"] == "Inviting teammates needs the Team plan"
+    assert not crud_user_invitation.get_by_email(
+        db_session, account_id=str(test_user.account_id), email=EMAIL
+    )
+    delivery.assert_not_called()
+
+
+def test_existing_person_join(
+    client: TestClient, db_session: Session, test_user: models.User, delivery: MagicMock
+) -> None:
+    """Only the invited verified identity may redeem a link without credentials."""
+    other = crud_account.create(db_session, obj_in={"organization_name": "Example"})
+    invitation = crud_user_invitation.create(
+        db_session,
+        obj_in={
+            "account_id": other.id,
+            "invited_by": test_user.id,
+            "email": test_user.email,
+        },
+    )
+    person = crud_person.resolve_for_membership(db_session, membership_id=test_user.id)
+    assert person.email_verified_at
+    url = f"{API}/accept/existing"
+    payload = {"token": invitation.token}
+    with patch("preloop.api.endpoints.invitations.membership_module") as overlay:
+        assert client.get(f"{API}/public/{invitation.token}").json()["existing_account"]
+        overlay.return_value.link_invited_person.return_value = None
+        assert client.post(url, json=payload).status_code == 403
+        overlay.return_value.link_invited_person.return_value = models.Person(
+            id=uuid4()
+        )
+        assert client.post(url, json=payload).status_code == 403
+        overlay.return_value.link_invited_person.return_value = person
+        response = client.post(url, json=payload)
+        assert response.status_code == 201
+        assert response.json()["account_id"] == str(other.id)
+        member = crud_user.get(db_session, id=UUID(response.json()["user_id"]))
+        assert member and member.person_id == test_user.person_id
+        assert member.hashed_password is None
+        assert member.account_id == other.id
+        assert client.post(url, json=payload).status_code == 400
+
+
+def test_invited_person_needs_a_login_membership(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Deleting the last membership leaves no way to sign in to accept."""
+    original = crud_account.create(db_session, obj_in={"organization_name": "Example"})
+    member = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": original.id,
+            "username": "former-member",
+            "email": EMAIL,
+            "email_verified": True,
+            "is_active": True,
+            "user_source": "local",
+        },
+    )
+    invitation = crud_user_invitation.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "invited_by": test_user.id,
+            "email": EMAIL,
+        },
+    )
+    url = f"{API}/public/{invitation.token}"
+    with patch("preloop.api.endpoints.invitations.membership_module"):
+        assert client.get(url).json()["existing_account"]
+        crud_user.hard_delete(db_session, user_id=member.id)
+        assert crud_person.list_by_email(db_session, email=EMAIL)[0].email_verified_at
+        assert not client.get(url).json()["existing_account"]

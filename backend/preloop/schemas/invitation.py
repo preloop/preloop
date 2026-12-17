@@ -33,11 +33,15 @@ class InvitationAccept(BaseModel):
     full_name: Optional[str] = Field(None, max_length=255)
 
 
-class InvitationSsoAccept(BaseModel):
-    """Redeem an invitation without adding a password before SSO sign-in."""
+class InvitationJoin(BaseModel):
+    """Redeem an invitation without supplying new credentials."""
 
     model_config = ConfigDict(extra="forbid")
     token: str
+
+
+class InvitationSsoAccept(InvitationJoin):
+    """Redeem an invitation before SSO sign-in."""
 
 
 class InvitationResponse(BaseModel):
@@ -100,6 +104,7 @@ class InvitationPublicInfo(BaseModel):
     expires_at: datetime
     is_valid: bool
     sso_available: bool = False
+    existing_account: bool = False
     error_message: Optional[str] = None
     role_names: Optional[List[str]] = Field(default_factory=list)
     team_names: Optional[List[str]] = Field(default_factory=list)

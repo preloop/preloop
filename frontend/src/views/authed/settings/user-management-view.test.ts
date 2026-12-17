@@ -28,6 +28,7 @@ describe('UserManagementView', () => {
     opts: {
       featureEnabled?: boolean;
       users?: unknown[];
+      pending?: boolean;
       usersFail?: boolean;
       createFails?: boolean;
       advancedRoles?: boolean;
@@ -59,6 +60,27 @@ describe('UserManagementView', () => {
               rbac: opts.advancedRoles === true,
             },
           });
+        }
+
+        if (url.includes('/api/v1/invitations')) {
+          if (method === 'DELETE') {
+            opts.pending = false;
+            return new Response(null, { status: 204 });
+          }
+          if (method === 'POST') return json({ email_sent: true });
+          const invitations = opts.pending
+            ? [
+                {
+                  id: 'invite-1',
+                  email: 'pending@example.com',
+                  status: 'pending',
+                  role_ids: 'role-1',
+                  invited_by: 'user-1',
+                  created_at: '2026-01-03T10:00:00Z',
+                },
+              ]
+            : [];
+          return json({ invitations, total: invitations.length });
         }
 
         if (url.includes('/api/v1/users') && method === 'GET') {
@@ -147,12 +169,19 @@ describe('UserManagementView', () => {
       users: [sampleUser],
       advancedRoles: true,
       permissions: ['view_users'],
+      pending: true,
     });
     const el = await fixture<UserManagementView>(
       html`<user-management-view></user-management-view>`
     );
     await waitUntil(() => el.shadowRoot!.querySelector('tbody tr'));
     expect(el.shadowRoot!.querySelector('.artifact-policy')).to.equal(null);
+    const pending = () =>
+      el.shadowRoot!.querySelector('invitation-management-view')?.shadowRoot;
+    await waitUntil(() => pending()?.querySelector('tbody tr'));
+    expect(pending()!.querySelectorAll('sl-button[disabled]')).to.have.length(
+      2
+    );
   });
 
   it('shows the not-available message when feature is disabled', async () => {
@@ -210,6 +239,51 @@ describe('UserManagementView', () => {
     expect(root.querySelector('preloop-invite-dialog[open]')).to.exist;
     expect(root.querySelector('sl-dialog[label="Create user"][open]')).not.to
       .exist;
+  });
+
+  it('shows pending recipients next to members, resends and confirms revocation', async () => {
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      advancedRoles: true,
+      pending: true,
+    });
+    const element = await mountWithUser();
+    const pending = () =>
+      element.shadowRoot!.querySelector('invitation-management-view')
+        ?.shadowRoot;
+    await waitUntil(() => pending()?.querySelector('tbody tr'));
+    const row = pending()!.querySelector('tbody tr')!;
+    for (const value of [
+      'pending@example.com',
+      'Admin',
+      sampleUser.full_name,
+      'Pending',
+      'Resend',
+      'Revoke',
+    ]) {
+      expect(row.textContent).to.contain(value);
+    }
+    expect(row.querySelector('time')?.dateTime).to.contain('2026-01-03');
+    const calls = () =>
+      fetchStub
+        .getCalls()
+        .filter((c) => String(c.args[0]).includes('/invitations'));
+    expect(String(calls()[0].args[0])).to.include('status_filter=pending');
+    row.querySelector<HTMLElement>('[data-action=resend]')!.click();
+    await waitUntil(() =>
+      calls().some((c) => String(c.args[0]).endsWith('/invite-1/resend'))
+    );
+    row.querySelector<HTMLElement>('[data-action=cancel]')!.click();
+    await answerConfirmDialog(true);
+    await waitUntil(() => calls().some((c) => c.args[1]?.method === 'DELETE'));
+    await waitUntil(() => !pending()?.querySelector('tbody tr'));
+    const before = calls().length;
+    element
+      .shadowRoot!.querySelector('preloop-invite-dialog')!
+      .dispatchEvent(
+        new CustomEvent('invitations-sent', { detail: { partial: true } })
+      );
+    await waitUntil(() => calls().length > before);
   });
 
   it('renders the user list when users exist', async () => {
