@@ -308,6 +308,53 @@ describe('Agents and connections directories', () => {
     await waitUntil(() => !!list(root).querySelector('.details'));
     expect(button(list(root), 'Revoke connection')).to.equal(undefined);
   });
+  it('keeps shared and withheld usage separate from priced directory rows', async () => {
+    session.permissions = ['view_agents', 'view_cost'];
+    const summaries = [
+      { is_shared: true, read_only: true },
+      { cost_withheld: true, estimated_cost: 1.25 },
+      { estimated_cost: null, cost_unpriced_requests: 1 },
+      { estimated_cost: 0.25, cost_unpriced_requests: 1 },
+      { estimated_cost: 0, cost_unpriced_requests: 0 },
+      { estimated_cost: 0.5, cost_unpriced_requests: null },
+      { usage_computed: false, estimated_cost: 0 },
+    ];
+    const items = summaries.map((agent, i) => ({
+      ...rows[i],
+      agent: i === 0 ? agent : { ...rows[i].agent, ...agent },
+      manageable: false,
+      state: i === 0 ? 'shared' : 'active',
+    }));
+    api = mockApi({ routes: [page(agents, items)] });
+    const table = list(await inventory());
+    const cells = table.querySelectorAll('td.fact.number');
+    expect(cells[0].textContent).not.to.contain('$');
+    expect(cells[1].textContent).not.to.contain('$');
+    expect(cells[2].textContent).to.contain('Unpriced');
+    expect(cells[3].textContent).to.contain('≥ $0.25');
+    expect(cells[4].textContent).to.contain('$0.00');
+    expect(cells[5].querySelector('[title]')?.getAttribute('title')).to.contain(
+      'coverage not checked'
+    );
+    expect(cells[6].textContent).not.to.contain('$');
+    table.querySelector<HTMLButtonElement>('.action button')!.click();
+    await waitUntil(() => !!table.querySelector('.details'));
+    expect(table.querySelector('.details')!.textContent).not.to.match(
+      /0 requests|0 tokens/
+    );
+  });
+  it('ignores a supplied directory amount without view_cost', async () => {
+    session.permissions = ['view_agents'];
+    const item = {
+      ...rows[0],
+      agent: { ...rows[0].agent, estimated_cost: 1.25 },
+    };
+    api = mockApi({ routes: [page(agents, [item])] });
+    const table = list(await inventory());
+    expect(table.querySelector('td.fact.number')!.innerHTML).not.to.contain(
+      '1.25'
+    );
+  });
   it('bounds agent previews and links to the complete history for this agent', async () => {
     api = mockApi({
       routes: [
