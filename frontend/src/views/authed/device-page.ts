@@ -36,7 +36,10 @@ import {
   personHref,
   type DiscoveryDevice,
 } from '../../discovery-devices-api';
-import type { InstalledExtension } from '../../extension-inventory-api';
+import type {
+  ExtensionKey,
+  InstalledExtension,
+} from '../../extension-inventory-api';
 import {
   fleetFindingTitle,
   osLabel,
@@ -46,6 +49,7 @@ import { findingAgeText } from '../../utils/discovery-freshness';
 import { SectionRefused } from '../../console-read-cache';
 import type { DeviceDetailDeps } from './settings/compliance-device-view';
 import { DEVICE_TABS, type DeviceTab } from './device-routes';
+import { ruleSettingsHref } from './device-routes';
 import { optionalSection, when } from './agent-collection';
 
 const TAB_LABEL: Record<DeviceTab, string> = {
@@ -83,6 +87,8 @@ export class DevicePage extends LitElement {
   @property({ attribute: false }) session!: ConsoleSession;
   @property() fingerprint = '';
   @property() tab: DeviceTab = 'agents';
+  /** A finding a classic fleet link named: selected and focused once. */
+  @property() finding = '';
   @property({ attribute: false }) deps!: DeviceDetailDeps;
   @state() private summary?: DeviceSummary;
   @state() private summaryState:
@@ -94,6 +100,10 @@ export class DevicePage extends LitElement {
   @state() private extensionsPartial = false;
   @state() private canManage = false;
   @state() private fleetView = false;
+  /** Fleet management: rule thresholds and alert channels. */
+  @state() private fleetManage = false;
+  /** The finding already brought into focus for this visit. */
+  private findingFocused = '';
   @state() private renaming = false;
   @state() private labelDraft = '';
   @state() private labelError = '';
@@ -234,6 +244,18 @@ export class DevicePage extends LitElement {
       .line:last-child {
         border-bottom: 0;
       }
+      .line.selected {
+        background: var(--console-selected-tint);
+      }
+      .finding-evidence pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-family: var(--console-font-mono);
+        font-size: var(--console-text-meta);
+      }
+      .finding-links {
+        margin-top: var(--sl-spacing-2x-small);
+      }
       small {
         display: block;
         color: var(--console-meta-color);
@@ -342,6 +364,8 @@ export class DevicePage extends LitElement {
     )
       void this.loadFindings();
     if (changed.has('tab') && changed.get('tab') !== undefined) this.focusTab();
+    if (changed.has('finding')) this.findingFocused = '';
+    this.focusFinding();
     // Tell the frame the title exists so a cold load or Enter on a Devices
     // row can land on it. The frame keeps a control already focused here.
     const heading = this.renderRoot.querySelector('h1[data-device-heading]');
@@ -449,6 +473,8 @@ export class DevicePage extends LitElement {
     if (generation !== this.generation || !this.live) return;
     this.canManage = access.status === 'fulfilled' && access.value.manage;
     this.fleetView = fleet.status === 'fulfilled' && fleet.value.view;
+    this.fleetManage =
+      fleet.status === 'fulfilled' && fleet.value.manage === true;
     this.device =
       device.status === 'fulfilled'
         ? device.value
@@ -517,6 +543,62 @@ export class DevicePage extends LitElement {
     }
   }
 
+  /** Bring a linked finding into view once its row exists. */
+  private focusFinding(): void {
+    if (
+      this.tab !== 'findings' ||
+      !this.finding ||
+      this.findingFocused === this.finding
+    )
+      return;
+    const row = [
+      ...this.renderRoot.querySelectorAll<HTMLElement>('[data-finding]'),
+    ].find((el) => el.dataset.finding === this.finding);
+    if (!row) return;
+    this.findingFocused = this.finding;
+    row.scrollIntoView({ block: 'nearest' });
+    row.focus({ preventScroll: true });
+  }
+
+  /** Where one finding leads: its extension, its rule and its alerts. */
+  private findingLinks(row: FleetFinding): unknown {
+    const evidence = row.evidence ?? {};
+    const links: { label: string; href: string }[] = [];
+    if (
+      row.rule === 'unapproved_extension' &&
+      typeof evidence.extension_id === 'string' &&
+      typeof evidence.kind === 'string' &&
+      typeof evidence.agent_kind === 'string' &&
+      this.can('view_agents')
+    )
+      links.push({
+        label: 'Review extension',
+        href:
+          extensionHref({
+            agent_kind: evidence.agent_kind,
+            extension_kind: evidence.kind as ExtensionKey['extension_kind'],
+            extension_id: evidence.extension_id,
+          }) +
+          '?fingerprint=' +
+          encodeURIComponent(this.fingerprint),
+      });
+    if (this.fleetManage) {
+      links.push({ label: 'Rule settings', href: ruleSettingsHref(row.rule) });
+      links.push({
+        label: 'Alert channels',
+        href: ruleSettingsHref(row.rule) + '-channels',
+      });
+    }
+    return links.length
+      ? html`<small class="finding-links"
+          >${links.map(
+            (link, index) =>
+              html`${index ? ' · ' : ''}<a href=${link.href}>${link.label}</a>`
+          )}</small
+        >`
+      : nothing;
+  }
+
   private renderFindings(): unknown {
     const state = this.findingsState;
     const rows = [...(this.findings ?? [])].sort(
@@ -565,6 +647,16 @@ export class DevicePage extends LitElement {
           : nothing
       }
       ${
+        this.findings &&
+        this.finding &&
+        !rows.some((row) => row.id === this.finding)
+          ? html`<div class="line" role="note" data-testid="finding-gone">
+              The linked finding is no longer recorded for this machine. Its
+              rule may have been turned off or the finding removed.
+            </div>`
+          : nothing
+      }
+      ${
         this.findings && !rows.length
           ? html`<div class="line">
               No findings for this machine. A fleet rule opens one when a report
@@ -575,12 +667,27 @@ export class DevicePage extends LitElement {
                 row.state,
                 'neutral',
               ];
-              return html`<div class="line" data-finding=${row.id}>
+              const selected = row.id === this.finding;
+              return html`<div
+                class="line ${selected ? 'selected' : ''}"
+                data-finding=${row.id}
+                tabindex=${selected ? '-1' : nothing}
+                aria-current=${selected ? 'true' : nothing}
+              >
                 <div>
                   ${fleetFindingTitle(row)}
                   <small
                     >${row.state === 'open' ? findingAgeText(row.opened_at) : html`Last checked ${when(row.last_evaluated_at)}`}${row.limitation ? html` · ${row.limitation}` : nothing}</small
                   >
+                  ${this.findingLinks(row)}
+                  ${
+                    Object.keys(row.evidence ?? {}).length
+                      ? html`<details class="finding-evidence">
+                          <summary>Evidence</summary>
+                          <pre>${JSON.stringify(row.evidence, null, 2)}</pre>
+                        </details>`
+                      : nothing
+                  }
                 </div>
                 <span
                   >${
