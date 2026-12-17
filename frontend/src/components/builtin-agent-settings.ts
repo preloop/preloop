@@ -92,6 +92,8 @@ const reasons: Record<string, string> = {
   host_unavailable: 'Check the default model and hosted checkpoint storage.',
   emergency_stop: 'Emergency stop is active. New requests are blocked.',
   daily_cap: 'You’ve reached your daily limit. It resets at midnight UTC.',
+  allowance:
+    'The account’s built-in model allowance is used up. Add credit or set your own default model.',
   no_access: 'You need permission to view and run this flow.',
 };
 const groups: [string, RegExp][] = [
