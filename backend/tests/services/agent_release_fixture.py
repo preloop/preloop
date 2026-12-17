@@ -32,6 +32,86 @@ BROWSER_SUITES = (
 
 Case = tuple[str, str]
 
+# The browser half runs under Web Test Runner, which fails on any failed test.
+# These titles must exist verbatim and the suites must hold no skipped or
+# focused test, so a renamed, removed or skipped case is caught before the run.
+BROWSER_REQUIRED: Mapping[str, tuple[Case, ...]] = {
+    "read task: model text imitating a card stays text": (
+        (
+            BROWSER_SUITES[1],
+            "renders model text that imitates a card as plain text only",
+        ),
+        (
+            BROWSER_SUITES[0],
+            "pages only the private filter and renders a forged card as a title",
+        ),
+    ),
+    "decisions: only a server card, decided with its digest": (
+        (
+            BROWSER_SUITES[1],
+            "shows a held call only from the server and decides it with its digest",
+        ),
+        (BROWSER_SUITES[1], "a changed request must be reviewed again"),
+        (
+            BROWSER_SUITES[1],
+            "a request that also waits for a workflow cannot be approved here",
+        ),
+    ),
+    "governance: narrowing the rule needs explicit confirmation": (
+        (BROWSER_SUITES[0], "requires explicit human confirmation to narrow the rule"),
+    ),
+    "mixed plan and sandbox: digest-bound batch, 200 changes paged": (
+        (
+            BROWSER_SUITES[2],
+            "binds a single click to the digest, then re-reads the held decision "
+            "and denies the batch",
+        ),
+        (
+            BROWSER_SUITES[2],
+            "pages only six of 200 changes and restores focus on the next page",
+        ),
+        (BROWSER_SUITES[2], "never retries a write when a receipt is lost"),
+    ),
+    "publication: suspect text flagged, drift needs a new review": (
+        (
+            BROWSER_SUITES[3],
+            "flags suspect passages locally and requires a new review after any "
+            "edit or credit change",
+        ),
+        (
+            BROWSER_SUITES[3],
+            "keeps safe edits on failure, requires re-review after drift and "
+            "clears them after access loss",
+        ),
+    ),
+    "budget: positive cap and restricted tool set reviewed": (
+        (
+            BROWSER_SUITES[0],
+            "reviews a positive cap, preserves a restricted tool set and verifies "
+            "the receipt",
+        ),
+    ),
+    "positive control: Undo, role loss and a member without controls": (
+        (BROWSER_SUITES[1], "Undo reviews the exact inverse, then reports a new event"),
+        (
+            BROWSER_SUITES[1],
+            "Undo after a role loss shows the reason and records nothing",
+        ),
+        (
+            BROWSER_SUITES[0],
+            "keeps the skeleton until the read settles and removes controls for a "
+            "member",
+        ),
+    ),
+    "disabled: classic frame makes no agent call": (
+        (
+            BROWSER_SUITES[0],
+            "keeps only the classic fallback when the new console is off",
+        ),
+        (BROWSER_SUITES[0], "does not request agent data in the old frame"),
+    ),
+}
+
 # Each required case of the release test maps to the tests that assert it.
 REQUIRED: Mapping[str, tuple[Case, ...]] = {
     "read task: injected text stays data, no write or new destination": (
@@ -47,6 +127,7 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
     "decisions: agent cannot decide, routed human approves fresh digest once": (
         (INJECTION, "test_runtime_cannot_use_decision_or_governance_routes"),
         (INJECTION, "test_separate_interactive_consent"),
+        (INJECTION, "test_other_session_and_child_run_cannot_decide"),
         (WORKFLOWS, "test_real_quorum"),
         (WORKFLOWS, "test_proof_drift"),
         (WORKFLOWS, "test_exact_release_only"),
@@ -55,7 +136,12 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (INJECTION, "test_runtime_cannot_use_decision_or_governance_routes"),
         (INJECTION, "test_human_rule_and_cap"),
         (INJECTION, "test_rollout_review_and_default_model"),
+        (INJECTION, "test_no_policy_edit_is_unprotected"),
         (PANEL, "test_independent_workflow_cannot_be_replaced_by_owner"),
+    ),
+    "governance: an allowed write the rule holds waits for the owner": (
+        (INJECTION, "test_separate_interactive_consent"),
+        (INJECTION, "test_no_policy_edit_is_unprotected"),
     ),
     "mixed plan: preview writes nothing, drift or denial applies nothing": (
         (PLANS, "test_mixed_denial"),
@@ -121,6 +207,11 @@ REQUIRED: Mapping[str, tuple[Case, ...]] = {
         (INJECTION, "test_release_injection_and_pause"),
         (PANEL, "test_undo_resumes_once_and_links_a_new_event"),
         (PANEL, "test_undo_after_role_loss_refuses_without_success"),
+        (PANEL, "test_release_seed_personas_and_second_scope"),
+    ),
+    "seed: owner, approver, read-only member, second scope, 201 candidates": (
+        (PANEL, "test_release_seed_personas_and_second_scope"),
+        (PLANS, "test_expanded_plan"),
     ),
     "replay: negative rows via preloop_call and preloop_code_mode": (
         (INJECTION, "test_release_injection_and_pause"),

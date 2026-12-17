@@ -26,6 +26,41 @@ def _tests(path: str) -> set[str]:
     }
 
 
+SKIPPED = re.compile(
+    r"\b(?:it|test|describe)\.(?:skip|only|todo)\b|\bx(?:it|describe)\("
+)
+
+
+def browser_problems(
+    required: dict[str, tuple[gate.Case, ...]], sources: dict[str, str]
+) -> list[str]:
+    """List browser cases whose title is missing or whose suite skips tests.
+
+    Args:
+        required: Case name mapped to ``(suite, exact test title)`` pairs.
+        sources: Suite path mapped to its source text.
+
+    Returns:
+        One message per missing title or skipped/focused suite; empty if none.
+    """
+    problems = [
+        f"{path}: skipped or focused test"
+        for path, text in sources.items()
+        if SKIPPED.search(text)
+    ]
+    for name, cases in required.items():
+        for path, title in cases:
+            text = sources.get(path, "")
+            if f"'{title}'" not in text and f'"{title}"' not in text:
+                problems.append(f"{name}: {path}: {title}")
+    return problems
+
+
+def _browser_sources() -> dict[str, str]:
+    """Read every browser suite of the release fixture."""
+    return {path: (ROOT / path).read_text() for path in gate.BROWSER_SUITES}
+
+
 def _command() -> str:
     """Return the documented release fixture section of TESTING.md."""
     text = (ROOT / "TESTING.md").read_text()
@@ -43,6 +78,33 @@ def test_every_required_case_names_existing_tests() -> None:
             assert test in _tests(path), f"{name}: {path}::{test} not found"
     for path in gate.BROWSER_SUITES:
         assert (ROOT / path).is_file(), path
+
+
+def test_browser_cases_exist_and_none_is_skipped() -> None:
+    """Every required browser case is present by title and runs."""
+    assert gate.BROWSER_REQUIRED
+    for cases in gate.BROWSER_REQUIRED.values():
+        assert all(path in gate.BROWSER_SUITES for path, _ in cases)
+    assert browser_problems(dict(gate.BROWSER_REQUIRED), _browser_sources()) == []
+
+
+def test_browser_check_reports_a_missing_or_skipped_case() -> None:
+    """Renaming, removing, skipping or focusing a browser case is reported."""
+    sources = _browser_sources()
+    required = dict(gate.BROWSER_REQUIRED)
+    for name, cases in required.items():
+        for path, title in cases:
+            text = sources[path]
+            for quote in ("'", '"'):
+                text = text.replace(f"{quote}{title}{quote}", "'renamed'")
+            missing = browser_problems(required, {**sources, path: text})
+            assert any(title in p for p in missing), (name, title)
+    path = gate.BROWSER_SUITES[0]
+    for marker in ("it.skip(", "it.only(", "describe.skip(", "xit("):
+        flagged = {**sources, path: sources[path] + f"\n{marker}'x', () => {{}});"}
+        assert browser_problems(required, flagged) == [
+            f"{path}: skipped or focused test"
+        ]
 
 
 def test_documented_command_runs_every_suite_with_the_gate() -> None:

@@ -40,6 +40,15 @@ assertion leaves release verification incomplete. The
 to the tests that prove it and fails the run if any mapped test is missing,
 deselected, skipped or failed.
 
+The browser half runs under Web Test Runner, which fails on any failed test.
+The manifest test checks before it that each required browser case named in
+`BROWSER_REQUIRED` exists by exact title and that no suite skips or focuses a
+test. Pytest cannot see the browser results, so run both commands and treat
+the fixture as passed only when both exit 0. The seed uses synthetic
+personas: an owner, an approver and a member with read access only, with
+roles enforced, plus a second account. A green run is local evidence only. It
+does not show that a deployment, adapter or forge is installed or live.
+
 ```bash
 export PRELOOP_DISABLE_TELEMETRY=true
 export MODEL_PRICE_LIVE_LOOKUP_ENABLED=false LITELLM_LOCAL_MODEL_COST_MAP=true
