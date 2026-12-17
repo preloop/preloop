@@ -919,6 +919,7 @@ def _server_response(
             or (
                 response.connection_state == "reconnect_required"
                 and not (server.auth_config or {}).get("client_id")
+                and not (server.auth_config or {}).get("cimd_client_id")
             )
         )
     ):

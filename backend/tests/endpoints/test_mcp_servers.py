@@ -1029,6 +1029,17 @@ def test_document_selection_survives_successful_setup(
     assert crud_upstream_mcp_oauth.complete(
         db_session, refresh, {**refresh.config, "access_token": "refreshed"}
     )
+    refreshed = crud_upstream_mcp_oauth.prepare(db_session, server.id)
+    assert refreshed
+    failed = crud_upstream_mcp_oauth.prepare(
+        db_session, server.id, force_version=refreshed.version
+    )
+    assert failed and failed.lease_id
+    crud_upstream_mcp_oauth.fail(db_session, failed)
+    listed = client.get("/api/v1/mcp-servers").json()[0]
+    assert listed["connection_state"] == "reconnect_required"
+    assert listed["last_error"] is None
+    assert listed["status"] == "active"
     path = f"/api/v1/upstream-connections/{server.id}" if personal else base
     result = client.get(
         callback,
