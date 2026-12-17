@@ -1,6 +1,6 @@
 import '../../components/pin-view';
 import { inboxPin } from '../../console-pins';
-import '../../components/policy-proposals';
+import { policyReviews } from '../../components/policy-proposals';
 import '../../components/access-request-dialog';
 import type { AccessLaunch } from '../../components/access-request-dialog';
 import {
@@ -25,6 +25,7 @@ import {
 } from '../../api';
 import { readLinkedFinding, type LinkedFinding } from '../../mcp-findings-api';
 import { LOCATION_CHANGED } from '../../router';
+import { legacyConsolePath } from '../../console-route-aliases';
 import { confirmDialog } from '../../components/confirm-dialog';
 import '../../components/inbox-access';
 import '../../components/permission-denied';
@@ -185,6 +186,7 @@ export class InboxView extends LitElement {
   };
 
   @state() private filters: InboxFilters = inboxFilters('/console/inbox', '');
+  @state() private proposalId: string | null = null;
   @state() private counts?: InboxCounts;
   @state() private filtersOpen = false;
   @state() private countFailed = false;
@@ -1143,6 +1145,7 @@ export class InboxView extends LitElement {
     // and open the alert settings for someone who may change them.
     const spend = window.location.hash === '#spend-outliers';
     const next = inboxFilters(where.pathname, where.search);
+    this.proposalId = new URLSearchParams(where.search).get('proposal');
     const id = this.linkedItem();
     const changedLink = this.lastLinked !== id;
     this.lastLinked = id;
@@ -1208,6 +1211,7 @@ export class InboxView extends LitElement {
     this.filters = next;
     if (push) {
       this.lastLinked = null;
+      this.proposalId = null;
       this.setFinding(undefined);
       const href = inboxHref(next);
       if (href !== window.location.pathname + window.location.search)
@@ -1864,6 +1868,8 @@ export class InboxView extends LitElement {
   }
 
   private sentence(): unknown {
+    if (this.showPolicyReviews && this.proposalId !== null)
+      return 'Policy reviews are separate from the Inbox count.';
     const counts = this.counts;
     if (!counts)
       return this.countFailed ? 'Could not count the Inbox.' : skeletonStroke();
@@ -2541,6 +2547,25 @@ export class InboxView extends LitElement {
     </div>`;
   }
 
+  private get showPolicyReviews(): boolean {
+    return (
+      this.filters.state === 'waiting' &&
+      (this.filters.kind === 'approvals' ||
+        (!this.filters.kind && this.proposalId !== null))
+    );
+  }
+
+  /** Only the Approvals routes have a separate page grant. */
+  private get canReviewPolicies(): boolean {
+    const { pathname } = this.location ?? window.location;
+    return (
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'manage_policies') &&
+      (legacyConsolePath(pathname) !== '/console/approvals' ||
+        hasPermission(this.permissions, 'view_approvals'))
+    );
+  }
+
   render(): unknown {
     void this.tick;
     if (this.accessEnded) return this.renderAccessEnded();
@@ -2561,11 +2586,8 @@ export class InboxView extends LitElement {
           : html`<inbox-summary mode="decided"></inbox-summary>`
       }
       ${
-        waiting &&
-        this.filters.kind === 'approvals' &&
-        this.permissions !== undefined &&
-        hasPermission(this.permissions, 'manage_policies')
-          ? html`<policy-proposals></policy-proposals>`
+        this.showPolicyReviews && this.permissions !== undefined
+          ? policyReviews(this.cache!, this.proposalId, this.canReviewPolicies)
           : nothing
       }
       ${this.renderFinding()} ${this.renderFilters()}

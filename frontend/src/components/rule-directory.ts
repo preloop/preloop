@@ -7,7 +7,7 @@ import {
 import { pinControl } from './pin-view';
 import { anyOf } from './tools-route';
 import { anyOfLine, withoutValue } from './any-of-filters';
-import './policy-proposals';
+import { policyReviews } from './policy-proposals';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -1237,16 +1237,27 @@ export class RuleDirectory extends LitElement {
   }
   render(): unknown {
     if (!this.session?.enabled || this.session.cache.disposed) return nothing;
+    const reviews =
+      this.kind === 'rules' && this.can('view_policies')
+        ? policyReviews(
+            this.session.cache,
+            new URL(this.address).searchParams.get('proposal'),
+            this.can('manage_policies'),
+            this.changed
+          )
+        : nothing;
     if (!this.allowed && this.kind === 'rules' && this.can('view_policies'))
       return html`<main class="page">
         <header>
-          <h1 tabindex="-1">Rules</h1>
+          <div>
+            <h1 tabindex="-1">Rules</h1>
+            <div class="state" role="status">
+              You need permission to view tools to see the rule list.
+            </div>
+          </div>
           ${this.more()}
         </header>
-        ${this.navigation()}
-        <p role="status">
-          You need permission to view tools to see the rule list.
-        </p>
+        ${this.navigation()} ${reviews}
       </main>`;
     if (!this.allowed)
       return html`<p role="alert">
@@ -1268,19 +1279,7 @@ export class RuleDirectory extends LitElement {
       </header>
       ${this.navigation()}
       ${this.kind === 'rules' && this.can('manage_agents') ? html`<discovery-rule-form summary .session=${this.session}></discovery-rule-form>` : nothing}
-      ${
-        this.kind === 'rules' && this.can('manage_policies')
-          ? keyed(
-              this.session.cache,
-              keyed(
-                new URL(this.address).searchParams.get('proposal'),
-                html`<policy-proposals
-                  @policy-applied=${this.changed}
-                ></policy-proposals>`
-              )
-            )
-          : nothing
-      }
+      ${reviews}
       ${
         this.native && this.can('view_policies')
           ? html`<details @toggle=${this.toggleExceptions}>
@@ -1307,7 +1306,7 @@ export class RuleDirectory extends LitElement {
             </details>`
           : nothing
       }
-      ${!this.manage ? html`<small>Read only. An account admin can review your access.</small>` : nothing}
+      ${!this.manage ? html`<small>${this.kind === 'rules' ? 'The rule list is read only.' : 'Read only.'} An account admin can review your access.</small>` : nothing}
       ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
       ${
         this.error && !this.dialog
