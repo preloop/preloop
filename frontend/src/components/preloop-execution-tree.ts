@@ -185,6 +185,8 @@ export class PreloopExecutionTree extends LitElement {
   /** Which run's subtree to show. */
   @property({ type: String, attribute: 'execution-id' }) executionId = '';
 
+  @property({ type: Boolean }) hideCost = false;
+
   @state() private tree: ExecutionTree | null = null;
   @state() private loading = false;
   @state() private error = '';
@@ -228,6 +230,11 @@ export class PreloopExecutionTree extends LitElement {
     try {
       const tree = await getExecutionTree(executionId);
       if (generation !== this.generation) return;
+      if (
+        tree.execution_id !== executionId ||
+        tree.execution.id !== executionId
+      )
+        throw new Error('Unexpected execution tree');
       this.childIndex = indexByParent(tree.executions);
       this.tree = tree;
       this.error = '';
@@ -337,7 +344,7 @@ export class PreloopExecutionTree extends LitElement {
           ${formatLocalTime(node.start_time)}${duration ? ` · ${duration}` : ''}
         </span>
         <span class="cost" data-testid="execution-tree-row-cost">
-          ${refused ? '—' : formatEstimatedCost(node.estimated_cost)}
+          ${refused || this.hideCost || this.tree?.execution.cost_withheld || node.cost_withheld ? '—' : formatEstimatedCost(node.estimated_cost)}
         </span>
       </div>
       ${open ? children.map((child) => this.renderRow(child, depth + 1)) : nothing}
@@ -387,17 +394,31 @@ export class PreloopExecutionTree extends LitElement {
             <span class="figure" data-testid="execution-tree-refused"
               ><b>${this.countOf(REFUSED_STATUS)}</b> refused</span
             >
-            <span class="figure" data-testid="execution-tree-subtree-cost"
-              ><b>${formatEstimatedCost(rollup.total_estimated_cost)}</b>
-              subtree cost</span
-            >
+            ${
+              this.hideCost || this.tree.execution.cost_withheld
+                ? nothing
+                : html`<span
+                    class="figure"
+                    data-testid="execution-tree-subtree-cost"
+                    ><b>${formatEstimatedCost(rollup.total_estimated_cost)}</b>
+                    subtree cost</span
+                  >`
+            }
             <span class="figure" data-testid="execution-tree-subtree-tokens"
               ><b>${formatTokenCount(rollup.total_tokens)}</b> tokens</span
             >
-            <span class="figure own-cost" data-testid="execution-tree-own-cost"
-              ><b>${formatEstimatedCost(this.tree.execution.estimated_cost)}</b>
-              this run</span
-            >
+            ${
+              this.hideCost || this.tree.execution.cost_withheld
+                ? nothing
+                : html`<span
+                    class="figure own-cost"
+                    data-testid="execution-tree-own-cost"
+                    ><b
+                      >${formatEstimatedCost(this.tree.execution.estimated_cost)}</b
+                    >
+                    this run</span
+                  >`
+            }
           </span>
         </div>
         ${children.map((child) => this.renderRow(child, 0))}

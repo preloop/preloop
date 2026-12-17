@@ -22,6 +22,7 @@ const pageSize = 10;
 @customElement('run-investigation')
 export class RunInvestigation extends LitElement {
   @property() executionId = '';
+  @property({ type: Boolean }) hideCost = false;
   @property({ attribute: false }) session?: RuntimeSessionSummary;
   @state() private permissions: UserPermissions = [];
   @state() private rows: RuntimeSessionSummary[] = [];
@@ -270,6 +271,7 @@ export class RunInvestigation extends LitElement {
   private async loadSpend(id: string): Promise<void> {
     const spend = this.spend;
     if (
+      this.hideCost ||
       spend.has(id) ||
       !hasPermission(this.permissions, 'view_cost') ||
       !/^[a-zA-Z0-9_-]+$/.test(id)
@@ -379,7 +381,7 @@ export class RunInvestigation extends LitElement {
         >Artifacts${count ? ' (' + count + ')' : ''}</a
       >
       ${
-        hasPermission(this.permissions, 'view_cost')
+        !this.hideCost && hasPermission(this.permissions, 'view_cost')
           ? html`<details
               @toggle=${(event: Event) => {
                 if ((event.currentTarget as HTMLDetailsElement).open) {

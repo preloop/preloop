@@ -101,6 +101,13 @@ from preloop.services.execution_metrics import (
     project_execution_totals,
     project_resume_lineage,
 )
+from preloop.services.execution_visibility import (
+    can_view_execution_cost,
+    project_group_cost,
+    withhold_execution_cost,
+    without_event_cost,
+    without_metric_cost,
+)
 from preloop.services.gateway_event_history import (
     elide_replayed_history,
     reduce_requests_to_new_tool_results,
@@ -1830,7 +1837,12 @@ def read_flow_executions(
     project_execution_totals(db, executions)
     project_resume_lineage(db, executions, account_id=current_user.account_id)
 
-    return executions
+    if not executions or can_view_execution_cost(db, current_user):
+        return executions
+    rows = [schemas.FlowExecutionListResponse.model_validate(row) for row in executions]
+    for item in rows:
+        withhold_execution_cost(item)
+    return rows
 
 
 def _as_runner_uuid(value: Any) -> Optional[uuid.UUID]:
@@ -1969,14 +1981,12 @@ def read_batch_executions(
 
     by_status: Dict[str, int] = {}
     total_tokens = 0
-    total_cost = 0.0
     total_tool_calls = 0
     completed = 0
     items = []
     for execution in executions:
         by_status[execution.status] = by_status.get(execution.status, 0) + 1
         total_tokens += execution.total_tokens or 0
-        total_cost += float(execution.estimated_cost or 0)
         total_tool_calls += execution.tool_calls_count or 0
         if execution.status in _TERMINAL_EXECUTION_STATUSES:
             completed += 1
@@ -2004,6 +2014,7 @@ def read_batch_executions(
         )
     )
 
+    cost_visible = can_view_execution_cost(db, current_user)
     return schemas.BatchExecutionsResponse(
         batch_id=batch_id,
         flow_id=executions[0].flow_id,
@@ -2012,7 +2023,7 @@ def read_batch_executions(
             by_status=by_status,
             completed=completed,
             total_tokens=total_tokens,
-            total_estimated_cost=round(total_cost, 4),
+            total_estimated_cost=project_group_cost(items, allowed=cost_visible),
             total_tool_calls=total_tool_calls,
         ),
         executions=items,
@@ -2116,34 +2127,36 @@ def read_execution_tree(
 
     by_status: Dict[str, int] = {}
     total_tokens = 0
-    total_cost = 0.0
     total_tool_calls = 0
     completed = 0
     for row in subtree:
         by_status[row.status] = by_status.get(row.status, 0) + 1
         total_tokens += row.total_tokens or 0
-        total_cost += float(row.estimated_cost or 0)
         total_tool_calls += row.tool_calls_count or 0
         if row.status in _TERMINAL_EXECUTION_STATUSES:
             completed += 1
 
+    cost_visible = can_view_execution_cost(db, current_user)
+    parent = _tree_node(
+        execution,
+        label=_label_from_trigger_details(execution.trigger_event_details),
+    )
+    if not cost_visible:
+        withhold_execution_cost(parent)
+    nodes = [
+        _tree_node(row, label=getattr(row, "delegation_label", None)) for row in subtree
+    ]
     return schemas.ExecutionTreeResponse(
         execution_id=execution.id,
         root_execution_id=root_execution_id,
-        execution=_tree_node(
-            execution,
-            label=_label_from_trigger_details(execution.trigger_event_details),
-        ),
-        executions=[
-            _tree_node(row, label=getattr(row, "delegation_label", None))
-            for row in subtree
-        ],
+        execution=parent,
+        executions=nodes,
         rollup=schemas.BatchRollup(
             total=len(subtree),
             by_status=by_status,
             completed=completed,
             total_tokens=total_tokens,
-            total_estimated_cost=round(total_cost, 4),
+            total_estimated_cost=project_group_cost(nodes, allowed=cost_visible),
             total_tool_calls=total_tool_calls,
         ),
         truncated=truncated,
@@ -2284,7 +2297,11 @@ def read_flow_execution(
         db, execution_id=execution.id, account_id=current_user.account_id
     )
 
-    return execution
+    if can_view_execution_cost(db, current_user):
+        return execution
+    item = schemas.FlowExecutionResponse.model_validate(execution)
+    withhold_execution_cost(item)
+    return item
 
 
 #: Marks "not fetched yet" apart from a fetch that failed (None).
@@ -3876,16 +3893,17 @@ async def get_flow_execution_logs(
             }
             for row in log_rows
         ]
-        return {"logs": logs, "source": "database", "has_more": has_more}
     elif execution.execution_logs and isinstance(execution.execution_logs, list):
         # Legacy fallback for executions logged before the migration
-        return {
-            "logs": execution.execution_logs,
-            "source": "database",
-            "has_more": False,
-        }
+        logs = execution.execution_logs
+        has_more = False
     else:
         return {"logs": [], "source": "database", "has_more": False}
+    if not can_view_execution_cost(db, current_user):
+        logs = [
+            without_event_cost(row) if isinstance(row, dict) else row for row in logs
+        ]
+    return {"logs": logs, "source": "database", "has_more": has_more}
 
 
 # The row type the gateway writes for each model request of an execution.
@@ -4086,6 +4104,8 @@ def get_flow_execution_gateway_events(
         pagination["total"] = crud_flow_execution_log.count_by_execution_id(
             db, execution_id, log_types=[MODEL_GATEWAY_CALL_LOG_TYPE]
         )
+    if events and not can_view_execution_cost(db, current_user):
+        events = [without_event_cost(event) for event in events]
     return {
         "logs": events,
         "source": "database",
@@ -4115,13 +4135,18 @@ def get_flow_execution_gateway_event(
     if not row:
         raise HTTPException(status_code=404, detail="Gateway event not found")
 
-    return {
+    event = {
         "id": str(row.id),
         "execution_id": str(row.execution_id),
         "timestamp": row.timestamp.isoformat() if row.timestamp else None,
         "type": row.log_type or "log",
         "payload": {**(row.metadata_ or {}), "message": row.message},
     }
+    return (
+        event
+        if can_view_execution_cost(db, current_user)
+        else without_event_cost(event)
+    )
 
 
 @router.get("/flows/executions/{execution_id}/metrics")
@@ -4133,6 +4158,9 @@ def get_flow_execution_metrics(
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     """Get execution metrics including tool calls, API usage, and costs.
+
+    Without view_cost the response keeps counters and nonmonetary limits,
+    sets cost_withheld, and omits pricing details and USD limits.
 
     Returns:
         Dictionary with:
@@ -4163,7 +4191,7 @@ def get_flow_execution_metrics(
     if not execution:
         raise HTTPException(status_code=404, detail="Flow execution not found")
 
-    # Calculate metrics
+    cost_visible = can_view_execution_cost(db, current_user)
     metrics_service = ExecutionMetricsService(db)
     try:
         metrics = metrics_service.get_execution_metrics(
@@ -4187,7 +4215,6 @@ def get_flow_execution_metrics(
             # $0); max_usd compares estimated_cost_usd plus this.
             "api_equivalent_cost_usd": usage.api_equivalent_cost_usd,
         }
-        return metrics
     except Exception as e:
         # Log error but return zero metrics instead of failing
         import logging
@@ -4196,7 +4223,7 @@ def get_flow_execution_metrics(
         logger.error(
             f"Failed to calculate metrics for execution {execution_id}: {type(e).__name__}"
         )
-        return {
+        metrics = {
             "tool_calls": 0,
             "api_requests": 0,
             "token_usage": {"total_tokens": 0, "input_tokens": 0, "output_tokens": 0},
@@ -4216,6 +4243,7 @@ def get_flow_execution_metrics(
                 "api_equivalent_cost_usd": None,
             },
         }
+    return metrics if cost_visible else without_metric_cost(metrics)
 
 
 @router.get(

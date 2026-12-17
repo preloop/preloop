@@ -1,3 +1,9 @@
+import {
+  canReadCost,
+  executionPermissions,
+  visibleExecution,
+} from './execution-cost';
+import { hasPermission } from '../../permissions';
 import { consoleHref } from '../../console-route-aliases';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { flowRuntimeLabel } from '../../utils/flow-runtime';
@@ -122,6 +128,7 @@ interface FlowExecution {
    */
   token_usage?: GatewayTokenUsage | null;
   estimated_cost?: number | null;
+  cost_withheld?: boolean;
   /**
    * Publishing execution this repair resumes. Absent on a first publication.
    * Distinct from parent_execution_id (delegation tree).
@@ -660,8 +667,19 @@ export class FlowExecutionsView extends AuthedElement {
       if (reason === 'revoked') this.scopeChanged();
     });
     const generation = this.requestGeneration;
-    await consoleSessionReady();
+    const session = await consoleSessionReady();
     if (!this.isConnected || generation !== this.requestGeneration) return;
+    const permissions = session
+      ? session.permissions
+      : await executionPermissions();
+    if (!this.isConnected || generation !== this.requestGeneration) return;
+    if (
+      session?.cache !== currentConsoleSession()?.cache ||
+      !hasPermission(permissions, 'view_flows')
+    ) {
+      this.scopeChanged();
+      return;
+    }
     this.applyQueryParams();
     if (this.access.signal.aborted) this.access = new AbortController();
     this.connectWebSocket();
@@ -918,9 +936,8 @@ export class FlowExecutionsView extends AuthedElement {
    */
   async loadExecutions(): Promise<void> {
     if (!this.isConnected) return;
-    this.unbindScope ??= currentConsoleSession()?.cache.onDispose(
-      this.scopeChanged
-    );
+    const session = currentConsoleSession();
+    this.unbindScope ??= session?.cache.onDispose(this.scopeChanged);
     const generation = ++this.requestGeneration;
     this.executionsAbort?.abort();
     const controller = new AbortController();
@@ -930,6 +947,11 @@ export class FlowExecutionsView extends AuthedElement {
     window.clearTimeout(this.liveRefreshTimer);
     this.liveRefreshTimer = undefined;
     try {
+      if (!hasPermission(session?.permissions, 'view_flows')) {
+        this.scopeChanged();
+        return;
+      }
+      const permissions = executionPermissions();
       const page = await getFlowExecutionsPage({
         limit: this.pageSize + 1,
         skip: (this.currentPage - 1) * this.pageSize,
@@ -940,7 +962,16 @@ export class FlowExecutionsView extends AuthedElement {
         startedAfter: this.startedAfter,
         signal: controller.signal,
       });
+      const resolved = await permissions;
       if (generation !== this.requestGeneration) return;
+      if (
+        session?.cache !== currentConsoleSession()?.cache ||
+        !hasPermission(resolved, 'view_flows')
+      ) {
+        this.scopeChanged();
+        return;
+      }
+      const allowed = canReadCost(resolved);
       if (this.access.signal.aborted) {
         this.access = new AbortController();
         this.connectWebSocket();
@@ -950,7 +981,9 @@ export class FlowExecutionsView extends AuthedElement {
       this.totalCount = page.total;
       this.loadError = null;
       this.hasNextPage = rows.length > this.pageSize;
-      this.executions = rows.slice(0, this.pageSize);
+      this.executions = rows
+        .slice(0, this.pageSize)
+        .map((row) => visibleExecution(row, allowed));
       const at = new URLSearchParams(location.search).get('at');
       if (at && !this.restoredRow) {
         this.restoredRow = true;
@@ -1269,7 +1302,9 @@ export class FlowExecutionsView extends AuthedElement {
         width: 60,
         numeric: true,
         sort: 'number',
-        value: (row) => row.estimated_cost || 0,
+        value: (row) => row.estimated_cost ?? null,
+        cellTitle: (row) =>
+          row.cost_withheld ? 'Spend is restricted' : undefined,
         cell: (row) => formatEstimatedCost(row.estimated_cost),
       },
     ];
@@ -1991,8 +2026,8 @@ export class FlowExecutionsView extends AuthedElement {
     if (!resumeOf && !totals) return nothing;
     const chain =
       totals != null
-        ? html` · ${formatTokenCount(totals.total_tokens)} ·
-          ${formatEstimatedCost(totals.estimated_cost)}`
+        ? html` ·
+          ${formatTokenCount(totals.total_tokens)}${exec.cost_withheld ? nothing : html` · ${formatEstimatedCost(totals.estimated_cost)}`}`
         : nothing;
     if (resumeOf) {
       const href = router.urlForPath(
