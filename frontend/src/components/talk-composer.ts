@@ -65,6 +65,7 @@ import {
   watchPageLeave,
   mediaFailure,
   speechRecognition,
+  startupMessage,
   type CaptureSnapshot,
 } from '../utils/speech-capture';
 import type {
@@ -515,7 +516,9 @@ export class TalkComposer extends LitElement {
   /** The draft when dictation started; spoken words are added after it. */
   private voiceBase = '';
   private voiceGeneration = 0;
+  private readonly startupRecovery = currentConsoleSession()?.enabled === true;
   private readonly capture = new SpeechCapture({
+    monitorStartup: this.startupRecovery,
     onChange: (snapshot) => this.onVoice(snapshot),
     // Agent sessions keep speech on the device unless the person chooses
     // the server path below.
@@ -1358,7 +1361,9 @@ export class TalkComposer extends LitElement {
     }
     this.statusMessage =
       snapshot.phase === 'starting'
-        ? 'Allow the microphone when the browser asks. Listening starts after that.'
+        ? this.startupRecovery
+          ? startupMessage(snapshot.permission)
+          : 'Allow the microphone when the browser asks. Listening starts after that.'
         : snapshot.phase === 'listening'
           ? 'Listening. Press the microphone again to stop.'
           : snapshot.phase === 'stopping'
@@ -1483,7 +1488,7 @@ export class TalkComposer extends LitElement {
    * Everything about dictation that needs a decision sits above the field,
    * in reading order: why it stopped, then what the person may do instead.
    */
-  private renderVoiceOffer(): unknown {
+  private renderVoiceOffer(canRetry: boolean): unknown {
     if (this.recordingFallback && !this.transcribing)
       return html`<div class="voice-offer">
         <sl-button
@@ -1523,6 +1528,23 @@ export class TalkComposer extends LitElement {
               role="alert"
               data-testid="composer-voice-reason"
               >${this.voiceError}</span
+            >`
+          : nothing
+      }
+      ${
+        canRetry &&
+        this.capture.phase === 'failed' &&
+        this.capture.failure === 'startup'
+          ? html`<sl-button
+              size="small"
+              data-testid="composer-voice-retry"
+              @click=${() => {
+                this.startListening();
+                this.renderRoot
+                  .querySelector<HTMLElement>('.mic')
+                  ?.focus({ preventScroll: true });
+              }}
+              >Try again</sl-button
             >`
           : nothing
       }
@@ -1846,6 +1868,16 @@ export class TalkComposer extends LitElement {
   }
 
   private setMessage(text: string): void {
+    // Sending and history recall can replace a draft without an input event.
+    // A pending grant must not bring that draft back.
+    if (
+      this.startupRecovery &&
+      this.capture.phase === 'starting' &&
+      text !== this.message
+    ) {
+      this.cancelVoice();
+      this.statusMessage = null;
+    }
     this.message = text;
     this.menuIndex = 0;
     this.menuDismissed = false;
@@ -2951,12 +2983,14 @@ export class TalkComposer extends LitElement {
       !this.herdr &&
       this.agent?.supports_voice !== false &&
       (this.localSpeechRecognitionAvailable || this.serverPathAvailable);
-    const listening = this.voiceActive;
+    const live = this.startupRecovery
+      ? this.capture.phase === 'listening' || this.recordingFallback
+      : this.voiceActive;
     const micLabel = this.recordingStarting
       ? 'Cancel recording'
       : this.recordingFallback
         ? 'Stop and transcribe'
-        : listening
+        : this.voiceActive
           ? 'Stop dictation'
           : 'Dictate';
 
@@ -3022,7 +3056,7 @@ export class TalkComposer extends LitElement {
             ></talk-command-menu>`
           : nothing
       }
-      ${this.renderVoiceOffer()}
+      ${this.renderVoiceOffer(enabled && microphoneAvailable)}
       <div class="input-row">
         <sl-textarea
           data-testid="composer-input"
@@ -3041,12 +3075,13 @@ export class TalkComposer extends LitElement {
           .value=${this.message}
           ?disabled=${!enabled}
           @sl-input=${(event: Event) => {
-            this.setMessage((event.target as HTMLTextAreaElement).value);
             if (this.listening) {
               // A manual edit takes precedence over any pending recognition.
               this.cancelVoice();
               this.statusMessage = 'Dictation stopped while you edited.';
-            } else if (this.voiceActive) this.voiceBase = this.message;
+            }
+            this.setMessage((event.target as HTMLTextAreaElement).value);
+            if (this.voiceActive) this.voiceBase = this.message;
             this.historyCursor = null;
             // A reviewed, edited transcript of a hosted conversation is
             // still dictated; clearing the field starts a typed draft.
@@ -3057,19 +3092,24 @@ export class TalkComposer extends LitElement {
         ${
           enabled && microphoneAvailable
             ? html`
-                <sl-tooltip content=${micLabel}>
+                <sl-tooltip
+                  content=${micLabel}
+                  ?disabled=${this.startupRecovery && (this.voiceConsent || !!this.voiceError)}
+                >
                   <sl-button
                     size="medium"
                     circle
                     class="mic"
                     data-testid="composer-mic"
                     aria-label=${micLabel}
-                    aria-pressed=${listening ? 'true' : 'false'}
+                    aria-pressed=${live ? 'true' : 'false'}
                     ?disabled=${this.transcribing}
-                    variant=${listening ? 'danger' : 'default'}
+                    variant=${live ? 'danger' : 'default'}
                     @click=${() => this.toggleVoice()}
                   >
-                    <sl-icon name=${listening ? 'mic-mute' : 'mic'}></sl-icon>
+                    <sl-icon
+                      name=${live ? 'mic-mute' : this.voiceActive ? 'stop-fill' : 'mic'}
+                    ></sl-icon>
                   </sl-button>
                 </sl-tooltip>
               `
@@ -3142,7 +3182,10 @@ export class TalkComposer extends LitElement {
                     commands.${this.canInterrupt ? ' Esc interrupts.' : nothing}`
               }${
                 this.statusMessage
-                  ? html`${this.docked && this.attempt ? '' : ' · '}${this.statusMessage}`
+                  ? html`${this.docked && this.attempt ? '' : ' · '}<span
+                        role=${this.startupRecovery && this.listening ? 'status' : nothing}
+                        >${this.statusMessage}</span
+                      >`
                   : nothing
               }
             </div>`

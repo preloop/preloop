@@ -1,12 +1,10 @@
 /**
  * Speech to editable text, shared by every place the console takes dictation.
  *
- * `SpeechCapture` wraps the browser's speech recognition with the lifecycle
- * people expect: waiting for the microphone permission is shown as such and
- * turns into listening only when the browser says audio started; Stop waits
- * for the last final words instead of dropping them; an end without words is
- * reported, never silent; every failure maps to an actionable message; and a
- * cancelled capture ignores any late callback.
+ * `SpeechCapture` shows listening only when the browser signals recognition.
+ * A grant without recognition times out, while a prompt can wait. Stop keeps
+ * the last final words. An empty result or failure gives the person a way to
+ * recover. Cancelled captures ignore any late callbacks.
  *
  * `AudioRecording` is the opt-in server path: it records only after the
  * person chose it, releases the microphone on stop or cancel, and hands back
@@ -65,6 +63,7 @@ export type SpeechFailure =
   | 'device'
   | 'network'
   | 'language'
+  | 'startup'
   | 'no-speech'
   | 'unsupported'
   | 'failed';
@@ -74,6 +73,8 @@ export type CapturePhase =
 
 export interface CaptureSnapshot {
   phase: CapturePhase;
+  /** Observed while starting. A grant alone never means we are listening. */
+  permission: PermissionState | null;
   /** Final words of this capture, without the earlier draft. */
   final: string;
   /** Words the browser may still revise. */
@@ -109,6 +110,10 @@ export const FAILURE_COPY: Record<
     message: 'Speech recognition does not support your browser language.',
     retry: false,
   },
+  startup: {
+    message: 'Dictation didn’t start. Try again or type instead.',
+    retry: true,
+  },
   'no-speech': {
     message: 'No speech was heard. Try again, or type instead.',
     retry: true,
@@ -122,6 +127,91 @@ export const FAILURE_COPY: Record<
     retry: true,
   },
 };
+
+/** Some browsers cannot report microphone access, even after a grant. */
+export function startupMessage(permission: PermissionState | null): string {
+  if (permission === 'granted')
+    return 'Microphone allowed. Waiting for dictation to start…';
+  return 'Waiting for dictation. Allow the microphone if asked. Press Stop to retry, or type instead.';
+}
+
+/**
+ * Observe access without asking for it. Some browsers miss the change
+ * event when the prompt closes. Focus is a reason to check again only.
+ */
+function watchMicrophone(
+  onState: (state: PermissionState) => void,
+  onTimeout: () => void
+): () => void {
+  let status: PermissionStatus | undefined;
+  let state: PermissionState | undefined;
+  let deadline: number | undefined;
+  let recheck: number | undefined;
+  let closed = false;
+  let requested = 0;
+  let applied = 0;
+
+  const read = (): void => {
+    if (closed || !status || state === status.state) return;
+    state = status.state;
+    window.clearTimeout(deadline);
+    if (state === 'granted') {
+      deadline = window.setTimeout(() => {
+        if (closed) return;
+        // A permission reset can also lose its change event.
+        if (status?.state === 'granted') onTimeout();
+        else read();
+      }, 8000);
+    }
+    onState(state);
+  };
+  const changed = (): void => {
+    // A live change supersedes any earlier query still in flight.
+    applied = requested;
+    read();
+  };
+  const query = async (): Promise<void> => {
+    const id = ++requested;
+    let next: PermissionStatus;
+    try {
+      next = await navigator.permissions.query({
+        name: 'microphone' as PermissionName,
+      });
+    } catch {
+      // Unsupported or unavailable. Leave Stop available for manual recovery.
+      return;
+    }
+    if (closed || id <= applied || !next) return;
+    applied = id;
+    if (status !== next) {
+      status?.removeEventListener?.('change', changed);
+      status = next;
+      status.addEventListener?.('change', changed);
+    }
+    read();
+  };
+  const focus = (): void => {
+    read();
+    if (closed) return;
+    void query();
+    // Focus can precede the browser publishing its new permission state.
+    window.clearTimeout(recheck);
+    recheck = window.setTimeout(() => {
+      if (closed) return;
+      read();
+      if (state === 'prompt') void query();
+    }, 500);
+  };
+  window.addEventListener('focus', focus);
+  void query();
+  return () => {
+    closed = true;
+    window.clearTimeout(deadline);
+    window.clearTimeout(recheck);
+    window.removeEventListener('focus', focus);
+    status?.removeEventListener?.('change', changed);
+  };
+}
 
 const ERROR_FAILURE: Record<string, SpeechFailure> = {
   'not-allowed': 'denied',
@@ -148,6 +238,8 @@ export interface SpeechCaptureOptions {
   /** How long Stop waits for the last results before keeping what it has. */
   drainMs?: number;
   Recognition?: RecognitionConstructor | null;
+  /** The classic Talk composer keeps its existing permission flow. */
+  monitorStartup?: boolean;
   /** Adjust the recognizer before it starts (for example on-device only). */
   configure?: (recognition: SpeechRecognitionLike) => void;
 }
@@ -161,6 +253,8 @@ export class SpeechCapture {
   private recognition: SpeechRecognitionLike | null = null;
   private generation = 0;
   private timer: number | null = null;
+  private permission: PermissionState | null = null;
+  private unwatch?: () => void;
 
   constructor(private readonly options: SpeechCaptureOptions) {}
 
@@ -177,6 +271,7 @@ export class SpeechCapture {
   snapshot(): CaptureSnapshot {
     return {
       phase: this.phase,
+      permission: this.permission,
       final: this.final,
       interim: this.interim,
       failure: this.failure,
@@ -223,7 +318,31 @@ export class SpeechCapture {
     } catch (error) {
       return this.fail(mediaFailure(error));
     }
+    // Keep start() on the user gesture, even if the permission query hangs.
+    if (
+      this.options.monitorStartup !== false &&
+      this.recognition === recognition &&
+      this.phase === 'starting'
+    ) {
+      this.unwatch = watchMicrophone(
+        (state) => {
+          if (state === 'denied') {
+            this.fail('denied');
+            return;
+          }
+          this.permission = state;
+          this.emit();
+        },
+        () => this.fail('startup')
+      );
+    }
     return true;
+  }
+
+  private endStartup(): void {
+    this.unwatch?.();
+    this.unwatch = undefined;
+    this.permission = null;
   }
 
   private bind(recognition: SpeechRecognitionLike): void {
@@ -231,7 +350,10 @@ export class SpeechCapture {
     const live = (): boolean => generation === this.generation;
     const heard = (): void => {
       if (!live()) return;
-      if (this.phase === 'starting') this.phase = 'listening';
+      if (this.phase === 'starting') {
+        this.endStartup();
+        this.phase = 'listening';
+      }
       if (this.phase === 'listening') {
         // Time only empty listening, never the permission prompt, words in
         // progress or the final-result drain. Empty events don't restart it.
@@ -283,7 +405,9 @@ export class SpeechCapture {
     // Before listening starts there is nothing to drain. Cancel permission
     // immediately so a late grant cannot start a new capture during Stop.
     if (this.phase === 'starting') {
-      this.fail('no-speech');
+      this.fail(
+        this.options.monitorStartup === false ? 'no-speech' : 'startup'
+      );
       return;
     }
     const generation = this.generation;
@@ -386,6 +510,7 @@ export class SpeechCapture {
   private release(): void {
     // Invalidate queued callbacks before abort can deliver its own events.
     this.generation++;
+    this.endStartup();
     this.clearTimer();
     const recognition = this.recognition;
     this.recognition = null;

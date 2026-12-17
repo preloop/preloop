@@ -28,6 +28,7 @@ import {
   serverFailureMessage,
   serverTranscriptionAllowed,
   speechRecognition,
+  startupMessage,
   watchPageLeave,
   type CaptureSnapshot,
   type SpeechFailure,
@@ -65,6 +66,7 @@ export class AgentDictation extends LitElement {
   @state() step: DictationStep = 'explain';
   @state() transcript = '';
   @state() private interim = '';
+  @state() private permission: PermissionState | null = null;
   @state() private failure: SpeechFailure | null = null;
   @state() private serverError = '';
   @state() private seconds = 0;
@@ -135,6 +137,7 @@ export class AgentDictation extends LitElement {
       }
       footer {
         justify-content: flex-end;
+        padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
         border-top: 1px solid var(--console-hairline);
       }
       .body {
@@ -271,6 +274,7 @@ export class AgentDictation extends LitElement {
   }
 
   private onCapture(snapshot: CaptureSnapshot): void {
+    this.permission = snapshot.permission;
     this.interim = snapshot.interim;
     switch (snapshot.phase) {
       case 'starting':
@@ -461,10 +465,9 @@ export class AgentDictation extends LitElement {
       }
       case 'starting':
         return html`<p role="status" aria-live="polite">
-            Allow the microphone when the browser asks. Listening starts after
-            that.
+            ${startupMessage(this.permission)}
           </p>
-          <p class="meta">Nothing is recorded until you allow it.</p>`;
+          ${this.typeInstead()}`;
       case 'listening':
         return html`<p role="status" aria-live="polite">
             <span class="dot" aria-hidden="true"></span> Listening. Speak, then
