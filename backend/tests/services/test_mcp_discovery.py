@@ -1,0 +1,266 @@
+"""Discovery must use the authenticated catalogue and the real approval path."""
+
+import json
+from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID, uuid4
+
+import pytest
+from fastmcp import Client
+from fastmcp.tools import Tool
+from mcp.types import TextContent
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from preloop.models import crud, schemas
+from preloop.models.crud import tool_sets
+from preloop.models.db.session import get_async_db_session
+from preloop.services import dynamic_fastmcp, dynamic_fastmcp_http
+from preloop.services.approval_service import ApprovalService
+from preloop.services.dynamic_mcp_server import UserContext
+from preloop.services.initialize_mcp import initialize_mcp_with_tools
+from preloop.services.mcp_client_pool import UpstreamToolContent
+from tests.services.test_proxied_tool_error_audit import _setup
+
+
+@pytest.mark.asyncio
+async def test_search_visible_catalogue() -> None:
+    """Match intent words in names, descriptions and servers with bounded pages."""
+    caller = UserContext(str(uuid4()), str(uuid4()), "member")
+    caller.discovery_mode = True
+    caller.mcp_tools_cache = [
+        Tool(name="listMeetingNotes", parameters={}),
+        Tool(name="lookup", description="Find meeting notes", parameters={}),
+        Tool(name="records", parameters={}),
+        *[Tool(name=f"notes_{n}", parameters={}) for n in range(12)],
+    ]
+    caller.mcp_proxy_server_names = {"lookup": "Archive", "records": "Meeting Notes"}
+    gateway = dynamic_fastmcp.DynamicFastMCP("example")
+    gateway.set_user_context_provider(lambda: caller)
+    assert [t.name for t in await gateway.list_tools()] == ["search_tools", "call_tool"]
+    result = await gateway.call_tool("search_tools", {"query": "Meeting notes"})
+    page = json.loads(result.content[0].text)
+    assert len(page["tools"]) == page["next_offset"] == 10
+    assert {t["name"] for t in page["tools"][:3]} == {
+        "listMeetingNotes",
+        "lookup",
+        "records",
+    }
+    result = await gateway.call_tool(
+        "search_tools", {"query": "notes", "server": "archive"}
+    )
+    assert [t["name"] for t in json.loads(result.content[0].text)["tools"]] == [
+        "lookup"
+    ]
+    result = await gateway.call_tool(
+        "search_tools", {"query": "meeting notes", "offset": 10}
+    )
+    assert len(json.loads(result.content[0].text)["tools"]) == 5
+    malformed: list[tuple[str, dict[str, object]]] = [
+        ("listMeetingNotes", {}),
+        ("search_tools", {"query": "notes", "offset": -1}),
+        ("call_tool", {"name": "meeting_notes", "arguments": []}),
+    ]
+    for operation, arguments in malformed:
+        assert (await gateway.call_tool(operation, arguments)).is_error
+    caller.api_key_scopes = ("mcp:write",)
+    assert not await gateway.list_tools()
+    assert (await gateway.call_tool("search_tools", {"query": "notes"})).is_error
+
+
+@pytest.mark.asyncio
+async def test_discovered_call_denied(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Policy sees the target and can refuse it before upstream dispatch."""
+    caller = UserContext(str(uuid4()), str(uuid4()), "member")
+    caller.discovery_mode = True
+    gateway, upstream, _, _ = _setup(monkeypatch, caller)
+    evaluate = AsyncMock(return_value=("deny", None, "Blocked"))
+    monkeypatch.setattr(
+        "preloop.services.policy_evaluator.evaluate_policy_async", evaluate
+    )
+    result = await gateway.call_tool(
+        "call_tool", {"name": "safe_tool", "arguments": {"ok": "yes"}}
+    )
+    assert result.is_error
+    assert evaluate.await_args is not None
+    assert evaluate.await_args.kwargs["tool_name"] == "safe_tool"
+    assert evaluate.await_args.kwargs["tool_args"] == {"ok": "yes"}
+    upstream.call_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_discovered_approval(
+    approval_db_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Persist the held target, then poll the same request directly and by discovery."""
+
+    def cleanup() -> None:
+        """Remove the shared test account after all approval sessions close."""
+        with Session(approval_db_engine) as db:
+            crud.crud_account.delete_where_in(db, column="id", values=[account_id])
+            db.commit()
+
+    with Session(approval_db_engine) as db:
+        account_id = crud.crud_account.create(
+            db, obj_in={"organization_name": "Example"}
+        ).id
+        request.addfinalizer(cleanup)
+        user_id = crud.crud_user.create(
+            db,
+            obj_in={
+                "account_id": account_id,
+                "username": str(uuid4()),
+                "email": "member@example.com",
+                "hashed_password": "unused",
+                "is_active": True,
+            },
+        ).id
+        server_id = crud.crud_mcp_server.create(
+            db,
+            obj_in={
+                "account_id": account_id,
+                "name": "Archive",
+                "url": "https://example.com/mcp",
+            },
+        ).id
+        crud.crud_mcp_tool.replace_inventory(
+            db,
+            server_id=server_id,
+            tools=[
+                {
+                    "name": "publish",
+                    "description": "Share meeting notes",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {"topic": {"type": "string"}},
+                    },
+                    "discovered_at": "2026-01-01",
+                }
+            ],
+        )
+        workflow = crud.crud_approval_workflow.create(
+            db,
+            account_id=str(account_id),
+            obj_in={
+                "approval_type": "standard",
+                "name": "Review",
+                "is_default": True,
+                "approver_user_ids": [user_id],
+                "async_approval_enabled": True,
+            },
+        )
+        crud.crud_tool_configuration.create(
+            db,
+            config_in=schemas.ToolConfigurationCreate.model_validate(
+                {
+                    "account_id": str(account_id),
+                    "tool_source": "mcp",
+                    "tool_name": "publish",
+                    "upstream_name": "publish",
+                    "mcp_server_id": str(server_id),
+                    "justification_mode": "required",
+                    "approval_workflow_id": workflow.id,
+                }
+            ),
+        )
+        tool_sets.save(
+            db,
+            account_id,
+            user_id,
+            None,
+            name="Notes",
+            slug="notes",
+            enabled=True,
+            description="",
+            include_builtins=False,
+            members={(server_id, "publish")},
+            rules={(server_id, "publish"): "require_approval"},
+        )
+        caller = UserContext(str(user_id), str(account_id), "member")
+        caller.tool_set_slug = "notes"
+        caller.tool_surface = tool_sets.resolve(db, account_id, None, "notes")
+    caller.discovery_mode = True
+    gateway = initialize_mcp_with_tools()
+    gateway.set_user_context_provider(lambda: caller)
+    monkeypatch.setattr(
+        dynamic_fastmcp_http, "get_current_user_context", lambda: caller
+    )
+    pool = AsyncMock()
+    monkeypatch.setattr(dynamic_fastmcp, "get_mcp_client_pool", lambda: pool)
+    monkeypatch.setattr(ApprovalService, "send_notifications", AsyncMock())
+    monkeypatch.setattr(ApprovalService, "_broadcast_pending", AsyncMock())
+    monkeypatch.setattr(
+        "preloop.services.approval_summary.generate_approval_summary",
+        AsyncMock(return_value=None),
+    )
+    audit = MagicMock()
+    monkeypatch.setattr(
+        "preloop.plugins.base.get_plugin_manager",
+        lambda: MagicMock(get_service=MagicMock(return_value=audit)),
+    )
+    async with Client(gateway) as client:
+        found = await client.call_tool_mcp("search_tools", {"query": "meeting notes"})
+        schema = json.loads(found.content[0].text)["tools"][0]["inputSchema"]
+        assert "justification" in schema["required"]
+        args = {"topic": "planning"}
+        target = {"name": "publish", "arguments": args}
+        missing = await client.call_tool_mcp("call_tool", target)
+        assert "justification" in missing.content[0].text
+        audit.reset_mock()
+        target["arguments"] = {**args, "justification": "Share the agenda"}
+        held = await client.call_tool_mcp("call_tool", target)
+        pending = json.loads(held.content[0].text)
+        assert pending["status"] == "pending_approval"
+        poll = {"request_id": pending["request_id"]}
+        with Session(approval_db_engine) as db:
+            rows = crud.crud_approval_request.get_multi_by_account(
+                db, account_id=str(account_id)
+            )
+            assert len(rows) == 1
+            row = rows[0]
+            assert str(row.id) == poll["request_id"]
+            assert (row.tool_name, row.tool_args, row.agent_reasoning) == (
+                "publish",
+                args,
+                "Share the agenda",
+            )
+        assert any(
+            call.kwargs["tool_name"] == "publish" and call.kwargs["tool_args"] == args
+            for call in audit.log_tool_call_async.call_args_list
+        )
+        caller.oauth_client_id = "another-client"
+        refused = await client.call_tool_mcp(
+            "call_tool", {"name": "get_approval_status", "arguments": poll}
+        )
+        assert "access denied" in json.loads(refused.content[0].text)["error"]
+        caller.oauth_client_id = None
+        status = await client.call_tool_mcp(
+            "call_tool", {"name": "get_approval_status", "arguments": poll}
+        )
+        caller.discovery_mode = False
+        direct = await client.call_tool_mcp("get_approval_status", poll)
+        assert (
+            json.loads(status.content[0].text)["status"]
+            == json.loads(direct.content[0].text)["status"]
+            == "pending"
+        )
+        pool.get_client.assert_not_awaited()
+
+        monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", AsyncMock())
+        async with get_async_db_session() as session:
+            await ApprovalService(session, "https://example.com").approve_request(
+                UUID(poll["request_id"]), user_id=user_id, channel="console"
+            )
+        caller.discovery_mode = True
+        upstream = pool.get_client.return_value
+        upstream.call_tool.return_value = UpstreamToolContent(
+            [TextContent(type="text", text="published")]
+        )
+        for _ in range(2):
+            approved = await client.call_tool_mcp(
+                "call_tool", {"name": "get_approval_status", "arguments": poll}
+            )
+            assert "published" in approved.content[0].text
+        upstream.call_tool.assert_awaited_once()
+        assert upstream.call_tool.await_args.args == ("publish", args)

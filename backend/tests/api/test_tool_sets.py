@@ -323,7 +323,11 @@ def test_key_and_client_wire_boundaries(
     )
 
     def rpc(
-        path: str, method: str, bearer: str, name: str | None = None
+        path: str,
+        method: str,
+        bearer: str,
+        name: str | None = None,
+        arguments: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         version = "2026-07-28"
         headers = {
@@ -345,7 +349,7 @@ def test_key_and_client_wire_boundaries(
         }
         if name:
             headers["Mcp-Name"] = name
-            params.update(name=name, arguments={})
+            params.update(name=name, arguments=arguments or {})
         response = admin_client.post(
             path,
             headers=headers,
@@ -382,6 +386,22 @@ def test_key_and_client_wire_boundaries(
             "desk_read",
             "get_approval_status",
         }
+        discovery = "/mcp/v1/sets/support/discovery"
+        assert names(discovery, token) == {"search_tools", "call_tool"}
+        assert names("/mcp/v1/discovery", token) == {"search_tools", "call_tool"}
+
+        def search(query: str, bearer: str) -> list[dict[str, Any]]:
+            """Search the selected set over the real transport."""
+            result = rpc(
+                discovery, "tools/call", bearer, "search_tools", {"query": query}
+            )
+            return json.loads(result["result"]["content"][0]["text"])["tools"]
+
+        matches = search("support", token)
+        assert [match["name"] for match in matches] == ["desk_read"]
+        assert matches[0]["server"] == "Support"
+        assert matches[0]["inputSchema"]["type"] == "object"
+        assert "ask_user" not in {t["name"] for t in search("ask_user", token)}
         assert rpc("/mcp/sets/absent", "tools/list", token)["error"]["code"] == -32004
         assert (
             admin_client.put(
@@ -420,6 +440,14 @@ def test_key_and_client_wire_boundaries(
             db_session, account_id=test_user.account_id, reason_code="tool_set_denied"
         )
         assert len(rows) == 2
+        refused = rpc(
+            discovery,
+            "tools/call",
+            token,
+            "call_tool",
+            {"name": "ask_user", "arguments": {}},
+        )
+        assert "tool_set_denied" in refused["result"]["content"][0]["text"]
         assert (
             rpc("/mcp/v1/sets/eng", "tools/call", token, "desk_read")["error"]["code"]
             == -32004
@@ -454,6 +482,7 @@ def test_key_and_client_wire_boundaries(
             ),
         )
         assert names("/mcp/v1", oauth_token) == {"get_approval_status"}
+        assert "desk_read" not in {t["name"] for t in search("", oauth_token)}
         assert rpc("/mcp", "tools/call", token, "desk_read")["result"]["isError"]
         crud_tool_configuration.remove(
             db_session, id=str(disabled.id), account_id=str(test_user.account_id)
@@ -467,6 +496,7 @@ def test_key_and_client_wire_boundaries(
         )
         assert names("/mcp/v1", token) == set()
         assert names("/mcp/v1", oauth_token) == set()
+        assert names(discovery, token) == set()
         assert rpc("/mcp/v1", "tools/call", oauth_token, "desk_read")["result"][
             "isError"
         ]
@@ -519,6 +549,14 @@ def test_key_and_client_wire_boundaries(
         assert agent_rows[0].details["runtime_principal_name"] == "Investigation worker"
         assert agent_rows[0].details["tool_set"] == "Investigate"
         assert agent_rows[0].details["tool_set_rule"] == "Read-only"
+        refused = rpc(
+            "/mcp/v1/discovery",
+            "tools/call",
+            issued["token"],
+            "call_tool",
+            {"name": "desk_read", "arguments": {}},
+        )
+        assert "tool_set_denied" in refused["result"]["content"][0]["text"]
         # Listing tools and rejected routes must leave the one-time setup
         # key available until the agent actually reaches an allowed tool.
         assert admin_client.get(credentials).json()[0]["last_used_at"] is None
