@@ -10,7 +10,7 @@ import type { FlowPrecheck, PrecheckEvaluation } from './utils/flow-precheck';
 import { LitElement } from 'lit';
 import { ownerConsentRequest } from './utils/owner-consent-request';
 import { withSafeIcon } from './utils/icon-name';
-import { Router } from './router';
+import { LOCATION_CHANGED, Router } from './router';
 import { DEFAULT_SIMILARITY_THRESHOLD } from './config';
 import { PermissionError, permissionErrorFromResponse } from './permissions';
 import { ATTENTION_SUMMARY_STORAGE_KEY } from './utils/attention-summary';
@@ -149,7 +149,10 @@ type TimedCacheEntry<T> = {
 let featuresCache: TimedCacheEntry<FeaturesResponse> | null = null;
 let featuresInflight: Promise<FeaturesResponse> | null = null;
 let featuresEpoch = 0;
-let userProfileCache: TimedCacheEntry<UserProfile> | null = null;
+interface ProfileEntry extends TimedCacheEntry<UserProfile> {
+  bootAccount?: { pathname: string; details: AccountOrganization };
+}
+let userProfileCache: ProfileEntry | null = null;
 let userProfileInflight: Promise<UserProfile> | null = null;
 let userProfileEpoch = 0;
 
@@ -706,6 +709,7 @@ export async function fetchWithAuth(
     // A write makes every read already in the air a read of the past: a
     // caller that asks again after this must get a request of its own, not
     // join one that started before the change.
+    clearBootAccount();
     inFlightGets.clear();
     invalidateOverviewLoads();
     // A reprice, backfill or import can change any window, closed or not.
@@ -5054,7 +5058,45 @@ export async function getUserProfile(): Promise<UserProfile> {
   return userProfileInflight;
 }
 
+// The header resolves before the opening page connects. Hand that page the
+// successful response once. A failed passive read must never suppress an
+// ordinary request or its sign-in challenge.
+export function shareBootAccount(
+  profile: UserProfile,
+  details: AccountOrganization
+): void {
+  if (userProfileCache?.data === profile && profile.account_id === details.id) {
+    userProfileCache.bootAccount = { pathname: location.pathname, details };
+  }
+}
+
+export function clearBootAccount(): void {
+  if (userProfileCache) delete userProfileCache.bootAccount;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(LOCATION_CHANGED, () => {
+    if (userProfileCache?.bootAccount?.pathname !== location.pathname)
+      clearBootAccount();
+  });
+}
+
+function takeBootAccount(): AccountOrganization | undefined {
+  const first = userProfileCache?.bootAccount;
+  clearBootAccount();
+  if (
+    first &&
+    first.pathname === location.pathname &&
+    userProfileCache &&
+    userProfileCache.expiresAt > Date.now() &&
+    localStorage.getItem('accessToken')
+  )
+    return first.details;
+}
+
 export async function getAccountDetails(options?: { passive: boolean }) {
+  const first = !options?.passive && takeBootAccount();
+  if (first) return first;
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/account/details',
     options
@@ -9697,6 +9739,8 @@ export interface AccountOrganization {
 }
 
 export async function getAccountOrganization(): Promise<AccountOrganization> {
+  const first = takeBootAccount();
+  if (first) return first;
   const response = await fetchWithAuth(REST_API_PREFIX + '/account/details');
   if (!response.ok) {
     throw new Error('Failed to fetch account organization');
