@@ -1383,9 +1383,19 @@ export class ToolsView extends LitElement {
     );
   }
 
+  private _approvalWarning(): TemplateResult | typeof nothing {
+    return this.approvalPolicies.some((policy) => policy.is_default)
+      ? nothing
+      : html`<p>
+          Approval rules block calls until a default approval workflow is
+          configured.
+        </p>`;
+  }
+
   /** Show the same provider-based split at discovery and on the server row. */
   private _renderReadPreset(
-    server: MCPServer
+    server: MCPServer,
+    warningAlreadyShown = false
   ): TemplateResult | typeof nothing {
     if (server.status !== 'active' || server.is_shared || server.read_only)
       return nothing;
@@ -1432,13 +1442,8 @@ export class ToolsView extends LitElement {
                   : nothing
               }
               ${
-                held.length &&
-                this.suggestRulesFor &&
-                !this.approvalPolicies.some((policy) => policy.is_default)
-                  ? html`<p>
-                      Approval rules block calls until a default approval
-                      workflow is configured.
-                    </p>`
+                held.length && !warningAlreadyShown
+                  ? this._approvalWarning()
                   : nothing
               }
               <sl-button
@@ -1483,7 +1488,12 @@ export class ToolsView extends LitElement {
       await this.loadData();
     } catch (error) {
       const detail = error instanceof Error ? error.message : '';
-      this.accessError = `Preloop could not confirm the rules were saved. ${detail} Try again.`;
+      if (action === 'read_only_preset') {
+        await this.loadData();
+        this.accessError = `Preloop could not confirm the rules were saved. ${detail} Review the split before trying again.`;
+      } else {
+        this.accessError = `Preloop could not confirm the rules were saved. ${detail} Try again.`;
+      }
     } finally {
       this.accessSaving = false;
     }
@@ -1537,18 +1547,9 @@ export class ToolsView extends LitElement {
                 : 'No enabled tools were found. Refresh the tools to check what the server offers.'
         }
       </p>
-      ${
-        needsChoice &&
-        !failed &&
-        !this.approvalPolicies.some((policy) => policy.is_default)
-          ? html`<p>
-              Approval rules block calls until a default approval workflow is
-              configured.
-            </p>`
-          : nothing
-      }
+      ${needsChoice && !failed ? this._approvalWarning() : nothing}
       ${this.accessError ? html`<p role="alert">${this.accessError}</p>` : nothing}
-      ${this._renderReadPreset(server)}
+      ${this._renderReadPreset(server, needsChoice)}
       <div class="access-actions">
         ${
           failed && this.can('edit_mcp_servers')

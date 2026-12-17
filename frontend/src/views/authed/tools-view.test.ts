@@ -3506,7 +3506,33 @@ describe('ToolsView – suggested rules', () => {
     expect(body.expected_rules.get_unknown).to.equal(null);
   });
 
-  it('offers the split from the server menu without generated suggestions', async () => {
+  it('warns about a missing workflow in Tool access even with existing rules', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'connected',
+      },
+    ];
+    tools = [
+      {
+        ...makeTool('srv-1', 'list_records'),
+        read_only_hint: true,
+        access_rules: [{ id: 'existing', action: 'allow', is_enabled: true }],
+      },
+      makeTool('srv-1', 'update_record'),
+    ];
+    rememberRuleSuggestions('srv-1');
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => accessDialog(el));
+    const dialog = accessDialog(el)!;
+    expect(dialog.textContent).to.contain('already has tool rules');
+    expect(dialog.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'Approval rules block calls until a default approval workflow is configured.'
+    );
+    expect(accessButton(dialog, 'Apply preset')).to.exist;
+  });
+
+  it('refreshes the server menu preview after a stale hint rejection', async () => {
     servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
     tools = [
       { ...makeTool('srv-1', 'list_records'), read_only_hint: true },
@@ -3522,15 +3548,28 @@ describe('ToolsView – suggested rules', () => {
       '[data-testid=suggest-rules-dialog]'
     )!;
     expect(dialog.textContent).to.contain('Reads run, writes need approval');
-    failSave = true;
+    const saveUrl = '/api/v1/mcp-servers/srv-1/rule-suggestions/save';
+    const save = fetchStub.withArgs(saveUrl);
+    save.onFirstCall().resolves(
+      new Response(JSON.stringify({ detail: 'The read-only hints changed.' }), {
+        status: 400,
+      })
+    );
+    tools[0].read_only_hint = undefined;
     accessButton(dialog, 'Apply preset').click();
-    await waitUntil(() => dialog.querySelector('[role=alert]'));
-    failSave = false;
+    await waitUntil(
+      () => dialog.querySelector('[role=alert]') && !(el as any).accessSaving
+    );
+    expect(dialog.textContent).to.contain('read-only hints changed');
+    expect(dialog.textContent).to.contain('Need approval (2)');
     accessButton(dialog, 'Apply preset').click();
     await waitUntil(() => !dialog.hasAttribute('open'));
-    expect(suggestionCalls().at(-1)!.args[0]).to.include(
-      '/rule-suggestions/save'
-    );
+    expect(
+      JSON.parse(String(save.secondCall.args[1].body)).rules
+    ).to.deep.equal([
+      { tool: 'list_records', action: 'require_approval' },
+      { tool: 'update_record', action: 'require_approval' },
+    ]);
   });
 
   it('keeps existing blocks and conditional rules out of a blanket change', async () => {
