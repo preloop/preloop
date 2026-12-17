@@ -969,6 +969,51 @@ def _parse_detail_sections(include: Optional[str]) -> frozenset[str]:
     return frozenset(requested)
 
 
+def _agent_fact_allowed(db: Session, user: UserModel, permission: str) -> bool:
+    """Check the underlying reader grant and current account restrictions."""
+    from preloop.plugins.account_hooks import AuthorizationContext, authorize
+    from preloop.utils.permissions import user_holds_permission
+
+    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    return (
+        user_holds_permission(db, user, permission)
+        and authorize(context, permission).allowed
+    )
+
+
+def _withhold_restricted_cost(
+    db: Session, user: UserModel, summaries: list[dict]
+) -> list[dict]:
+    """Remove spend a reader may not see from agent summaries, in place.
+
+    Applies the agent detail check per row: ``view_cost`` under the current
+    account restrictions, and only for agents inside the reader's own-work
+    scope. Request and token counts stay; they are not cost. A withheld row
+    reports ``estimated_cost`` as null and ``cost_withheld`` true, so a
+    client can tell a refused figure from an unknown or a real zero.
+
+    Args:
+        db: Active database session.
+        user: The reader.
+        summaries: Managed-agent summary dicts.
+
+    Returns:
+        The same list.
+    """
+    if not summaries:
+        return summaries
+    allowed = _agent_fact_allowed(db, user, "view_cost")
+    own = own_work_user_id(db, user) if allowed else None
+    for summary in summaries:
+        if allowed and (own is None or str(summary.get("owner_user_id")) == str(own)):
+            continue
+        summary["estimated_cost"] = None
+        summary["subscription_usage"] = None
+        summary["subscription_usage_computed"] = False
+        summary["cost_withheld"] = True
+    return summaries
+
+
 def _build_managed_agent_detail_response(
     db: Session,
     *,
@@ -1986,8 +2031,12 @@ def agent_directory_page(
         result = crud_managed_agent.list_for_account(
             db, account_id=str(account.id), page_ids=list(selected), limit=limit
         )
-        for summary in _enrich_managed_agent_summaries(
-            db, account_id=str(account.id), summaries=result["items"]
+        for summary in _withhold_restricted_cost(
+            db,
+            current_user,
+            _enrich_managed_agent_summaries(
+                db, account_id=str(account.id), summaries=result["items"]
+            ),
         ):
             selected[str(summary["id"])]["agent"] = ManagedAgentSummary(**summary)
     return page
@@ -2061,12 +2110,13 @@ def list_account_managed_agents(
         total=total,
         limit=limit,
         offset=offset,
-        items=[
-            access.list_item(row)
-            for row in _enrich_managed_agent_summaries(
+        items=_withhold_restricted_cost(
+            db,
+            current_user,
+            _enrich_managed_agent_summaries(
                 db, account_id=str(account.id), summaries=page
-            )
-        ],
+            ),
+        ),
     )
 
 
@@ -2112,7 +2162,7 @@ def list_account_controllable_agents(
     ]
     if online_only:
         items = [item for item in items if item.get("control_online")]
-    access = AgentAccess.for_reader(db, current_user)
+    _withhold_restricted_cost(db, current_user, items)
     return AccountManagedAgentListResponse(
         status="active",
         total=len(items),

@@ -88974,18 +88974,13 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
-          description: Priced subtotal. Null when withheld, unread or unknown.
-        cost_unpriced_requests:
-          anyOf:
-          - type: integer
-          - type: 'null'
-          title: Cost Unpriced Requests
-          description: Unpriced requests with tokens. Null for unchecked or withheld
-            coverage.
+          description: 'Null when cost_withheld: the reader may not see cost.'
+          default: 0.0
         cost_withheld:
           type: boolean
           title: Cost Withheld
-          description: The reader may not see this agent's spend or subscription estimates.
+          description: The reader lacks view_cost for this agent, so estimated_cost
+            and subscription_usage are withheld. Requests and tokens still show.
           default: false
         subscription_usage:
           anyOf:

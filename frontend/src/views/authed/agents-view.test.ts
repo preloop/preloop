@@ -102,6 +102,7 @@ function makeRow(overrides: Partial<AgentListRow>): AgentListRow {
     requests: 0,
     tokenUsage: null,
     spend: 0,
+    spendWithheld: false,
     lastSeen: null,
     source: {} as AgentListRow['source'],
     ...overrides,
@@ -1655,6 +1656,39 @@ describe('AgentsView', () => {
     expect(
       figures.shadowRoot?.querySelector('.figures')?.getAttribute('title')
     ).to.contain('9,000 input tokens');
+  });
+
+  it('shows a dash, not $0.00, for withheld spend and sorts it last', async () => {
+    agentItems = [
+      {
+        ...makeAgent('withheld', 'Withheld spend', 'claude_code'),
+        estimated_cost: null,
+        cost_withheld: true,
+      },
+      {
+        ...makeAgent('zero', 'Real zero', 'claude_code'),
+        estimated_cost: 0,
+      },
+    ];
+    const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    await waitForAgents(el);
+    const row = (name: string) =>
+      Array.from(el.shadowRoot!.querySelectorAll('tbody tr')).find((tr) =>
+        tr.textContent?.includes(name)
+      )!;
+    expect(row('Withheld spend').textContent).not.to.contain('$');
+    expect(
+      row('Withheld spend')
+        .querySelector('[data-testid="spend-absent"]')!
+        .getAttribute('title')
+    ).to.equal('Cost not shown to you');
+    expect(row('Real zero').textContent).to.contain('$0.00');
+    el.agentTable.setSorting([{ id: 'spend', desc: true }]);
+    await el.updateComplete;
+    const names = Array.from(el.shadowRoot!.querySelectorAll('tbody tr')).map(
+      (tr) => (tr.textContent || '').includes('Withheld')
+    );
+    expect(names).to.deep.equal([false, true]);
   });
 
   it('shows a relative last seen with the absolute time on hover', async () => {

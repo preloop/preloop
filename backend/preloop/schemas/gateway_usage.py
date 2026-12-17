@@ -705,16 +705,15 @@ class ManagedAgentSummary(BaseModel):
     #: second, so the registry row carries the same split as every other
     #: aggregate instead of cost alone.
     token_usage: GatewayTokenUsage = Field(default_factory=GatewayTokenUsage)
-    estimated_cost: float | None = Field(
-        None, description="Priced subtotal. Null when withheld, unread or unknown."
-    )
-    cost_unpriced_requests: int | None = Field(
-        None,
-        description="Unpriced requests with tokens. Null for unchecked or withheld coverage.",
+    estimated_cost: Optional[float] = Field(
+        0.0, description="Null when cost_withheld: the reader may not see cost."
     )
     cost_withheld: bool = Field(
         False,
-        description="The reader may not see this agent's spend or subscription estimates.",
+        description=(
+            "The reader lacks view_cost for this agent, so estimated_cost and "
+            "subscription_usage are withheld. Requests and tokens still show."
+        ),
     )
     subscription_usage: Optional[SubscriptionUsageSummary] = Field(
         None,
