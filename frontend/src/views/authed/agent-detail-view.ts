@@ -8,6 +8,13 @@ import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { parseUTCDate } from '../../utils/date';
 import { formatUsd, formatUsdExact } from '../../utils/money';
+import {
+  agentSpend,
+  costRefused,
+  forgetAgentSnapshots,
+  renderSpend,
+  spendFigure,
+} from './agent-spend';
 import { subscriptionEstimate } from '../../utils/subscription-estimate';
 import {
   LitElement,
@@ -215,6 +222,19 @@ export class AgentDetailView extends LitElement {
 
   @state()
   private aggregate: ManagedAgentUsageAggregate | null = null;
+
+  // Section reads race the lightweight identity. A refusal on any one of
+  // them wins over earlier figures until the next full detail load.
+  @state() private spendWithheld = false;
+
+  private checkSpendAccess(agent: ManagedAgentSummary): void {
+    if (agent?.cost_withheld || agent?.is_shared) {
+      if (!this.spendWithheld) void forgetAgentSnapshots();
+      this.spendWithheld = true;
+      this.aggregate = null;
+      this.usageByModel = [];
+    }
+  }
 
   /** Machines the agent is reported on; empty when unknown. */
   @state()
@@ -1145,6 +1165,7 @@ export class AgentDetailView extends LitElement {
         this.associatedFlowsLoaded = false;
         this.associatedFlows = [];
       }
+      this.spendWithheld = false;
       this.aggregate = null;
       this.usageByModel = [];
       this.usageError = null;
@@ -1171,6 +1192,7 @@ export class AgentDetailView extends LitElement {
       await Promise.all([
         identity.then((detail) => {
           if (generation !== this.detailLoadGeneration) return detail;
+          this.checkSpendAccess(detail.agent);
           this.agent = detail.agent;
           this.devices = detail.devices ?? [];
           this.selectedOwnerUserId = detail.agent.owner_user_id ?? '';
@@ -1258,10 +1280,13 @@ export class AgentDetailView extends LitElement {
       });
       if (generation !== this.spendGeneration || agentId !== this.agentId)
         return;
-      this.aggregate = detail.aggregate;
+      this.checkSpendAccess(detail.agent);
+      this.aggregate = this.spendWithheld ? null : detail.aggregate;
     } catch (error) {
       if (generation !== this.spendGeneration || agentId !== this.agentId)
         return;
+      this.aggregate = null;
+      void forgetAgentSnapshots();
       this.spendError =
         error instanceof Error ? error.message : 'Could not load spend';
     } finally {
@@ -1361,6 +1386,7 @@ export class AgentDetailView extends LitElement {
       });
       if (generation !== this.sectionGeneration || agentId !== this.agentId)
         return;
+      this.checkSpendAccess(detail.agent);
       const fresh = detail.sessions;
       if (more) {
         const shown = new Set(this.sessions.map((row) => row.id));
@@ -1415,7 +1441,8 @@ export class AgentDetailView extends LitElement {
         range !== this.budgetTimeRange
       )
         return;
-      this.usageByModel = detail.usage_by_model;
+      this.checkSpendAccess(detail.agent);
+      this.usageByModel = this.spendWithheld ? [] : detail.usage_by_model;
       this.usageError = null;
       this.loadedSections.add('usage_by_model');
     } catch (error) {
@@ -1424,8 +1451,8 @@ export class AgentDetailView extends LitElement {
         range !== this.budgetTimeRange
       )
         return;
-      // Say so: with no usage rows the configured model would read as
-      // "$0.00 spent", which is a claim, not a failed read.
+      this.usageByModel = [];
+      this.loadedSections.delete('usage_by_model');
       this.usageError =
         error instanceof Error ? error.message : 'Could not load model usage';
     }
@@ -1778,6 +1805,12 @@ export class AgentDetailView extends LitElement {
     aggregate: ManagedAgentUsageAggregate | null
   ): TemplateResult | typeof nothing {
     if (!this.agent) return nothing;
+    // Lightweight identity omits lifetime usage even when a separate
+    // window was measured. Only that window can supply this strip.
+    const spend =
+      this.spendWithheld || costRefused(this.agent) || this.agent.is_shared
+        ? agentSpend({ ...this.agent, cost_withheld: true })
+        : spendFigure(aggregate?.estimated_cost, aggregate?.unpriced_requests);
     const requests = aggregate?.total_requests ?? 0;
     const reference = this.agent.session_reference;
     return html`
@@ -1806,7 +1839,7 @@ export class AgentDetailView extends LitElement {
           aria-busy=${this.spendLoading ? 'true' : 'false'}
         >
           ${this.spendLoading ? html`<span role="status">${this.aggregate ? 'Updating spend…' : 'Loading spend…'}</span>` : nothing}
-          ${this.spendError ? html`<span role="status">Spend unavailable${this.aggregate ? '; showing previous values' : ''}</span>` : nothing}
+          ${this.spendError ? html`<span role="status">Spend unavailable</span>` : nothing}
           <span class="strip-label"
             >Estimated spend · ${this.spendRangeLabel()}</span
           >
@@ -1822,10 +1855,8 @@ export class AgentDetailView extends LitElement {
                 : '— tokens'
             }
           </span>
-          <span class="strip-value"
-            >${aggregate ? html`<span title=${formatUsdExact(aggregate.estimated_cost)}>${formatUsd(aggregate.estimated_cost)}</span>` : '—'}</span
-          >
-          ${this.renderWithoutSubscriptions(aggregate)}
+          <span class="strip-value">${renderSpend(spend)}</span>
+          ${spend.complete ? this.renderWithoutSubscriptions(aggregate) : nothing}
           <span
             class="strip-requests"
             title=${aggregate ? `${formatCountExact(requests)} request${requests === 1 ? '' : 's'}` : 'Usage unavailable'}
@@ -2275,6 +2306,8 @@ export class AgentDetailView extends LitElement {
           ? (nextActivityAt ?? this.agent.last_request_at)
           : this.agent.last_request_at,
     };
+    if (payload.cost_withheld === true)
+      this.checkSpendAccess({ ...this.agent, cost_withheld: true });
     if (type === 'model_gateway_call' && this.aggregate) {
       this.aggregate = {
         ...this.aggregate,
@@ -2286,7 +2319,13 @@ export class AgentDetailView extends LitElement {
           this.aggregate.failed_requests +
           ((payload.status_code ?? 200) >= 400 ? 1 : 0),
         estimated_cost:
-          this.aggregate.estimated_cost + Number(payload.estimated_cost ?? 0),
+          payload.estimated_cost == null
+            ? this.aggregate.estimated_cost
+            : this.aggregate.estimated_cost + Number(payload.estimated_cost),
+        unpriced_requests:
+          payload.estimated_cost == null
+            ? null
+            : this.aggregate.unpriced_requests,
         last_request_at: nextActivityAt ?? this.aggregate.last_request_at,
         latest_model_alias:
           (payload.model_alias as string | null) ??
@@ -4728,15 +4767,23 @@ export class AgentDetailView extends LitElement {
                               const currentBudgets =
                                 this.getParsedModelBudgets();
                               const budget = currentBudgets[model] || {};
-                              const isConfiguredModel =
-                                model === this.agent?.configured_model_alias;
                               const usage =
-                                this.getUsageForDisplayedModel(model);
+                                this.spendWithheld ||
+                                !this.agent ||
+                                costRefused(this.agent) ||
+                                this.agent.is_shared
+                                  ? null
+                                  : this.getUsageForDisplayedModel(model);
+                              const figure =
+                                usage &&
+                                spendFigure(
+                                  usage.estimated_cost,
+                                  usage.subscription_request_count === null &&
+                                    !usage.unpriced_request_count
+                                    ? null
+                                    : usage.unpriced_request_count
+                                );
                               const modelId = this.getDisplayedModelId(model);
-                              const showZeroSpend =
-                                isConfiguredModel &&
-                                !usage &&
-                                this.loadedSections.has('usage_by_model');
                               return html`
                                 <div
                                   class="stat-card"
@@ -4765,9 +4812,7 @@ export class AgentDetailView extends LitElement {
                                     }
                                   </div>
                                   ${
-                                    usage ||
-                                    budget.monthly_usd_limit ||
-                                    showZeroSpend
+                                    usage || budget.monthly_usd_limit
                                       ? html`<div style="font-size: 0.9em;">
                                           <!-- Tokens lead the cost here too. -->
                                           ${
@@ -4785,17 +4830,15 @@ export class AgentDetailView extends LitElement {
                                               : ''
                                           }
                                           ${
-                                            usage || showZeroSpend
+                                            figure
                                               ? html`<span
                                                   style="color: var(--sl-color-primary-600); font-weight: 600;"
-                                                  >${html`<span title=${formatUsdExact(usage?.estimated_cost ?? 0)}>${formatUsd(usage?.estimated_cost ?? 0)}</span>`}
-                                                  spent</span
+                                                  >${renderSpend(figure)}${figure.amount === null ? nothing : ' spent'}</span
                                                 >`
                                               : ''
                                           }
                                           ${
-                                            (usage || showZeroSpend) &&
-                                            budget.monthly_usd_limit
+                                            usage && budget.monthly_usd_limit
                                               ? ' / '
                                               : ''
                                           }

@@ -514,6 +514,8 @@ export interface GatewayUsageByModel {
    */
   unpriced_request_count?: number;
   zero_priced_request_count?: number;
+  /** A null counter indicates that model price coverage was not checked. */
+  subscription_request_count?: number | null;
   failed_request_count?: number;
 }
 
@@ -914,7 +916,10 @@ export interface ManagedAgentSummary {
   failed_requests?: number;
   /** Tokens the agent spent, stated before cost in the agents list. */
   token_usage?: GatewayTokenUsage;
-  estimated_cost: number;
+  estimated_cost: number | null;
+  cost_withheld?: boolean;
+  /** Absent on older servers, null when coverage was not checked or was withheld. */
+  cost_unpriced_requests?: number | null;
   configured_model_alias: string | null;
   configured_model_id?: string | null;
   configured_models?: ManagedAgentModelBindingSummary[];
@@ -1109,6 +1114,7 @@ export interface ManagedAgentUsageAggregate {
   failed_requests: number;
   token_usage: GatewayTokenUsage;
   estimated_cost: number;
+  unpriced_requests?: number | null;
   latest_model_alias: string | null;
   latest_provider_name: string | null;
   last_request_at: string | null;
