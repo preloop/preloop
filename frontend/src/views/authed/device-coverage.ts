@@ -186,6 +186,10 @@ export class DeviceCoverage extends LitElement {
   private pager?: ConsolePager<DeviceRow>;
   /** The first page of the current pager; Ask owners waits for it. */
   private firstPage: Promise<void> = Promise.resolve();
+  /** Bumped on each Ask owners open so a late read cannot fill a newer list. */
+  private askGeneration = 0;
+  /** Whether Ask owners was opened from More, so focus returns there. */
+  private askFromMore = false;
   @state() private askLoading = false;
   private cleanup: Array<() => void> = [];
   private searchTimer?: number;
@@ -1175,8 +1179,12 @@ export class DeviceCoverage extends LitElement {
   }
 
   /** Ask owners: one Inbox request per selected machine, each to its own owner. */
-  private async openAsk(): Promise<void> {
+  private async openAsk(fromMore = false): Promise<void> {
     if (!this.can('manage_agents')) return;
+    this.askFromMore = fromMore;
+    const generation = ++this.askGeneration;
+    const current = (): boolean =>
+      generation === this.askGeneration && this.asking !== null;
     this.askMessage = '';
     // A cold entry (the address or the skeleton's link) opens before the
     // first page arrives: show the dialog as loading and wait for the rows.
@@ -1234,7 +1242,9 @@ export class DeviceCoverage extends LitElement {
     );
   }
 
+  /** The single dismissal path: Cancel, Close and Escape all end here. */
   private closeAsk(): void {
+    const wasOpen = this.asking !== null;
     this.renderRoot.querySelector('dialog')?.close();
     this.asking = null;
     const url = new URL(location.href);
@@ -1242,6 +1252,16 @@ export class DeviceCoverage extends LitElement {
       url.searchParams.delete('dialog');
       history.replaceState(history.state, '', url);
     }
+    if (!wasOpen) return;
+    // The More link that opened the dialog is hidden once the menu closes, so
+    // the browser would return focus to the body. Return it to More; a direct
+    // address had no opener, so the heading takes focus without an outline.
+    const skeleton = this.renderRoot.querySelector('console-route-skeleton');
+    const more =
+      skeleton?.shadowRoot?.querySelector<HTMLElement>('.more summary');
+    const heading = skeleton?.shadowRoot?.querySelector<HTMLElement>('h1');
+    if (this.askFromMore && more) more.focus();
+    else heading?.focus({ preventScroll: true });
   }
 
   private async sendAsk(): Promise<void> {
@@ -1311,9 +1331,12 @@ export class DeviceCoverage extends LitElement {
         // before a reopen arrives with the new generation: the dialog being
         // open again marks it as stale.
         if ((e.currentTarget as HTMLDialogElement).open) return;
-        if (generation === this.askGeneration) this.asking = null;
+        if (generation === this.askGeneration && this.asking) this.closeAsk();
       }}
-      @cancel=${() => (this.asking = null)}
+      @cancel=${(e: Event) => {
+        e.preventDefault();
+        this.closeAsk();
+      }}
       aria-busy=${this.askLoading ? 'true' : 'false'}
     >
       <h2 id="ask-title">Ask owners</h2>
@@ -1420,7 +1443,7 @@ export class DeviceCoverage extends LitElement {
           ) {
             e.preventDefault();
             target.closest('details')?.removeAttribute('open');
-            void this.openAsk();
+            void this.openAsk(true);
           }
         }}
       >
