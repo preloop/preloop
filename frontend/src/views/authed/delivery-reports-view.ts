@@ -1,5 +1,12 @@
 import { consoleHref } from '../../console-route-aliases';
-import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
+import {
+  LitElement,
+  html,
+  css,
+  unsafeCSS,
+  nothing,
+  type TemplateResult,
+} from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
@@ -9,13 +16,14 @@ import {
 } from '../../delivery-reports-api';
 import { PermissionError } from '../../permissions';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
-import { formatUsd } from '../../utils/money';
+import { formatUsd, formatUsdExact } from '../../utils/money';
 import {
   collectionFailed,
   failureLabel,
   periodLabel,
   runLabel,
 } from '../../utils/delivery-report';
+import { visibleDeliveryReport } from './execution-cost';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -45,9 +53,22 @@ function storedViewMode(): ViewMode {
   }
 }
 
-/** Money as the console prints it; unknown spend is a dash, never $0.00. */
+/** Only format an actual measurement as money. */
 export function spendLabel(value: number | null | undefined): string {
-  return typeof value === 'number' ? `${formatUsd(value)} est.` : '—';
+  return Number.isFinite(value) ? `${formatUsd(value)} est.` : '—';
+}
+
+/** Use the same price and explanation in every view of a report. */
+export function reportSpend(row: DeliveryReportRow): TemplateResult {
+  if (row.cost_withheld)
+    return html`<span title="Spend is restricted">Withheld</span>`;
+  if (typeof row.cost_usd === 'number' && Number.isFinite(row.cost_usd))
+    return html`<span title=${formatUsdExact(row.cost_usd)}
+      >${spendLabel(row.cost_usd)}</span
+    >`;
+  return row.cost_withheld === false
+    ? html`<span title="No price was recorded for this run">Unknown</span>`
+    : html`<span title="Spend unavailable">Unavailable</span>`;
 }
 
 /**
@@ -166,6 +187,13 @@ export class DeliveryReportsView extends LitElement {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
         font-variant-numeric: tabular-nums;
+        text-wrap: balance;
+      }
+      .cards .spend {
+        display: flex;
+        gap: var(--sl-spacing-x-small);
+        margin-top: var(--sl-spacing-2x-small);
+        color: var(--console-body-color);
       }
       .empty {
         display: flex;
@@ -246,7 +274,7 @@ export class DeliveryReportsView extends LitElement {
         offset: this.offset,
         since: this.since(),
       });
-      this.rows = page.items;
+      this.rows = page.items.map(visibleDeliveryReport);
       this.total = page.total;
       this.failing = page.failing_flows ?? [];
     } catch (error) {
@@ -343,7 +371,7 @@ export class DeliveryReportsView extends LitElement {
                     : html`<td class="num">${row.shipped}</td>
                         <td class="num">${row.closed_unverified}</td>
                         <td class="num">${row.proposals}</td>
-                        <td class="num">${spendLabel(row.cost_usd)}</td>`
+                        <td class="num">${reportSpend(row)}</td>`
                 }
                 <td>${this.renderTime(row.started_at)}</td>
               </tr>`
@@ -384,9 +412,10 @@ export class DeliveryReportsView extends LitElement {
               ${
                 collectionFailed(row)
                   ? this.renderFailure(row)
-                  : html`${row.shipped} shipped · ${row.closed_unverified}
-                    unverified closes · ${row.proposals} proposals ·
-                    ${spendLabel(row.cost_usd)}`
+                  : html`${row.shipped} shipped ·
+                      ${row.closed_unverified}&nbsp;unverified closes ·
+                      ${row.proposals} proposals
+                      <span class="spend">Spend ${reportSpend(row)}</span>`
               }
             </div>
           </li>`

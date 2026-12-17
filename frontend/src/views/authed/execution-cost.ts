@@ -1,5 +1,9 @@
 import { getUserProfile } from '../../api';
 import { currentConsoleSession } from '../../console-session';
+import type {
+  DeliveryReportDocument,
+  DeliveryReportRow,
+} from '../../delivery-reports-api';
 import { hasPermission, type UserPermissions } from '../../permissions';
 
 /** Classic can also mount without a preference cache. Only a resolved
@@ -195,7 +199,12 @@ function withoutResultCost(value: unknown, field = ''): unknown {
       result[key] = withoutResultCost(item, key);
     }
   }
-  if (!field && result.schema === 'preloop.delivery_report/v1') {
+  if (
+    !field &&
+    result.schema === 'preloop.delivery_report/v1' &&
+    isRecord(result.spend) &&
+    result.spend.source === 'gateway'
+  ) {
     removeReportCost(result);
   } else if (!field && result.schema === 'preloop.review.portfolio/v1') {
     removePortfolioCost(result);
@@ -203,13 +212,38 @@ function withoutResultCost(value: unknown, field = ''): unknown {
   return result;
 }
 
+/** Dedicated report reads also cover documents without finalizer markers.
+ * A legacy null is ambiguous, so never recover prices from nested fields. */
+export function visibleDeliveryReport<
+  T extends DeliveryReportRow & { report?: DeliveryReportDocument },
+>(row: T): T {
+  const withheld =
+    row.cost_withheld ||
+    !hasPermission(currentConsoleSession()?.permissions, 'view_cost');
+  if (
+    !withheld &&
+    (row.cost_withheld === false || Number.isFinite(row.cost_usd))
+  )
+    return row;
+
+  const copy = { ...row, cost_usd: null };
+  if (withheld) copy.cost_withheld = true;
+  if (row.report) {
+    const report = { ...row.report };
+    removeReportCost(report);
+    copy.report = report;
+  }
+  return copy;
+}
+
 function removeReportCost(result: Record<string, unknown>): void {
   const { spend, delta, shipped } = result;
-  if (!isRecord(spend) || spend.source !== 'gateway') return;
-  const counters = { ...spend };
-  delete counters.cost_usd;
-  delete counters.limit_usd;
-  result.spend = counters;
+  if (isRecord(spend)) {
+    const counters = { ...spend };
+    delete counters.cost_usd;
+    delete counters.limit_usd;
+    result.spend = counters;
+  }
   delete result.report_markdown;
   if (isRecord(delta) && isRecord(delta.previous_report)) {
     const previous = { ...delta.previous_report };

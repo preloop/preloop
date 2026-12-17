@@ -54,6 +54,7 @@ def list_delivery_reports(
     if not can_view_execution_cost(db, current_user):
         for item in items:
             item.cost_usd = None
+            item.cost_withheld = True
     return DeliveryReportList(
         items=items,
         total=total,
@@ -96,7 +97,8 @@ def get_delivery_report(
     )
     if not can_view_execution_cost(db, current_user):
         detail.cost_usd = None
-        detail.report = without_result_cost(detail.report)
+        detail.cost_withheld = True
+        detail.report = without_result_cost(detail.report, delivery_report=True)
     return detail
 
 
