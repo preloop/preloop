@@ -30,6 +30,7 @@ export class McpConnectionSetup extends LitElement {
   @property({ attribute: false }) servers: MCPServer[] = [];
   @property({ attribute: false }) tools: ToolWithRules[] = [];
   @property({ type: Boolean }) inventoryReady = false;
+  @property({ type: Boolean }) setupBlocked = false;
   @property({ type: Boolean }) loading = false;
   @property() assignedSlug = '';
   @property() serverId = '';
@@ -43,6 +44,7 @@ export class McpConnectionSetup extends LitElement {
   @state() private clientError = false;
   @state() private checking = false;
   private generation = 0;
+  private refreshingFor: UserProfile | null = null;
 
   static styles = css`
     :host {
@@ -149,8 +151,16 @@ export class McpConnectionSetup extends LitElement {
     if (changed.has('user')) {
       this.clients = null;
       this.clientError = false;
-      void this.refreshAccess();
+      // The profile can expire while the guide's own refresh is in flight.
+      if (
+        !this.refreshingFor ||
+        this.refreshingFor.id !== this.user?.id ||
+        this.refreshingFor.account_id !== this.user?.account_id ||
+        this.refreshingFor.enroll_only !== this.user?.enroll_only
+      )
+        void this.refreshAccess();
     }
+    if (!this.loading) this.refreshingFor = null;
   }
 
   focusHeading(): void {
@@ -165,12 +175,12 @@ export class McpConnectionSetup extends LitElement {
     return !!this.user && hasPermission(this.user.permissions, permission);
   }
 
-  private async refreshAccess(): Promise<void> {
+  private async refreshAccess(request?: Promise<ToolSet[]>): Promise<void> {
     const generation = ++this.generation;
     this.sets = null;
     this.setStatus = 'loading';
     if (!this.user || this.user.enroll_only) return;
-    await toolSetRequest<ToolSet[]>()
+    await (request ?? toolSetRequest<ToolSet[]>())
       .then((sets) => {
         if (generation !== this.generation) return;
         if (!Array.isArray(sets)) {
@@ -179,6 +189,8 @@ export class McpConnectionSetup extends LitElement {
         }
         this.sets = sets;
         this.setStatus = 'ready';
+        if (!request && this.isConnected)
+          this.dispatchEvent(new CustomEvent('setup-sets', { detail: sets }));
       })
       .catch((error: unknown) => {
         if (generation !== this.generation) return;
@@ -397,9 +409,12 @@ export class McpConnectionSetup extends LitElement {
   }
 
   private async refresh(): Promise<void> {
-    if (this.loading) return;
-    this.send('setup-refresh');
-    await this.refreshAccess();
+    if (this.loading || !this.user || this.user.enroll_only) return;
+    // The guide and the saved-set editor must see the same refresh.
+    this.refreshingFor = this.user;
+    const sets = toolSetRequest<ToolSet[]>('', 'GET', undefined, 'no-store');
+    this.dispatchEvent(new CustomEvent('setup-refresh', { detail: sets }));
+    await this.refreshAccess(sets);
   }
 
   private renderScope(tools: ToolWithRules[], sets: ToolSet[]) {
@@ -493,6 +508,7 @@ export class McpConnectionSetup extends LitElement {
       return 'Authorize your own provider sign-in first.';
     if (!toolCount)
       return 'Enable or discover at least one tool for this service.';
+    if (this.setupBlocked) return 'Check tool set access before connecting.';
     if (this.setStatus === 'loading') return 'Checking tool set access…';
     if (this.setStatus === 'error')
       return 'Refresh setup status to check tool set access again.';

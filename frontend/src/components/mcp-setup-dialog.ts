@@ -129,6 +129,11 @@ export class MCPSetupDialog extends LitElement {
   @state() private error = '';
   private generation = 0;
 
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.open = false;
+  }
+
   protected willUpdate(changed: Map<PropertyKey, unknown>) {
     if (changed.has('open') && !this.open) {
       this.generation++;
@@ -210,6 +215,7 @@ export class MCPSetupDialog extends LitElement {
   }
 
   private renderClientSetup() {
+    if (!this.open) return nothing;
     const personal = this.servers.filter(
       (server) => server.connection_mode === 'per_member'
     );
