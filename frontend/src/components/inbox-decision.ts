@@ -315,7 +315,10 @@ export class InboxDecision extends LitElement {
           --sl-input-height-small: 44px;
         }
         :host(:not([compact])) a,
-        :host(:not([compact])) .link-button {
+        :host(:not([compact])) .link-button,
+        :host([compact]) .actions a,
+        :host([compact]) .actions .link-button,
+        :host([compact]) .readback a {
           display: inline-flex;
           align-items: center;
           min-height: 44px;

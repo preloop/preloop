@@ -2,6 +2,7 @@ import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
 import { invalidateApiCaches } from '../api';
 import {
   INBOX_COUNT_EVENT,
@@ -422,5 +423,63 @@ describe('inbox-decision', () => {
     settle(true);
     settle(false);
     expect(counts).to.deep.equal([]);
+  });
+  describe('compact touch targets', () => {
+    afterEach(() => setViewport({ width: 1280, height: 900 }));
+
+    const compact = (value: InboxRow) =>
+      fixture<InboxDecision>(
+        html`<inbox-decision compact .row=${value}></inbox-decision>`
+      );
+    const box = (el: Element) => el.getBoundingClientRect();
+    const overlaps = (a: DOMRect, b: DOMRect) =>
+      a.left < b.right &&
+      b.left < a.right &&
+      a.top < b.bottom &&
+      b.top < a.bottom;
+
+    for (const width of [360, 390])
+      it(`gives every compact link a 44 px target at ${width} px`, async () => {
+        await setViewport({ width, height: 844 });
+        const cases: InboxRow[] = [
+          row(),
+          row({ agent: '' }),
+          row({ own: true }),
+          row({ status: 'approved' }, { state: 'decided' }),
+        ];
+        for (const value of cases) {
+          const el = await compact(value);
+          await el.updateComplete;
+          const links = Array.from(
+            el.shadowRoot!.querySelectorAll<HTMLElement>(
+              '.actions a, .actions .link-button, .readback a'
+            )
+          );
+          expect(links.length).to.be.greaterThan(0);
+          if (value.evidence?.agent === '')
+            expect(el.shadowRoot!.textContent).to.contain(
+              'The request details are incomplete'
+            );
+          expect(el.shadowRoot!.querySelector('a[data-case]')).to.exist;
+          for (const link of links)
+            expect(box(link).height, link.textContent!).to.be.at.least(44);
+          const targets = [...links, ...buttons(el)].map(box);
+          const facts = el.shadowRoot!.querySelector('dl');
+          if (facts)
+            for (const t of targets)
+              expect(overlaps(t, box(facts))).to.equal(false);
+          for (let i = 0; i < targets.length; i++)
+            for (let j = i + 1; j < targets.length; j++)
+              expect(overlaps(targets[i], targets[j])).to.equal(false);
+          expect(el.scrollWidth).to.be.at.most(width);
+        }
+      });
+
+    it('keeps compact links text height on a wide fine-pointer screen', async () => {
+      await setViewport({ width: 1440, height: 900 });
+      const el = await compact(row());
+      const link = el.shadowRoot!.querySelector<HTMLElement>('a[data-case]')!;
+      expect(box(link).height).to.be.below(30);
+    });
   });
 });
