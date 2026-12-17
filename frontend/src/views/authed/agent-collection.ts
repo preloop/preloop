@@ -1,11 +1,14 @@
 import { LitElement, css, html, nothing } from 'lit';
+import { DEVICE_COVERAGE_RESOURCES } from '../../discovery-progress-api';
 import { property, state } from 'lit/decorators.js';
 import {
   Directory,
+  DirectoryError,
   filter,
   toolsStyles,
   type ToolDirectoryList,
 } from '../../components/tool-directory';
+import { SectionRefused } from '../../console-read-cache';
 import { type ConsoleSession, isHistoryTraversal } from '../../console-session';
 import { pressConsoleLink } from '../../console-transition';
 import { hasPermission } from '../../permissions';
@@ -57,11 +60,30 @@ export function deviceGaps(summary?: DeviceGaps): unknown {
   `;
 }
 
+// A refused optional section: see `SectionRefused` in the read cache.
+export { SectionRefused };
+
+/** Wrap the loader of a section the page can render without. */
+export function optionalSection<T>(
+  load: (signal: AbortSignal) => Promise<T>
+): (signal: AbortSignal) => Promise<T> {
+  return async (signal) => {
+    try {
+      return await load(signal);
+    } catch (error) {
+      if (error instanceof DirectoryError && error.status === 403)
+        throw new SectionRefused('Section refused');
+      throw error;
+    }
+  };
+}
+
 export function invalidateDirectory(session: ConsoleSession): void {
   session.cache.invalidate(
     ...[agentsPath, connectionsPath, ciPath].flatMap((p) => [p, p + '.count']),
     summaryPath,
-    'home'
+    'home',
+    ...DEVICE_COVERAGE_RESOURCES
   );
 }
 

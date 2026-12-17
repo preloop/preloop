@@ -282,3 +282,153 @@ export function hasGap(row: ProgressRow): boolean {
     ['failed', 'locked', 'stale', 'removed'].includes(row.settings)
   );
 }
+
+/**
+ * Cached reads that Devices and the device page build from discovery
+ * progress. Drop them after onboarding, a decision, a delivery or a roster
+ * change so the next visit refreshes instead of showing an older comparison.
+ */
+export const DEVICE_COVERAGE_RESOURCES = [
+  'devices.progress',
+  'devices.progress.count',
+  'devices.account',
+  'device.summary',
+] as const;
+
+export type SetupSource = 'cli' | 'organization' | 'mdm';
+export type SetupDestination =
+  'unknown' | 'read_only' | 'locked' | 'writable' | 'manual';
+
+/** Safe discovery setup metadata. Creates nothing and never carries a key. */
+export interface DiscoverySetup {
+  source: SetupSource;
+  destination: SetupDestination;
+  inventory: boolean;
+  automatic_reporting: Record<string, unknown>;
+  manual_fallback: boolean;
+  managed_handoff: boolean;
+  changes_routing: false;
+  changes_telemetry: false;
+  collect_content: false;
+  can_report: boolean;
+  issues_key: false;
+  command?: string;
+  handoff?: 'device_management';
+  connections?: string;
+  organization?: {
+    id: string;
+    enabled: boolean;
+    discovery_enabled: boolean;
+    max_devices: number | null;
+    bootstrap_mode: string | null;
+    allow_device_opt_out: boolean;
+    decision_max_age_seconds: number | null;
+    hook_fail_mode: string | null;
+    block_sections: string[] | null;
+    telemetry_tool_details: boolean;
+  };
+}
+
+export function readDiscoverySetup(
+  source: SetupSource,
+  destination: SetupDestination,
+  connection: string,
+  signal?: AbortSignal
+): Promise<DiscoverySetup> {
+  const q = new URLSearchParams({ source, destination });
+  if (source === 'organization' && connection)
+    q.set('connection_id', connection);
+  return request<DiscoverySetup>(`/agents/discovery-setup?${q}`, {
+    signal,
+    cache: 'no-store',
+  });
+}
+
+/** A pending application setup. `preview` binds the issue to this exact read. */
+export interface PendingSetup {
+  agent_id: string;
+  enrollment_id: string;
+  agent_kind: string;
+  expires_at: string;
+  destination: SetupDestination;
+  can_issue: boolean;
+  next_action: 'manual' | 'managed_settings' | 'check_destination' | 'review';
+  credential_id: string | null;
+  scopes: string[];
+  tool_set_id: string | null;
+  instructions: string;
+  status: string;
+  preview: string;
+}
+
+/** Returned once by issue or replace. Kept in memory only, never cached. */
+export interface IssuedKey {
+  credential_id: string;
+  token?: string;
+}
+
+function setupPath(agent: string, enrollment: string): string {
+  return `/agents/${encodeURIComponent(agent)}/enrollments/${encodeURIComponent(enrollment)}/setup`;
+}
+
+export function readPendingSetup(
+  agent: string,
+  enrollment: string,
+  destination: SetupDestination,
+  signal?: AbortSignal
+): Promise<PendingSetup> {
+  return request<PendingSetup>(
+    `${setupPath(agent, enrollment)}?destination=${destination}`,
+    { signal, cache: 'no-store' }
+  );
+}
+
+export function changePendingKey(
+  setup: PendingSetup,
+  action: 'issue' | 'replace' | 'cancel'
+): Promise<IssuedKey> {
+  return request<IssuedKey>(setupPath(setup.agent_id, setup.enrollment_id), {
+    method: 'POST',
+    cache: 'no-store',
+    body: JSON.stringify({
+      action,
+      destination: setup.destination,
+      preview: setup.preview,
+      credential_id: action === 'issue' ? null : setup.credential_id,
+    }),
+  });
+}
+
+/** The saved decision bound to one reviewed installation and request. */
+export interface DecisionReceipt {
+  id: string;
+  agent_kind: string;
+  extension_kind: string;
+  extension_id: string;
+  revision: number;
+  decision: string;
+  at: string;
+  version: string | null;
+  content_scope: string | null;
+  content_hash: string | null;
+  href: string;
+}
+
+/** Null means the receipt is still waiting; 404 means outside this scope. */
+export async function readDecisionReceipt(
+  installation: string,
+  key: string,
+  since: string,
+  signal?: AbortSignal
+): Promise<DecisionReceipt | null> {
+  const extra: Record<string, string> = {
+    count: 'true',
+    installation_id: installation,
+    decision_key: key,
+  };
+  const counts = await request<{ decision_receipt?: DecisionReceipt | null }>(
+    `${PROGRESS_PATH}?${progressParams({ ...EMPTY_QUERY, since }, extra)}`,
+    { signal, cache: 'no-store' }
+  );
+  return counts.decision_receipt ?? null;
+}

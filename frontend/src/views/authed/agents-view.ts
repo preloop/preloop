@@ -10,6 +10,7 @@ import { hasPermission } from '../../permissions';
 import './agent-inventory';
 import '../../components/add-agent';
 import '../../components/discovery-type-review';
+import '../../components/onboard-agents';
 import { keyed } from 'lit/directives/keyed.js';
 import '../../components/extension-directory';
 import type { AgentInventory } from './agent-inventory';
@@ -1421,7 +1422,12 @@ export class AgentsView extends LitElement {
       Router.go(url.pathname + url.search + url.hash);
     } else if (links[action]) Router.go(links[action]);
     else if (action === 'deploy') this.showDeployDialog = true;
-    else if (action === 'onboard' || action === 'add') {
+    else if (action === 'onboard') {
+      // The guided dialog lives in the address so Back and reload resume it.
+      const url = new URL(location.href);
+      url.searchParams.set('dialog', 'onboard');
+      Router.go(url.pathname + url.search + url.hash);
+    } else if (action === 'add') {
       this.adding = action === 'add';
       this.showOnboardingDialog = true;
       void focusFormTitle(
@@ -5451,7 +5457,29 @@ export class AgentsView extends LitElement {
     );
   }
 
+  /** New console `?dialog=onboard`; `?onboard=` keeps the classic wizard. */
+  private get showsGuidedOnboard(): boolean {
+    const params = new URL(
+      this.directoryAddress || location.href,
+      location.origin
+    ).searchParams;
+    return (
+      !!this.inventorySession &&
+      !this.inventorySession.cache.disposed &&
+      params.get('dialog') === 'onboard' &&
+      !params.has('onboard')
+    );
+  }
+
   private renderOnboardingDialog() {
+    if (this.showsGuidedOnboard)
+      return html`<onboard-agents
+        .session=${this.inventorySession!}
+        .address=${this.directoryAddress}
+        @onboard-close=${() => {
+          this.showOnboardingDialog = false;
+        }}
+      ></onboard-agents>`;
     if (this.showsProductionAdd)
       return this.showOnboardingDialog
         ? html`<add-agent

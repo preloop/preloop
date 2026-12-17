@@ -2741,8 +2741,41 @@ export class AgentDetailView extends LitElement {
         For an agent whose config file is read-only or managed for you, for
         example in a container: the change to apply by hand.
       </p>
-      ${panel}
+      ${this.renderOnboardResume(agent, readOnly)} ${panel}
     </section>`;
+  }
+
+  /**
+   * New console: a CLI agent still waiting for its settings resumes in Onboard
+   * agents. Only the agent id goes in the address; the key stays in memory.
+   *
+   * @param agent - The agent shown on this page.
+   * @param readOnly - Whether this person sees the agent read-only.
+   * @returns The link, or nothing when the agent or person is not eligible.
+   */
+  private renderOnboardResume(
+    agent: { id: string; onboarding_state?: string | null },
+    readOnly: boolean
+  ): TemplateResult | typeof nothing {
+    if (
+      !isNewConsole() ||
+      !currentConsoleSession()?.enabled ||
+      readOnly ||
+      !this.canManageAgents ||
+      agent.onboarding_state !== WAITING_FOR_LOCAL_CONFIG
+    )
+      return nothing;
+    const params = new URLSearchParams({
+      dialog: 'onboard',
+      source: 'cli',
+      step: '2',
+      agent: agent.id,
+    });
+    return html`<p>
+      <a data-onboard-resume href=${'/console/agents?' + params.toString()}
+        >Continue in Onboard agents</a
+      >
+    </p>`;
   }
 
   private handleManualSetupCancelled = (

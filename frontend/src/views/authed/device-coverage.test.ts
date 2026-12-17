@@ -292,6 +292,50 @@ describe('Devices coverage (new console)', () => {
     expect(strip.querySelectorAll('a')).to.have.length(1);
   });
 
+  it('hides a strip read before once the summary is refused', async () => {
+    api = mockApi({ routes: routes() });
+    let root = await mount();
+    await waitUntil(() => root.querySelector('[data-testid=devices-strip]'));
+    api.restore();
+    api = mockApi({
+      routes: [
+        {
+          path: '/api/v1/agents/discovery-summary',
+          status: 403,
+          body: { detail: 'Not permitted' },
+        },
+        ...routes(),
+      ],
+    });
+    root = await mount();
+    const el = root.host as DeviceCoverage;
+    await waitUntil(() =>
+      api!.calls.some((c) => c.path.endsWith('/discovery-summary'))
+    );
+    await waitUntil(
+      () => !root.querySelector('[data-testid=devices-strip]'),
+      'the earlier strip is not shown'
+    );
+    await el.updateComplete;
+    expect(session.cache.disposed).to.equal(false);
+    expect(root.querySelector('console-windowed-list')).to.exist;
+  });
+
+  it('still ends the scope when the summary read is not authenticated', async () => {
+    api = mockApi({
+      routes: [
+        {
+          path: '/api/v1/agents/discovery-summary',
+          status: 401,
+          body: { detail: 'Sign in' },
+        },
+        ...routes(),
+      ],
+    });
+    await fixture<DeviceCoverage>(html`<device-coverage></device-coverage>`);
+    await waitUntil(() => session.cache.disposed, 'scope ends on 401');
+  });
+
   it('says the total is unknown without a roster instead of inventing one', async () => {
     api = mockApi({
       routes: routes({
@@ -472,6 +516,199 @@ describe('Devices coverage (new console)', () => {
       withdraw: false,
     });
     expect(text(root)).to.contain('Gaps close only after a new report.');
+  });
+
+  it('opens Ask owners from a cold address only after the first page arrives', async () => {
+    // A cold cache and a slow first page: the dialog must not freeze empty.
+    history.replaceState(null, '', '/console/devices?dialog=ask-owners');
+    api = mockApi({
+      routes: [
+        ...routes(),
+        {
+          path: /\/evidence$/,
+          body: (call: RecordedCall) => ({
+            fingerprint: call.path.split('/')[5],
+            gaps: ['missing'],
+            token: 'a'.repeat(64),
+            recipients: [{ id: 'owner-1', name: 'Jane Doe', role: 'Owner' }],
+            assignments: [],
+          }),
+        },
+      ],
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const mocked = window.fetch;
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes('/discovery-progress') && !url.includes('count=true'))
+        await gate;
+      return mocked(input, init);
+    };
+    try {
+      const el = await fixture<DeviceCoverage>(
+        html`<device-coverage></device-coverage>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.querySelector('dialog')?.open, 'dialog opens');
+      expect(text(root)).to.contain('Loading machines in this view');
+      expect(text(root)).not.to.contain('No machine in this view has a gap');
+      release();
+      await waitUntil(
+        () => text(root).includes('Jane Doe · Owner'),
+        'rows arrive'
+      );
+      expect(text(root)).not.to.contain('Loading machines in this view');
+    } finally {
+      release();
+      window.fetch = mocked;
+    }
+  });
+
+  it('reads no evidence when the page is left before a cold Ask owners loads', async () => {
+    history.replaceState(null, '', '/console/devices?dialog=ask-owners');
+    api = mockApi({
+      routes: [
+        ...routes(),
+        { path: /\/evidence$/, body: { gaps: [], token: '', recipients: [] } },
+      ],
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const mocked = window.fetch;
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes('/discovery-progress') && !url.includes('count=true'))
+        await gate;
+      return mocked(input, init);
+    };
+    try {
+      const el = await fixture<DeviceCoverage>(
+        html`<device-coverage></device-coverage>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.querySelector('dialog')?.open, 'dialog opens');
+      el.remove();
+      release();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(api.callsTo(/\/evidence$/)).to.have.length(0);
+    } finally {
+      release();
+      window.fetch = mocked;
+    }
+  });
+
+  it('says the machines could not load when a cold first page fails', async () => {
+    history.replaceState(null, '', '/console/devices?dialog=ask-owners');
+    api = mockApi({
+      routes: [
+        {
+          path: progress,
+          body: { detail: 'Unavailable' },
+          status: 500,
+        },
+        ...routes(),
+      ],
+    });
+    const el = await fixture<DeviceCoverage>(
+      html`<device-coverage></device-coverage>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('dialog')?.open, 'dialog opens');
+    await waitUntil(
+      () => !text(root).includes('Loading machines in this view'),
+      'loading ends'
+    );
+    expect(root.querySelector('dialog')!.getAttribute('aria-busy')).to.equal(
+      'false'
+    );
+    expect(text(root)).to.contain('Could not load devices. Close and retry.');
+    expect(text(root)).not.to.contain('No machine in this view has a gap');
+  });
+
+  it('keeps a late answer from a closed Ask owners out of a reopened list', async () => {
+    // Two machine sets: the first opening covers one, the second (after a
+    // filter or page change) another, so their evidence reads are distinct.
+    const gap = (n: number): ProgressRow =>
+      row(n, { state: 'missing', settings: 'missing', governed: 0 });
+    let machines = [gap(4), gap(6)];
+    api = mockApi({
+      routes: [
+        {
+          path: progress,
+          body: (call: RecordedCall) =>
+            new URLSearchParams(call.search).get('count') === 'true'
+              ? COUNTS
+              : { items: machines, next_cursor: null },
+        },
+        ...routes(),
+        {
+          path: /\/evidence$/,
+          body: (call: RecordedCall) => ({
+            fingerprint: call.path.split('/')[5],
+            gaps: ['missing'],
+            token: 'b'.repeat(64),
+            recipients: [{ id: 'owner-1', name: 'Jane Doe', role: 'Owner' }],
+            assignments: [],
+          }),
+        },
+      ],
+    });
+    const root = await mount();
+    const el = root.host as unknown as {
+      openAsk(): Promise<void>;
+      closeAsk(): void;
+      start(): void;
+      firstPage: Promise<void>;
+    };
+    // The first opening's reads hang, then answer late: one with another
+    // owner, the other with a failure.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let late = 0;
+    const mocked = window.fetch;
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes(fp(4)) || url.includes(fp(6))) {
+        const failing = url.includes(fp(6));
+        late++;
+        await gate;
+        if (failing) throw new TypeError('network');
+        return new Response(
+          JSON.stringify({
+            fingerprint: fp(4),
+            gaps: ['failed'],
+            token: 'a'.repeat(64),
+            recipients: [{ id: 'old-1', name: 'John Roe', role: 'Owner' }],
+            assignments: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return mocked(input, init);
+    };
+    try {
+      const first = el.openAsk();
+      await waitUntil(() => late === 2, 'first reads start');
+      el.closeAsk();
+      machines = [gap(5), gap(7)];
+      el.start();
+      await el.firstPage;
+      await el.openAsk();
+      const dialog = (): string => root.querySelector('dialog')!.textContent!;
+      await waitUntil(() => dialog().split('Jane Doe · Owner').length === 3);
+      const before = dialog();
+      release();
+      await first;
+      await (root.host as DeviceCoverage).updateComplete;
+      expect(dialog()).to.equal(before);
+      expect(dialog()).not.to.contain('John Roe');
+      expect(dialog()).not.to.contain('Could not read evidence');
+      expect(dialog()).not.to.contain('Workstation 04');
+    } finally {
+      release();
+      window.fetch = mocked;
+    }
   });
 
   it('keeps both old links on the same components', () => {

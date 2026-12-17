@@ -42,7 +42,13 @@ import {
   type ProgressQuery,
 } from '../../discovery-progress-api';
 import { devicesShape } from './device-routes';
-import { invalidateDirectory, summaryPath, when } from './agent-collection';
+import {
+  invalidateDirectory,
+  optionalSection,
+  SectionRefused,
+  summaryPath,
+  when,
+} from './agent-collection';
 
 /** The account strip read; only managers get waiting decisions. */
 export interface DevicesSummary {
@@ -165,6 +171,11 @@ export class DeviceCoverage extends LitElement {
   @state() private askMessage = '';
   @state() private filtersOpen = false;
   private pager?: ConsolePager<DeviceRow>;
+  /** The first page of the current pager; Ask owners waits for it. */
+  private firstPage: Promise<void> = Promise.resolve();
+  /** Bumped on each Ask owners open so a late read cannot fill a newer list. */
+  private askGeneration = 0;
+  @state() private askLoading = false;
   private cleanup: Array<() => void> = [];
   private searchTimer?: number;
   private ticket = 0;
@@ -380,6 +391,9 @@ export class DeviceCoverage extends LitElement {
 
   disconnectedCallback(): void {
     for (const release of this.cleanup.splice(0)) release();
+    // A pending Ask owners ends with the page: no reads after navigation.
+    this.askGeneration++;
+    this.asking = null;
     this.pager?.disconnect();
     clearTimeout(this.searchTimer);
     super.disconnectedCallback();
@@ -473,7 +487,7 @@ export class DeviceCoverage extends LitElement {
       }),
       () => this.tick++
     );
-    void this.pager.refresh();
+    this.firstPage = this.pager.refresh();
     void this.updateComplete.then(() => {
       const skeleton = this.renderRoot.querySelector<ConsoleRouteSkeleton>(
         'console-route-skeleton'
@@ -493,8 +507,12 @@ export class DeviceCoverage extends LitElement {
       (signal) => readCounts(since, signal)
     );
     if (counts.hit) this.account = counts.hit.value;
-    const summary = cache.read({ resource: summaryPath }, (signal) =>
-      request<DevicesSummary>(summaryPath, { signal })
+    // The strip is optional: its refusal must not retire the page's scope.
+    const summary = cache.read(
+      { resource: summaryPath },
+      optionalSection((signal) =>
+        request<DevicesSummary>(summaryPath, { signal })
+      )
     );
     if (summary.hit) this.summary = summary.hit.value;
     const [a, s] = await Promise.allSettled([counts.refresh, summary.refresh]);
@@ -502,6 +520,8 @@ export class DeviceCoverage extends LitElement {
     if (a.status === 'fulfilled') this.account = a.value;
     else this.accountFailed = true;
     if (s.status === 'fulfilled') this.summary = s.value;
+    // A refused strip must not keep showing an answer read before.
+    else if (s.reason instanceof SectionRefused) this.summary = undefined;
   }
 
   private setQuery(
@@ -945,11 +965,28 @@ export class DeviceCoverage extends LitElement {
   /** Ask owners: one Inbox request per selected machine, each to its own owner. */
   private async openAsk(): Promise<void> {
     if (!this.can('manage_agents')) return;
-    const rows = (this.pager?.rows ?? []).filter(hasGap).slice(0, 50);
+    const generation = ++this.askGeneration;
+    const current = (): boolean =>
+      generation === this.askGeneration && this.asking !== null;
     this.askMessage = '';
+    // A cold entry (the address or the skeleton's link) opens before the
+    // first page arrives: show the dialog as loading and wait for the rows.
+    if (!this.pager?.ready) {
+      this.asking = [];
+      this.askLoading = true;
+      await this.updateComplete;
+      const dialog = this.renderRoot.querySelector('dialog');
+      if (dialog && !dialog.open) dialog.showModal();
+      await this.firstPage;
+      if (generation !== this.askGeneration) return;
+      this.askLoading = false;
+      if (!this.asking) return;
+    }
+    const rows = (this.pager?.rows ?? []).filter(hasGap).slice(0, 50);
     this.asking = rows.map((row) => ({ row, send: false }));
     await this.updateComplete;
-    this.renderRoot.querySelector('dialog')?.showModal();
+    const dialog = this.renderRoot.querySelector('dialog');
+    if (dialog && !dialog.open) dialog.showModal();
     await Promise.all(
       rows.map(async (row, i) => {
         try {
@@ -965,8 +1002,8 @@ export class DeviceCoverage extends LitElement {
           const recipient =
             proof.recipients.find((r) => r.role === 'Owner') ??
             proof.recipients[0];
-          if (!this.asking) return;
-          this.asking[i] = {
+          if (!current() || this.asking![i]?.row !== row) return;
+          this.asking![i] = {
             row,
             reason,
             token: proof.token,
@@ -974,15 +1011,15 @@ export class DeviceCoverage extends LitElement {
             assigned: !reason && proof.gaps.length > 0,
             send: Boolean(reason && recipient),
           };
-          this.asking = [...this.asking];
+          this.asking = [...this.asking!];
         } catch {
-          if (this.asking) {
-            this.asking[i] = {
+          if (current() && this.asking![i]?.row === row) {
+            this.asking![i] = {
               row,
               send: false,
               note: 'Could not read evidence.',
             };
-            this.asking = [...this.asking];
+            this.asking = [...this.asking!];
           }
         }
       })
@@ -1061,6 +1098,7 @@ export class DeviceCoverage extends LitElement {
       aria-labelledby="ask-title"
       @close=${() => (this.asking = null)}
       @cancel=${() => (this.asking = null)}
+      aria-busy=${this.askLoading ? 'true' : 'false'}
     >
       <h2 id="ask-title">Ask owners</h2>
       <p>
@@ -1103,7 +1141,13 @@ export class DeviceCoverage extends LitElement {
                   </li>`
               )}
             </ul>`
-          : html`<p>No machine in this view has a gap an owner can fix.</p>`
+          : this.askLoading
+            ? html`<p role="status">Loading machines in this view…</p>`
+            : this.pager?.pageFailed
+              ? html`<p role="alert">
+                  Could not load devices. Close and retry.
+                </p>`
+              : html`<p>No machine in this view has a gap an owner can fix.</p>`
       }
       ${this.askMessage ? html`<p role="status">${this.askMessage}</p>` : nothing}
       <footer>

@@ -3,7 +3,8 @@
  * cases, five sessions, Talk and Open in window, tabs and old links.
  * Synthetic data only; every request is answered by a local stub.
  */
-import { expect, fixture, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { render as litRender } from 'lit';
 import sinon from 'sinon';
 
 import './agent-detail-view.ts';
@@ -1088,6 +1089,55 @@ describe('AgentDetailView in the new console', () => {
       await waitUntil(() => patches.length === 1, 'saved');
       expect(patches[0]).to.deep.equal({ others_may_start_sessions: 'never' });
     });
+  });
+
+  it('resumes a waiting CLI setup in Onboard agents for a manager only', async () => {
+    const el = await mount();
+    const view = el as unknown as {
+      agent: Record<string, unknown>;
+      canManageAgents: boolean;
+      renderManualSetup(): unknown;
+    };
+    view.agent = {
+      ...view.agent,
+      onboarding_state: 'waiting_for_local_config',
+      read_only: false,
+      is_shared: false,
+    };
+    const link = (): HTMLAnchorElement | null => {
+      const host = document.createElement('div');
+      litRender(html`${view.renderManualSetup()}`, host);
+      return host.querySelector('[data-onboard-resume]');
+    };
+    view.canManageAgents = false;
+    expect(link(), 'no manage permission').to.equal(null);
+    view.canManageAgents = true;
+    const href = new URL(link()!.href);
+    expect(href.pathname).to.equal('/console/agents');
+    expect(Object.fromEntries(href.searchParams)).to.deep.equal({
+      dialog: 'onboard',
+      source: 'cli',
+      step: '2',
+      agent: 'agent-1',
+    });
+    // The old manual setup stays beside the link.
+    const host = document.createElement('div');
+    litRender(html`${view.renderManualSetup()}`, host);
+    expect(host.querySelector('agent-manual-setup')).to.exist;
+    view.agent = { ...view.agent, read_only: true };
+    expect(link(), 'read-only').to.equal(null);
+    view.agent = {
+      ...view.agent,
+      read_only: false,
+      onboarding_state: 'fully_onboarded',
+    };
+    expect(link(), 'set up').to.equal(null);
+    setConsoleSession(null);
+    view.agent = {
+      ...view.agent,
+      onboarding_state: 'waiting_for_local_config',
+    };
+    expect(link(), 'switch off').to.equal(null);
   });
 
   it('keeps Cursor guidance in Rules and More', async () => {

@@ -284,7 +284,9 @@ describe('Discovery rules and follow-up', () => {
     select.dispatchEvent(new Event('change'));
     await nextFrame();
     await click(root, 'Review decision');
-    expect(root.textContent).to.include('Only 2.1-beta');
+    expect(root.textContent).to.include(
+      'Only version 2.1-beta will count as approved'
+    );
     await click(root, 'Save type decision');
     expect(api.callsTo(save, 'PUT')[0].body).to.deep.include({
       exact_version: '2.1-beta',
