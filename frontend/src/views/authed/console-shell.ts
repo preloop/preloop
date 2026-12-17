@@ -1786,7 +1786,7 @@ export class ConsoleShell extends LitElement {
    * the `policies_console` feature flag; instance admins bypass that flag.
    * Normal `view_policies` permission still applies on top of that.
    */
-  private _canShowPolicies(): boolean {
+  get canReadPolicies(): boolean {
     if (!this._featuresLoaded || !this._permissionsLoaded) {
       return false;
     }
@@ -1838,7 +1838,7 @@ export class ConsoleShell extends LitElement {
     if (
       (normalized === '/console/policies' ||
         normalized.startsWith('/console/policies/')) &&
-      !this._canShowPolicies()
+      !this.canReadPolicies
     ) {
       return 'view_policies';
     }
@@ -2954,7 +2954,7 @@ export class ConsoleShell extends LitElement {
                         `
                       )}
                       ${
-                        this._canShowPolicies()
+                        this.canReadPolicies
                           ? this._renderNavLink(
                               '/console/policies',
                               html`
