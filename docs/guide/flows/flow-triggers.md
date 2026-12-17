@@ -50,7 +50,7 @@ https://<your-preloop-host>/api/v1/webhooks/flows/{flow_id}/{webhook_secret}
 
 - Method: `POST`
 - Content-Type: `application/json` recommended
-- Body: Any valid JSON (if the body can't be parsed as JSON, the payload falls back to `{}`)
+- Body: Valid JSON. An empty or whitespace-only body is sent as `{}`. A body that cannot be parsed (invalid JSON, invalid UTF-8, or nesting too deep to parse) returns `400` and creates no execution.
 
 ### Payload Structure
 

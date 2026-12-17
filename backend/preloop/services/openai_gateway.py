@@ -5818,7 +5818,7 @@ class OpenAIGatewayService:
         return (ai_model.provider_name or "").strip().lower() == "openai-codex"
 
     def _resolve_openai_codex_credentials(
-        self, ai_model: GatewayModel
+        self, ai_model: GatewayModel, *, rejected_access: Optional[str] = None
     ) -> ResolvedModelCredentials | GatewayCodexCredentials:
         # Reset per request (mirrors _build_completion_kwargs) so an errored
         # resolution never leaves a stale value on the usage row.
@@ -5831,6 +5831,7 @@ class OpenAIGatewayService:
                 ai_model,
                 db=self.db,
                 allow_refresh=True,
+                rejected_access=rejected_access,
             )
         except CredentialRefreshError as exc:
             # A failed subscription-OAuth refresh (e.g. refresh_token_reused
@@ -6362,19 +6363,43 @@ class OpenAIGatewayService:
             method="POST",
         )
 
+        refreshed = False
+
         def _open_response() -> Any:
-            try:
-                return urllib_request.urlopen(req, timeout=600)
-            except urllib_error.HTTPError as exc:
-                # Keep the real status, body and Retry-After for classification;
-                # normalize and notify only after the retry budget is exhausted.
+            nonlocal refreshed
+            while True:
                 try:
-                    detail = exc.read().decode("utf-8", "ignore")
-                finally:
-                    exc.close()
-                raise self._openai_passthrough_raw_error(
-                    exc.code, detail, httpx.Headers(list((exc.headers or {}).items()))
-                ) from exc
+                    return urllib_request.urlopen(req, timeout=600)
+                except urllib_error.HTTPError as exc:
+                    try:
+                        detail = exc.read().decode("utf-8", "ignore")
+                    finally:
+                        exc.close()
+                    if (
+                        exc.code == 401
+                        and not refreshed
+                        and (
+                            "authentication token has expired" in detail.lower()
+                            or "token_expired" in detail.lower()
+                        )
+                    ):
+                        refreshed = True
+                        try:
+                            current = self._resolve_openai_codex_credentials(
+                                ai_model, rejected_access=credentials.value
+                            )
+                        finally:
+                            self.release_db_for_wait(ai_model)
+                        if current.value != credentials.value and current.payload.get(
+                            "account_id"
+                        ) == credentials.payload.get("account_id"):
+                            req.add_header("Authorization", f"Bearer {current.value}")
+                            continue
+                    raise self._openai_passthrough_raw_error(
+                        exc.code,
+                        detail,
+                        httpx.Headers(list((exc.headers or {}).items())),
+                    ) from exc
 
         # Only the handshake can be replayed safely. Once a body is opened,
         # aggregation stays outside the retry boundary to avoid duplicate turns.
@@ -9584,8 +9609,12 @@ class OpenAIGatewayService:
                 return result
             except Exception as exc:
                 last_exc = exc
-                if attempt >= max_attempts - 1 or not is_retryable_upstream_failure(
-                    exc
+                # Retrying inference cannot repair a failed credential refresh.
+                # Preserve the refresh error instead of resending the rejected token.
+                if (
+                    isinstance(exc.__cause__, CredentialRefreshError)
+                    or attempt >= max_attempts - 1
+                    or not is_retryable_upstream_failure(exc)
                 ):
                     self._last_upstream_retry_count += attempt
                     break
