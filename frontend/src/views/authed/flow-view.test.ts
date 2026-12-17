@@ -2075,6 +2075,11 @@ describe('FlowView load failure', () => {
       const alert = root.querySelector('[data-flow-load-error]');
       expect(alert?.getAttribute('role')).to.equal('alert');
       expect(alert?.textContent).to.include('Could not load this flow');
+      expect(alert?.textContent).to.include(
+        'This flow is outside your access.'
+      );
+      expect(alert?.textContent).not.to.include('Flow not found');
+      expect(alert?.textContent).not.to.include('server could not be reached');
       const back = root.querySelector('sl-button[href="/console/flows"]');
       expect(back?.textContent).to.include('Back to flows');
 

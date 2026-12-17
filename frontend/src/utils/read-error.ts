@@ -1,10 +1,14 @@
+import { readStatus } from '../console-read-cache';
+
 /**
- * The message to show for a failed request. The browser's own wording for a
- * lost connection ("Failed to fetch", "Load failed", "NetworkError ...") says
- * nothing about what could not be read, so it becomes `fallback` plus a
- * sentence about the connection. Server messages pass through.
+ * Keep actionable validation messages, but never expose refusal or server
+ * error details. An HTTP reply can also say "Failed to fetch flow", so only
+ * suggest a connection failure when there was no HTTP status.
  */
 export function readableError(error: unknown, fallback: string): string {
+  const status = readStatus(error) ?? 0;
+  if ([401, 403, 404].includes(status) || status >= 500) return fallback;
+
   const message = error instanceof Error ? error.message.trim() : '';
   if (!message) return fallback;
   if (
@@ -12,6 +16,6 @@ export function readableError(error: unknown, fallback: string): string {
       message
     )
   )
-    return `${fallback} The server could not be reached.`;
+    return status ? fallback : `${fallback} The server could not be reached.`;
   return message;
 }
