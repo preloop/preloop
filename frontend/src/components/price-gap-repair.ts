@@ -199,7 +199,10 @@ export class PriceGapRepair extends LitElement {
   @state() private result: RepricePreview | null = null;
   @state() private isOpen = false;
 
-  @query('sl-dialog') private dialog?: HTMLElement & { open: boolean };
+  @query('sl-dialog') private dialog?: HTMLElement & {
+    open: boolean;
+    updateComplete?: Promise<unknown>;
+  };
 
   /** The override saved by Save historical price in this dialog. */
   private savedId: string | null = null;
@@ -339,8 +342,11 @@ export class PriceGapRepair extends LitElement {
 
   /** Open the dialog and read the gap's current offer from the server. */
   async show(): Promise<void> {
-    const active = this.getRootNode() as Document | ShadowRoot;
-    this.returnFocus = (active.activeElement as HTMLElement | null) ?? null;
+    // Retry reopens an open dialog: keep the trigger it was opened from.
+    if (!this.isOpen) {
+      const active = this.getRootNode() as Document | ShadowRoot;
+      this.returnFocus = (active.activeElement as HTMLElement | null) ?? null;
+    }
     this.isOpen = true;
     this.reset();
     const epoch = ++this.epoch;
@@ -363,6 +369,55 @@ export class PriceGapRepair extends LitElement {
       if (this.stale(epoch)) return;
       this.error = 'Could not load this price gap. Retry.';
       this.step = 'failed';
+    }
+  }
+
+  /** The dialog's own labelled panel, which Shoelace makes focusable. */
+  private panel(): HTMLElement | null {
+    return (
+      this.dialog?.shadowRoot?.querySelector<HTMLElement>('[part~="panel"]') ??
+      null
+    );
+  }
+
+  /**
+   * Where focus is inside this dialog: `panel` on the dialog itself, `inside`
+   * on one of its controls, `lost` when it fell to the page body, and
+   * `outside` anywhere else (the trigger before the dialog took focus).
+   */
+  private focusPlace(): 'panel' | 'inside' | 'lost' | 'outside' {
+    const inner = this.shadowRoot?.activeElement ?? null;
+    if (inner === this.dialog && inner) {
+      const deep = this.dialog.shadowRoot?.activeElement ?? null;
+      return deep === this.panel() ? 'panel' : 'inside';
+    }
+    if (inner) return 'inside';
+    const active = document.activeElement;
+    return !active || active === document.body ? 'lost' : 'outside';
+  }
+
+  /**
+   * Shoelace moves focus only when a dialog opens after its first render;
+   * this one renders open. Take focus to the labelled dialog on open, to the
+   * first rate when the form replaces the loading line while focus still
+   * rests on the dialog, and back to the dialog when a replaced control
+   * dropped it. A control the person moved to is left alone.
+   */
+  protected async updated(changed: Map<PropertyKey, unknown>): Promise<void> {
+    if (!this.isOpen || !(changed.has('isOpen') || changed.has('step'))) return;
+    const opened = changed.has('isOpen');
+    const step = this.step;
+    await this.dialog?.updateComplete;
+    if (!this.isOpen || step !== this.step) return;
+    const place = this.focusPlace();
+    if (opened && place === 'outside') {
+      this.panel()?.focus({ preventScroll: true });
+    } else if (step === 'form' && (place === 'panel' || place === 'lost')) {
+      this.shadowRoot
+        ?.querySelector<HTMLElement>('sl-input[data-field="input"]')
+        ?.focus();
+    } else if (place === 'lost') {
+      this.panel()?.focus({ preventScroll: true });
     }
   }
 
