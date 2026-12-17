@@ -71,9 +71,28 @@ export class ConsoleRouteSkeleton extends LitElement {
     return root;
   }
 
+  private announced = '';
+
   focusHeading(): void {
     const heading = this.renderRoot.querySelector('h1');
     if (heading) focusConsoleHeading(heading);
+  }
+
+  /** Tell the frame a page title exists, as view-header does, so the frame
+   * can focus it on entry or after it replaced a focused pending title. */
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    super.updated(changed);
+    // Hosts rebuild the shape on every render. Announce a new title only.
+    const heading = this.shape.pending && !this.retry ? '' : this.shape.heading;
+    if (heading === this.announced) return;
+    this.announced = heading;
+    if (!heading) return;
+    this.dispatchEvent(
+      new CustomEvent('console-view-heading-ready', {
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   render(): unknown {
