@@ -23,27 +23,13 @@ import {
   OUTCOME_CARDS,
   outcomeTitle,
 } from '../../utils/plan-catalogue';
-
-type SpeechRecognitionLike = {
-  lang: string;
-  interimResults: boolean;
-  onresult:
-    | ((event: {
-        results: ArrayLike<ArrayLike<{ transcript: string }>>;
-      }) => void)
-    | null;
-  onend: (() => void) | null;
-  onerror: (() => void) | null;
-  start(): void;
-  stop(): void;
-  abort?(): void;
-};
-
-function speechRecognition(): (new () => SpeechRecognitionLike) | undefined {
-  const scope = window as unknown as Record<string, unknown>;
-  return (scope.SpeechRecognition ?? scope.webkitSpeechRecognition) as
-    (new () => SpeechRecognitionLike) | undefined;
-}
+import {
+  FAILURE_COPY,
+  joinDraft,
+  SpeechCapture,
+  speechRecognition,
+  type CaptureSnapshot,
+} from '../../utils/speech-capture';
 
 /** Where Continue goes: the team plan for the team card or several choices. */
 export function continueTarget(choices: OutcomeChoice[]): string {
@@ -66,7 +52,12 @@ export class StartView extends LitElement {
   @state() private saveError = '';
   @state() private words = '';
   @state() private listening = false;
-  private recognition?: SpeechRecognitionLike;
+  @state() private voice: CaptureSnapshot | null = null;
+  /** The typed words when dictation started; speech is added after them. */
+  private draftBeforeVoice = '';
+  private readonly capture = new SpeechCapture({
+    onChange: (snapshot) => this.onVoice(snapshot),
+  });
   @state() private scopeLost = false;
   private abort = new AbortController();
   private cleanup: (() => void)[] = [];
@@ -204,6 +195,9 @@ export class StartView extends LitElement {
       }
       .mic[aria-pressed='true'] {
         color: var(--sl-color-primary-600);
+      }
+      .voice .look {
+        margin: 0 0 0 4px;
       }
       .hint {
         margin-top: 6px;
@@ -358,21 +352,32 @@ export class StartView extends LitElement {
     this.selected = new Set([...this.selected, ...matches]);
   }
 
+  /** Abort dictation: late words are ignored, the typed words stay. */
   private stopListening(): void {
-    const active = this.recognition;
-    if (!active) return;
-    this.recognition = undefined;
+    if (!this.listening) return;
+    this.capture.abort();
     this.listening = false;
-    active.onresult = active.onend = active.onerror = null;
-    if (active.abort) active.abort();
-    else active.stop();
+    this.words = this.draftBeforeVoice;
+    this.voice = null;
+  }
+
+  private onVoice(snapshot: CaptureSnapshot): void {
+    this.voice = snapshot;
+    this.listening =
+      snapshot.phase === 'starting' ||
+      snapshot.phase === 'listening' ||
+      snapshot.phase === 'stopping';
+    const spoken =
+      snapshot.phase === 'failed'
+        ? ''
+        : joinDraft(snapshot.final, snapshot.interim);
+    this.words = joinDraft(this.draftBeforeVoice, spoken);
   }
 
   private listen(): void {
-    const Recognition = speechRecognition();
-    if (!Recognition) return;
     if (this.listening) {
-      this.recognition?.stop();
+      // Stop drains: the last final words still land in the field.
+      this.capture.stop();
       return;
     }
     if (
@@ -382,25 +387,46 @@ export class StartView extends LitElement {
       )
     )
       return;
-    const recognition = new Recognition();
-    recognition.lang = navigator.language || 'en';
-    recognition.interimResults = true;
-    recognition.onresult = (event) => {
-      const parts: string[] = [];
-      for (let i = 0; i < event.results.length; i++)
-        parts.push(event.results[i][0].transcript);
-      this.words = parts.join(' ');
-    };
-    recognition.onend = recognition.onerror = () => {
-      this.listening = false;
-    };
-    this.recognition = recognition;
-    this.listening = true;
-    try {
-      recognition.start();
-    } catch {
-      this.stopListening();
+    this.draftBeforeVoice = this.words;
+    this.capture.start();
+  }
+
+  private renderVoice(): unknown {
+    const voice = this.voice;
+    if (!voice || voice.phase === 'idle') return nothing;
+    if (voice.phase === 'failed') {
+      const copy = FAILURE_COPY[voice.failure ?? 'failed'];
+      return html`<div class="hint voice" role="alert" data-testid="say-voice">
+        ${copy.message}
+        ${
+          copy.retry
+            ? html`<button
+                class="look"
+                data-testid="say-retry"
+                @click=${() => this.capture.start()}
+              >
+                Try again
+              </button>`
+            : nothing
+        }
+      </div>`;
     }
+    const line =
+      voice.phase === 'starting'
+        ? 'Allow the microphone when the browser asks. Listening starts after that.'
+        : voice.phase === 'listening'
+          ? 'Listening. Speak, then press the microphone again to stop.'
+          : voice.phase === 'stopping'
+            ? 'Finishing the last words…'
+            : 'Review the words, edit them if needed, then select an outcome.';
+    return html`<div
+      class="hint voice"
+      role="status"
+      aria-live="polite"
+      data-testid="say-voice"
+    >
+      ${line}
+    </div>`;
   }
 
   private renderCard(card: (typeof OUTCOME_CARDS)[number]): unknown {
@@ -444,6 +470,7 @@ export class StartView extends LitElement {
           maxlength="500"
           placeholder="Hold refunds over £100"
           .value=${this.words}
+          ?readonly=${this.listening}
           @input=${(e: Event) =>
             this.onWords((e.target as HTMLInputElement).value)}
           @keydown=${(e: KeyboardEvent) => {
@@ -464,6 +491,7 @@ export class StartView extends LitElement {
             : nothing
         }
       </div>
+      ${this.renderVoice()}
       <div class="hint" role="status">${hint}</div>
       <div class="hint">
         Add a model to describe an outcome in your own words.

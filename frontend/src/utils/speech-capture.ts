@@ -1,0 +1,471 @@
+/**
+ * Speech to editable text, shared by every place the console takes dictation.
+ *
+ * `SpeechCapture` wraps the browser's speech recognition with the lifecycle
+ * people expect: waiting for the microphone permission is shown as such and
+ * turns into listening only when the browser says audio started; Stop waits
+ * for the last final words instead of dropping them; an end without words is
+ * reported, never silent; every failure maps to an actionable message; and a
+ * cancelled capture ignores any late callback.
+ *
+ * `AudioRecording` is the opt-in server path: it records only after the
+ * person chose it, releases the microphone on stop or cancel, and hands back
+ * the audio for an explicit upload. It never uploads by itself.
+ */
+
+interface RecognitionAlternative {
+  transcript: string;
+}
+
+export interface RecognitionResult {
+  isFinal: boolean;
+  0: RecognitionAlternative;
+}
+
+export interface RecognitionResultEvent {
+  resultIndex: number;
+  results: ArrayLike<RecognitionResult>;
+}
+
+export interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: RecognitionResultEvent) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  onstart?: (() => void) | null;
+  onaudiostart?: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+export type RecognitionConstructor = new () => SpeechRecognitionLike;
+
+/** The browser's speech recognition, when it has one. */
+export function speechRecognition(): RecognitionConstructor | null {
+  const scope = window as unknown as {
+    SpeechRecognition?: RecognitionConstructor;
+    webkitSpeechRecognition?: RecognitionConstructor;
+  };
+  return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null;
+}
+
+/** Why a capture ended without usable words. */
+export type SpeechFailure =
+  | 'denied'
+  | 'disabled'
+  | 'device'
+  | 'network'
+  | 'language'
+  | 'no-speech'
+  | 'unsupported'
+  | 'failed';
+
+export type CapturePhase =
+  'idle' | 'starting' | 'listening' | 'stopping' | 'done' | 'failed';
+
+export interface CaptureSnapshot {
+  phase: CapturePhase;
+  /** Final words of this capture, without the earlier draft. */
+  final: string;
+  /** Words the browser may still revise. */
+  interim: string;
+  failure: SpeechFailure | null;
+}
+
+/** What to tell the person for each failure, and whether retrying can help. */
+export const FAILURE_COPY: Record<
+  SpeechFailure,
+  { message: string; retry: boolean }
+> = {
+  denied: {
+    message:
+      'Microphone access is blocked. Allow it for this site in the browser settings, then try again, or type instead.',
+    retry: true,
+  },
+  disabled: {
+    message: 'Speech recognition is turned off in this browser. Type instead.',
+    retry: false,
+  },
+  device: {
+    message:
+      'No microphone is available. Connect one and try again, or type instead.',
+    retry: true,
+  },
+  network: {
+    message:
+      "The browser's speech service could not be reached. Check the connection and try again, or type instead.",
+    retry: true,
+  },
+  language: {
+    message: 'Speech recognition does not support your browser language.',
+    retry: false,
+  },
+  'no-speech': {
+    message: 'No speech was heard. Try again and speak after Listening shows.',
+    retry: true,
+  },
+  unsupported: {
+    message: 'This browser cannot turn speech into text. Type instead.',
+    retry: false,
+  },
+  failed: {
+    message: 'Dictation stopped unexpectedly. Try again, or type instead.',
+    retry: true,
+  },
+};
+
+const ERROR_FAILURE: Record<string, SpeechFailure> = {
+  'not-allowed': 'denied',
+  'service-not-allowed': 'disabled',
+  'audio-capture': 'device',
+  network: 'network',
+  'language-not-supported': 'language',
+  'no-speech': 'no-speech',
+};
+
+/** Join an existing draft and new words with one space. */
+export function joinDraft(draft: string, words: string): string {
+  const before = draft.trimEnd();
+  const after = words.trim();
+  if (!before) return after;
+  if (!after) return before;
+  return `${before} ${after}`;
+}
+
+export interface SpeechCaptureOptions {
+  onChange: (snapshot: CaptureSnapshot) => void;
+  lang?: string;
+  continuous?: boolean;
+  /** How long Stop waits for the last results before keeping what it has. */
+  drainMs?: number;
+  Recognition?: RecognitionConstructor | null;
+  /** Adjust the recognizer before it starts (for example on-device only). */
+  configure?: (recognition: SpeechRecognitionLike) => void;
+}
+
+/** One dictation: start, listen, then stop (drain) or abort (discard). */
+export class SpeechCapture {
+  phase: CapturePhase = 'idle';
+  failure: SpeechFailure | null = null;
+  private finals: string[] = [];
+  private interim = '';
+  private recognition: SpeechRecognitionLike | null = null;
+  private generation = 0;
+  private drainTimer: number | null = null;
+
+  constructor(private readonly options: SpeechCaptureOptions) {}
+
+  /** Final words of this capture. */
+  get final(): string {
+    return this.finals.filter(Boolean).join(' ').trim();
+  }
+
+  /** Everything heard so far, final first. */
+  get text(): string {
+    return joinDraft(this.final, this.interim);
+  }
+
+  snapshot(): CaptureSnapshot {
+    return {
+      phase: this.phase,
+      final: this.final,
+      interim: this.interim,
+      failure: this.failure,
+    };
+  }
+
+  /** Begin a capture. Returns false when it could not start. */
+  start(): boolean {
+    this.abort();
+    const Recognition =
+      this.options.Recognition === undefined
+        ? speechRecognition()
+        : this.options.Recognition;
+    this.finals = [];
+    this.interim = '';
+    this.failure = null;
+    if (!Recognition) return this.fail('unsupported');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false)
+      return this.fail('network');
+    const generation = ++this.generation;
+    const live = (): boolean => generation === this.generation;
+    let recognition: SpeechRecognitionLike;
+    try {
+      recognition = new Recognition();
+    } catch {
+      return this.fail('unsupported');
+    }
+    recognition.continuous = this.options.continuous ?? true;
+    recognition.interimResults = true;
+    recognition.lang =
+      this.options.lang ||
+      (typeof navigator !== 'undefined' && navigator.language) ||
+      'en-US';
+    this.options.configure?.(recognition);
+    const heard = (): void => {
+      if (!live() || this.phase !== 'starting') return;
+      this.phase = 'listening';
+      this.emit();
+    };
+    recognition.onstart = heard;
+    recognition.onaudiostart = heard;
+    recognition.onresult = (event) => {
+      if (!live()) return;
+      this.collect(event);
+      if (this.phase === 'starting') this.phase = 'listening';
+      this.emit();
+    };
+    recognition.onerror = (event) => {
+      if (!live()) return;
+      const code = event?.error ?? '';
+      if (code === 'aborted') return;
+      const failure = ERROR_FAILURE[code] ?? 'failed';
+      // Words already heard survive a late hiccup; a refusal never does.
+      if (
+        this.text &&
+        (failure === 'no-speech' ||
+          failure === 'network' ||
+          failure === 'failed')
+      ) {
+        this.settle();
+        return;
+      }
+      this.release();
+      this.finals = [];
+      this.interim = '';
+      this.fail(failure);
+    };
+    recognition.onend = () => {
+      if (!live()) return;
+      if (this.text) this.settle();
+      else {
+        this.release();
+        this.fail(this.phase === 'starting' ? 'failed' : 'no-speech');
+      }
+    };
+    this.recognition = recognition;
+    this.phase = 'starting';
+    this.emit();
+    try {
+      recognition.start();
+    } catch {
+      this.release();
+      return this.fail('failed');
+    }
+    return true;
+  }
+
+  /**
+   * Stop listening but keep collecting the final words the browser still
+   * delivers, until it ends or the drain time runs out.
+   */
+  stop(): void {
+    if (!this.recognition) return;
+    if (this.phase === 'stopping') return;
+    this.phase = 'stopping';
+    this.emit();
+    try {
+      this.recognition.stop();
+    } catch {
+      // Already stopped; settle below.
+    }
+    if ((this.phase as CapturePhase) !== 'stopping') return;
+    const generation = this.generation;
+    this.drainTimer = window.setTimeout(() => {
+      if (generation === this.generation && this.phase === 'stopping')
+        this.settle();
+    }, this.options.drainMs ?? 1500);
+  }
+
+  /** Discard this capture; late callbacks are ignored. */
+  abort(): void {
+    this.generation++;
+    const recognition = this.recognition;
+    this.release();
+    if (recognition) {
+      recognition.onresult = recognition.onerror = recognition.onend = null;
+      recognition.onstart = recognition.onaudiostart = null;
+      try {
+        recognition.abort();
+      } catch {
+        // Already stopped.
+      }
+    }
+    if (this.phase !== 'idle') {
+      this.phase = 'idle';
+      this.finals = [];
+      this.interim = '';
+    }
+  }
+
+  private collect(event: RecognitionResultEvent): void {
+    let interim = '';
+    const start = Math.max(0, event.resultIndex ?? 0);
+    for (let i = start; i < event.results.length; i++) {
+      const result = event.results[i];
+      const words = result?.[0]?.transcript?.trim() ?? '';
+      if (result?.isFinal) {
+        // Keyed by index: a result delivered twice is stored once.
+        this.finals[i] = words;
+      } else if (words) interim = joinDraft(interim, words);
+    }
+    this.dedupeCumulative();
+    this.interim = interim;
+  }
+
+  /**
+   * Some mobile browsers repeat every earlier final at the start of the next
+   * one. Keep only the longest form so the draft never doubles.
+   */
+  private dedupeCumulative(): void {
+    const kept = this.finals.map((words) => words ?? '');
+    for (let i = 1; i < kept.length; i++) {
+      for (let j = 0; j < i; j++) {
+        if (kept[j] && kept[i].startsWith(kept[j]) && kept[i] !== kept[j])
+          kept[j] = '';
+      }
+    }
+    this.finals = kept;
+  }
+
+  /** End with the words heard; interim words become final. */
+  private settle(): void {
+    const words = this.text;
+    this.release();
+    this.finals = words ? [words] : [];
+    this.interim = '';
+    this.phase = 'done';
+    this.emit();
+  }
+
+  private release(): void {
+    this.recognition = null;
+    if (this.drainTimer !== null) window.clearTimeout(this.drainTimer);
+    this.drainTimer = null;
+  }
+
+  private fail(failure: SpeechFailure): false {
+    this.generation++;
+    this.failure = failure;
+    this.phase = 'failed';
+    this.emit();
+    return false;
+  }
+
+  private emit(): void {
+    this.options.onChange(this.snapshot());
+  }
+}
+
+/** Whether this browser can record audio for the opt-in server path. */
+export function audioRecordingAvailable(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia) &&
+    typeof MediaRecorder !== 'undefined'
+  );
+}
+
+/** Map a getUserMedia rejection to a failure the person can act on. */
+export function mediaFailure(error: unknown): SpeechFailure {
+  const name = (error as { name?: string } | null)?.name ?? '';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'denied';
+  if (
+    name === 'NotFoundError' ||
+    name === 'NotReadableError' ||
+    name === 'OverconstrainedError'
+  )
+    return 'device';
+  return 'failed';
+}
+
+/**
+ * A recording the person chose to send for server transcription. Holds the
+ * microphone only between start and stop or cancel, and never uploads.
+ */
+export class AudioRecording {
+  private stream: MediaStream | null = null;
+  private recorder: MediaRecorder | null = null;
+  private chunks: Blob[] = [];
+  private generation = 0;
+  private finished: ((audio: Blob | null) => void) | null = null;
+  /** Set when the microphone was lost while recording. */
+  onDeviceLost: (() => void) | null = null;
+
+  get active(): boolean {
+    return this.recorder !== null;
+  }
+
+  async start(): Promise<void> {
+    this.cancel();
+    const generation = ++this.generation;
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (generation !== this.generation) {
+      for (const track of stream.getTracks()) track.stop();
+      throw new DOMException('Cancelled', 'AbortError');
+    }
+    this.stream = stream;
+    this.chunks = [];
+    for (const track of stream.getTracks())
+      track.addEventListener('ended', () => {
+        if (generation === this.generation) this.onDeviceLost?.();
+      });
+    const recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (event: BlobEvent) => {
+      if (generation === this.generation && event.data.size > 0)
+        this.chunks.push(event.data);
+    };
+    recorder.onstop = () => {
+      if (generation !== this.generation) return;
+      const done = this.finished;
+      this.finished = null;
+      const audio = this.chunks.length
+        ? new Blob(this.chunks, { type: this.chunks[0]?.type || 'audio/webm' })
+        : null;
+      this.chunks = [];
+      this.releaseTracks();
+      this.recorder = null;
+      done?.(audio);
+    };
+    this.recorder = recorder;
+    recorder.start();
+  }
+
+  /** Stop and hand back the audio (null when nothing was recorded). */
+  stop(): Promise<Blob | null> {
+    const recorder = this.recorder;
+    if (!recorder) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      this.finished = resolve;
+      if (recorder.state === 'inactive') recorder.onstop?.(new Event('stop'));
+      else recorder.stop();
+    });
+  }
+
+  /** Drop the recording and release the microphone. Nothing is kept. */
+  cancel(): void {
+    this.generation++;
+    const recorder = this.recorder;
+    this.recorder = null;
+    this.chunks = [];
+    const done = this.finished;
+    this.finished = null;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // Already stopped.
+      }
+    }
+    this.releaseTracks();
+    done?.(null);
+  }
+
+  private releaseTracks(): void {
+    for (const track of this.stream?.getTracks() ?? []) track.stop();
+    this.stream = null;
+  }
+}

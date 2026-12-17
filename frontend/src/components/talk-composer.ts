@@ -52,6 +52,16 @@ import {
   transcribeAudio,
   uploadAgentControlAttachment,
 } from '../api';
+import {
+  AudioRecording,
+  FAILURE_COPY,
+  joinDraft,
+  SpeechCapture,
+  audioRecordingAvailable,
+  mediaFailure,
+  speechRecognition,
+  type CaptureSnapshot,
+} from '../utils/speech-capture';
 import type {
   AgentControlAttachment,
   QueuedPrompt,
@@ -97,32 +107,6 @@ interface LiveAttempt {
   state:
     AgentControlReceipt['state'] | 'unknown' | 'retry' | 'claiming' | 'sending';
 }
-
-interface SpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  processLocally?: boolean;
-  start(): void;
-  stop(): void;
-  abort(): void;
-  onresult:
-    | ((event: {
-        resultIndex: number;
-        results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
-      }) => void)
-    | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-}
-
-type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
-
-type SpeechWindow = Window &
-  typeof globalThis & {
-    SpeechRecognition?: SpeechRecognitionConstructor;
-    webkitSpeechRecognition?: SpeechRecognitionConstructor;
-  };
 
 /** Emitted whenever the pending list changes, so the thread can render it. */
 export const TALK_PENDING_CHANGED_EVENT = 'talk-pending-changed';
@@ -469,6 +453,13 @@ export class TalkComposer extends LitElement {
   @state()
   private recordingFallback = false;
 
+  /** The person is being offered the opt-in server transcription. */
+  @state()
+  private voiceOffer = false;
+
+  @state()
+  private transcribing = false;
+
   @state()
   private statusMessage: string | null = null;
 
@@ -499,12 +490,19 @@ export class TalkComposer extends LitElement {
   private textarea!: HTMLElement & { focus: () => void };
 
   private lastInputMode: 'text' | 'voice_transcript' = 'text';
-  private recognition: SpeechRecognitionLike | null = null;
   private recognitionStartedAt: number | null = null;
-  private mediaRecorder: MediaRecorder | null = null;
-  private mediaRecorderChunks: Blob[] = [];
-  private fallbackTranscribing = false;
-  private fallbackTranscriptionUnavailable = false;
+  /** The draft when dictation started; spoken words are added after it. */
+  private voiceBase = '';
+  private voiceGeneration = 0;
+  private readonly capture = new SpeechCapture({
+    onChange: (snapshot) => this.onVoice(snapshot),
+    // Agent sessions keep speech on the device unless the person chooses
+    // the server path below.
+    configure: (recognition) => {
+      (recognition as { processLocally?: boolean }).processLocally = true;
+    },
+  });
+  private readonly recording = new AudioRecording();
   private copyResetTimer: number | null = null;
   private controlGeneration = 0;
   private controlRefreshTimer: number | null = null;
@@ -545,6 +543,15 @@ export class TalkComposer extends LitElement {
       font-size: var(--console-text-meta, 13px);
     }
 
+    .voice-offer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: var(--console-text-meta, 12px);
+      color: var(--console-meta-color, inherit);
+    }
     .input-row {
       align-items: flex-end;
       display: flex;
@@ -810,10 +817,9 @@ export class TalkComposer extends LitElement {
     if (this.sizeFrame !== null) cancelAnimationFrame(this.sizeFrame);
     this.sizeFrame = null;
     if (this.docked) this.clearLive();
-    this.stopListening();
+    this.cancelVoice();
     for (const timer of this.commandTimers.values()) window.clearTimeout(timer);
     this.commandTimers.clear();
-    this.stopFallbackRecording();
     if (this.copyResetTimer !== null) window.clearTimeout(this.copyResetTimer);
     if (this.controlRefreshTimer !== null)
       window.clearTimeout(this.controlRefreshTimer);
@@ -1095,6 +1101,19 @@ export class TalkComposer extends LitElement {
   }
 
   willUpdate(changed: PropertyValues<this>): void {
+    // Another session or agent: words and audio meant for the old one go.
+    if (
+      (changed.has('sessionId') && changed.get('sessionId') !== undefined) ||
+      (changed.has('agent') &&
+        changed.get('agent') !== undefined &&
+        changed.get('agent')?.id !== this.agent?.id)
+    ) {
+      if (this.listening || this.recordingFallback || this.transcribing) {
+        this.cancelVoice();
+        this.setMessage(this.voiceBase);
+        this.statusMessage = null;
+      }
+    }
     if (
       this.docked &&
       ((changed.has('sessionId') && changed.get('sessionId')) ||
@@ -1177,190 +1196,174 @@ export class TalkComposer extends LitElement {
     if (changed.get('sessionId') !== undefined) this.emitPending();
   }
 
-  private getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null {
-    const speechWindow = window as SpeechWindow;
-    return (
-      speechWindow.SpeechRecognition ??
-      speechWindow.webkitSpeechRecognition ??
-      null
-    );
-  }
-
   private get localSpeechRecognitionAvailable(): boolean {
-    const Recognition = this.getSpeechRecognitionConstructor();
-    if (!Recognition) return false;
-    try {
-      return 'processLocally' in new Recognition();
-    } catch {
-      return false;
-    }
+    const Recognition = speechRecognition();
+    // WebIDL attributes live on the prototype; checking there avoids
+    // building a recognizer on every render.
+    return Boolean(Recognition && 'processLocally' in Recognition.prototype);
   }
 
   private get mediaRecorderAvailable(): boolean {
-    return (
-      typeof navigator !== 'undefined' &&
-      Boolean(navigator.mediaDevices?.getUserMedia) &&
-      typeof MediaRecorder !== 'undefined'
-    );
+    return audioRecordingAvailable();
+  }
+
+  /** Mic button: stop whatever is running, or start on-device dictation. */
+  private toggleVoice(): void {
+    if (this.listening) this.capture.stop();
+    else if (this.recordingFallback) void this.stopFallbackRecording();
+    else this.startListening();
   }
 
   private startListening(): void {
-    const Recognition = this.getSpeechRecognitionConstructor();
-    if (!Recognition || !this.localSpeechRecognitionAvailable) {
-      void this.startFallbackRecording();
+    this.cancelVoice();
+    this.controlError = null;
+    if (!this.localSpeechRecognitionAvailable) {
+      // Never record without a choice: explain the server path first.
+      this.offerServer(FAILURE_COPY.unsupported.message);
       return;
     }
-    this.stopListening();
-    const recognition = new Recognition();
-    recognition.lang = navigator.language || 'en-US';
-    recognition.continuous = false;
-    recognition.interimResults = true;
-    recognition.processLocally = true;
-    recognition.onresult = (event) => {
-      let finalTranscript = '';
-      let interimTranscript = '';
-      for (
-        let index = event.resultIndex;
-        index < event.results.length;
-        index += 1
-      ) {
-        const result = event.results[index];
-        const transcript = result[0]?.transcript?.trim() ?? '';
-        if (!transcript) continue;
-        if (result.isFinal) {
-          finalTranscript = `${finalTranscript} ${transcript}`.trim();
-        } else {
-          interimTranscript = `${interimTranscript} ${transcript}`.trim();
-        }
-      }
-      const transcript = finalTranscript || interimTranscript;
-      if (transcript) {
-        this.message = transcript;
-        this.lastInputMode = 'voice_transcript';
-        this.statusMessage = finalTranscript
-          ? 'Voice captured. Review or send it.'
-          : 'Listening...';
-      }
-    };
-    recognition.onerror = (event) => {
-      this.listening = false;
-      this.recognition = null;
-      if (this.mediaRecorderAvailable) {
-        this.statusMessage = 'Recording for server transcription...';
-        void this.startFallbackRecording();
-        return;
-      }
-      this.controlError = event.error
-        ? `Speech recognition failed: ${event.error}`
-        : 'Speech recognition failed.';
-    };
-    recognition.onend = () => {
-      this.listening = false;
-      this.recognition = null;
-    };
-    try {
-      recognition.start();
-      this.recognition = recognition;
-      this.recognitionStartedAt = Date.now();
-      this.listening = true;
-      this.controlError = null;
-      this.statusMessage = 'Listening...';
-    } catch (error) {
-      this.controlError =
-        error instanceof Error ? error.message : 'Unable to start microphone.';
-      this.recognition = null;
-      this.listening = false;
-    }
+    this.voiceBase = this.message;
+    this.capture.start();
   }
 
-  private stopListening(): void {
-    if (!this.recognition) {
-      this.listening = false;
+  private onVoice(snapshot: CaptureSnapshot): void {
+    const active =
+      snapshot.phase === 'starting' ||
+      snapshot.phase === 'listening' ||
+      snapshot.phase === 'stopping';
+    this.listening = active;
+    if (snapshot.phase === 'idle') return;
+    if (active && !this.recognitionStartedAt)
+      this.recognitionStartedAt = Date.now();
+    if (snapshot.phase === 'failed') {
+      this.setMessage(this.voiceBase);
+      this.recognitionStartedAt = null;
+      const copy = FAILURE_COPY[snapshot.failure ?? 'failed'];
+      if (snapshot.failure !== 'denied') this.offerServer(copy.message);
+      else {
+        this.statusMessage = null;
+        this.controlError = copy.message;
+      }
       return;
     }
-    try {
-      this.recognition.stop();
-    } catch {
-      this.recognition.abort();
+    const spoken = joinDraft(snapshot.final, snapshot.interim);
+    if (spoken) {
+      this.setMessage(joinDraft(this.voiceBase, spoken));
+      this.lastInputMode = 'voice_transcript';
     }
-    this.recognition = null;
+    this.statusMessage =
+      snapshot.phase === 'starting'
+        ? 'Allow the microphone when the browser asks. Listening starts after that.'
+        : snapshot.phase === 'listening'
+          ? 'Listening. Press the microphone again to stop.'
+          : snapshot.phase === 'stopping'
+            ? 'Finishing the last words…'
+            : spoken
+              ? 'Voice captured. Review or send it.'
+              : null;
+  }
+
+  /** Show why speech failed and, where possible, the opt-in server path. */
+  private offerServer(reason: string): void {
+    this.statusMessage = null;
+    this.controlError = reason;
+    this.voiceOffer = this.mediaRecorderAvailable;
+  }
+
+  /** Abort speech and any recording; late results and audio are dropped. */
+  private cancelVoice(): void {
+    this.voiceGeneration++;
+    this.capture.abort();
+    this.recording.cancel();
     this.listening = false;
+    this.recordingFallback = false;
+    this.transcribing = false;
+    this.voiceOffer = false;
   }
 
   private async startFallbackRecording(): Promise<void> {
-    if (!this.mediaRecorderAvailable) {
-      this.controlError =
-        'Microphone capture is not available in this browser. Type your message instead.';
-      return;
-    }
-    this.stopFallbackRecording();
+    this.cancelVoice();
+    const generation = this.voiceGeneration;
+    this.controlError = null;
+    this.recording.onDeviceLost = () => {
+      if (generation !== this.voiceGeneration) return;
+      this.cancelVoice();
+      this.controlError = `${FAILURE_COPY.device.message} Nothing was sent.`;
+      this.statusMessage = null;
+    };
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      this.mediaRecorderChunks = [];
-      this.fallbackTranscriptionUnavailable = false;
-      const recorder = new MediaRecorder(stream);
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) this.mediaRecorderChunks.push(event.data);
-      };
-      recorder.onstop = () => {
-        for (const track of stream.getTracks()) track.stop();
-        void this.transcribeFallbackRecording();
-      };
-      recorder.start();
-      this.mediaRecorder = recorder;
-      this.recordingFallback = true;
-      this.recognitionStartedAt = Date.now();
-      this.statusMessage = 'Recording. Stop to transcribe.';
-      this.controlError = null;
+      await this.recording.start();
     } catch (error) {
-      this.controlError =
-        error instanceof Error ? error.message : 'Unable to start microphone.';
-      this.recordingFallback = false;
-      this.mediaRecorder = null;
-    }
-  }
-
-  private stopFallbackRecording(): void {
-    if (!this.mediaRecorder) {
-      this.recordingFallback = false;
+      if (generation !== this.voiceGeneration) return;
+      this.controlError = FAILURE_COPY[mediaFailure(error)].message;
       return;
     }
-    if (this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop();
-    this.mediaRecorder = null;
+    if (generation !== this.voiceGeneration) {
+      this.recording.cancel();
+      return;
+    }
+    this.voiceBase = this.message;
+    this.recordingFallback = true;
+    this.recognitionStartedAt = Date.now();
+    this.statusMessage =
+      'Recording. Press the microphone to stop and send it for transcription.';
+  }
+
+  /** Stop the chosen recording and send it once for transcription. */
+  private async stopFallbackRecording(): Promise<void> {
+    const generation = this.voiceGeneration;
     this.recordingFallback = false;
-  }
-
-  private async transcribeFallbackRecording(): Promise<void> {
-    if (
-      this.fallbackTranscribing ||
-      this.fallbackTranscriptionUnavailable ||
-      this.mediaRecorderChunks.length === 0
-    ) {
+    const audio = await this.recording.stop();
+    if (generation !== this.voiceGeneration) return;
+    if (!audio) {
+      this.controlError = 'Nothing was recorded. Try again, or type.';
+      this.statusMessage = null;
       return;
     }
-    this.fallbackTranscribing = true;
-    this.statusMessage = 'Transcribing audio...';
+    this.transcribing = true;
+    this.statusMessage = 'Transcribing the recording…';
     try {
-      const audio = new Blob(this.mediaRecorderChunks, {
-        type: this.mediaRecorderChunks[0]?.type || 'audio/webm',
-      });
       const response = await transcribeAudio(audio, {
         filename: 'agent-talk.webm',
       });
-      this.message = response.text;
+      if (generation !== this.voiceGeneration) return;
+      const words = (response.text ?? '').trim();
+      if (!words) {
+        this.controlError = 'No speech was heard in the recording.';
+        this.statusMessage = null;
+        return;
+      }
+      this.setMessage(joinDraft(this.voiceBase, words));
       this.lastInputMode = 'voice_transcript';
       this.statusMessage = 'Voice captured. Review or send it.';
     } catch (error) {
-      this.fallbackTranscriptionUnavailable = true;
-      this.controlError =
-        error instanceof Error
-          ? error.message
-          : 'Failed to transcribe recorded audio.';
+      if (generation !== this.voiceGeneration) return;
+      const detail = error instanceof Error ? `: ${error.message}` : '';
+      this.controlError = `Preloop could not transcribe the recording${detail}. Nothing was kept. Type instead.`;
       this.statusMessage = null;
     } finally {
-      this.fallbackTranscribing = false;
-      this.mediaRecorderChunks = [];
+      if (generation === this.voiceGeneration) this.transcribing = false;
     }
+  }
+
+  private renderVoiceOffer(): unknown {
+    if (!this.voiceOffer) return nothing;
+    return html`<div class="voice-offer" data-testid="composer-voice-offer">
+      <span
+        >Or record once: when you stop, Preloop sends the recording to the
+        account's speech model and puts the words here to edit. Preloop keeps no
+        audio and sends nothing to the agent until you press Send.</span
+      >
+      <sl-button
+        size="small"
+        data-testid="composer-voice-server"
+        @click=${() => void this.startFallbackRecording()}
+        >Record for Preloop to transcribe</sl-button
+      >
+      <sl-button size="small" @click=${() => (this.voiceOffer = false)}
+        >Type instead</sl-button
+      >
+    </div>`;
   }
 
   private get controlMode(): 'local' | 'remote' | 'queued' | 'offline' {
@@ -2754,7 +2757,8 @@ export class TalkComposer extends LitElement {
       !this.herdr &&
       this.agent?.supports_voice !== false &&
       (this.localSpeechRecognitionAvailable || this.mediaRecorderAvailable);
-    const listening = this.listening || this.recordingFallback;
+    const listening =
+      this.listening || this.recordingFallback || this.transcribing;
 
     const showControlRow = !this.sendMessage && this.controlRowVisible;
     const menu = this.sendMessage ? [] : this.menuCommands;
@@ -2818,6 +2822,7 @@ export class TalkComposer extends LitElement {
             ></talk-command-menu>`
           : nothing
       }
+      ${this.renderVoiceOffer()}
       <div class="input-row">
         <sl-textarea
           data-testid="composer-input"
@@ -2851,13 +2856,12 @@ export class TalkComposer extends LitElement {
                   <sl-button
                     size="medium"
                     circle
+                    data-testid="composer-mic"
+                    aria-label=${listening ? 'Stop dictation' : 'Dictate'}
+                    aria-pressed=${listening ? 'true' : 'false'}
+                    ?disabled=${this.transcribing}
                     variant=${listening ? 'danger' : 'default'}
-                    @click=${() =>
-                      this.listening
-                        ? this.stopListening()
-                        : this.recordingFallback
-                          ? this.stopFallbackRecording()
-                          : this.startListening()}
+                    @click=${() => this.toggleVoice()}
                   >
                     <sl-icon name=${listening ? 'mic-mute' : 'mic'}></sl-icon>
                   </sl-button>
