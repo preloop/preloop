@@ -1333,6 +1333,49 @@ describe('AgentDetailView', () => {
     expect(line.getAttribute('title')).to.contain('Estimate, not a bill');
   });
 
+  it('says unpriced or a lower bound instead of a false zero', async () => {
+    const el = await fixture<any>(
+      html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
+    );
+    await waitUntil(() => el.agent, 'agent loaded');
+    const strip = async (patch: Record<string, unknown>) => {
+      el.aggregate = { ...el.aggregate, ...patch };
+      el.requestUpdate();
+      await el.updateComplete;
+      return el.shadowRoot.querySelector('[data-testid="agent-spend"]');
+    };
+    let spend = await strip({ estimated_cost: 0, unpriced_requests: 2 });
+    expect(spend.textContent.trim()).to.equal('Unpriced');
+    expect(spend.getAttribute('title')).to.equal('2 requests have no price');
+    spend = await strip({ estimated_cost: 0.16, unpriced_requests: 1 });
+    expect(spend.textContent.trim()).to.equal('≥ $0.16');
+    expect(spend.getAttribute('title')).to.contain('1 unpriced request');
+    spend = await strip({ estimated_cost: 0, unpriced_requests: 0 });
+    expect(spend.textContent.trim()).to.equal('$0.00');
+    // A live call without a price is counted, not added as zero.
+    el.aggregate = { ...el.aggregate, estimated_cost: 0, unpriced_requests: 0 };
+    el.handleGatewayActivity({
+      type: 'model_gateway_call',
+      payload: {
+        managed_agent_id: el.agent.id,
+        estimated_cost: null,
+        total_tokens: 30,
+      },
+    });
+    // A payload masked for a reader without view_cost is not a missing price.
+    el.handleGatewayActivity({
+      type: 'model_gateway_call',
+      payload: { managed_agent_id: el.agent.id, total_tokens: 30 },
+    });
+    await el.updateComplete;
+    expect(el.aggregate.unpriced_requests).to.equal(1);
+    expect(
+      el.shadowRoot
+        .querySelector('[data-testid="agent-spend"]')
+        .textContent.trim()
+    ).to.equal('Unpriced');
+  });
+
   it('defers all editor catalogs on the sessions tab and shares a single load across editors', async () => {
     const el = await fixture<AgentDetailView>(
       html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
