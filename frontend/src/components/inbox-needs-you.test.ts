@@ -527,6 +527,78 @@ describe('Needs you and the Inbox badge', () => {
       'notice',
     ]);
   });
+
+  it('reserves the measured rows of the last visit at the same width only', async () => {
+    const long = (i: number): InboxRow => ({
+      ...row(i),
+      title: `Example flow ${i} failed `.repeat(12),
+    });
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      String(input).includes('/inbox/count')
+        ? json({ waiting: 3, decided: 0, mine: 0, by_kind: {} })
+        : json({ items: [1, 2, 3].map(long), next_cursor: null })
+    );
+    const first = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you
+        style="display:block;width:680px"
+      ></inbox-needs-you>`
+    );
+    await waitUntil(() => label(first) === '3 waiting');
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const rows = (el: InboxNeedsYou) =>
+      [...el.shadowRoot!.querySelectorAll('.rows > article')].map((a) =>
+        Math.round(a.getBoundingClientRect().height)
+      );
+    const arrived = rows(first);
+    const stored = Object.keys(localStorage)
+      .filter((k) => k.startsWith('preloop.console.home.needs-you'))
+      .map((k) => localStorage.getItem(k))
+      .join();
+    expect(stored).not.to.contain('Example');
+    first.remove();
+    const pending = () =>
+      (window.fetch as sinon.SinonStub).callsFake(
+        (_input, init) =>
+          new Promise((_, reject) =>
+            (init as RequestInit | undefined)?.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError'))
+            )
+          )
+      );
+    const cold = () =>
+      setConsoleSession({
+        enabled: true,
+        permissions: [],
+        cache: new ConsoleReadCache({
+          scope: 'one',
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          accessRevision: '1',
+        }),
+      });
+    cold();
+    pending();
+    const same = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you
+        style="display:block;width:680px"
+      ></inbox-needs-you>`
+    );
+    await same.updateComplete;
+    expect(rows(same)).to.deep.equal(arrived);
+    same.remove();
+    cold();
+    const other = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you
+        style="display:block;width:1100px"
+      ></inbox-needs-you>`
+    );
+    await other.updateComplete;
+    // Another width wraps differently: fall back to the shapes.
+    expect(rows(other)).not.to.deep.equal(arrived);
+  });
 });
 
 describe('Needs you arrival', () => {
@@ -623,6 +695,10 @@ describe('Needs you after refused access', () => {
       'preloop.console.home.needs-you:p:a:one',
       JSON.stringify(['agent'])
     );
+    localStorage.setItem(
+      'preloop.console.home.needs-you:p:a:one:size',
+      JSON.stringify({ w: 800, rows: [['agent', 72]] })
+    );
     // The account changed under the read: the reader refuses it as a 403.
     sinon
       .stub(window, 'fetch')
@@ -641,5 +717,8 @@ describe('Needs you after refused access', () => {
       false
     );
     expect(el.hidden).to.equal(true);
+    expect(
+      localStorage.getItem('preloop.console.home.needs-you:p:a:one:size')
+    ).to.equal(null);
   });
 });
