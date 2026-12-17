@@ -67,7 +67,7 @@ export interface DeviceDetailDeps {
   device: (fingerprint: string) => Promise<DiscoveryDevice>;
   extensions: (filters: ExtensionFilters) => Promise<ExtensionPage>;
   access: () => Promise<{ view: boolean; manage: boolean }>;
-  fleet: () => Promise<{ view: boolean }>;
+  fleet: () => Promise<{ view: boolean; manage?: boolean }>;
   /** Fleet findings on one machine; rejects with the HTTP status. */
   findings?: (
     fingerprint: string,
@@ -213,6 +213,8 @@ export class ComplianceDeviceView extends LitElement {
    * window still shows the previous URL when onBeforeEnter runs.
    */
   private routeSearch = '';
+  /** The finding a classic fleet link selected, shown on the Findings tab. */
+  @state() private finding = '';
 
   onBeforeEnter(location: {
     params?: { fingerprint?: string };
@@ -225,6 +227,7 @@ export class ComplianceDeviceView extends LitElement {
     this.fingerprint = next;
     this.routeSearch = search;
     this.tab = deviceTab(search);
+    this.finding = new URLSearchParams(search).get('finding') ?? '';
     if (this.isConnected && (reload || !this.redesigned)) void this.load();
   }
 
@@ -235,6 +238,7 @@ export class ComplianceDeviceView extends LitElement {
     if (!this.routeSearch)
       this.routeSearch = this.location?.search ?? window.location.search;
     this.tab = deviceTab(this.routeSearch);
+    this.finding = new URLSearchParams(this.routeSearch).get('finding') ?? '';
     void this.load();
   }
 
@@ -598,6 +602,7 @@ export class ComplianceDeviceView extends LitElement {
           .session=${session}
           .fingerprint=${this.fingerprint}
           .tab=${this.tab}
+          .finding=${this.finding}
           .deps=${this.deps}
           @device-tab=${(e: CustomEvent<DeviceTab>) => {
             const root =

@@ -9,6 +9,8 @@ import { hasFleetPermission, type FleetFinding } from '../../device-fleet-api';
 import { fleetExtensionFindings } from '../../test-helpers/fleet-extension-findings';
 import { sampleFleetMap } from '../../test-helpers/fleet-map-graph';
 import { matchesExtensionFilter } from './device-fleet-view';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 
 const device = {
   device_key: 'fp:' + 'a'.repeat(64),
@@ -1946,5 +1948,164 @@ describe('Device fleet', () => {
       await setViewport({ width: 1280, height: 800 });
       localStorage.removeItem('preloop.device_fleet.view_mode');
     }
+  });
+
+  describe('Roster, coverage settings and Map in the Devices frame', () => {
+    function newFrame(permissions: string[]): void {
+      setNewConsoleForTest(true);
+      setConsoleSession({
+        enabled: true,
+        permissions,
+        cache: new ConsoleReadCache({
+          person: 'self',
+          effectivePerson: 'self',
+          account: 'account',
+          scope: 'account',
+          accessRevision: '1',
+        }),
+      });
+    }
+    afterEach(() => {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    });
+    const frame = (view: any) =>
+      view.shadowRoot.querySelector('console-route-skeleton');
+    const heading = async (view: any) => {
+      const skeleton = frame(view);
+      await skeleton.updateComplete;
+      return skeleton.shadowRoot.querySelector('h1').textContent.trim();
+    };
+
+    it('hosts the roster form in the frame with the page menu and a way back', async () => {
+      newFrame(['manage_agents', 'view_device_fleet', 'manage_device_fleet']);
+      history.replaceState({}, '', '/console/devices?tab=roster');
+      setup();
+      const view = await mount();
+      await waitUntil(() => view.shadowRoot.querySelector('#roster-file'));
+      expect(view.shadowRoot.querySelector('view-header')).to.equal(null);
+      expect(view.shadowRoot.querySelector('.section-nav')).to.equal(null);
+      expect(await heading(view)).to.equal('Roster');
+      const more = [
+        ...frame(view).shadowRoot.querySelectorAll('details.more a'),
+      ].map((a: any) => a.textContent.trim());
+      expect(more).to.include('Coverage settings');
+      expect(more).to.include('Map');
+      expect(more).not.to.include('Roster');
+      const back = view.shadowRoot.querySelector('a.back');
+      expect(back.getAttribute('href')).to.equal('/console/devices');
+      // Today's gate and form: replace stays disabled until confirmed.
+      expect(
+        view.shadowRoot.querySelector('#replace-roster').disabled
+      ).to.equal(true);
+      expect(api.callsTo('/api/v1/fleet/roster')).to.have.length(1);
+      expect(api.callsTo('/api/v1/fleet/device-fleet')).to.have.length(0);
+    });
+
+    it('hosts coverage settings and focuses the rule and alert channels a finding linked', async () => {
+      newFrame(['view_device_fleet', 'manage_device_fleet']);
+      history.replaceState(
+        {},
+        '',
+        '/console/devices?tab=settings#rule-discovered_not_onboarded-channels'
+      );
+      setup();
+      const view = await mount();
+      await waitUntil(() =>
+        view.shadowRoot.querySelector('[data-rule="discovered_not_onboarded"]')
+      );
+      expect(await heading(view)).to.equal('Coverage settings');
+      const channels = view.shadowRoot.getElementById(
+        'rule-discovered_not_onboarded-channels'
+      );
+      await waitUntil(() => view.shadowRoot.activeElement === channels);
+      expect(channels.getAttribute('aria-label')).to.equal('Alert channels');
+      expect(
+        view.shadowRoot.querySelector('form sl-button[type=submit]').textContent
+      ).to.contain('Save alert settings');
+    });
+
+    it('keeps the settings gate: without fleet management it shows the list', async () => {
+      newFrame(['view_device_fleet']);
+      history.replaceState({}, '', '/console/devices?tab=settings');
+      setup(true, ['view_device_fleet']);
+      const view = await mount();
+      expect(view.shadowRoot.querySelector('form [data-rule]')).to.equal(null);
+      expect(api.callsTo('/api/v1/fleet/settings')).to.have.length(0);
+      expect(view.shadowRoot.querySelector('device-coverage')).to.exist;
+    });
+
+    it('hosts the map in the frame and keeps Classic on classic=1 and with the switch off', async () => {
+      newFrame(['view_device_fleet']);
+      history.replaceState({}, '', '/console/devices?view=canvas');
+      api = mockApi({
+        capabilities: ['fleet_coverage'],
+        profile: { permissions: ['view_device_fleet'] },
+        routes: [{ path: '/api/v1/fleet/map', body: sampleFleetMap() }],
+      });
+      const view = await mount();
+      await waitUntil(() => view.shadowRoot.querySelector('fleet-map'));
+      expect(await heading(view)).to.equal('Map');
+      expect(view.shadowRoot.querySelector('.view-switch')).to.equal(null);
+      expect(view.shadowRoot.querySelector('.map-content fleet-map')).to.exist;
+      api.restore();
+      invalidateApiCaches();
+
+      history.replaceState({}, '', '/console/devices?tab=roster&classic=1');
+      setup();
+      const classic = await mount();
+      await waitUntil(() => classic.shadowRoot.querySelector('#roster-file'));
+      expect(classic.shadowRoot.querySelector('view-header')).to.exist;
+      expect(
+        classic.shadowRoot.querySelector('console-route-skeleton')
+      ).to.equal(null);
+      // Moving between classic sections stays in Classic.
+      const nav = [
+        ...classic.shadowRoot.querySelectorAll('.section-nav a'),
+      ] as HTMLAnchorElement[];
+      expect(
+        nav.find((a) => a.textContent!.trim() === 'Alert settings')!.search
+      ).to.contain('classic=1');
+      api.restore();
+      invalidateApiCaches();
+
+      setNewConsoleForTest(false);
+      history.replaceState({}, '', '/console/settings/device-fleet?tab=roster');
+      setup();
+      const off = await mount();
+      await waitUntil(() => off.shadowRoot.querySelector('#roster-file'));
+      expect(off.shadowRoot.querySelector('view-header')).to.exist;
+      expect(off.shadowRoot.querySelector('console-route-skeleton')).to.equal(
+        null
+      );
+    });
+
+    it('opens a classic finding link on the device Findings tab, not the fleet detail', async () => {
+      newFrame(['view_device_fleet']);
+      const fp = 'a'.repeat(64);
+      history.replaceState(
+        {},
+        '',
+        `/console/settings/device-fleet?device=fp%3A${fp}&finding=finding-1`
+      );
+      setup(true, ['view_device_fleet']);
+      const pop = sinon.spy();
+      window.addEventListener('popstate', pop);
+      try {
+        const view = await fixture<any>(
+          html`<device-fleet-view></device-fleet-view>`
+        );
+        await view.updateComplete;
+        expect(location.pathname + location.search).to.equal(
+          `/console/devices/${fp}?tab=findings&finding=finding-1`
+        );
+        expect(pop.called).to.equal(true);
+        expect(api.callsTo('/api/v1/fleet/device-fleet/detail')).to.have.length(
+          0
+        );
+      } finally {
+        window.removeEventListener('popstate', pop);
+      }
+    });
   });
 });
