@@ -911,4 +911,61 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     # table; fails_when=the forward repair is dropped or a second head appears.
     observation_repair = script.get_revision("20270220_console_obs_repair")
     assert observation_repair.down_revision == set_repair.revision
-    assert script.get_heads() == [observation_repair.revision]
+    holds = script.get_revision("agent_holds")
+    assert holds.down_revision == observation_repair.revision
+    sessions = script.get_revision("work_16")
+    assert sessions.down_revision == holds.revision
+    console_merge = script.get_revision("20270218_console_merge")
+    assert console_merge.down_revision == sessions.revision
+    reader_revisions = script.get_revision("20270219_reader_revisions")
+    assert reader_revisions.down_revision == console_merge.revision
+    invitation_exact_scope = script.get_revision("20270219_invitation_exact_scope")
+    assert invitation_exact_scope.down_revision == reader_revisions.revision
+    work_07 = script.get_revision("work_07")
+    assert work_07.down_revision == invitation_exact_scope.revision
+    work_28 = script.get_revision("work_28")
+    assert work_28.down_revision == work_07.revision
+    action_receipts = script.get_revision("action_receipts")
+    assert action_receipts.down_revision == work_28.revision
+    evidence_job = script.get_revision("evidence_job")
+    assert evidence_job.down_revision == action_receipts.revision
+    parent = evidence_job.revision
+    for name in (
+        "work_09",
+        "work_36",
+        "work_37",
+        "work_39",
+        "agent_settings",
+        "agent_reservation",
+        "20270219_console_outcome",
+        "20270219_console_plan",
+        "20270220_access_request",
+        "work_13",
+        "work_31",
+        "budget_notice",
+        "compliance_check",
+        "console_views",
+        "briefing_snapshot",
+        "work_08",
+        "account_delete_scope_fks",
+        "message_source",
+        "agent_access_request",
+        "console_proposal_backfill",
+        "extension_load_link",
+        "extension_decision_revision",
+        "flow_creation",
+        "action_plan",
+        "extension_receipt",
+        "discovery_rule",
+        "discovery_review",
+        "contribution",
+        "contribution_quota",
+        "agent_access",
+        # protects=databases already at agent_access gain the observation table.
+        "20270220_console_obs_forward",
+        "delivery_definition",
+        "price_gap_dismissal",
+    ):
+        assert script.get_revision(name).down_revision == parent
+        parent = name
+    assert script.get_heads() == [parent]

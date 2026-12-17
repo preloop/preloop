@@ -122,6 +122,7 @@ from .attention_dismissal import (
     CRUDAttentionDismissal,
     crud_attention_dismissal,
 )
+from . import price_gap
 from .classifier_verdict import (
     CRUDClassifierSegmentState,
     CRUDClassifierVerdict,
@@ -624,6 +625,7 @@ __all__ = [
     "crud_account_milestone",
     "CRUDAttentionDismissal",
     "crud_attention_dismissal",
+    "price_gap",
     "CRUDClassifierSegmentState",
     "CRUDClassifierVerdict",
     "crud_classifier_segment_state",
