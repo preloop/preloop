@@ -1,6 +1,9 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import './flow-view';
+import { ApiError } from '../../api';
+import { FlowEditPreviewError } from '../../flow-edit-api';
+import { readableError } from '../../utils/read-error';
 import { setNewConsoleForTest } from '../../utils/console-preferences';
 import { setConsoleSession } from '../../console-session';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -474,21 +477,43 @@ describe('FlowView in the new console', () => {
     );
   });
 
-  it('says what could not be read instead of the browser network error', async () => {
-    const { readableError } = await import('../../utils/read-error');
-    expect(
-      readableError(
-        new TypeError('Failed to fetch'),
-        'Could not review the change.'
-      )
-    ).to.equal('Could not review the change. The server could not be reached.');
-    expect(readableError(new TypeError('Load failed'), 'X.')).to.equal(
-      'X. The server could not be reached.'
-    );
+  it('adds connection advice for browser network failures', () => {
+    for (const message of [
+      'Failed to fetch',
+      'Load failed',
+      'NetworkError when attempting to fetch resource.',
+      'Network request failed',
+    ]) {
+      expect(readableError(new TypeError(message), 'Could not read.')).to.equal(
+        'Could not read. The server could not be reached.'
+      );
+    }
     expect(readableError(new Error('Flow not found'), 'X.')).to.equal(
       'Flow not found'
     );
     expect(readableError(null, 'X.')).to.equal('X.');
+  });
+
+  it('uses the safe fallback for HTTP failures even with a fetch prefix', () => {
+    const fallback = 'Could not read the flow.';
+    for (const status of [401, 403, 404, 429, 500]) {
+      const error = new ApiError('Failed to fetch flow', status);
+      expect(readableError(error, fallback)).to.equal(fallback);
+    }
+    for (const status of [401, 403, 404, 500]) {
+      const error = new ApiError('Restricted message', status, 'private', {
+        reason: 'Restricted detail',
+      });
+      expect(readableError(error, fallback)).to.equal(fallback);
+    }
+  });
+
+  it('keeps actionable validation feedback and hides denied preview details', () => {
+    const fallback = 'Could not review the change.';
+    const invalid = new FlowEditPreviewError('Choose a model.', 422);
+    const denied = new FlowEditPreviewError('Restricted detail', 403);
+    expect(readableError(invalid, fallback)).to.equal('Choose a model.');
+    expect(readableError(denied, fallback)).to.equal(fallback);
   });
 
   it('announces its title once loaded so a full load can focus it', async () => {
@@ -943,6 +968,48 @@ describe('FlowView in the new console', () => {
     expect(q(el, 'view-header')).to.exist;
     expect(q(el, '[role="tablist"]')).to.equal(null);
   });
+
+  for (const [failure, message] of [
+    [401, 'The server could not complete the request.'],
+    [403, 'This flow is outside your access.'],
+    [500, 'The server could not complete the request.'],
+    [
+      'network',
+      'The flow could not be loaded. The server could not be reached.',
+    ],
+  ] as const) {
+    it(`keeps Back and retry after a Classic flow error (${failure})`, async () => {
+      setNewConsoleForTest(false);
+      let retry = false;
+      fetch = stubApi({
+        flow: () => {
+          if (retry) return json(FLOW);
+          if (failure === 'network') throw new TypeError('Failed to fetch');
+          // Return a 401 to the view without starting a session refresh.
+          const body =
+            failure === 401
+              ? { error: { message: 'Restricted detail' } }
+              : { detail: 'Restricted detail' };
+          return json(body, failure);
+        },
+      });
+      const el = await mount();
+      await waitUntil(() => !!q(el, '[data-flow-load-error]'));
+      const alert = q(el, '[data-flow-load-error]')!;
+      expect(text(alert)).to.equal(
+        `Could not load this flow ${message} Try again`
+      );
+      expect(text(q(el, 'sl-button[href="/console/flows"]'))).to.equal(
+        'Back to flows'
+      );
+      retry = true;
+      alert.querySelector('sl-button')!.click();
+      await waitUntil(
+        () => q(el, 'view-header')?.getAttribute('headerText') === FLOW.name
+      );
+      expect(q(el, '[data-flow-load-error]')).to.equal(null);
+    });
+  }
 });
 
 describe('FlowView Edit flow in the new console', () => {
