@@ -51,6 +51,13 @@ import type {
 import { defaultFlowNotifications } from '../types';
 import { getAgentControlState } from '../utils/agent-control';
 import {
+  eventFilters,
+  gitLabProjectConflict,
+  gitLabProjectIds,
+  parseGitLabProjectIds,
+  updateEventFilters,
+} from '../utils/gitlab-project-filter';
+import {
   DELEGATION_TOOL_NAME,
   callableFlowsErrorEntry,
   callableFlowsFingerprint,
@@ -134,6 +141,13 @@ function ceilingValue(value: number | null | undefined): string {
 /** Matches the API `timeout_seconds` constraint `ge=60, le=86400`. */
 export const FLOW_TIMEOUT_MIN_SECONDS = 60;
 export const FLOW_TIMEOUT_MAX_SECONDS = 86400;
+
+const PROJECT_ID_ERROR =
+  'Enter positive whole numbers up to 9007199254740991, separated by commas. Fill in every ID or clear the field.';
+const PROJECT_TRACKER_ERROR =
+  'Choose an available GitLab tracker to use GitLab project IDs.';
+const PROJECT_CONFLICT_ERROR =
+  'Enter the IDs to keep or clear the field to remove both filters.';
 
 /** Matches the API `approval_window_seconds` constraint `ge=60, le=2592000`. */
 export const APPROVAL_WINDOW_MIN_SECONDS = 60;
@@ -599,6 +613,31 @@ export class PreloopFlowForm extends LitElement {
         height: var(--prompt-resized-height);
       }
 
+      .gitlab-projects {
+        display: block;
+        margin-top: var(--sl-spacing-medium);
+        overflow-wrap: anywhere;
+      }
+      .gitlab-projects::part(form-control-help-text) {
+        color: var(--console-meta-color);
+        line-height: var(--sl-line-height-dense);
+      }
+      .gitlab-projects::part(textarea) {
+        field-sizing: content;
+        min-height: var(--sl-input-height-medium);
+        overflow-wrap: anywhere;
+      }
+      .gitlab-projects [role='alert'] {
+        color: var(--sl-color-danger-700);
+        display: block;
+        font-weight: 600;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .gitlab-projects::part(textarea) {
+          min-height: 44px;
+        }
+      }
+
       .card-header-title {
         display: flex;
         align-items: center;
@@ -810,7 +849,8 @@ export class PreloopFlowForm extends LitElement {
 
   private formFingerprint(): string {
     return JSON.stringify({
-      flow: this.flow,
+      flow: this.draftFlow,
+      gitLabDraft: this.invalidProjectIds,
       ...(this.creation
         ? {
             chatSelected: this.chatSelected,
@@ -1164,6 +1204,36 @@ export class PreloopFlowForm extends LitElement {
   @state()
   private filtersExpanded = false;
 
+  /** Keep partial input out of the numeric config, including across draft restore. */
+  @state() private gitLabDraft?: string;
+  @state() private removedProjectFilter = false;
+  private originalFilters?: Record<string, unknown>;
+
+  /** Preserve the same nested conditions in tab storage, review and save. */
+  private get draftFlow(): Flow {
+    if (!this.originalFilters || !this.flow.trigger_config) return this.flow;
+    return {
+      ...this.flow,
+      trigger_config: updateEventFilters(
+        this.originalFilters,
+        this.flow.trigger_config,
+        this.gitLabDraft !== undefined && this.invalidProjectIds === undefined
+      ),
+    };
+  }
+
+  private get invalidProjectIds(): string | undefined {
+    return this.gitLabDraft !== undefined &&
+      parseGitLabProjectIds(this.gitLabDraft) === null
+      ? this.gitLabDraft
+      : undefined;
+  }
+
+  /** Only the New creation wizard and reviewed editor set these properties. */
+  private get newEditor(): boolean {
+    return Boolean(this.creation || this.reviewChanges);
+  }
+
   @state()
   private runners: RunnerRecord[] = [];
 
@@ -1230,7 +1300,10 @@ export class PreloopFlowForm extends LitElement {
 
   willUpdate(changedProperties: Map<string | number | symbol, unknown>) {
     if (changedProperties.has('flow')) {
-      flattenFilterConditions(this.flow);
+      if (this.newEditor && this.flow?.trigger_config?.filter_conditions) {
+        this.originalFilters = this.flow.trigger_config;
+        this.flow.trigger_config = eventFilters(this.flow.trigger_config);
+      } else flattenFilterConditions(this.flow);
       const flowId = this.flow?.id;
       if (flowId && this.savedTrigger?.flowId !== flowId) {
         this.savedTrigger = { flowId, fingerprint: this.triggerFingerprint() };
@@ -1249,7 +1322,8 @@ export class PreloopFlowForm extends LitElement {
     sessionStorage.setItem(
       'preloop_flow_form_state',
       JSON.stringify({
-        flow: this.flow,
+        flow: this.draftFlow,
+        gitLabDraft: this.invalidProjectIds,
         routingRules: this.routingRules,
         labelRules: this.labelRules,
         triggerType: this.triggerType,
@@ -1322,6 +1396,8 @@ export class PreloopFlowForm extends LitElement {
         const saved = JSON.parse(savedStateStr);
         if (saved && saved.flow) {
           this.flow = saved.flow;
+          if (this.newEditor && typeof saved.gitLabDraft === 'string')
+            this.gitLabDraft = saved.gitLabDraft;
           if (this.creation) {
             this.chatSelected = saved.chatSelected === true;
             this.precheckTouched = saved.precheckTouched === true;
@@ -1452,6 +1528,7 @@ export class PreloopFlowForm extends LitElement {
       if (
         !this.creation &&
         restoredFromOAuth &&
+        !(this.reviewChanges && this.flow.trigger_event_source) &&
         this.triggerType === 'tracker' &&
         this.trackers.length > 0
       ) {
@@ -1480,6 +1557,10 @@ export class PreloopFlowForm extends LitElement {
           this.trackers.some((t) => t.id === returned)
         ) {
           if (returned !== this.flow.trigger_event_source) {
+            if (this.flow.trigger_event_source) {
+              this.clearEventFilters();
+              this.flow.trigger_event_types = undefined;
+            }
             delete this.flow.trigger_organization_id;
             delete this.flow.trigger_project_ids;
           }
@@ -1956,7 +2037,20 @@ export class PreloopFlowForm extends LitElement {
    * clears a previously-saved trigger_config instead of keeping it.
    */
   private clearEventFilters() {
+    if (
+      this.newEditor &&
+      (this.gitLabDraft || gitLabProjectIds(this.flow.trigger_config) !== '')
+    )
+      this.removedProjectFilter = true;
     this.flow.trigger_config = null;
+    this.originalFilters = undefined;
+    if (
+      this.formError === PROJECT_ID_ERROR ||
+      this.formError === PROJECT_CONFLICT_ERROR ||
+      this.formError === PROJECT_TRACKER_ERROR
+    )
+      this.formError = null;
+    this.gitLabDraft = undefined;
     this.filtersExpanded = false;
   }
 
@@ -2004,6 +2098,7 @@ export class PreloopFlowForm extends LitElement {
   private async handleTrackerChange(e: any) {
     const trackerId = e.target.value;
     const previous = this.flow.trigger_event_source;
+    if (this.newEditor && trackerId === previous) return;
     // A tracker's first assignment completes the preset's filter. A change
     // of connection invalidates filters bound to the previous tracker.
     if (trackerId !== previous && (!this.creation || previous)) {
@@ -2709,6 +2804,18 @@ export class PreloopFlowForm extends LitElement {
         );
         return;
       }
+      if (this.newEditor) {
+        const error = this.gitLabFilterError();
+        if (error) {
+          await this.failField(
+            this.gitLabTracker
+              ? '[data-field=gitlab_project_id]'
+              : '[data-field=tracker]',
+            error
+          );
+          return;
+        }
+      }
       if (
         !this.flow.trigger_event_types?.length &&
         !this.triggerUnchangedSinceLoad()
@@ -2844,8 +2951,12 @@ export class PreloopFlowForm extends LitElement {
         trigger_event_types:
           this.flow.trigger_event_types ||
           (fallbackSource ? [fallbackSource] : undefined),
-        trigger_organization_id: this.flow.trigger_organization_id || undefined,
-        trigger_project_ids: this.flow.trigger_project_ids || undefined,
+        trigger_organization_id:
+          this.flow.trigger_organization_id ||
+          (this.reviewChanges ? null : undefined),
+        trigger_project_ids:
+          this.flow.trigger_project_ids ||
+          (this.reviewChanges ? null : undefined),
         // Explicit null (not undefined) so the backend's exclude_unset update
         // path clears a previously-saved schedule_config when the trigger is
         // changed away from Schedule.
@@ -2888,7 +2999,7 @@ export class PreloopFlowForm extends LitElement {
         // Sent only once filters exist on the form. An explicit null (set by
         // clearEventFilters) is forwarded so the backend clears saved filters.
         ...(this.flow.trigger_config !== undefined
-          ? { trigger_config: this.flow.trigger_config }
+          ? { trigger_config: this.draftFlow.trigger_config }
           : {}),
         ...(this.flow.webhook_config !== undefined
           ? {
@@ -2982,8 +3093,10 @@ export class PreloopFlowForm extends LitElement {
       );
       if (pending.length > 0) {
         const outcomes = await Promise.allSettled(pending);
+        // Continue only previews a draft. The review host calls markSaved
+        // after the conditional save, so Back still compares to the original.
         if (
-          !this.creation &&
+          !this.newEditor &&
           !this.formError &&
           outcomes.every((result) => result.status === 'fulfilled')
         )
@@ -4820,7 +4933,11 @@ export class PreloopFlowForm extends LitElement {
     }
     this.trackers = await getTrackers().catch(() => []);
 
-    if (this.triggerType === 'tracker' && this.trackers.length > 0) {
+    if (
+      this.triggerType === 'tracker' &&
+      this.trackers.length > 0 &&
+      !(this.reviewChanges && this.flow.trigger_event_source)
+    ) {
       const newestTracker = this.trackers[this.trackers.length - 1];
       await this.handleTrackerChange({ target: { value: newestTracker.id } });
     }
@@ -5125,6 +5242,9 @@ export class PreloopFlowForm extends LitElement {
 
   private async selectPreset(preset: any) {
     this._customImageValue = undefined;
+    this.gitLabDraft = undefined;
+    this.originalFilters = undefined;
+    this.removedProjectFilter = false;
     const servers = Array.isArray(preset.allowed_mcp_servers)
       ? [...preset.allowed_mcp_servers]
       : [];
@@ -5745,6 +5865,93 @@ export class PreloopFlowForm extends LitElement {
     return trackerType === 'gitlab' ? 'merge request' : 'pull request';
   }
 
+  private get gitLabTracker(): boolean {
+    const tracker = this.trackers.find(
+      (t) => t.id === this.flow.trigger_event_source
+    );
+    return (
+      tracker?.tracker_type?.toLowerCase() === 'gitlab' &&
+      tracker.is_active !== false &&
+      tracker.is_valid !== false
+    );
+  }
+
+  private gitLabFilterError(
+    saved = gitLabProjectIds(this.flow.trigger_config)
+  ): string | null {
+    if (!this.gitLabTracker) {
+      if (saved === '' && !this.gitLabDraft) return null;
+      if (this.creation || this.gitLabDraft !== undefined)
+        return PROJECT_TRACKER_ERROR;
+      return null;
+    }
+    if (saved === null || this.invalidProjectIds !== undefined)
+      return PROJECT_ID_ERROR;
+    if (this.creation && gitLabProjectConflict(this.draftFlow.trigger_config))
+      return PROJECT_CONFLICT_ERROR;
+    return null;
+  }
+
+  private changeGitLabProjects(text: string): void {
+    this.gitLabDraft = text;
+    const ids = parseGitLabProjectIds(text);
+    if (ids === null) return;
+    const config = { ...this.flow.trigger_config };
+    if (ids === undefined) delete config.gitlab_project_id;
+    else {
+      config.gitlab_project_id = ids;
+      this.removedProjectFilter = false;
+    }
+    if (Object.keys(config).length) this.flow.trigger_config = config;
+    else if (this.creation) delete this.flow.trigger_config;
+    else this.flow.trigger_config = null;
+    if (
+      this.formError === PROJECT_ID_ERROR ||
+      this.formError === PROJECT_CONFLICT_ERROR
+    )
+      this.formError = null;
+  }
+
+  /** Matching requires #3303 on the serving build. There is no per-filter feature flag. */
+  private renderGitLabProjects(): TemplateResult | typeof nothing {
+    if (!this.newEditor) return nothing;
+    const saved = gitLabProjectIds(this.flow.trigger_config);
+    const conflict = gitLabProjectConflict(this.draftFlow.trigger_config);
+    if (!this.gitLabTracker) {
+      if (saved === '' && !this.gitLabDraft) return nothing;
+      return html`<p class="gitlab-projects" role="status">
+        GitLab project IDs · ${conflict ?? saved ?? 'Invalid filter'}.
+        ${this.gitLabFilterError(saved) ?? 'The GitLab tracker is unavailable. The filter will stay in place unless you change the trigger source.'}
+      </p>`;
+    }
+    const error = this.gitLabFilterError(saved);
+    return html`<sl-textarea
+      class="gitlab-projects"
+      data-field="gitlab_project_id"
+      label="GitLab project IDs (optional)"
+      rows="1"
+      resize="vertical"
+      spellcheck="false"
+      aria-invalid=${error ? 'true' : 'false'}
+      placeholder="123, 456"
+      .value=${this.gitLabDraft ?? saved ?? 'Invalid saved filter'}
+      @sl-input=${(event: Event) => this.changeGitLabProjects((event.target as SlTextarea).value)}
+    >
+      <span slot="help-text">
+        ${conflict ? html`<span role="alert">${conflict}. ${PROJECT_CONFLICT_ERROR}</span>` : nothing}
+        ${error && error !== PROJECT_CONFLICT_ERROR ? html`<span role="alert">${error}</span>` : nothing}
+        Copy numeric IDs from GitLab and separate them with commas. Preloop
+        UUIDs belong in the project selection. On supported servers, only events
+        from these projects match. Direct runs are unchanged.
+      </span>
+    </sl-textarea>`;
+  }
+
+  private filterLabels(value: unknown): string {
+    if (Array.isArray(value)) return value.join(', ');
+    return this.newEditor && typeof value === 'string' ? value : '';
+  }
+
   private renderEventFilters() {
     const tracker = this.trackers.find(
       (t: any) => t.id === this.flow.trigger_event_source
@@ -5754,7 +5961,9 @@ export class PreloopFlowForm extends LitElement {
     // Check if any filters are defined. trigger_config stays absent until a
     // filter is actually set: the input handlers below create it lazily, so
     // render never mutates it.
-    const hasFilters = Object.keys(this.flow.trigger_config ?? {}).length > 0;
+    const hasFilters = Object.keys(this.flow.trigger_config ?? {}).some(
+      (key) => !this.newEditor || key !== 'gitlab_project_id'
+    );
 
     // Show filters if expanded or if any filter is already defined
     const showFilters = this.filtersExpanded || hasFilters;
@@ -5880,7 +6089,7 @@ export class PreloopFlowForm extends LitElement {
                   <sl-input
                     label="Labels (comma-separated)"
                     placeholder="e.g. bug, critical, backend"
-                    .value=${(this.flow.trigger_config?.labels as string[])?.join(', ') || ''}
+                    .value=${this.filterLabels(this.flow.trigger_config?.labels)}
                     @sl-input=${(e: any) => {
                       if (!this.flow.trigger_config)
                         this.flow.trigger_config = {};
@@ -5902,12 +6111,7 @@ export class PreloopFlowForm extends LitElement {
                   <sl-input
                     label="Issue must also carry all of these labels"
                     placeholder="e.g. complexity:low"
-                    .value=${
-                      (
-                        this.flow.trigger_config?.labels_all as
-                          string[] | undefined
-                      )?.join(', ') || ''
-                    }
+                    .value=${this.filterLabels(this.flow.trigger_config?.labels_all)}
                     @sl-input=${(e: any) => {
                       if (!this.flow.trigger_config)
                         this.flow.trigger_config = {};
@@ -6776,7 +6980,7 @@ export class PreloopFlowForm extends LitElement {
                               <sl-select
                                 label="Tracker"
                                 data-field="tracker"
-                                required
+                                ?required=${!this.reviewChanges || !this.triggerUnchangedSinceLoad()}
                                 placeholder="Select a tracker"
                                 .value=${this.flow.trigger_event_source || ''}
                                 @sl-change=${this.handleTrackerChange}
@@ -6923,8 +7127,18 @@ export class PreloopFlowForm extends LitElement {
                               )}
                             </sl-select>
                           </div>
+                          ${this.flow.trigger_event_source ? this.renderGitLabProjects() : nothing}
                           ${this.flow.trigger_event_source ? this.renderEventFilters() : nothing}
                         `
+          }
+          ${
+            this.removedProjectFilter
+              ? html`<p role="status">
+                  Changing the source cleared the previous event filters,
+                  including GitLab project IDs. Check which events can now start
+                  this flow.
+                </p>`
+              : nothing
           }
           ${this.renderPrecheckSection()}
         </sl-card>

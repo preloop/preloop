@@ -1,10 +1,12 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import './flow-view';
-import { ApiError } from '../../api';
-import { FlowEditPreviewError } from '../../flow-edit-api';
-import { readableError } from '../../utils/read-error';
-import { setNewConsoleForTest } from '../../utils/console-preferences';
+import {
+  isNewConsole,
+  resetConsolePreferencesForTest,
+  setConsoleFramesAvailable,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { setConsoleSession } from '../../console-session';
 import { ConsoleReadCache } from '../../console-read-cache';
 import type { FlowView } from './flow-view';
@@ -43,6 +45,8 @@ const RUNS = [
 ];
 
 interface Api {
+  trackers?: unknown[] | 'denied';
+  preference?: false | null | 'failed';
   flow?: Record<string, unknown> | (() => Response | Promise<Response>);
   cost?: (url: URL) => Response | Promise<Response>;
   runs?: (url: URL) => { rows: unknown[]; total: number | null };
@@ -69,6 +73,18 @@ function stubApi(api: Api = {}) {
     .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input.toString(), window.location.origin);
       const path = url.pathname;
+      if (path.endsWith('/console/me'))
+        return api.preference === 'failed'
+          ? json({}, 503)
+          : json({
+              scope: 'test',
+              revision: 'one',
+              new_console: api.preference,
+            });
+      if (path.endsWith('/trackers'))
+        return api.trackers === 'denied'
+          ? json({}, 403)
+          : json(api.trackers ?? []);
       if (path.endsWith('/auth/users/me')) {
         if (api.profileReady) await api.profileReady;
         return json({
@@ -1021,6 +1037,290 @@ describe('FlowView Edit flow in the new console', () => {
     samples: [],
     unknowns: [],
   };
+
+  const gitlab = {
+    id: 'tracker-1',
+    tracker_type: 'gitlab',
+    name: 'Development',
+  };
+  const tracked = {
+    ...FLOW,
+    trigger_event_source: gitlab.id,
+    trigger_event_types: ['merge_request_opened'],
+    trigger_project_ids: ['00000000-0000-4000-8000-000000000001'],
+    trigger_config: {
+      labels_all: ['ready'],
+      filter_conditions: {
+        gitlab_project_id: [123],
+        draft: false,
+        extra: { match: true },
+      },
+    },
+  };
+  const filter = '[data-field="gitlab_project_id"]';
+
+  it('shows both conflicting limits on Activity and Setup but refuses a reader’s edit link', async () => {
+    fetch = stubApi({
+      permissions: ['view_flows'],
+      trackers: [gitlab],
+      flow: {
+        ...tracked,
+        trigger_config: { ...tracked.trigger_config, gitlab_project_id: 789 },
+      },
+    });
+    for (const [search, selector] of [
+      ['', '[data-testid=flow-facts]'],
+      ['?tab=setup', '[data-flow-details]'],
+    ]) {
+      const el = await mount(search);
+      await waitUntil(() =>
+        text(q(el, selector)).includes('Conflicting filters')
+      );
+      expect(text(q(el, selector)))
+        .contains('123')
+        .and.contains('789');
+      expect(q(el, 'preloop-flow-form')).null;
+      el.remove();
+    }
+    const denied = await mount('?edit=true');
+    await waitUntil(() =>
+      text(q(denied, '[role=alert]')).includes('cannot be edited')
+    );
+    expect(q(denied, 'preloop-flow-form')).null;
+  });
+
+  it('keeps saved IDs visible but read-only when tracker access fails', async () => {
+    fetch = stubApi({ flow: tracked, trackers: 'denied' });
+    const el = await mount('?edit=true');
+    await waitUntil(
+      () =>
+        !!q(el, 'preloop-flow-form')?.shadowRoot?.querySelector(
+          '[data-reference-lists-warning]'
+        )
+    );
+    const form = q(el, 'preloop-flow-form')!;
+    expect(q(form, filter)).null;
+    expect(text(q(form, '.gitlab-projects'))).contains('123');
+    expect(text(q(form, '.gitlab-projects'))).contains('unavailable');
+  });
+
+  for (const preference of [false, null, 'failed'] as const) {
+    it(`keeps Classic GitLab controls and readback for preference ${preference}`, async () => {
+      resetConsolePreferencesForTest();
+      fetch = stubApi({ flow: tracked, trackers: [gitlab], preference });
+      await setConsoleFramesAvailable(true);
+      const el = await mount('?edit=true');
+      await waitUntil(
+        () =>
+          !!q(el, 'preloop-flow-form')?.shadowRoot?.querySelector(
+            '[data-field=events]'
+          )
+      );
+      expect(q(q(el, 'preloop-flow-form')!, filter)).null;
+      el.remove();
+      const detail = await mount('?tab=setup');
+      await waitUntil(() => !!q(detail, '[data-flow-details]'));
+      expect(text(q(detail, '[data-flow-details]'))).not.contains(
+        'GitLab project IDs'
+      );
+      expect(isNewConsole()).false;
+      expect(fetch.getCalls().some(({ args }) => args[1]?.method === 'PATCH'))
+        .false;
+    });
+  }
+
+  it('keeps the saved filter out of unrelated edits, then reviews, saves and reopens IDs', async () => {
+    const previews: Record<string, unknown>[] = [];
+    let saved: Record<string, unknown> = {};
+    fetch = stubApi({
+      flow: () => json({ ...tracked, ...saved }),
+      trackers: [gitlab],
+      preview: (init) => {
+        const changes = JSON.parse(String(init.body)).changes;
+        previews.push(changes);
+        return json({
+          ...REVIEW,
+          changes: [
+            {
+              field: 'description',
+              before: null,
+              after: 'Updated',
+              kind: 'added',
+            },
+            ...(changes.trigger_config
+              ? [
+                  {
+                    field: 'trigger_config.filter_conditions',
+                    before: tracked.trigger_config.filter_conditions,
+                    after: changes.trigger_config.filter_conditions,
+                    kind: 'changed',
+                  },
+                ]
+              : []),
+          ],
+        });
+      },
+      save: (init) => {
+        saved = JSON.parse(String(init.body));
+        return json({ ...tracked, ...saved, revision: 5 });
+      },
+    });
+    const el = await mount('?edit=true');
+    await waitUntil(() => !!(q(el, 'preloop-flow-form') as any)?.formSnapshot);
+    const form = q(el, 'preloop-flow-form')!;
+    const input = q(form, filter) as HTMLTextAreaElement;
+    expect(input?.value).equal('123');
+    const description = q(
+      form,
+      'sl-textarea[label="Description"]'
+    ) as HTMLTextAreaElement;
+    description.value = 'Updated';
+    description.dispatchEvent(new CustomEvent('sl-input'));
+    q(form, 'sl-button[type=submit]')!.click();
+    await waitUntil(() => !!q(el, '[data-edit-step="2"] .gitlab-projects'));
+    expect(previews[0]).deep.equal({ description: 'Updated' });
+    expect(text(q(el, '[data-edit-step="2"]'))).contains('123');
+    q(el, '[data-edit-step="2"] sl-button')!.click();
+    await el.updateComplete;
+    input.value = '234, 567';
+    input.dispatchEvent(new CustomEvent('sl-input'));
+    q(form, 'sl-button[type=submit]')!.click();
+    await waitUntil(() => !!q(el, '[data-edit-step="2"] .gitlab-projects'));
+    expect(text(q(el, '[data-edit-step="2"]'))).contains('234, 567');
+    expect(text(q(q(el, 'flow-edit-review')!, '[data-testid=edit-changes]')))
+      .contains('GitLab project IDs')
+      .and.contains('234, 567');
+    q(el, '[data-testid=edit-save]')!.click();
+    await waitUntil(() => !!q(el, '[data-edit-step="3"]'));
+    expect(previews[1]).deep.equal(previews[2]).and.deep.equal(saved);
+    expect(saved).deep.equal({
+      description: 'Updated',
+      trigger_config: {
+        labels_all: ['ready'],
+        filter_conditions: {
+          draft: false,
+          extra: { match: true },
+          gitlab_project_id: [234, 567],
+        },
+      },
+    });
+    el.remove();
+    const detail = await mount('?tab=setup');
+    await waitUntil(() => !!q(detail, '[data-flow-details]'));
+    expect(text(q(detail, '[data-flow-details]'))).contains(
+      'GitLab project IDs 234, 567'
+    );
+    detail.remove();
+    const again = await mount('?edit=true');
+    await waitUntil(
+      () => !!q(again, 'preloop-flow-form')?.shadowRoot?.querySelector(filter)
+    );
+    expect(
+      (q(q(again, 'preloop-flow-form')!, filter) as HTMLTextAreaElement).value
+    ).equal('234, 567');
+  });
+
+  it('calls out removal of the final restriction before clearing it on save', async () => {
+    let saved: unknown;
+    const config = { gitlab_project_id: 123 };
+    fetch = stubApi({
+      flow: { ...tracked, trigger_config: config },
+      trackers: [gitlab],
+      preview: () =>
+        json({
+          ...REVIEW,
+          changes: [
+            {
+              field: 'trigger_config',
+              before: config,
+              after: null,
+              kind: 'changed',
+            },
+          ],
+        }),
+      save: (init) => {
+        saved = JSON.parse(String(init.body));
+        return json({ ...tracked, trigger_config: null, revision: 5 });
+      },
+    });
+    const el = await mount('?edit=true');
+    await waitUntil(
+      () => !!q(el, 'preloop-flow-form')?.shadowRoot?.querySelector(filter)
+    );
+    const form = q(el, 'preloop-flow-form')!;
+    const field = q(form, filter) as HTMLTextAreaElement;
+    field.value = '';
+    field.dispatchEvent(new CustomEvent('sl-input'));
+    q(form, 'sl-button[type=submit]')!.click();
+    await waitUntil(() => !!q(el, '[data-edit-step="2"] .gitlab-projects'));
+    expect(text(q(el, '[data-edit-step="2"]'))).contains(
+      'removes the GitLab project ID filter'
+    );
+    expect(saved).undefined;
+    q(el, '[data-testid=edit-save]')!.click();
+    await waitUntil(() => !!q(el, '[data-edit-step="3"]'));
+    expect(saved).deep.equal({ trigger_config: null });
+  });
+
+  it('keeps the ID draft through a stale comparison and a refused save', async () => {
+    let revision = 4;
+    const writes: unknown[] = [];
+    fetch = stubApi({
+      trackers: [gitlab],
+      flow: () =>
+        json({
+          ...tracked,
+          revision,
+          trigger_config: { gitlab_project_id: 123 },
+        }),
+      preview: (init) =>
+        new Headers(init.headers).get('If-Match') !== `"${revision}"`
+          ? json({}, 412)
+          : json({
+              ...REVIEW,
+              revision,
+              changes: [
+                {
+                  field: 'trigger_config.gitlab_project_id',
+                  before: 123,
+                  after: 456,
+                  kind: 'changed',
+                },
+              ],
+            }),
+      save: (init) => {
+        writes.push(JSON.parse(String(init.body)));
+        return json({ detail: 'Could not save.' }, 422);
+      },
+    });
+    const el = await mount('?edit=true');
+    await waitUntil(
+      () => !!q(el, 'preloop-flow-form')?.shadowRoot?.querySelector(filter)
+    );
+    const form = q(el, 'preloop-flow-form')!;
+    const input = q(form, filter) as HTMLTextAreaElement;
+    input.value = '456';
+    input.dispatchEvent(new CustomEvent('sl-input'));
+    revision = 5;
+    q(form, 'sl-button[type=submit]')!.click();
+    await waitUntil(
+      () =>
+        !!q(el, 'flow-edit-review')?.shadowRoot?.querySelector(
+          '[data-testid=edit-stale]'
+        )
+    );
+    expect(writes).empty;
+    const review = q(el, 'flow-edit-review')!;
+    q(review, 'sl-button')!.click();
+    await waitUntil(() => text(q(el, '[data-edit-step="2"]')).includes('456'));
+    q(el, '[data-testid=edit-save]')!.click();
+    await waitUntil(() => !!q(review, '[data-testid=edit-error]'));
+    expect(writes).deep.equal([{ trigger_config: { gitlab_project_id: 456 } }]);
+    q(el, '[data-edit-step="2"] sl-button')!.click();
+    await el.updateComplete;
+    expect((q(form, filter) as HTMLTextAreaElement).value).equal('456');
+    expect(q(el, '[data-edit-step="3"]')).null;
+  });
 
   async function continueFrom(el: FlowView, draft: Record<string, unknown>) {
     await waitUntil(() => q(el, 'preloop-flow-form'));

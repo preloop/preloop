@@ -6,6 +6,7 @@ import './what-this-allows';
 import { diffLines } from '../utils/line-diff';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
+  describeFilterChange,
   fieldLabel,
   RUN_INPUT_FIELDS,
   valueText,
@@ -179,7 +180,7 @@ export class FlowEditReviewStep extends LitElement {
         Nothing changed.
       </p>`;
     return html`<ul data-testid="edit-changes">
-      ${review.changes.map(
+      ${review.changes.map(describeFilterChange).map(
         (change) =>
           html`<li data-field=${change.field}>
             <span class="label">${fieldLabel(change.field)}</span>
