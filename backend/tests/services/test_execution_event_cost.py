@@ -24,6 +24,7 @@ from preloop.services.execution_event_cost import (
     EventAccess,
     ExecutionRecipient,
     without_execution_cost,
+    without_result_cost,
 )
 from preloop.services.websocket_manager import SessionStreamFilter, WebSocketManager
 from preloop.utils import permissions
@@ -232,22 +233,29 @@ async def test_current_role_and_own_work_scope(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"response": {"usage": {"total_tokens": 23, "cost": "0.42"}}},
+        {"invoice_usd": 12, "budget": {"hours": 4}},
+    ],
+)
 async def test_nested_status_requires_current_membership(
     db_session: Session,
     manager: WebSocketManager,
     test_user: models.User,
     event: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
+    result: dict[str, Any],
 ) -> None:
     """A result-only update still needs a scoped run and an active reader."""
     monkeypatch.setattr(auth_revocation, "publish_realtime", MagicMock())
     monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     _, sink = await _connect(manager, test_user)
-    usage = {"total_tokens": 23, "cost": "0.42"}
     frame = {
         **event,
         "type": "status_update",
-        "payload": {"result": {"response": {"usage": usage}}},
+        "payload": {"result": result},
     }
     account = event["account_id"]
     for fields in ({"execution_id": None}, {"flow_execution_id": str(uuid4())}):
@@ -568,6 +576,30 @@ def test_status_metering_in_provider_envelopes() -> None:
                 },
             },
         }
+
+
+def test_result_metering_keeps_application_currency_and_counters() -> None:
+    """Scope provider-specific prices to metering, including token breakdowns."""
+    data = {"usage": {"hours": 3, "invoice_usd": 4}, "budget": 3}
+    counters = {"input_tokens": 10, "input_tokens_details": {"cached_tokens": 2}}
+    result = {
+        "data": [data],
+        "usage": {
+            **counters,
+            "input_tokens_details": {"cached_tokens": 2, "cost": "0"},
+            "provider_fee_usd": 0.1,
+        },
+        "budget": {"hours": 3, "flow_current_spend_usd": 0, "flow_limit_usd": 1},
+        "execution_limits": {"max_usd": 1, "max_turns": 2},
+        "cost_usd": None,
+        "estimated_cost": 0,
+    }
+    assert without_result_cost(result) == {
+        "data": [data],
+        "usage": counters,
+        "budget": {"hours": 3},
+        "execution_limits": {"max_turns": 2},
+    }
 
 
 def test_tree_stop_keeps_outcomes() -> None:

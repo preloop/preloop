@@ -5,6 +5,7 @@ import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import { visibleEvent, visibleExecution } from './execution-cost';
 import './flow-execution-view';
 import './flow-executions-view';
 import type { FlowExecutionView } from './flow-execution-view';
@@ -306,6 +307,14 @@ describe('execution cost access', () => {
       session(allowed ? full : ['view_flows']);
       const ordinary = {
         cost: 'label',
+        invoice_usd: 12,
+        budget: { hours: 4 },
+        usage: 'indoor',
+        data: [{ refund_usd: 3 }],
+        choices: [{ invoice_usd: 8 }],
+        request: { max_usd: 5, budget: 4 },
+        spend: { cost_usd: 10, limit_usd: 15, source: 'gateway' },
+        report_markdown: 'Invoice total $12',
         text: 'The cost is an input',
         tool_calls: [{ arguments: { cost: 23 } }],
       };
@@ -343,6 +352,73 @@ describe('execution cost access', () => {
       expect(view.logs[1]).to.deep.equal({ ...event, seq: 1, payload });
       expect(view.execution.result).to.deep.equal(visible);
       expect(result.response.usage.cost).to.equal(0.45);
+    });
+
+    it(`keeps report content and counters on a result-only update (cost access=${allowed})`, () => {
+      const ordinary = {
+        schema: 'preloop.delivery_report/v1',
+        invoice_usd: 12,
+        cost: '123',
+        usage: { rent_usd: 4 },
+        summary: { shipped: 1 },
+      };
+      const spend = {
+        total_tokens: 15,
+        source: 'gateway',
+        skipped_for_budget: ['example/app#2'],
+      };
+      const result = {
+        ...ordinary,
+        spend: { ...spend, cost_usd: 0, limit_usd: 7 },
+        shipped: [{ ref: 'example/app#1', cost_usd: 0.25 }],
+        delta: { previous_report: { shipped: 2, spend_usd: 1.5 } },
+        report_markdown: '## What this run spent\n\n$0.00 of a $7.00 ceiling.',
+        choices: [{ delta: { usage: { total_tokens: 15, cost: '0' } } }],
+        stream_events: [
+          {
+            data: {
+              usage: {
+                total_cost_usd: 0,
+                provider_fee_usd: 0,
+                input_tokens: 10,
+                input_tokens_details: { cached_tokens: 2, cost: '0' },
+              },
+            },
+          },
+        ],
+      };
+      const limited = {
+        ...ordinary,
+        spend,
+        shipped: [{ ref: 'example/app#1' }],
+        delta: { previous_report: { shipped: 2 } },
+        choices: [{ delta: { usage: { total_tokens: 15 } } }],
+        stream_events: [
+          {
+            data: {
+              usage: {
+                input_tokens: 10,
+                input_tokens_details: { cached_tokens: 2 },
+              },
+            },
+          },
+        ],
+      };
+      const expected = allowed ? result : limited;
+      const event = { type: 'status_update', payload: { result } };
+      expect(visibleEvent(event, allowed).payload.result).to.deep.equal(
+        expected
+      );
+      expect(visibleExecution({ result }, allowed).result).to.deep.equal(
+        expected
+      );
+      expect(
+        visibleExecution({ result, cost_withheld: true }, allowed).result
+      ).to.deep.equal(limited);
+      expect(visibleExecution({ result: limited }, false).result).to.deep.equal(
+        limited
+      );
+      expect(result.spend.cost_usd).to.equal(0);
     });
   }
 

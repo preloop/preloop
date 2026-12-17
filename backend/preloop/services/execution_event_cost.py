@@ -19,6 +19,7 @@ from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_BUDGET_HEALTH,
     ACCOUNT_TOPIC_GATEWAY_ACTIVITY,
 )
+from preloop.services.delivery_report import REPORT_SCHEMA
 from preloop.services.execution_realtime import LIFECYCLE_TYPES
 from preloop.services.member_scope import can_view_others_work
 from preloop.services.realtime_visibility import shareable_event_links
@@ -71,13 +72,106 @@ _GATEWAY_FIELDS = _USAGE_FIELDS | {
     "data",
     "choices",
 }
-_GATEWAY_EVENT_FIELDS = _GATEWAY_FIELDS | {
-    "meta_data",
+_TOKEN_DETAILS = {
     "prompt_tokens_details",
     "completion_tokens_details",
     "input_tokens_details",
     "output_tokens_details",
 }
+_GATEWAY_EVENT_FIELDS = _GATEWAY_FIELDS | _TOKEN_DETAILS | {"meta_data"}
+_TOKEN_FIELDS = _TOKEN_DETAILS | {
+    "input_tokens",
+    "output_tokens",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "promptTokenCount",
+    "candidatesTokenCount",
+    "totalTokenCount",
+}
+
+# An agent artifact can mix application fields with a provider response.
+# Unlike a gateway event, neither a USD suffix nor a budget identifies a meter.
+_RESULT_COST_FIELDS = (_COST_FIELDS - {"budget"}) | {
+    "cost_usd",
+    "total_cost_usd",
+    "estimated_cost_usd",
+    "total_estimated_cost_usd",
+    "api_equivalent_cost_usd",
+    "own_cost_usd",
+    "tree_cost_usd",
+    "preloop.ai/cost",
+}
+_BUDGET_AMOUNTS = {
+    "max_usd",
+    "limit_usd",
+    "max_cost_usd",
+    "spent_usd",
+    "estimated_request_cost_usd",
+    "account_current_spend_usd",
+    "account_estimated_total_usd",
+    "account_limit_usd",
+    "account_soft_limit_usd",
+    "flow_current_spend_usd",
+    "flow_estimated_total_usd",
+    "flow_limit_usd",
+    "flow_soft_limit_usd",
+    "trial_hosted_model_limit_usd",
+    "trial_hosted_model_current_spend_usd",
+    "trial_hosted_model_estimated_total_usd",
+}
+
+
+def _result_value(value: Any, field: str) -> Any:
+    """Follow provider envelopes, never request settings, tools or arbitrary keys."""
+    if isinstance(value, list):
+        return [_result_value(item, field) for item in value]
+    if not isinstance(value, dict):
+        return value
+    # Keep provider-specific amount filtering inside actual token usage.
+    metered = field in _USAGE_FIELDS and not _TOKEN_FIELDS.isdisjoint(value)
+    public: dict[str, Any] = {}
+    for key, item in value.items():
+        if key == "cost" and not field and isinstance(item, str):
+            public[key] = item
+        elif key in _RESULT_COST_FIELDS:
+            continue
+        elif metered and (key.endswith("_usd") or key == "budget"):
+            continue
+        elif metered and key in _TOKEN_DETAILS:
+            public[key] = _without_amounts(item, _GATEWAY_EVENT_FIELDS)
+        elif field in {"budget", "execution_limits"} and key in _BUDGET_AMOUNTS:
+            continue
+        elif key in _GATEWAY_FIELDS or key == "budget":
+            public[key] = _result_value(item, key)
+        else:
+            public[key] = item
+    return public
+
+
+def _without_report_cost(report: dict[str, Any]) -> None:
+    """Remove only the finalized Delivery Report's structured and rendered spend."""
+    spend = report.get("spend")
+    if not isinstance(spend, dict) or spend.get("source") != "gateway":
+        return
+    report["spend"] = {
+        k: v for k, v in spend.items() if k not in {"cost_usd", "limit_usd"}
+    }
+    # The finalizer renders the price and ceiling into this derived copy.
+    report.pop("report_markdown", None)
+    delta = report.get("delta")
+    if isinstance(delta, dict) and isinstance(delta.get("previous_report"), dict):
+        previous = delta["previous_report"].copy()
+        previous.pop("spend_usd", None)
+        report["delta"] = {**delta, "previous_report": previous}
+    shipped = report.get("shipped")
+    if isinstance(shipped, list):
+        report["shipped"] = [
+            {k: v for k, v in change.items() if k != "cost_usd"}
+            if isinstance(change, dict)
+            else change
+            for change in shipped
+        ]
 
 
 def _without_amounts(value: Any, envelopes: set[str]) -> Any:
@@ -115,7 +209,10 @@ def without_result_cost(result: dict[str, Any]) -> dict[str, Any]:
     The artifact can have its own text label called cost. Inside a provider
     usage envelope the same key is a charge, even when encoded as a string.
     """
-    return _project_fields(result, _GATEWAY_FIELDS, source="result")
+    public: dict[str, Any] = _result_value(result, "")
+    if result.get("schema") == REPORT_SCHEMA:
+        _without_report_cost(public)
+    return public
 
 
 @dataclass(frozen=True)
@@ -221,7 +318,7 @@ def without_execution_cost(event: dict[str, Any]) -> dict[str, Any]:
         fields = _GATEWAY_EVENT_FIELDS
     elif kind in LIFECYCLE_TYPES or kind == "milestone":
         fields = _USAGE_FIELDS
-    public = _without_amounts(event, fields)
+    public: dict[str, Any] = _without_amounts(event, fields)
     payload = event.get("payload")
     if isinstance(payload, dict):
         body = (
@@ -237,7 +334,18 @@ def without_execution_cost(event: dict[str, Any]) -> dict[str, Any]:
             if isinstance(message, str):
                 body["message"] = message.partition("; tree cost ")[0]
         public["payload"] = body
-    return event if public == event else public
+    if public != event:
+        return public
+    if kind == "status_update" and isinstance(payload, dict):
+        result = payload.get("result")
+        # Both relays use object identity to trigger fresh membership, scope
+        # and credential checks. Keep that boundary even when a formerly
+        # masked application field now survives in both copies.
+        if isinstance(result, dict) and result != _project_fields(
+            result, _GATEWAY_FIELDS, source="result"
+        ):
+            return public
+    return event
 
 
 @dataclass(frozen=True)

@@ -40,7 +40,7 @@ export function visibleExecution<T extends PricedRun>(
   const table = details?._children_prompt;
   const projected = {
     ...row,
-    ...(row.result != null && { result: withoutCharges(row.result, 'result') }),
+    ...(row.result != null && { result: withoutResultCost(row.result) }),
     cost_withheld: true,
     estimated_cost: null,
     cost_priced_at: null,
@@ -85,6 +85,8 @@ const chargeKeys = new Set([
   'estimated_cost',
   'total_estimated_cost',
   'estimated_cost_usd',
+  'total_estimated_cost_usd',
+  'total_cost_usd',
   'cost',
   'cost_usd',
   'cost_details',
@@ -104,14 +106,7 @@ const chargeKeys = new Set([
   'tree_cost_usd',
   'own_cost_usd',
 ]);
-const envelopes = new Set([
-  'stream_events',
-  'response',
-  'choices',
-  'result',
-  'message',
-  'delta',
-  'data',
+const usageFields = new Set([
   'usage',
   'token_usage',
   'usage_metadata',
@@ -119,33 +114,129 @@ const envelopes = new Set([
   'usageMetadata',
   'resume_totals',
   'execution_limits',
+]);
+const envelopes = new Set([
+  ...usageFields,
+  'stream_events',
+  'response',
+  'choices',
+  'result',
+  'message',
+  'delta',
+  'data',
   'children',
   '_stop_coverage',
 ]);
+const tokenDetails = new Set([
+  'prompt_tokens_details',
+  'completion_tokens_details',
+  'input_tokens_details',
+  'output_tokens_details',
+]);
+const tokenFields = new Set([
+  ...tokenDetails,
+  'input_tokens',
+  'output_tokens',
+  'prompt_tokens',
+  'completion_tokens',
+  'total_tokens',
+  'promptTokenCount',
+  'candidatesTokenCount',
+  'totalTokenCount',
+]);
 
-function withoutCharges(
-  value: unknown,
-  context?: 'status' | 'result'
-): unknown {
+// Match the server's artifact projection on older detail and status responses.
+// A budget can also be part of the application document.
+const budgetAmounts = new Set([
+  'max_usd',
+  'limit_usd',
+  'max_cost_usd',
+  'spent_usd',
+  'estimated_request_cost_usd',
+  'account_current_spend_usd',
+  'account_estimated_total_usd',
+  'account_limit_usd',
+  'account_soft_limit_usd',
+  'flow_current_spend_usd',
+  'flow_estimated_total_usd',
+  'flow_limit_usd',
+  'flow_soft_limit_usd',
+  'trial_hosted_model_limit_usd',
+  'trial_hosted_model_current_spend_usd',
+  'trial_hosted_model_estimated_total_usd',
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function withoutResultCost(value: unknown, field = ''): unknown {
+  if (Array.isArray(value))
+    return value.map((item) => withoutResultCost(item, field));
+  if (!isRecord(value)) return value;
+  const metered =
+    usageFields.has(field) &&
+    Object.keys(value).some((key) => tokenFields.has(key));
+  const result = { ...value };
+  for (const [key, item] of Object.entries(value)) {
+    if (!field && key === 'cost' && typeof item === 'string') continue;
+    if (key === 'budget' && !metered) {
+      result[key] = withoutResultCost(item, key);
+    } else if (
+      chargeKeys.has(key) ||
+      (metered && key.endsWith('_usd')) ||
+      ((field === 'budget' || field === 'execution_limits') &&
+        budgetAmounts.has(key))
+    ) {
+      delete result[key];
+    } else if (metered && tokenDetails.has(key)) {
+      result[key] = withoutCharges(item);
+    } else if (envelopes.has(key)) {
+      result[key] = withoutResultCost(item, key);
+    }
+  }
+  if (!field && result.schema === 'preloop.delivery_report/v1') {
+    removeReportCost(result);
+  }
+  return result;
+}
+
+function removeReportCost(result: Record<string, unknown>): void {
+  const { spend, delta, shipped } = result;
+  if (!isRecord(spend) || spend.source !== 'gateway') return;
+  const counters = { ...spend };
+  delete counters.cost_usd;
+  delete counters.limit_usd;
+  result.spend = counters;
+  delete result.report_markdown;
+  if (isRecord(delta) && isRecord(delta.previous_report)) {
+    const previous = { ...delta.previous_report };
+    delete previous.spend_usd;
+    result.delta = { ...delta, previous_report: previous };
+  }
+  if (Array.isArray(shipped)) {
+    result.shipped = shipped.map((change) => {
+      if (!isRecord(change)) return change;
+      const copy = { ...change };
+      delete copy.cost_usd;
+      return copy;
+    });
+  }
+}
+
+function withoutCharges(value: unknown, context?: 'status'): unknown {
   if (Array.isArray(value)) return value.map((item) => withoutCharges(item));
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(
     Object.entries(value)
-      .filter(
-        ([key, item]) =>
-          (context === 'result' &&
-            key === 'cost' &&
-            typeof item === 'string') ||
-          (!chargeKeys.has(key) && !key.endsWith('_usd'))
-      )
+      .filter(([key]) => !chargeKeys.has(key) && !key.endsWith('_usd'))
       .map(([key, item]) => [
         key,
-        envelopes.has(key)
-          ? withoutCharges(
-              item,
-              context === 'status' && key === 'result' ? 'result' : undefined
-            )
-          : item,
+        context === 'status' && key === 'result'
+          ? withoutResultCost(item)
+          : envelopes.has(key)
+            ? withoutCharges(item)
+            : item,
       ])
   );
 }
