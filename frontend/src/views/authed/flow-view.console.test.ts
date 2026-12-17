@@ -1,6 +1,12 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import './flow-view';
+import { ApiError, invalidateUserProfileCache } from '../../api';
+import { Router } from '../../router';
+import type { PreloopFlowForm } from '../../components/preloop-flow-form';
+import { FlowEditPreviewError } from '../../flow-edit-api';
+import { readableError } from '../../utils/read-error';
 import {
   isNewConsole,
   resetConsolePreferencesForTest,
@@ -53,6 +59,7 @@ interface Api {
   permissions?: string[];
   profileReady?: Promise<void>;
   preview?: (init: RequestInit) => Response | Promise<Response>;
+  create?: (init: RequestInit) => Response;
   save?: (init: RequestInit) => Response;
 }
 
@@ -102,6 +109,8 @@ function stubApi(api: Api = {}) {
       }
       if (path === '/api/v1/flows/flow-1/edit-preview')
         return api.preview!(init!);
+      if (path === '/api/v1/flows' && init?.method === 'POST')
+        return api.create!(init);
       if (path === '/api/v1/flows/flow-1' && init?.method === 'PUT')
         return api.save!(init);
       if (path === '/api/v1/flows/flow-1') {
@@ -125,10 +134,11 @@ function stubApi(api: Api = {}) {
     });
 }
 
-async function mount(search = ''): Promise<FlowView> {
-  window.history.replaceState(null, '', `/console/flows/flow-1${search}`);
+async function mount(search = '', create = false): Promise<FlowView> {
+  const path = create ? 'new' : 'flow-1';
+  window.history.replaceState(null, '', `/console/flows/${path}${search}`);
   const el = document.createElement('flow-view') as FlowView;
-  el.onBeforeEnter({ params: { flowId: 'flow-1' }, search });
+  el.onBeforeEnter({ params: create ? {} : { flowId: path }, search });
   return fixture<FlowView>(html`${el}`);
 }
 
@@ -1006,10 +1016,11 @@ describe('FlowView in the new console', () => {
   }
 });
 
-describe('FlowView Edit flow in the new console', () => {
+describe('FlowView flow editors', () => {
   let fetch: sinon.SinonStub;
 
   beforeEach(() => {
+    invalidateUserProfileCache();
     localStorage.setItem('accessToken', 'test-token');
     setNewConsoleForTest(true);
   });
@@ -1110,24 +1121,250 @@ describe('FlowView Edit flow in the new console', () => {
       fetch = stubApi({ flow: tracked, trackers: [gitlab], preference });
       await setConsoleFramesAvailable(true);
       const el = await mount('?edit=true');
-      await waitUntil(
-        () =>
-          !!q(el, 'preloop-flow-form')?.shadowRoot?.querySelector(
-            '[data-field=events]'
-          )
-      );
-      expect(q(q(el, 'preloop-flow-form')!, filter)).null;
+      const field = q(await classicForm(el), filter) as HTMLTextAreaElement;
+      expect(field?.value).equal('123');
+      expect(field.getBoundingClientRect().height).greaterThan(0);
       el.remove();
       const detail = await mount('?tab=setup');
       await waitUntil(() => !!q(detail, '[data-flow-details]'));
-      expect(text(q(detail, '[data-flow-details]'))).not.contains(
-        'GitLab project IDs'
+      expect(text(q(detail, '[data-flow-details]'))).contains(
+        'GitLab project IDs 123'
       );
       expect(isNewConsole()).false;
       expect(fetch.getCalls().some(({ args }) => args[1]?.method === 'PATCH'))
         .false;
     });
   }
+
+  function change(
+    form: Element,
+    selector: string,
+    value: string | string[],
+    event = 'sl-input'
+  ): void {
+    const control = q(form, selector)!;
+    Object.assign(control, { value });
+    control.dispatchEvent(new CustomEvent(event));
+  }
+
+  async function classicForm(view: FlowView): Promise<PreloopFlowForm> {
+    await waitUntil(
+      () =>
+        !!q(view, 'preloop-flow-form')?.shadowRoot?.querySelector(
+          '[data-field=name]'
+        )
+    );
+    return q(view, 'preloop-flow-form') as PreloopFlowForm;
+  }
+
+  it('lets Classic readers check the limit without offering a writable form by URL', async () => {
+    setNewConsoleForTest(false);
+    fetch = stubApi({
+      flow: tracked,
+      permissions: ['view_flows'],
+      trackers: [gitlab],
+    });
+    const detail = await mount();
+    await waitUntil(() => !!q(detail, '[data-flow-details]'));
+    expect(text(q(detail, '.gitlab-projects'))).equal('123');
+    detail.remove();
+    for (const create of [false, true]) {
+      const view = await mount(create ? '' : '?edit=true', create);
+      await waitUntil(() => !!q(view, '[role=alert], preloop-flow-form'));
+      expect(q(view, 'preloop-flow-form')).null;
+      view.remove();
+    }
+  });
+
+  it('unmounts the Classic editor when it loses access to the flow', async () => {
+    setNewConsoleForTest(false);
+    fetch = stubApi({ flow: tracked, trackers: [gitlab] });
+    const cache = new ConsoleReadCache({
+      person: 'viewer',
+      effectivePerson: 'viewer',
+      account: 'team',
+      scope: 'team',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: false,
+      permissions: ['view_flows', 'edit_flows'],
+      cache,
+    });
+    try {
+      const view = await mount('?edit=true');
+      const form = await classicForm(view);
+      change(form, filter, '456');
+      setConsoleSession(null);
+      await view.updateComplete;
+      expect(q(view, 'preloop-flow-form')).null;
+      expect(view.shadowRoot!.textContent).contains('outside your access');
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  it('keeps the original Classic scope read-only on tracker denial and an unrelated save', async () => {
+    setNewConsoleForTest(false);
+    const writes: Record<string, unknown>[] = [];
+    fetch = stubApi({
+      flow: tracked,
+      trackers: 'denied',
+      save: (init) => {
+        writes.push(JSON.parse(String(init.body)));
+        return json({ detail: 'Access changed' }, 403);
+      },
+    });
+    const form = await classicForm(await mount('?edit=true'));
+    expect(q(form, filter)).null;
+    expect(text(q(form, '.gitlab-projects')))
+      .contains('123')
+      .and.contains('unavailable');
+    change(form, '[data-field=name]', 'Review changes');
+    q(form, 'sl-button[type=submit]')!.click();
+    await waitUntil(() => !!q(form, '[data-form-error]'));
+    expect(writes[0].name).equal('Review changes');
+    expect(writes[0]).not.to.have.property('trigger_config');
+    expect(writes[0].trigger_project_ids).deep.equal(
+      tracked.trigger_project_ids
+    );
+    expect(form.isDirty).true;
+    expect(text(q(form, '.gitlab-projects'))).contains('123');
+  });
+
+  it('keeps Classic edits after cancelled Back and a rejected conditional save', async () => {
+    setNewConsoleForTest(false);
+    const writes: Record<string, unknown>[] = [];
+    fetch = stubApi({
+      flow: tracked,
+      trackers: [gitlab],
+      save: (init) => {
+        writes.push(JSON.parse(String(init.body)));
+        return json({ detail: { current_revision: 5 } }, 412);
+      },
+    });
+    const el = await mount('?edit=true');
+    const form = await classicForm(el);
+    change(form, filter, '456');
+    const prevent = sinon.spy();
+    const leave = el.onBeforeLeave({} as any, { prevent } as any);
+    await waitUntil(
+      () =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.activeElement?.classList.contains('cancel') === true
+    );
+    q(document.querySelector('confirm-dialog')!, 'sl-button.cancel')!.click();
+    await leave;
+    expect(prevent.calledOnce).true;
+    q(form, 'sl-button[type=submit]')!.click();
+    await waitUntil(() => !!q(form, '[data-reload-latest]'));
+    expect(writes[0].trigger_config).deep.equal({
+      ...tracked.trigger_config,
+      filter_conditions: {
+        ...tracked.trigger_config.filter_conditions,
+        gitlab_project_id: 456,
+      },
+    });
+    expect(writes[0].trigger_project_ids).deep.equal(
+      tracked.trigger_project_ids
+    );
+    expect((q(form, filter) as HTMLTextAreaElement).value).equal('456');
+    expect(form.isDirty).true;
+  });
+
+  it('creates an enabled Classic flow, revisits it and explicitly clears its only filter', async () => {
+    setNewConsoleForTest(false);
+    const go = sinon.stub(Router, 'go');
+    let saved: Record<string, unknown> = {};
+    const writes: RequestInit[] = [];
+    const write = (init: RequestInit): Response => {
+      writes.push(init);
+      saved = {
+        ...saved,
+        ...JSON.parse(String(init.body)),
+        id: FLOW.id,
+        revision: writes.length,
+      };
+      return json(saved);
+    };
+    fetch = stubApi({
+      permissions: [
+        'view_flows',
+        'create_flows',
+        'edit_flows',
+        'view_trackers',
+      ],
+      trackers: [gitlab],
+      create: write,
+      save: write,
+      flow: () => json(saved),
+    });
+    try {
+      const create = await mount('', true);
+      const form = await classicForm(create);
+      change(form, '[data-field=name]', 'Review changes');
+      change(form, '.prompt', 'Review the change.');
+      change(
+        form,
+        'sl-radio-group[label="Trigger type"]',
+        'tracker',
+        'sl-change'
+      );
+      await waitUntil(() => !!q(form, '[data-field=tracker]'));
+      change(form, '[data-field=tracker]', gitlab.id, 'sl-change');
+      await waitUntil(() => !!q(form, '[data-field=events]'));
+      change(
+        form,
+        '[data-field=events]',
+        ['merge_request_opened'],
+        'sl-change'
+      );
+      await form.updateComplete;
+      expect(q(form, filter)).to.exist;
+      q(form, '[data-field=events]')!.focus();
+      await sendKeys({ press: 'Tab' });
+      expect(form.shadowRoot!.activeElement).equal(q(form, filter));
+      await sendKeys({ type: '123,' });
+      q(form, 'sl-button[type=submit]')!.click();
+      await waitUntil(() => form.shadowRoot!.activeElement === q(form, filter));
+      expect(q(form, filter)?.getAttribute('aria-invalid')).equal('true');
+      expect(writes).empty;
+      change(form, filter, '123, 456');
+      q(form, 'sl-button[type=submit]')!.click();
+      await waitUntil(() => go.calledOnce);
+      expect(saved).include({
+        is_enabled: true,
+        trigger_event_source: gitlab.id,
+      });
+      expect(saved.trigger_config).deep.equal({
+        gitlab_project_id: [123, 456],
+      });
+      create.remove();
+      const detail = await mount();
+      await waitUntil(() => !!q(detail, '[data-flow-details]'));
+      expect(text(q(detail, '[data-flow-details]'))).contains(
+        'GitLab project IDs 123, 456'
+      );
+      detail.remove();
+      const edit = await mount('?edit=true');
+      const editor = await classicForm(edit);
+      expect((q(editor, filter) as HTMLTextAreaElement).value).equal(
+        '123, 456'
+      );
+      change(editor, filter, '');
+      q(editor, 'sl-button[type=submit]')!.click();
+      await waitUntil(() => go.calledTwice);
+      expect(new Headers(writes[1].headers).get('If-Match')).equal('"1"');
+      expect(saved).include({ is_enabled: true, trigger_config: null });
+      edit.remove();
+      const again = await mount();
+      await waitUntil(() => !!q(again, '[data-flow-details]'));
+      expect(q(again, '.gitlab-projects')).null;
+    } finally {
+      go.restore();
+    }
+  });
 
   it('keeps the saved filter out of unrelated edits, then reviews, saves and reopens IDs', async () => {
     const previews: Record<string, unknown>[] = [];

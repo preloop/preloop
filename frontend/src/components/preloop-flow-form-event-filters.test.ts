@@ -266,16 +266,18 @@ describe('PreloopFlowForm event filters behaviour', () => {
     field.dispatchEvent(new CustomEvent('sl-input'));
   }
 
-  it('only offers the field for a verified GitLab source in the New editor', async () => {
+  it('only offers the field for a verified GitLab source in either editor', async () => {
     for (const tracker of [GITHUB_TRACKER, JIRA_TRACKER, BITBUCKET_TRACKER]) {
-      const form = await mount(
-        { ...trackerFlow(), trigger_event_source: tracker.id },
-        true
-      );
-      expect(ids(form)).null;
+      for (const reviewed of [false, true]) {
+        const form = await mount(
+          { ...trackerFlow(), trigger_event_source: tracker.id },
+          reviewed
+        );
+        expect(ids(form)).null;
+      }
     }
     const classic = await mount(gitlabFlow({ gitlab_project_id: 123 }));
-    expect(ids(classic)).null;
+    expect(ids(classic)?.value).equal('123');
     expect((await submit(classic)).trigger_config).deep.equal({
       gitlab_project_id: 123,
     });
@@ -286,6 +288,114 @@ describe('PreloopFlowForm event filters behaviour', () => {
     expect(await submit(editor)).deep.equal({
       trigger_config: { gitlab_project_id: 42 },
     });
+  });
+
+  it('keeps legacy order and siblings until Classic explicitly replaces or clears both copies', async () => {
+    const config = {
+      filter_conditions: { gitlab_project_id: [8, 9], labels: 'ready' },
+      gitlab_project_id: 7,
+      draft: false,
+    };
+    const form = await mount(gitlabFlow(config));
+    expect(ids(form)?.value).equal('7');
+    expect(ids(form)?.textContent).contains('Conflicting filters');
+    form.flow.description = 'Updated';
+    const saved = await submit(form);
+    expect(JSON.stringify(saved.trigger_config)).equal(JSON.stringify(config));
+    expect(saved.trigger_project_ids).deep.equal(
+      gitlabFlow().trigger_project_ids
+    );
+    typeIds(form, '10');
+    const siblings = { filter_conditions: { labels: 'ready' }, draft: false };
+    expect((await submit(form)).trigger_config).deep.equal({
+      ...siblings,
+      gitlab_project_id: 10,
+    });
+    typeIds(form, '');
+    expect((await submit(form)).trigger_config).deep.equal(siblings);
+  });
+
+  it('keeps the Classic connection and incomplete list through a connection return', async () => {
+    const flow = gitlabFlow({ gitlab_project_id: [123], draft: false });
+    const form = await mount(structuredClone(flow));
+    typeIds(form, '456,');
+    form.dispatchEvent(new CustomEvent('github-oauth-starting'));
+    form.remove();
+    const restored = await mount(flow);
+    expect(restored.flow.trigger_event_source).equal(GITLAB_TRACKER.id);
+    expect(ids(restored)?.value).equal('456,');
+    expect(ids(restored)?.getAttribute('aria-invalid')).equal('true');
+    typeIds(restored, '456');
+    expect((await submit(restored)).trigger_config).deep.equal({
+      gitlab_project_id: 456,
+      draft: false,
+    });
+  });
+
+  it('does not save a pending Classic clear after losing tracker access', async () => {
+    const flow = gitlabFlow({ gitlab_project_id: 123 });
+    const form = await mount(structuredClone(flow));
+    typeIds(form, '');
+    form.dispatchEvent(new CustomEvent('github-oauth-starting'));
+    form.remove();
+    const restored = await mount(flow);
+    expect(restored.flow.trigger_event_source).equal(GITLAB_TRACKER.id);
+    (restored as any).trackers = [];
+    await restored.updateComplete;
+    expect(ids(restored)).null;
+    expect(restored.shadowRoot!.textContent).contains('Pending removal');
+    const sent = sinon.spy();
+    restored.addEventListener('flow-submit', sent);
+    await (restored as any).handleFormSubmit(new Event('submit'));
+    expect(sent.called).false;
+  });
+
+  it('warns before replacing a Classic preset and resets the project draft only on confirmation', async () => {
+    const form = await mount({ name: 'Issue triage' });
+    await (form as any).selectPreset(gitlabFlow({ gitlab_project_id: [42] }));
+    expect(form.flow.trigger_event_source).undefined;
+    await (form as any).handleTrackerChange({
+      target: { value: GITLAB_TRACKER.id },
+    });
+    await form.updateComplete;
+    expect(ids(form)?.value).equal('42');
+    expect((await submit(form)).trigger_config.gitlab_project_id).deep.equal([
+      42,
+    ]);
+    typeIds(form, '123');
+    const chooseBlank = (): void => {
+      form
+        .shadowRoot!.querySelector('preloop-flow-preset-picker')!
+        .dispatchEvent(
+          new CustomEvent('preset-select', { detail: { presetId: 'blank' } })
+        );
+    };
+    chooseBlank();
+    await form.updateComplete;
+    const dialog = 'sl-dialog[label="Replace your edits?"]';
+    expect(form.shadowRoot!.querySelector(dialog)?.textContent).contains(
+      'GitLab project ID filter'
+    );
+    form
+      .shadowRoot!.querySelector<HTMLElement>(dialog + ' sl-button[autofocus]')!
+      .click();
+    await form.updateComplete;
+    expect(ids(form)?.value).equal('123');
+    chooseBlank();
+    await form.updateComplete;
+    form
+      .shadowRoot!.querySelector<HTMLElement>(
+        dialog + ' sl-button[variant=primary]'
+      )!
+      .click();
+    await form.updateComplete;
+    expect(ids(form)).null;
+    (form as any).handleTriggerTypeChange('tracker');
+    await (form as any).handleTrackerChange({
+      target: { value: GITLAB_TRACKER.id },
+    });
+    await form.updateComplete;
+    expect(ids(form)?.value).equal('');
   });
 
   it('rejects partial, unsafe and non-decimal input without submitting the last valid value', async () => {
@@ -445,46 +555,56 @@ describe('PreloopFlowForm event filters behaviour', () => {
     });
   });
 
-  it('resets the draft on an intentional source change, never on a repeated selection', async () => {
-    const form = await mount(
-      gitlabFlow({ gitlab_project_id: [123], labels: ['review'] }),
-      true
-    );
-    await (form as any).handleTrackerChange({
-      target: { value: GITLAB_TRACKER.id },
+  for (const reviewed of [true, false]) {
+    it(`warns on a source reset and keeps scope on reselection (reviewed: ${reviewed})`, async () => {
+      const form = await mount(
+        gitlabFlow({ gitlab_project_id: [123], labels: ['review'] }),
+        reviewed
+      );
+      (form as any).handleTriggerTypeChange('tracker');
+      await (form as any).handleTrackerChange({
+        target: { value: GITLAB_TRACKER.id },
+      });
+      const unchanged = await submit(form);
+      if (reviewed) expect(unchanged).deep.equal({});
+      else {
+        expect(unchanged.trigger_config.gitlab_project_id).deep.equal([123]);
+        expect(unchanged.trigger_project_ids).deep.equal(
+          gitlabFlow().trigger_project_ids
+        );
+      }
+      typeIds(form, '123,');
+      await (form as any).handleTrackerChange({
+        target: { value: GITHUB_TRACKER.id },
+      });
+      await form.updateComplete;
+      expect(ids(form)).null;
+      expect(form.shadowRoot!.textContent).contains(
+        'cleared the previous event filters'
+      );
+      form.flow.trigger_event_types = ['issue_opened'];
+      const changes = await submit(form);
+      expect(changes).include({
+        trigger_event_source: GITHUB_TRACKER.id,
+        trigger_config: null,
+        trigger_project_ids: reviewed ? null : undefined,
+        trigger_organization_id: reviewed ? null : undefined,
+      });
+      await (form as any).handleTrackerChange({
+        target: { value: GITLAB_TRACKER.id },
+      });
+      await form.updateComplete;
+      expect(ids(form)?.value).equal('');
+      typeIds(form, '222');
+      (form as any).handleTriggerTypeChange('webhook');
+      await form.updateComplete;
+      expect(ids(form)).null;
+      expect(await submit(form)).include({
+        trigger_event_source: 'webhook',
+        trigger_config: null,
+      });
     });
-    expect(await submit(form)).deep.equal({});
-    typeIds(form, '123,');
-    await (form as any).handleTrackerChange({
-      target: { value: GITHUB_TRACKER.id },
-    });
-    await form.updateComplete;
-    expect(ids(form)).null;
-    expect(form.shadowRoot!.textContent).contains(
-      'cleared the previous event filters'
-    );
-    form.flow.trigger_event_types = ['issue_opened'];
-    const changes = await submit(form);
-    expect(changes).include({
-      trigger_event_source: GITHUB_TRACKER.id,
-      trigger_config: null,
-      trigger_project_ids: null,
-      trigger_organization_id: null,
-    });
-    await (form as any).handleTrackerChange({
-      target: { value: GITLAB_TRACKER.id },
-    });
-    await form.updateComplete;
-    expect(ids(form)?.value).equal('');
-    typeIds(form, '222');
-    (form as any).handleTriggerTypeChange('webhook');
-    await form.updateComplete;
-    expect(ids(form)).null;
-    expect(await submit(form)).include({
-      trigger_event_source: 'webhook',
-      trigger_config: null,
-    });
-  });
+  }
 
   it('keeps an unavailable tracker filter read-only on an unrelated edit', async () => {
     const form = await mount(
