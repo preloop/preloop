@@ -470,6 +470,192 @@ def test_historical_price_needs_edit_authority_on_the_model(
     assert (offer["available"], offer["reason"]) == (False, "no_access")
 
 
+def _past_target(db: Session, user: models.User) -> bool:
+    page, _ = console_inbox.read_page(db, user, EVERYTHING, kind="limits", limit=50)
+    [row] = [r for r in page if r["id"].startswith("price:")]
+    return bool(row["evidence"]["past_price_target"])
+
+
+def test_one_model_id_beside_missing_ids_is_not_attributed(
+    db_session, test_user
+) -> None:
+    """A mixed group must not look fully attributed to the one model id."""
+    own = model(db_session, test_user.account_id, meta={"retired": True})
+    unpriced(db_session, test_user, ai_model_id=own.id)
+    unpriced(db_session, test_user, ai_model_id=own.id, at=DAY + timedelta(hours=1))
+    unpriced(db_session, test_user, at=DAY + timedelta(hours=2))
+    [gap] = gaps(db_session, test_user, deployment_readable(test_user))
+    assert gap.model_ids == [str(own.id)]
+    assert gap.unattributed_requests == 1
+    assert gap.attributed is False
+    offer = price_gap.historical_pricing(
+        gap, can_edit_prices=True, can_reprice=True, overrides=True
+    )
+    assert (offer["available"], offer["reason"]) == (False, "attribution_uncertain")
+    assert _past_target(db_session, test_user) is False
+
+
+def test_one_provider_beside_missing_providers_is_not_a_single_provider(
+    db_session, test_user
+) -> None:
+    own = model(db_session, test_user.account_id, meta={"retired": True})
+    unpriced(db_session, test_user, ai_model_id=own.id)
+    unpriced(
+        db_session,
+        test_user,
+        ai_model_id=own.id,
+        provider=None,
+        at=DAY + timedelta(hours=1),
+    )
+    [gap] = gaps(db_session, test_user, deployment_readable(test_user))
+    assert gap.providers == ["example-provider"]
+    assert gap.unknown_provider_requests == 1
+    assert gap.attributed is True
+    assert gap.provider is None
+    offer = price_gap.historical_pricing(
+        gap, can_edit_prices=True, can_reprice=True, overrides=True
+    )
+    assert (offer["available"], offer["reason"]) == (False, "provider_unknown")
+    assert offer["provider"] is None
+    assert _past_target(db_session, test_user) is False
+
+
+@pytest.mark.parametrize("shape", ["alias_only", "mixed_ids", "no_provider"])
+def test_no_editor_is_guessed_when_attribution_is_uncertain(
+    client: TestClient, db_session, test_user, shape
+) -> None:
+    """The editor opens only a record every request names, via a provider."""
+    owned = model(db_session, test_user.account_id)
+    if shape == "alias_only":
+        unpriced(db_session, test_user)
+    elif shape == "mixed_ids":
+        unpriced(db_session, test_user, ai_model_id=owned.id)
+        unpriced(db_session, test_user, at=DAY + timedelta(hours=1))
+    else:
+        unpriced(db_session, test_user, ai_model_id=owned.id)
+        unpriced(
+            db_session,
+            test_user,
+            ai_model_id=owned.id,
+            provider=None,
+            at=DAY + timedelta(hours=1),
+        )
+    [gap] = gaps(db_session, test_user)
+    assert gap.editable is False
+    [item] = client.get(URL).json()["items"]
+    assert item["editor"] == {"available": False, "ai_model_id": None}
+    assert item["historical"]["available"] is False
+    page, _ = console_inbox.read_page(
+        db_session, test_user, EVERYTHING, kind="limits", limit=50
+    )
+    [row] = [r for r in page if r["id"].startswith("price:")]
+    assert row["evidence"]["can_edit_model"] is False
+    assert row["evidence"]["past_price_target"] is False
+
+
+def test_same_alias_in_two_accounts_stays_in_its_own_account(
+    db_session, test_user
+) -> None:
+    """One alias, two accounts: each sees only its own record and requests."""
+    owned = model(db_session, test_user.account_id)
+    unpriced(db_session, test_user, ai_model_id=owned.id)
+    other_account = models.Account(organization_name="Other example")
+    db_session.add(other_account)
+    db_session.flush()
+    theirs = model(db_session, other_account.id)
+    other_row = models.ApiUsage(
+        account_id=other_account.id,
+        endpoint="/v1/chat/completions",
+        method="POST",
+        status_code=200,
+        duration=0.2,
+        action_type="model_gateway",
+        model_alias="example/legacy-model",
+        provider_name=None,
+        ai_model_id=None,
+        prompt_tokens=1,
+        completion_tokens=1,
+        total_tokens=2,
+        timestamp=(DAY + timedelta(days=1)).replace(tzinfo=None),
+    )
+    db_session.add(other_row)
+    db_session.flush()
+    [gap] = gaps(db_session, test_user)
+    # The other account's unattributed request does not make ours mixed.
+    assert gap.requests == 1
+    assert (gap.unattributed_requests, gap.unknown_provider_requests) == (0, 0)
+    assert gap.ai_model_id == str(owned.id) != str(theirs.id)
+    assert gap.editable is True
+    [their_gap] = price_gap.diagnosed_gaps(
+        db_session,
+        account_id=other_account.id,
+        readable=lambda m: m.account_id == other_account.id,
+        editable=lambda m: m.account_id == other_account.id,
+    )
+    assert their_gap.ai_model_id == str(theirs.id)
+    assert their_gap.editable is False
+    assert their_gap.fingerprint != gap.fingerprint
+
+
+def test_fully_attributed_fingerprint_is_unchanged(db_session, test_user) -> None:
+    """Only mixed groups get a marker; stored dismissals of others still hold."""
+    import hashlib
+
+    own = model(db_session, test_user.account_id, meta={"retired": True})
+    unpriced(db_session, test_user, ai_model_id=own.id)
+    [gap] = gaps(db_session, test_user, deployment_readable(test_user))
+    parts = [
+        "price-gap.v1",
+        str(test_user.account_id),
+        "example/legacy-model",
+        "example-provider",
+        str(own.id),
+        "retired",
+        str(own.id),
+    ]
+    assert gap.fingerprint == hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("missing", ["ai_model_id", "provider"])
+def test_mixed_requests_report_a_dismissed_gap_again(
+    db_session, test_user, missing
+) -> None:
+    """An older request without id or provider changes the gap: shown again."""
+    own = model(db_session, test_user.account_id, meta={"retired": True})
+    unpriced(db_session, test_user, ai_model_id=own.id, at=DAY + timedelta(hours=3))
+    [gap] = gaps(db_session, test_user, deployment_readable(test_user))
+    price_gap.dismiss(
+        db_session, account_id=test_user.account_id, user_id=test_user.id, gap=gap
+    )
+    assert inbox_ids(db_session, test_user) == []
+    # Not newer than what the person saw: only the fingerprint tells.
+    extra: dict[str, Any] = (
+        {"ai_model_id": None}
+        if missing == "ai_model_id"
+        else {"ai_model_id": own.id, "provider": None}
+    )
+    unpriced(db_session, test_user, at=DAY, **extra)
+    assert inbox_ids(db_session, test_user) == ["price:example/legacy-model"]
+
+
+def test_api_refuses_a_dismissal_of_a_gap_that_became_mixed(
+    client: TestClient, db_session, test_user
+) -> None:
+    own = model(db_session, test_user.account_id)
+    unpriced(db_session, test_user, ai_model_id=own.id, at=DAY + timedelta(hours=3))
+    [item] = client.get(URL).json()["items"]
+    assert item["unattributed_requests"] == 0
+    unpriced(db_session, test_user, at=DAY)
+    path = f"{URL}/dismissals/{item['id']}"
+    stale = client.put(
+        path, json={"fingerprint": item["fingerprint"], "last_at": item["last_at"]}
+    )
+    assert stale.status_code == 409
+    [now] = client.get(URL).json()["items"]
+    assert now["unattributed_requests"] == 1
+    assert now["historical"]["available"] is False
+
+
 # --- Per-person dismissal --------------------------------------------------
 
 

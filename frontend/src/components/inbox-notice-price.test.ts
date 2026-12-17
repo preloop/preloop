@@ -5,6 +5,7 @@ import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
 import './inbox-notice';
 import type { InboxNotice } from './inbox-notice';
 import type { PriceGapRepair } from './price-gap-repair';
+import { setConsoleSession, type ConsoleSession } from '../console-session';
 
 const ALIAS = 'example/legacy-model';
 const FIRST = '2026-11-02T09:30:00+00:00';
@@ -619,5 +620,312 @@ describe('price-gap-repair', () => {
     expect(body(element)).to.contain('Custom model prices are not available');
     expect(footer(element, 'Review')).not.to.exist;
     expect(footer(element, 'Close')).to.exist;
+  });
+  // --- Session hazards: removal, identity, scope, rebind, double click ---
+
+  /** A fake shell session; a new one is a new scope. */
+  function session(): ConsoleSession {
+    const cache = {
+      disposed: false,
+      dispose() {
+        this.disposed = true;
+      },
+      invalidate: sinon.spy(),
+    };
+    return {
+      enabled: true,
+      permissions: null,
+      cache,
+    } as unknown as ConsoleSession;
+  }
+
+  /** A token whose subject is `sub`, as the dialog reads it. */
+  const token = (sub: string) =>
+    'h.' + btoa(JSON.stringify({ sub })).replace(/=+$/, '') + '.s';
+
+  /** A reply held until the test releases it. */
+  function held() {
+    let release!: (response: Response | Error) => void;
+    const promise = new Promise<Response>((resolve, reject) => {
+      release = (r) => (r instanceof Error ? reject(r) : resolve(r));
+    });
+    return { promise, release };
+  }
+
+  /** Open, enter a rate and reach the Save confirmation. */
+  async function toConfirm(): Promise<PriceGapRepair> {
+    const element = await open();
+    type(element, 0, '3');
+    footer(element, 'Review')!.click();
+    await waitUntil(() => footer(element, 'Save historical price'));
+    return element;
+  }
+
+  /** Route where the GET after the first two (open, review) is held. */
+  function heldRecheck() {
+    const gate = held();
+    let reads = 0;
+    const created: unknown[] = [];
+    route({
+      'GET /api/v1/console/price-gaps': () => {
+        reads += 1;
+        return reads <= 2 ? json({ items: [offer] }) : (gate.promise as never);
+      },
+      'POST /api/v1/billing/cost/pricing-overrides': (init) => {
+        created.push(JSON.parse(String(init.body)));
+        return json({ id: 'override-1' });
+      },
+      'POST /api/v1/cost/reprice': () => json(preview),
+    });
+    return { gate, created, reads: () => reads };
+  }
+
+  afterEach(() => setConsoleSession(null));
+
+  const hazards: [string, (element: PriceGapRepair) => void | Promise<void>][] =
+    [
+      ['removed from the page', (element) => element.remove()],
+      [
+        'the signed-in person changes',
+        () => {
+          localStorage.setItem('accessToken', token('person-b'));
+          window.dispatchEvent(new CustomEvent('auth-change'));
+        },
+      ],
+      ['the account scope changes', () => setConsoleSession(session())],
+      [
+        'the dialog is bound to another gap',
+        async (element) => {
+          element.gapId = 'price:other';
+          await element.updateComplete;
+        },
+      ],
+    ];
+  for (const [name, hazard] of hazards) {
+    it(`saves nothing when ${name} while the gap is re-checked`, async () => {
+      setConsoleSession(session());
+      localStorage.setItem('accessToken', token('person-a'));
+      const { gate, created, reads } = heldRecheck();
+      const element = await toConfirm();
+      footer(element, 'Save historical price')!.click();
+      await waitUntil(() => reads() === 3);
+      await hazard(element);
+      // The same alias answers in the other scope too: still no write.
+      gate.release(json({ items: [offer] }));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(created).to.deep.equal([]);
+      expect(writes()).to.deep.equal([]);
+      if (element.isConnected) {
+        await element.updateComplete;
+        expect(element.shadowRoot!.querySelector('sl-dialog')).not.to.exist;
+      }
+    });
+  }
+
+  it('sends one save and one apply however often they are clicked', async () => {
+    const saveGate = held();
+    const applyGate = held();
+    const created: unknown[] = [];
+    const applied: unknown[] = [];
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
+      'POST /api/v1/billing/cost/pricing-overrides': (init) => {
+        created.push(JSON.parse(String(init.body)));
+        return saveGate.promise as never;
+      },
+      'POST /api/v1/cost/reprice': (init) => {
+        const sent = JSON.parse(String(init.body));
+        if (sent.dry_run) return json(preview);
+        applied.push(sent);
+        return applyGate.promise as never;
+      },
+    });
+    const element = await toConfirm();
+    const save = footer(element, 'Save historical price')!;
+    save.click();
+    save.click();
+    await waitUntil(() => created.length === 1);
+    save.click();
+    saveGate.release(json({ id: 'override-1' }));
+    await waitUntil(() => footer(element, 'Apply to past usage'));
+    const apply = footer(element, 'Apply to past usage')!;
+    apply.click();
+    apply.click();
+    await waitUntil(() => applied.length === 1);
+    apply.click();
+    applyGate.release(json({ ...preview, dry_run: false, rows_updated: 3 }));
+    await waitUntil(() => body(element).includes('3 estimates updated'));
+    expect(created).to.have.length(1);
+    expect(applied).to.have.length(1);
+  });
+
+  async function lateSave(reply: Response | Error) {
+    setConsoleSession(session());
+    localStorage.setItem('accessToken', token('person-a'));
+    const gate = held();
+    const created: unknown[] = [];
+    let previews = 0;
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
+      'POST /api/v1/billing/cost/pricing-overrides': (init) => {
+        created.push(JSON.parse(String(init.body)));
+        return gate.promise as never;
+      },
+      'POST /api/v1/cost/reprice': () => {
+        previews += 1;
+        return json(preview);
+      },
+    });
+    const element = await toConfirm();
+    footer(element, 'Save historical price')!.click();
+    await waitUntil(() => created.length === 1);
+    // The notice re-renders the dialog for another gap mid-save.
+    element.gapId = 'price:other';
+    await element.updateComplete;
+    gate.release(reply);
+    await new Promise((r) => setTimeout(r, 20));
+    return { element, created, previews: () => previews };
+  }
+
+  it('never binds a late save into a reopened dialog, and reports it', async () => {
+    const { element, created, previews } = await lateSave(
+      json({ id: 'override-1' })
+    );
+    expect(previews()).to.equal(0);
+    element.gapId = `price:${ALIAS}`;
+    await element.show();
+    await element.updateComplete;
+    // A fresh session: no saved state, no preview, Review again from rates.
+    expect(body(element)).not.to.contain('The historical price is saved');
+    expect(footer(element, 'Review')).to.exist;
+    expect(footer(element, 'Cancel')).to.exist;
+    expect(body(element)).to.contain('was saved after the dialog closed');
+    expect(body(element)).to.contain('Spend settings > Price overrides');
+    expect(previews()).to.equal(0);
+    expect(created).to.have.length(1);
+    expect(writes().filter((w) => w.method === 'DELETE')).to.deep.equal([]);
+  });
+
+  it('reports a late unknown save outcome without claiming either way', async () => {
+    const { element } = await lateSave(new TypeError('network'));
+    element.gapId = `price:${ALIAS}`;
+    await element.show();
+    await element.updateComplete;
+    expect(body(element)).to.contain('not known whether the historical price');
+    expect(body(element)).not.to.contain('Nothing was saved');
+  });
+
+  it('never reports a late save to another person or account', async () => {
+    const { element } = await lateSave(json({ id: 'override-1' }));
+    // Same alias, another account: the earlier outcome is not theirs.
+    localStorage.setItem('accessToken', token('person-b'));
+    setConsoleSession(session());
+    element.gapId = `price:${ALIAS}`;
+    await element.show();
+    await element.updateComplete;
+    expect(body(element)).not.to.contain('after the dialog closed');
+    expect(body(element)).not.to.contain('not known whether');
+  });
+
+  it('keeps a saved rate and the unknown apply outcome after a late failure', async () => {
+    setConsoleSession(session());
+    localStorage.setItem('accessToken', token('person-a'));
+    const applyGate = held();
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
+      'POST /api/v1/billing/cost/pricing-overrides': () =>
+        json({ id: 'override-1' }),
+      'POST /api/v1/cost/reprice': (init) =>
+        JSON.parse(String(init.body)).dry_run
+          ? json(preview)
+          : (applyGate.promise as never),
+    });
+    const element = await toConfirm();
+    footer(element, 'Save historical price')!.click();
+    await waitUntil(() => footer(element, 'Apply to past usage'));
+    footer(element, 'Apply to past usage')!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    element.gapId = 'price:other';
+    await element.updateComplete;
+    applyGate.release(new TypeError('network'));
+    await new Promise((r) => setTimeout(r, 20));
+    element.gapId = `price:${ALIAS}`;
+    await element.show();
+    await element.updateComplete;
+    expect(body(element)).to.contain(
+      'not known whether past estimates changed'
+    );
+    expect(body(element)).not.to.contain('Applied.');
+  });
+  it('keeps a late save on its own gap when the dialog reopens on another', async () => {
+    setConsoleSession(session());
+    localStorage.setItem('accessToken', token('person-a'));
+    const other = {
+      ...offer,
+      id: 'price:example/other-model',
+      model_alias: 'example/other-model',
+      historical: { ...offer.historical, model_alias: 'example/other-model' },
+    };
+    const gate = held();
+    const created: Record<string, unknown>[] = [];
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer, other] }),
+      'POST /api/v1/billing/cost/pricing-overrides': (init) => {
+        created.push(JSON.parse(String(init.body)));
+        return gate.promise as never;
+      },
+      'POST /api/v1/cost/reprice': () => json(preview),
+    });
+    const element = await toConfirm();
+    footer(element, 'Save historical price')!.click();
+    await waitUntil(() => created.length === 1);
+    // Rebound and reopened on gap B before A's reply arrives.
+    element.gapId = other.id;
+    await element.updateComplete;
+    await element.show();
+    await element.updateComplete;
+    expect(body(element)).to.contain('example/other-model');
+    gate.release(json({ id: 'override-a' }));
+    await new Promise((r) => setTimeout(r, 20));
+    await element.updateComplete;
+    // B's open session is untouched: no saved state, no notice, no preview.
+    expect(body(element)).not.to.contain('The historical price is saved');
+    expect(body(element)).not.to.contain('after the dialog closed');
+    expect(footer(element, 'Review')).to.exist;
+    // Reopening B does not inherit A's outcome either.
+    await element.show();
+    await element.updateComplete;
+    expect(body(element)).not.to.contain('after the dialog closed');
+    expect(created).to.have.length(1);
+    expect(created[0]).to.include({ model_alias: ALIAS });
+  });
+
+  it('reports a late save again when its own gap reopens after another', async () => {
+    setConsoleSession(session());
+    localStorage.setItem('accessToken', token('person-a'));
+    const other = { ...offer, id: 'price:example/other-model' };
+    const gate = held();
+    let posts = 0;
+    route({
+      'GET /api/v1/console/price-gaps': () => json({ items: [offer, other] }),
+      'POST /api/v1/billing/cost/pricing-overrides': () => {
+        posts += 1;
+        return gate.promise as never;
+      },
+      'POST /api/v1/cost/reprice': () => json(preview),
+    });
+    const element = await toConfirm();
+    footer(element, 'Save historical price')!.click();
+    await waitUntil(() => posts === 1);
+    element.gapId = other.id;
+    await element.updateComplete;
+    await element.show();
+    gate.release(json({ id: 'override-a' }));
+    await new Promise((r) => setTimeout(r, 20));
+    element.gapId = `price:${ALIAS}`;
+    await element.updateComplete;
+    await element.show();
+    await element.updateComplete;
+    expect(body(element)).to.contain('was saved after the dialog closed');
   });
 });
