@@ -13,11 +13,7 @@
  * view; when two views race, the server admits one and the other draft stays.
  * Held calls and receipts are rendered from server records only.
  */
-import {
-  ASK_EVENT,
-  takePendingAsk,
-  type AskDetail,
-} from './agent-ask';
+import { ASK_EVENT, takePendingAsk, type AskDetail } from './agent-ask';
 import {
   LitElement,
   css,
@@ -109,11 +105,7 @@ export interface AgentEvents {
 
 export type InputSource = 'typed' | 'voice';
 
-export {
-  ASK_EVENT,
-  askPreloopAgent,
-  type AskDetail,
-} from './agent-ask';
+export { ASK_EVENT, askPreloopAgent, type AskDetail } from './agent-ask';
 
 /** Suggested outcomes fill the draft; the person still reviews and sends. */
 export const STARTERS: readonly string[] = [

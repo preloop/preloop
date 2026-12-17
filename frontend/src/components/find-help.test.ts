@@ -60,9 +60,10 @@ describe('local docs search', () => {
     expect(index.length).to.be.greaterThan(100);
     for (const { page } of index) {
       expect(page.url.startsWith(DOCS_SITE)).to.equal(true, page.url);
-      expect(['Contributing', 'Architecture (for contributors)']).not.to.include(
-        page.section
-      );
+      expect([
+        'Contributing',
+        'Architecture (for contributors)',
+      ]).not.to.include(page.section);
       expect(page.url).not.to.match(/[?#]|\.md$/);
     }
   });
@@ -108,7 +109,8 @@ describe('Find help and Ask', () => {
   }
 
   async function type(el: ConsoleFindDialog, words: string): Promise<void> {
-    const input = el.shadowRoot!.querySelector<HTMLInputElement>('input.words')!;
+    const input =
+      el.shadowRoot!.querySelector<HTMLInputElement>('input.words')!;
     input.value = words;
     input.dispatchEvent(new Event('input'));
     await el.updateComplete;
@@ -140,8 +142,8 @@ describe('Find help and Ask', () => {
     q(el, 'input.words')!.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
     );
-    expect(open.calledOnceWith(REVIEW_DOCS, '_blank', 'noopener,noreferrer'))
-      .to.be.true;
+    expect(open.calledOnceWith(REVIEW_DOCS, '_blank', 'noopener,noreferrer')).to
+      .be.true;
     expect(go.called).to.equal(false);
   });
 
@@ -174,7 +176,8 @@ describe('Find help and Ask', () => {
   });
 
   it('says why Ask is unavailable and points to docs, with no agent request', async () => {
-    const reason = 'The Preloop agent is not turned on for this Preloop instance.';
+    const reason =
+      'The Preloop agent is not turned on for this Preloop instance.';
     const el = await find({ askUnavailable: reason });
     await type(el, 'xyzzy frobnicate');
     expect(q(el, '[data-testid="find-ask"]')).to.equal(null);
@@ -182,9 +185,9 @@ describe('Find help and Ask', () => {
     expect(row.textContent).to.contain(reason);
     expect(row.querySelector('a')!.getAttribute('href')).to.equal(DOCS_SITE);
     await type(el, QUESTION);
-    expect(q(el, '[data-testid="find-ask-unavailable"]')!.textContent).to.contain(
-      'The docs above may answer it.'
-    );
+    expect(
+      q(el, '[data-testid="find-ask-unavailable"]')!.textContent
+    ).to.contain('The docs above may answer it.');
     expect(requests()).to.deep.equal([]);
   });
 

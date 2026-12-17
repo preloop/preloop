@@ -1651,9 +1651,7 @@ export class ConsoleFindDialog extends LitElement {
                                 ></sl-icon>
                                 <span class="grow"
                                   ><span class="label">${result.label}</span
-                                  ><span class="meta"
-                                    >${result.detail}</span
-                                  >${
+                                  ><span class="meta">${result.detail}</span>${
                                     result.excerpt
                                       ? html`<span class="meta excerpt"
                                           >${result.excerpt}</span
@@ -1722,7 +1720,8 @@ export class ConsoleFindDialog extends LitElement {
                     this._sessionStatus === 'idle' &&
                     !this._searchFailed
                       ? html`<p class="meta" data-testid="find-no-match">
-                          No matches in pages or docs.${
+                          No matches in pages or
+                          docs.${
                             this.ask
                               ? ' Ask the Preloop agent instead.'
                               : ' Try a page name.'
@@ -1763,11 +1762,11 @@ export class ConsoleFindDialog extends LitElement {
                                   this._docs.length
                                     ? 'The docs above may answer it.'
                                     : html`<a
-                                        href=${DOCS_SITE}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        >Browse the docs</a
-                                      >.`
+                                          href=${DOCS_SITE}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          >Browse the docs</a
+                                        >.`
                                 }</span
                               ></span
                             >
