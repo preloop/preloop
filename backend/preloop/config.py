@@ -428,6 +428,9 @@ class Settings(BaseSettings):
     )
 
     # Feature flags for self-hosted deployments
+    registration_altcha_enabled: bool = Field(
+        False, description="Require a local ALTCHA proof for public registration."
+    )
     registration_enabled: bool = Field(
         True,
         description="Enable self-registration. Set to False to require admin invitation.",
