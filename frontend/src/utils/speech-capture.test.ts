@@ -4,8 +4,13 @@ import {
   joinDraft,
   mediaFailure,
   SpeechCapture,
+  serverFailureMessage,
+  serverTranscriptionAllowed,
+  watchPageLeave,
   type CaptureSnapshot,
 } from './speech-capture';
+import { setConsoleSession } from '../console-session';
+import { ConsoleReadCache } from '../console-read-cache';
 import {
   FakeRecognition,
   installFakeRecognition,
@@ -244,5 +249,96 @@ describe('AudioRecording', () => {
       'device'
     );
     expect(mediaFailure(new Error('x'))).to.equal('failed');
+  });
+});
+
+describe('leaving and server access', () => {
+  let restore: () => void;
+  beforeEach(() => (restore = installFakeRecognition()));
+  afterEach(() => {
+    restore();
+    setConsoleSession(null);
+  });
+
+  it('interrupt keeps the words heard and ignores later ones', () => {
+    const seen: CaptureSnapshot[] = [];
+    const capture = new SpeechCapture({ onChange: (s) => seen.push(s) });
+    capture.start();
+    const r = FakeRecognition.last!;
+    r.allow();
+    r.say('heard so', false);
+    expect(capture.interrupt()).to.be.true;
+    expect(r.aborted).to.equal(1);
+    expect(seen.at(-1)).to.include({ phase: 'done', final: 'heard so' });
+    r.say('late');
+    r.end();
+    expect(seen.at(-1)!.final).to.equal('heard so');
+    expect(capture.interrupt()).to.be.false;
+  });
+
+  it('interrupt while waiting for permission ends idle; a late grant is ignored', () => {
+    const seen: CaptureSnapshot[] = [];
+    const capture = new SpeechCapture({ onChange: (s) => seen.push(s) });
+    capture.start();
+    const r = FakeRecognition.last!;
+    capture.interrupt();
+    r.allow();
+    r.say('after');
+    expect(seen.at(-1)).to.include({ phase: 'idle', final: '' });
+    expect(FakeRecognition.instances).to.have.length(1);
+  });
+
+  it('a hidden tab and pagehide are leaving; a blur is not', () => {
+    const reasons: string[] = [];
+    const release = watchPageLeave((reason) => reasons.push(reason));
+    window.dispatchEvent(new Event('blur'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Reflect.deleteProperty(document, 'visibilityState');
+    window.dispatchEvent(new Event('pagehide'));
+    release();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(reasons).to.deep.equal(['hidden', 'pagehide']);
+  });
+
+  it('the server path needs the endpoint permission and a resolved identity', () => {
+    expect(serverTranscriptionAllowed()).to.be.false;
+    const cache = (): ConsoleReadCache =>
+      new ConsoleReadCache({
+        account: 'acct-1',
+        scope: 'own',
+        person: 'p',
+        effectivePerson: 'p',
+        accessRevision: '1',
+      } as ConstructorParameters<typeof ConsoleReadCache>[0]);
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_agents'],
+      cache: cache(),
+    });
+    expect(serverTranscriptionAllowed()).to.be.false;
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_ai_models'],
+      cache: cache(),
+    });
+    expect(serverTranscriptionAllowed()).to.be.true;
+    // Access control off (self-hosted without roles): allowed.
+    setConsoleSession({ enabled: false, permissions: null, cache: cache() });
+    expect(serverTranscriptionAllowed()).to.be.true;
+  });
+
+  it('server failures say what to do', () => {
+    const failure = (status?: number) =>
+      serverFailureMessage(Object.assign(new Error('x'), { status }));
+    expect(failure(404)).to.contain('no speech model');
+    expect(failure(403)).to.contain('do not have access');
+    expect(failure(413)).to.contain('too long');
+    expect(failure(502)).to.contain('did not answer');
+    expect(failure()).to.contain('Try again');
   });
 });

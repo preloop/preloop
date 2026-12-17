@@ -10,6 +10,9 @@ import {
   installFakeRecorder,
   removeRecognition,
 } from '../utils/test-speech';
+import { setConsoleSession } from '../console-session';
+import { ConsoleReadCache } from '../console-read-cache';
+import { browserSpeechConsent } from '../utils/speech-capture';
 
 function agent(overrides: Partial<ManagedAgentSummary> = {}) {
   return {
@@ -2196,7 +2199,28 @@ describe('talk-composer remote control parity', () => {
       (el as unknown as { setMessage(text: string): void }).setMessage(text);
       await el.updateComplete;
     };
+    let cache: ConsoleReadCache;
+    const signIn = (permissions: string[] | null): void => {
+      cache = new ConsoleReadCache({
+        account: 'acct-1',
+        scope: 'own',
+        person: 'p',
+        effectivePerson: 'p',
+        accessRevision: '1',
+      } as ConstructorParameters<typeof ConsoleReadCache>[0]);
+      setConsoleSession({ enabled: true, permissions, cache });
+    };
+    const hideTab = (state: 'hidden' | 'visible'): void => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => state,
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
     beforeEach(() => {
+      signIn(null);
+      // The browser-speech explanation was accepted; one test checks it.
+      browserSpeechConsent.give();
       restoreRecognition = installFakeRecognition();
       (window as unknown as Record<string, unknown>).SpeechRecognition =
         LocalRecognition;
@@ -2213,6 +2237,182 @@ describe('talk-composer remote control parity', () => {
     afterEach(() => {
       recorder.restore();
       restoreRecognition();
+      browserSpeechConsent.reset();
+      setConsoleSession(null);
+      Reflect.deleteProperty(document, 'visibilityState');
+    });
+
+    /** Text order in the composer: what comes first on screen. */
+    const before = (el: TalkComposer, a: string, b: Element): boolean => {
+      const first = [...el.shadowRoot!.querySelectorAll('*')].find(
+        (node) => node.textContent?.includes(a) && !node.children.length
+      )!;
+      return Boolean(
+        first.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING
+      );
+    };
+
+    it('explains browser transcription before the first capture', async () => {
+      browserSpeechConsent.reset();
+      const el = await mount(agent());
+      await type(el, 'typed');
+      mic(el).click();
+      await el.updateComplete;
+      expect(FakeRecognition.instances).to.have.length(0);
+      expect(shown(el)).to.contain('Your browser turns your speech into text');
+      expect(shown(el)).not.to.match(/stays on (this|your) device|no audio/i);
+      byId(el, 'composer-voice-type')!.click();
+      await el.updateComplete;
+      expect(FakeRecognition.instances).to.have.length(0);
+      expect(message(el)).to.equal('typed');
+      mic(el).click();
+      await el.updateComplete;
+      byId(el, 'composer-voice-browser')!.click();
+      await el.updateComplete;
+      expect(FakeRecognition.instances).to.have.length(1);
+      expect(shown(el)).to.contain('Allow the microphone');
+    });
+
+    it('puts the reason first, then the offer, both above the field', async () => {
+      const el = await mount(agent());
+      mic(el).click();
+      FakeRecognition.last!.fail('network');
+      await el.updateComplete;
+      const field = byId(el, 'composer-input')!;
+      const offer = byId(el, 'composer-voice-server')!;
+      expect(before(el, 'speech service could not be reached', offer)).to.be
+        .true;
+      expect(
+        offer.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).to.be.ok;
+      expect(byId(el, 'composer-voice-reason')!.getAttribute('role')).to.equal(
+        'alert'
+      );
+    });
+
+    it('offers the server path only with access to the speech model', async () => {
+      signIn(['view_agents']);
+      const el = await mount(agent());
+      mic(el).click();
+      FakeRecognition.last!.fail('network');
+      await el.updateComplete;
+      expect(shown(el)).to.contain('speech service could not be reached');
+      expect(byId(el, 'composer-voice-server')).to.be.null;
+      restoreRecognition();
+      restoreRecognition = removeRecognition();
+      const bare = await mount(agent());
+      expect(mic(bare)).to.be.null;
+    });
+
+    it('a permission prompt blur keeps listening; hiding the tab ends it', async () => {
+      const el = await mount(agent());
+      await type(el, 'typed');
+      mic(el).click();
+      const r = FakeRecognition.last!;
+      window.dispatchEvent(new Event('blur'));
+      r.allow();
+      r.say('and heard', false);
+      await el.updateComplete;
+      expect(r.aborted).to.equal(0);
+      hideTab('hidden');
+      await el.updateComplete;
+      expect(r.aborted).to.equal(1);
+      r.say('late');
+      hideTab('visible');
+      await el.updateComplete;
+      expect(message(el)).to.equal('typed and heard');
+      expect(FakeRecognition.instances).to.have.length(1);
+      expect(mic(el).getAttribute('aria-pressed')).to.equal('false');
+      expect(shown(el)).to.contain('stopped when you left');
+      expect(controlCalls(fetchStub)).to.have.length(0);
+    });
+
+    it('pagehide while recording releases the microphone and sends nothing', async () => {
+      restoreRecognition();
+      restoreRecognition = removeRecognition();
+      const el = await mount(agent());
+      await type(el, 'typed');
+      mic(el).click();
+      await el.updateComplete;
+      byId(el, 'composer-voice-server')!.click();
+      await waitUntil(() => recorder.requests() === 1);
+      await el.updateComplete;
+      window.dispatchEvent(new Event('pagehide'));
+      window.dispatchEvent(
+        new PageTransitionEvent('pageshow', { persisted: true })
+      );
+      await new Promise((r) => setTimeout(r, 10));
+      await el.updateComplete;
+      expect(recorder.tracks[0]!.stopped).to.be.true;
+      expect(uploads()).to.have.length(0);
+      expect(recorder.requests()).to.equal(1);
+      expect(message(el)).to.equal('typed');
+      expect(shown(el)).to.contain('Nothing was sent');
+    });
+
+    it('a grant that arrives after leaving opens no recording', async () => {
+      restoreRecognition();
+      restoreRecognition = removeRecognition();
+      let grant: (stream: unknown) => void = () => {};
+      const track = {
+        stopped: false,
+        stop() {
+          this.stopped = true;
+        },
+        addEventListener() {},
+      };
+      (
+        navigator.mediaDevices as unknown as Record<string, unknown>
+      ).getUserMedia = () => new Promise((resolve) => (grant = resolve));
+      const el = await mount(agent());
+      mic(el).click();
+      await el.updateComplete;
+      byId(el, 'composer-voice-server')!.click();
+      await el.updateComplete;
+      hideTab('hidden');
+      grant({ getTracks: () => [track] });
+      await new Promise((r) => setTimeout(r, 10));
+      await el.updateComplete;
+      expect(track.stopped).to.be.true;
+      expect(mic(el).getAttribute('aria-pressed')).to.equal('false');
+      expect(uploads()).to.have.length(0);
+    });
+
+    it('an account without a speech model says what to do', async () => {
+      restoreRecognition();
+      restoreRecognition = removeRecognition();
+      fetchStub.callsFake(
+        async () =>
+          new Response(JSON.stringify({ detail: 'missing' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+      const el = await mount(agent());
+      mic(el).click();
+      await el.updateComplete;
+      byId(el, 'composer-voice-server')!.click();
+      await waitUntil(() => recorder.requests() === 1);
+      await el.updateComplete;
+      mic(el).click();
+      await waitUntil(() => shown(el).includes('no speech model'));
+      expect(shown(el)).to.contain('Models');
+      expect(uploads()).to.have.length(1);
+      expect(recorder.requests()).to.equal(1);
+    });
+
+    it('a changed account scope aborts and keeps the typed draft', async () => {
+      const el = await mount(agent());
+      await type(el, 'typed');
+      mic(el).click();
+      const r = FakeRecognition.last!;
+      r.allow();
+      r.say('spoken', false);
+      cache.dispose();
+      await el.updateComplete;
+      expect(r.aborted).to.equal(1);
+      r.say('late');
+      expect(message(el)).to.equal('typed');
     });
 
     it('adds spoken words to the typed draft and drains on Stop', async () => {
@@ -2254,7 +2454,7 @@ describe('talk-composer remote control parity', () => {
       mic(el).click();
       await el.updateComplete;
       expect(recorder.requests()).to.equal(0);
-      expect(shown(el)).to.contain("account's speech model");
+      expect(shown(el)).to.contain('speech model configured for this account');
       // Audio goes to the account's speech model: no retention promise.
       expect(shown(el)).not.to.match(/keeps no audio/i);
       byId(el, 'composer-voice-server')!.click();
@@ -2298,7 +2498,7 @@ describe('talk-composer remote control parity', () => {
       await waitUntil(() => recorder.requests() === 1);
       await el.updateComplete;
       mic(el).click();
-      await waitUntil(() => shown(el).includes('could not transcribe'));
+      await waitUntil(() => shown(el).includes('no speech model'));
       expect(shown(el)).not.to.match(/nothing was kept/i);
     });
 

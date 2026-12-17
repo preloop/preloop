@@ -29,6 +29,7 @@ import {
   joinDraft,
   SpeechCapture,
   speechRecognition,
+  watchPageLeave,
   type CaptureSnapshot,
 } from '../../utils/speech-capture';
 
@@ -54,6 +55,8 @@ export class StartView extends LitElement {
   @state() private words = '';
   @state() private listening = false;
   @state() private voice: CaptureSnapshot | null = null;
+  /** Dictation ended because the person left the page; shown on return. */
+  @state() private leftDuringVoice = false;
   /** The typed words when dictation started; speech is added after them. */
   private draftBeforeVoice = '';
   private readonly capture = new SpeechCapture({
@@ -260,6 +263,13 @@ export class StartView extends LitElement {
           this.selected = new Set();
         })
       );
+    // Hidden tab or page: end dictation, keep the words heard, no restart.
+    this.cleanup.push(
+      watchPageLeave(() => {
+        if (this.listening && this.capture.interrupt())
+          this.leftDuringVoice = true;
+      })
+    );
     void this.read();
   }
 
@@ -386,12 +396,25 @@ export class StartView extends LitElement {
     )
       return;
     this.draftBeforeVoice = this.words;
+    this.leftDuringVoice = false;
     this.capture.start();
   }
 
   private renderVoice(): unknown {
     const voice = this.voice;
-    if (!voice || voice.phase === 'idle') return nothing;
+    if (!voice) return nothing;
+    if (voice.phase === 'idle')
+      return this.leftDuringVoice
+        ? html`<div
+            class="hint voice"
+            role="status"
+            aria-live="polite"
+            data-testid="say-voice"
+          >
+            Dictation stopped when you left the page before any words were
+            heard. Press the microphone to dictate again.
+          </div>`
+        : nothing;
     if (voice.phase === 'failed') {
       const copy = FAILURE_COPY[voice.failure ?? 'failed'];
       return html`<div class="hint voice" role="alert" data-testid="say-voice">
@@ -401,7 +424,10 @@ export class StartView extends LitElement {
             ? html`<button
                 class="look"
                 data-testid="say-retry"
-                @click=${() => this.capture.start()}
+                @click=${() => {
+                  this.leftDuringVoice = false;
+                  this.capture.start();
+                }}
               >
                 Try again
               </button>`
@@ -416,7 +442,9 @@ export class StartView extends LitElement {
           ? 'Listening. Speak, then press the microphone again to stop.'
           : voice.phase === 'stopping'
             ? 'Finishing the last words…'
-            : 'Review the words, edit them if needed, then select an outcome.';
+            : this.leftDuringVoice
+              ? 'Dictation stopped when you left the page. Review the words, or press the microphone to dictate again.'
+              : 'Review the words, edit them if needed, then select an outcome.';
     return html`<div
       class="hint voice"
       role="status"

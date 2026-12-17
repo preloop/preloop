@@ -154,6 +154,13 @@ describe('agent-dictation', () => {
     el.cancel();
   });
 
+  it('explains browser transcription without promising where audio stays', async () => {
+    const [el] = await opened();
+    expect(text(el)).to.contain('Your browser turns your speech into text');
+    expect(text(el)).not.to.match(/stores no audio|keeps no audio|on-device/i);
+    el.cancel();
+  });
+
   it('late callbacks after a change of account are ignored', async () => {
     const [el, result] = await opened();
     click(el, 'dictation-start');
@@ -283,11 +290,70 @@ describe('agent-dictation server transcription', () => {
     click(el, 'dictation-record');
     await waitUntil(() => q(el, '[data-testid="dictation-record-stop"]'));
     click(el, 'dictation-record-stop');
-    await waitUntil(() => text(el).includes('could not transcribe'));
+    await waitUntil(() => text(el).includes('no speech model'));
+    expect(text(el)).to.contain('Models');
+    expect(fetches).to.have.length(1);
     // The recording reached the speech model, so no retention promise.
     expect(text(el)).not.to.match(/nothing was kept|keeps no audio/i);
     click(el, 'dictation-type');
     expect(await result).to.equal(null);
+  });
+
+  it('a grant that arrives after leaving opens no recording', async () => {
+    let grant: (stream: unknown) => void = () => {};
+    const track = {
+      stopped: false,
+      stop() {
+        this.stopped = true;
+      },
+      addEventListener() {},
+    };
+    (
+      navigator.mediaDevices as unknown as Record<string, unknown>
+    ).getUserMedia = () => new Promise((resolve) => (grant = resolve));
+    const [el] = await opened(true);
+    click(el, 'dictation-start');
+    FakeRecognition.last!.fail('network');
+    await el.updateComplete;
+    click(el, 'dictation-server');
+    await el.updateComplete;
+    click(el, 'dictation-record');
+    window.dispatchEvent(new Event('pagehide'));
+    grant({ getTracks: () => [track] });
+    await new Promise((r) => setTimeout(r, 10));
+    await el.updateComplete;
+    expect(track.stopped).to.be.true;
+    expect(q(el, '[data-testid="dictation-record-stop"]')).to.be.null;
+    expect(fetches).to.have.length(0);
+    el.cancel();
+  });
+
+  it('leaving while a Stopped recording transcribes keeps its answer', async () => {
+    let answer!: (r: Response) => void;
+    reply = () => new Promise((resolve) => (answer = resolve));
+    const [el] = await opened(true);
+    click(el, 'dictation-start');
+    FakeRecognition.last!.fail('network');
+    await el.updateComplete;
+    click(el, 'dictation-server');
+    await el.updateComplete;
+    click(el, 'dictation-record');
+    await waitUntil(() => q(el, '[data-testid="dictation-record-stop"]'));
+    click(el, 'dictation-record-stop');
+    await waitUntil(() => fetches.length === 1);
+    window.dispatchEvent(new Event('pagehide'));
+    await el.updateComplete;
+    // The person sent it with Stop: never claim nothing was sent.
+    expect(text(el)).not.to.contain('Nothing was sent');
+    answer(
+      new Response(JSON.stringify({ text: 'kept words' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await waitUntil(() => q(el, '[data-testid="dictation-transcript"]'));
+    expect(fetches).to.have.length(1);
+    el.cancel();
   });
 
   it('a late server answer after Cancel is ignored', async () => {
