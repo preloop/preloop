@@ -35,8 +35,7 @@ shipped with it.
 Not stored: results, result counts, session ids, or anything else that would
 turn a saved question into a stale report.
 
-Paging is deliberately absent. `limit` and `offset` are properties of looking
-at an answer, not of the question, so they are passed per run.
+Supply paging options with each run. They are never saved with the question.
 
 ## The routes
 
@@ -59,6 +58,42 @@ They sit under the search path rather than beside it
 (`/runtime-sessions/saved-searches`) because the account router already owns
 `/runtime-sessions/{runtime_session_id}`: a two segment sibling would be
 matched as a session id before it reached this module.
+
+## Choosing a saved filter version
+
+Requests default to version 1. These searches require nonblank query text and
+return ranked `search.results` with `limit` and `offset` paging. The default
+applies even when the caller uses the new console in another client.
+
+Clients that understand both formats send `?max_filters_version=2` on each
+saved search request, including edits, deletion, runs and previews by ID.
+This keeps version 1 searches available with their original paging. The stored
+version determines how each search runs. The parameter grants no permissions.
+
+To save a version 2 view, include `"version": 2` in `filters` and use keyword
+mode. An empty query requires a filter that narrows the results. For example,
+the following body saves a view of live sessions.
+
+```json
+{"name": "Live sessions", "query": "", "filters": {"version": 2, "state": "live"}}
+```
+
+Version 2 runs return `search.items`. Pass `search.next_cursor` as `cursor`
+on the next run and request at most 50 items. Lists of saved definitions
+continue to use `limit` and `offset`. Only visible, supported definitions
+contribute to the total or occupy a place on the page. A request by ID for an
+unsupported version returns 404. Creating or converting to version 2 without
+opting in returns 422. Names remain unique per author across both versions.
+
+### Rolling upgrades
+
+Upgrade every controller that can read or change saved searches before
+allowing version 2 writes. A compatible version 1 controller must exclude
+unsupported versions from lists, counts and individual operations. Original
+controllers lack this check and can expose incompatible responses or fail
+when running a filter-only view. A schema upgrade alone cannot protect them.
+If version 2 rows already exist, keep incompatible controllers out of service,
+including during rollback. Leave the stored definitions intact.
 
 ## Visibility
 

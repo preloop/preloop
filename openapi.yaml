@@ -50621,6 +50621,19 @@ paths:
       operationId: create_saved_session_search_api_v1_runtime_sessions_search_saved_post
       security:
       - bearerAuth: []
+      parameters:
+      - name: max_filters_version
+        in: query
+        required: false
+        schema:
+          enum:
+          - '1'
+          - '2'
+          type: string
+          description: Use 2 for ranked searches and cursor-based views.
+          default: '1'
+          title: Max Filters Version
+        description: Use 2 for ranked searches and cursor-based views.
       requestBody:
         required: true
         content:
@@ -50679,6 +50692,18 @@ paths:
           minimum: 0
           default: 0
           title: Offset
+      - name: max_filters_version
+        in: query
+        required: false
+        schema:
+          enum:
+          - '1'
+          - '2'
+          type: string
+          description: Use 2 for ranked searches and cursor-based views.
+          default: '1'
+          title: Max Filters Version
+        description: Use 2 for ranked searches and cursor-based views.
       responses:
         '200':
           description: Successful Response
@@ -50744,12 +50769,27 @@ paths:
       summary: Preview Session View
       description: Check a draft share without saving, rerunning or contacting anyone.
       operationId: preview_session_view_api_v1_runtime_sessions_search_saved_preview_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: max_filters_version
+        in: query
+        required: false
+        schema:
+          enum:
+          - '1'
+          - '2'
+          type: string
+          description: Use 2 for ranked searches and cursor-based views.
+          default: '1'
+          title: Max Filters Version
+        description: Use 2 for ranked searches and cursor-based views.
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/SessionViewPreviewRequest'
-        required: true
       responses:
         '200':
           description: Successful Response
@@ -50769,8 +50809,6 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/runtime-sessions/search/saved/{saved_search_id}:
     get:
@@ -50789,6 +50827,18 @@ paths:
           type: string
           format: uuid
           title: Saved Search Id
+      - name: max_filters_version
+        in: query
+        required: false
+        schema:
+          enum:
+          - '1'
+          - '2'
+          type: string
+          description: Use 2 for ranked searches and cursor-based views.
+          default: '1'
+          title: Max Filters Version
+        description: Use 2 for ranked searches and cursor-based views.
       responses:
         '200':
           description: Successful Response
@@ -50834,6 +50884,18 @@ paths:
           type: string
           format: uuid
           title: Saved Search Id
+      - name: max_filters_version
+        in: query
+        required: false
+        schema:
+          enum:
+          - '1'
+          - '2'
+          type: string
+          description: Use 2 for ranked searches and cursor-based views.
+          default: '1'
+          title: Max Filters Version
+        description: Use 2 for ranked searches and cursor-based views.
       requestBody:
         required: true
         content:
@@ -50876,6 +50938,18 @@ paths:
           type: string
           format: uuid
           title: Saved Search Id
+      - name: max_filters_version
+        in: query
+        required: false
+        schema:
+          enum:
+          - '1'
+          - '2'
+          type: string
+          description: Use 2 for ranked searches and cursor-based views.
+          default: '1'
+          title: Max Filters Version
+        description: Use 2 for ranked searches and cursor-based views.
       responses:
         '204':
           description: Successful Response
@@ -50925,6 +50999,18 @@ paths:
           type: string
           format: uuid
           title: Saved Search Id
+      - name: max_filters_version
+        in: query
+        required: false
+        schema:
+          enum:
+          - '1'
+          - '2'
+          type: string
+          description: Use 2 for ranked searches and cursor-based views.
+          default: '1'
+          title: Max Filters Version
+        description: Use 2 for ranked searches and cursor-based views.
       requestBody:
         content:
           application/json:

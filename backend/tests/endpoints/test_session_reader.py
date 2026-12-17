@@ -15,6 +15,7 @@ from tests.endpoints.test_agent_control_persistence import _setup_controllable_a
 from tests.endpoints.test_agent_sessions import _session
 from tests.endpoints.test_session_saved_search_api import (
     SAVED_URL,
+    VIEW_PARAMS,
     _act_as,
     _colleague,
     _indexed_session,
@@ -98,16 +99,23 @@ def test_filter_only_view(client: TestClient) -> None:
     data = {"name": "Live", "query": ""}
     for invalid in ({}, {"version": 2}, {"version": 2, "sort": "cost"}):
         assert (
-            client.post(SAVED_URL, json={**data, "filters": invalid}).status_code == 422
+            client.post(
+                SAVED_URL, params=VIEW_PARAMS, json={**data, "filters": invalid}
+            ).status_code
+            == 422
         )
     filters = {"version": 2, "state": "live", "relative_minutes": 60}
-    response = client.post(SAVED_URL, json={**data, "filters": filters})
+    response = client.post(
+        SAVED_URL, params=VIEW_PARAMS, json={**data, "filters": filters}
+    )
     assert response.status_code == 201, response.text
     saved = response.json()
     url = f"{SAVED_URL}/{saved['id']}"
     assert saved["visibility"] == "private"
-    assert client.patch(url, json={"filters": {}}).status_code == 422
-    page = client.post(f"{url}/run", json={}).json()
+    assert (
+        client.patch(url, params=VIEW_PARAMS, json={"filters": {}}).status_code == 422
+    )
+    page = client.post(f"{url}/run", params=VIEW_PARAMS, json={}).json()
     assert page["search"]["total"] == 0
     assert page["saved_search"]["filters"]["relative_minutes"] == 60
 
@@ -332,24 +340,24 @@ def test_search_saved_view_reruns_as_viewer(
         "filters": {"version": 2},
         "visibility": "account",
     }
-    response = client.post(SAVED_URL, json=view)
+    response = client.post(SAVED_URL, params=VIEW_PARAMS, json=view)
     assert response.status_code == 201, response.text
     url = f"{SAVED_URL}/{response.json()['id']}/run"
-    first = client.post(url, json={})
+    first = client.post(url, params=VIEW_PARAMS, json={})
     assert first.status_code == 200, first.text
     assert first.json()["search"]["items"][0]["excerpt"] == "visible amber"
     _act_as(app, colleague)
     monkeypatch.setattr(
         "preloop.services.session_reader.own_work_user_id", lambda db, user: user.id
     )
-    assert client.post(url, json={}).json()["search"]["total"] == 0
+    assert client.post(url, params=VIEW_PARAMS, json={}).json()["search"]["total"] == 0
     assert client.post(QUERY, json={"query": "amber"}).json()["items"] == []
     assert client.get(RESOLVE, params={"session_id": runtime.id}).status_code == 404
     assert client.get(f"/api/v1/runtime-sessions/{runtime.id}/turns").status_code == 404
     monkeypatch.undo()
     db_session.delete(runtime)
     db_session.commit()
-    assert client.post(url, json={}).json()["search"]["total"] == 0
+    assert client.post(url, params=VIEW_PARAMS, json={}).json()["search"]["total"] == 0
 
 
 def test_thread_cap_idle_and_multiple_runs(
@@ -591,12 +599,24 @@ def test_private_view_share_permission_and_name_collision(
         "query": "",
         "filters": {"version": 2, "state": "live"},
     }
-    created = client.post(SAVED_URL, json=payload).json()
+    created = client.post(SAVED_URL, params=VIEW_PARAMS, json=payload).json()
     url = f"{SAVED_URL}/{created['id']}"
-    assert client.patch(url, json={"visibility": "account"}).status_code == 403
-    assert client.post(SAVED_URL, json={**payload, "name": "Other"}).status_code == 201
-    assert client.patch(url, json={"name": "Other"}).status_code == 409
-    unchanged = client.get(url).json()
+    assert (
+        client.patch(
+            url, params=VIEW_PARAMS, json={"visibility": "account"}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            SAVED_URL, params=VIEW_PARAMS, json={**payload, "name": "Other"}
+        ).status_code
+        == 201
+    )
+    assert (
+        client.patch(url, params=VIEW_PARAMS, json={"name": "Other"}).status_code == 409
+    )
+    unchanged = client.get(url, params=VIEW_PARAMS).json()
     assert unchanged["visibility"] == "private" and unchanged["name"] == "Active"
 
 
