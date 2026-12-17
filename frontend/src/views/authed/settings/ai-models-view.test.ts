@@ -1,4 +1,8 @@
 import { invalidateApiCaches } from '../../../api';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../../utils/console-preferences';
 import { formatUsd } from '../../../utils/money';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -532,6 +536,54 @@ describe('AIModelsView', () => {
     ).to.deep.equal(['model-1', 'model-2']);
     expect(filterModels(models, '', '', 'enabled')).to.deep.equal([]);
   });
+
+  for (const choice of [null, false, true]) {
+    it(`only restores the URL search in the new console (choice ${choice})`, async () => {
+      const start = location.href;
+      try {
+        if (choice !== null) setNewConsoleForTest(choice);
+        const path = choice ? '/console/models' : '/console/ai-models';
+        history.replaceState({}, '', path + '?q=absent#list');
+        const element = await fixture<AIModelsView>(
+          html`<ai-models-view></ai-models-view>`
+        );
+        await waitUntil(() => element.modelTable.rows.length > 0);
+        element.onAfterEnter();
+        await element.updateComplete;
+        const root = element.shadowRoot!;
+        const toolbar = root.querySelector('list-toolbar')!;
+        expect(toolbar.search).to.equal(choice ? 'absent' : '');
+        expect(!!root.querySelector('.model-row')).to.equal(!choice);
+        if (!choice) {
+          expect(
+            root.querySelector(
+              'a.model-link[href="/console/ai-models/model-1"]'
+            )
+          ).to.exist;
+          expect(root.querySelector('.model-row resource-actions')).to.exist;
+        }
+        toolbar.dispatchEvent(
+          new CustomEvent('search-change', { detail: { value: 'primary' } })
+        );
+        await element.updateComplete;
+        expect(location.search + location.hash).to.equal(
+          choice ? '?q=primary#list' : '?q=absent#list'
+        );
+        element.onAfterEnter();
+        await element.updateComplete;
+        expect(toolbar.search).to.equal('primary');
+        const href = root.querySelector('a.model-link')!.getAttribute('href')!;
+        expect(href.split('?')[0]).to.equal(path + '/model-1');
+        if (choice)
+          expect(
+            new URL(href, location.origin).searchParams.get('back')
+          ).to.equal(path + '?q=primary#list');
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', start);
+      }
+    });
+  }
 
   it('narrows list rows when search matches one model', async () => {
     fetchStub.restore();

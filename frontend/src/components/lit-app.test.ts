@@ -579,7 +579,7 @@ describe('LitApp routing', () => {
     expect(main.querySelector('console-shell')).to.equal(shell);
   });
 
-  function holdChoice() {
+  function holdChoice(choice: boolean | null = true, status = 200) {
     resetConsolePreferencesForTest();
     invalidateApiCaches();
     let release!: () => void;
@@ -596,10 +596,11 @@ describe('LitApp routing', () => {
           return Response.json({ items: [], total: 0 });
         if (url.endsWith('/console/me')) {
           await pending;
+          if (status !== 200) return new Response(null, { status });
           return Response.json({
             scope: 'one',
             revision: '1',
-            new_console: true,
+            new_console: choice,
             revealed: [],
           });
         }
@@ -623,6 +624,36 @@ describe('LitApp routing', () => {
       }
     );
     return { calls, release };
+  }
+
+  for (const [choice, status] of [
+    [null, 200],
+    [false, 200],
+    [null, 403],
+    [null, 404],
+    [null, 503],
+  ] as const) {
+    it(`boots Classic Sessions without New reads for ${choice} (${status})`, async () => {
+      const { calls, release } = holdChoice(choice, status);
+      history.replaceState({}, '', '/console/sessions');
+      const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+      release();
+      const main = el.shadowRoot!.querySelector('main')!;
+      await waitUntil(() => main.querySelector('agent-sessions-view'));
+      await router.render('/console/runtime-sessions?sessionId=example', {
+        history: 'push',
+      });
+      expect(main.querySelector('runtime-sessions-view')).to.exist;
+      expect(location.search).to.equal('?sessionId=example');
+      expect(calls.filter((url) => url.endsWith('/console/me'))).to.have.length(
+        1
+      );
+      expect(
+        calls.some((url) =>
+          /\/(console\/navigation|account\/details)$/.test(url)
+        )
+      ).to.be.false;
+    });
   }
 
   it('resolves a cold Sessions link once, after the frame and identity', async () => {
@@ -654,6 +685,12 @@ describe('LitApp routing', () => {
     expect(calls.filter((url) => url.endsWith('/console/me'))).to.have.length(
       1
     );
+    for (const path of ['/console/navigation', '/account/details']) {
+      expect(
+        calls.filter((url) => url.endsWith(path)),
+        path
+      ).to.have.length(1);
+    }
     expect(
       shell.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
     ).to.equal('Example');
@@ -683,8 +720,11 @@ describe('LitApp routing', () => {
         await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
         try {
           expect(main.querySelector('tools-view')).to.be.null;
-          expect(calls.some((url) => url.endsWith('/console/navigation'))).to.be
-            .true;
+          expect(
+            calls.some((url) =>
+              /\/(console\/navigation|account\/details)$/.test(url)
+            )
+          ).to.be.false;
         } finally {
           release();
         }
