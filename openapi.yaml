@@ -2429,6 +2429,19 @@ paths:
           type: string
           default: ''
           title: Findings
+      - name: inventory
+        in: query
+        required: false
+        schema:
+          enum:
+          - needs_decision
+          - not_allowed
+          - content_changed
+          - none
+          - ''
+          type: string
+          default: ''
+          title: Inventory
       - name: query
         in: query
         required: false
