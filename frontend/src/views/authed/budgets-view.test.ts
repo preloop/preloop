@@ -173,18 +173,20 @@ describe('Budget periods and delivery', () => {
     expect(writes).to.be.empty;
   });
   it('shows the forecast in cents, with the exact amount on hover', async () => {
-    const now = Date.now();
+    const now = Date.parse('2026-12-11T00:00:00Z');
     const day = 86_400_000;
-    // Half the period gone: 8.517207 spent forecasts 17.034414.
     const saved = { ...budget };
-    Object.assign(budget, {
-      current_spend_usd: 8.517207,
-      soft_limit_usd: 100,
-      hard_limit_usd: 200,
-      period_start: new Date(now - 10 * day).toISOString(),
-      period_end: new Date(now + 10 * day).toISOString(),
-    });
+    // A few milliseconds of render time can change the sixth decimal.
+    const clock = sinon.useFakeTimers({ now, toFake: ['Date'] });
     try {
+      // At the midpoint, $8.517207 spent projects to $17.034414.
+      Object.assign(budget, {
+        current_spend_usd: 8.517207,
+        soft_limit_usd: 100,
+        hard_limit_usd: 200,
+        period_start: new Date(now - 10 * day).toISOString(),
+        period_end: new Date(now + 10 * day).toISOString(),
+      });
       history.replaceState({}, '', '/console/spend/budgets?policy=p1');
       const el = await mount(true);
       await waitUntil(() =>
@@ -200,6 +202,7 @@ describe('Budget periods and delivery', () => {
         summary.querySelector('span[title]')!.getAttribute('title')
       ).to.equal('$17.034414');
     } finally {
+      clock.restore();
       for (const key of Object.keys(budget))
         if (!(key in saved)) delete (budget as Record<string, unknown>)[key];
       Object.assign(budget, saved);
