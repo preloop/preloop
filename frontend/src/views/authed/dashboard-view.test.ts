@@ -49,6 +49,7 @@ describe('DashboardView', () => {
   let budgetPoliciesResponse: any[];
   let budgetPoliciesFail = false;
   /** Set by a test that wants to hold the secondary pass open. */
+  let agentsGate: Promise<void> | null;
   let aiModelsGate: Promise<void> | null;
   /** Holds `GET /api/v1/tools` so Next steps and the Tools tab can wait. */
   let toolsGate: Promise<void> | null;
@@ -97,6 +98,7 @@ describe('DashboardView', () => {
   let discoveredTotal: number;
 
   beforeEach(() => {
+    agentsGate = null;
     aiModelsGate = null;
     toolsGate = null;
     flowsGate = null;
@@ -562,6 +564,7 @@ describe('DashboardView', () => {
         }
 
         if (url.startsWith('/api/v1/agents')) {
+          if (agentsGate) await agentsGate;
           return json(agentsResponse);
         }
 
@@ -4462,7 +4465,9 @@ describe('DashboardView', () => {
 
     function wizardOption(wizard: any, text: string): HTMLElement {
       return [
-        ...wizard.shadowRoot.querySelectorAll('.wizard-option-button'),
+        ...wizard.shadowRoot.querySelectorAll(
+          '.wizard-option-button, .more-tasks sl-button'
+        ),
       ].find((b: HTMLElement) => b.textContent?.includes(text)) as HTMLElement;
     }
 
@@ -4680,12 +4685,45 @@ describe('DashboardView', () => {
         .exist;
     });
 
-    // Protects AC 22: each first choice in the Overview's wizard is
+    it('keeps explicitly opened setup mounted when the agent list arrives', async () => {
+      let release = (): void => {};
+      agentsGate = new Promise<void>((resolve) => (release = resolve));
+      const element = await mountDashboard();
+      const root = element.shadowRoot!;
+      root.querySelector<HTMLElement>('.open-setup')!.click();
+      await element.updateComplete;
+      const wizard = root.querySelector('preloop-deploy-wizard');
+      expect(Boolean(wizard)).to.be.true;
+      release();
+      await waitUntil(() => element['managedAgents'].length > 0);
+      await element.updateComplete;
+      expect(root.querySelector('preloop-deploy-wizard') === wizard).to.be.true;
+    });
+
+    it('reopens setup after dismissal on a populated account', async () => {
+      const element = await mountSettled();
+      const root = element.shadowRoot!;
+      for (let visit = 0; visit < 2; visit++) {
+        root.querySelector<HTMLElement>('.open-setup')!.click();
+        await element.updateComplete;
+        const wizard = root.querySelector('preloop-deploy-wizard')!;
+        await waitUntil(() =>
+          wizard.shadowRoot?.textContent?.includes('Automate code reviews')
+        );
+        root
+          .querySelector<HTMLElement>('[aria-label="Dismiss get started"]')!
+          .click();
+        await element.updateComplete;
+        expect(root.querySelector('preloop-deploy-wizard')).not.to.exist;
+      }
+    });
+
+    // Protects AC 22: each first choice
     // recorded. Rejects a takeover that forgets what the reader came for.
     for (const [path, intent] of [
-      [['Govern Existing Agents'], 'govern'],
-      [['Deploy New Agents', 'Deploy Persistent Agent'], 'govern'],
-      [['Deploy New Agents', 'Configure Event-Driven Flow'], 'flows'],
+      [['Connect my agents'], 'govern'],
+      [['Deploy a new agent', 'Deploy Persistent Agent'], 'govern'],
+      [['Deploy a new agent', 'Configure Event-Driven Flow'], 'flows'],
     ] as const) {
       it(`records ${intent} for ${path[path.length - 1]}`, async () => {
         const { wizard } = await mountTakeover();
@@ -4698,9 +4736,9 @@ describe('DashboardView', () => {
       });
     }
 
-    // Protects AC 22 and AC 28: "Look around first" records explore,
+    // Protects AC 22 and AC 28: "Explore all features" records explore,
     // closes the takeover, and says nothing (no deploy happened).
-    it('records explore and closes the takeover for "Look around first"', async () => {
+    it('records explore and closes the takeover for "Explore all features"', async () => {
       const { element, wizard } = await mountTakeover();
       const toasts: string[] = [];
       element.addEventListener('show-toast', (e) =>

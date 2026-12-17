@@ -705,6 +705,7 @@ export class DashboardView extends AuthedElement {
   private legacyMigrationStarted = false;
   /** The automatic close happened before the guide read answered. */
   private legacyWelcomeWritePending = false;
+  @state() private setupOpen = false;
   /** What the get-started wizard deployed, for the hand-over toast. */
   private wizardDeployed: 'agent' | 'flow' | null = null;
   @state() private userManagementEnabled = false;
@@ -2067,6 +2068,7 @@ export class DashboardView extends AuthedElement {
    * {@link fetchModelsList} when it mounts.
    */
   private get showWelcomeCard(): boolean {
+    if (this.setupOpen) return true;
     return (
       this.guideResolved &&
       !this.welcomeDismissed &&
@@ -2165,7 +2167,7 @@ export class DashboardView extends AuthedElement {
       this.guideResolved = true;
       if (this.legacyWelcomeWritePending) {
         this.legacyWelcomeWritePending = false;
-        if (!this.guideOnServer) this.dismissWelcomeCard();
+        if (!this.guideOnServer && !this.setupOpen) this.dismissWelcomeCard();
       }
     }
   }
@@ -2233,6 +2235,7 @@ export class DashboardView extends AuthedElement {
   private dismissWelcomeCard(
     options: { remember?: boolean; intent?: GuideIntent } = {}
   ): void {
+    this.setupOpen = false;
     clearOnboardingStep();
     const remember = options.remember ?? true;
     this.welcomeDismissedNow = true;
@@ -2709,7 +2712,11 @@ export class DashboardView extends AuthedElement {
       rows: this.managedAgents.map(overviewAgentIdentity),
       total: this.totalAgentsCount,
     });
-    if (this.managedAgents.length > 0 && !this.welcomeDismissed) {
+    if (
+      !this.setupOpen &&
+      this.managedAgents.length > 0 &&
+      !this.welcomeDismissed
+    ) {
       this.dismissWelcomeCard({ remember: false });
     }
   }
@@ -4491,6 +4498,7 @@ export class DashboardView extends AuthedElement {
   }
 
   private handleDeployAgentSuccess(event: CustomEvent): void {
+    this.setupOpen = false;
     this.wizardDeployed = 'agent';
     const mockAgent = event.detail.agent;
     this.managedAgents = [mockAgent, ...(this.managedAgents || [])];
@@ -4503,6 +4511,7 @@ export class DashboardView extends AuthedElement {
     this.hasFlows = true;
     // The new flow onboards the account, which closes the takeover without
     // a deploy-wizard-done; this is the hand-over for that close.
+    this.setupOpen = false;
     this.wizardDeployed = 'flow';
     this.handOverFromWizard();
     void this.fetchDashboardData();
@@ -5708,6 +5717,13 @@ export class DashboardView extends AuthedElement {
     return html`
       <view-header headerText="Overview" width="extra-wide">
         <span slot="meta" class="header-meta">
+          <sl-button
+            size="small"
+            class="open-setup"
+            @click=${() => (this.setupOpen = true)}
+            >Get started</sl-button
+          >
+
           ${this.attentionItems.length ? nothing : this.renderAttentionLink()}
           ${
             this.canOpenFleetMap

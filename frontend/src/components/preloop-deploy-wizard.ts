@@ -8,7 +8,7 @@ import { REST_API_PREFIX } from '../api-path';
 import { gatewayExample, setupUrl } from '../utils/agent-setup';
 import { cliInstallCommand } from '../utils/cli-install';
 import type { Edition } from '../api';
-import { LitElement, html, nothing, unsafeCSS } from 'lit';
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -45,6 +45,7 @@ import './preloop-agent-deployer';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { deployWizardStyles } from '../styles/deploy-wizard';
 
+type ConsoleArea = 'tools' | 'models' | 'factory' | 'everything';
 type OnboardingPath = 'choose' | 'govern' | 'cli' | 'deploy' | 'custom';
 
 // First-data polling: after the credential + snippet are shown we poll the
@@ -60,7 +61,28 @@ const FIRST_DATA_POLL_TIMEOUT_MS = 3 * 60 * 1000; // stop polling after ~3 minut
 const CLI_AGENT_POLL_HARD_CAP_MS = 10 * 60 * 1000;
 @customElement('preloop-deploy-wizard')
 export class PreloopDeployWizard extends LitElement {
-  static styles = [unsafeCSS(consoleStyles), deployWizardStyles];
+  static styles = [
+    unsafeCSS(consoleStyles),
+    deployWizardStyles,
+    css`
+      .task-options {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+      }
+      .task-options .wizard-option-button:first-child:not(:only-child) {
+        border-color: var(--sl-color-primary-600);
+      }
+      .task-options
+        .wizard-option-button:first-child:not(:only-child)
+        .wizard-option-title {
+        color: var(--console-link-color, var(--sl-color-primary-600));
+      }
+      .more-tasks {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+      }
+    `,
+  ];
 
   @property({ type: Array })
   aiModels: AIModel[] = [];
@@ -236,12 +258,21 @@ export class PreloopDeployWizard extends LitElement {
   @property({ type: Boolean, attribute: 'remember-onboarding' })
   rememberOnboarding = false;
 
-  async connectedCallback() {
-    super.connectedCallback();
+  @state() private setupPermissions?: string[] | null;
+  @state() private profileFailed = false;
+
+  private loadSetupAccess(): void {
+    this.profileFailed = false;
+    this.setupPermissions = undefined;
+
     // Only account admins can connect a Claude organization; the option is
     // not offered to anyone the settings page would refuse.
     void getUserProfile()
       .then((user) => {
+        this.setupPermissions = user.permissions ?? null;
+        if (this.showExplore && this.rememberOnboarding && this.isConnected) {
+          this.onboardingPath = this.savedOnboardingStep();
+        }
         this.canAssignToolSet = !!(
           user.is_account_owner ||
           user.is_superuser ||
@@ -263,7 +294,14 @@ export class PreloopDeployWizard extends LitElement {
       })
       .catch(() => {
         this.canConnectClaudeOrg = false;
+        this.profileFailed = true;
       });
+  }
+
+  async connectedCallback() {
+    super.connectedCallback();
+    this.loadSetupAccess();
+
     this.onboardingPath = this.savedOnboardingStep();
     if (this.initialPath === 'deploy') {
       this.deploySubStep = 'type';
@@ -285,6 +323,7 @@ export class PreloopDeployWizard extends LitElement {
   }
 
   private savedOnboardingStep(): OnboardingPath {
+    if (this.showExplore && !this.canConnectAgents) return 'choose';
     const step = new URL(window.location.href).searchParams.get('onboard');
     if (this.rememberOnboarding && (step === 'cli' || step === 'govern'))
       return step;
@@ -350,7 +389,12 @@ export class PreloopDeployWizard extends LitElement {
             this.workspace = '';
           });
       }
-      if (this.rememberOnboarding) {
+      // Preserve a saved deep link until access is known, without starting
+      // CLI polling or fetching account details for a denied step.
+      if (
+        this.rememberOnboarding &&
+        (!this.showExplore || this.setupPermissions !== undefined)
+      ) {
         const url = new URL(window.location.href);
         if (this.onboardingPath === 'cli' || this.onboardingPath === 'govern') {
           url.searchParams.set('onboard', this.onboardingPath);
@@ -1104,7 +1148,130 @@ export class PreloopDeployWizard extends LitElement {
     `;
   }
 
+  private chooseArea(detail: ConsoleArea): void {
+    this.dispatchEvent(
+      new CustomEvent('console-area-choice', {
+        detail,
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private openSetup(area: ConsoleArea, path: string): void {
+    this.chooseArea(area);
+    if (area === 'factory') this.emitIntent('flows');
+    if (!Router.go(path)) window.location.assign(path);
+  }
+
+  private allowed(...required: string[]): boolean {
+    return (
+      this.setupPermissions !== undefined &&
+      required.every((name) => hasPermission(this.setupPermissions, name))
+    );
+  }
+
+  private get canCreateFlow(): boolean {
+    return this.allowed('view_flows', 'create_flows');
+  }
+  private get canConnectAgents(): boolean {
+    return this.allowed('manage_own_agents') || this.allowed('manage_agents');
+  }
+
+  private renderTaskChooser(): TemplateResult {
+    const personal = this.canConnectAgents;
+    const tools = this.allowed('view_tools', 'create_mcp_servers');
+    const models = this.allowed('view_ai_models', 'create_ai_models');
+    return html`
+      <div class="wizard-shell">
+        ${this.renderStepHeader('What would you like to do?', 'You can return to setup from Overview at any time.')}
+        ${
+          this.profileFailed
+            ? html`<div role="alert">
+                Couldn’t check your access.
+                <sl-button size="small" @click=${this.loadSetupAccess}
+                  >Retry</sl-button
+                >
+              </div>`
+            : this.setupPermissions === undefined
+              ? html`<span role="status">Checking access…</span>`
+              : !personal && !this.canCreateFlow && !tools && !models
+                ? html`<p>Ask an administrator for setup access.</p>`
+                : nothing
+        }
+        <div class="wizard-card-grid task-options">
+          ${
+            personal
+              ? this.renderOptionCard(
+                  'shield-check',
+                  'Connect my agents',
+                  'Install the CLI for discovery, or configure an application manually.',
+                  () => {
+                    this.chooseArea('factory');
+                    this.emitIntent('govern');
+                    this.onboardingPath = 'govern';
+                  }
+                )
+              : nothing
+          }
+          ${
+            this.canCreateFlow
+              ? this.renderOptionCard(
+                  'git',
+                  'Automate code reviews',
+                  'Review pull requests with hosted execution. No CLI or personal agent required.',
+                  () =>
+                    this.openSetup(
+                      'factory',
+                      '/console/flows/new?setup=reviews'
+                    )
+                )
+              : nothing
+          }
+        </div>
+        <div class="more-tasks">
+          ${tools ? html`<sl-button size="small" @click=${() => this.openSetup('tools', '/console/tools?setup=mcp')}>Control tool access</sl-button>` : nothing}
+          ${models ? html`<sl-button size="small" @click=${() => this.openSetup('models', '/console/ai-models')}>Manage model spend</sl-button>` : nothing}
+          ${this.canCreateFlow ? html`<sl-button size="small" @click=${() => this.openSetup('factory', '/console/flows/new')}>Create an automation</sl-button>` : nothing}
+          ${
+            personal
+              ? html`<sl-button
+                  size="small"
+                  @click=${() => {
+                    this.chooseArea('factory');
+                    this.onboardingPath = 'deploy';
+                    this.deploySubStep = 'type';
+                  }}
+                  >Deploy a new agent</sl-button
+                >`
+              : nothing
+          }
+        </div>
+        <div class="wizard-actions">
+          <sl-button
+            class="wizard-explore"
+            variant="text"
+            size="small"
+            @click=${() => {
+              this.chooseArea('everything');
+              this.emitIntent('explore');
+              this.dispatchEvent(
+                new CustomEvent('deploy-wizard-done', {
+                  bubbles: true,
+                  composed: true,
+                })
+              );
+            }}
+            >Explore all features</sl-button
+          >
+        </div>
+      </div>
+    `;
+  }
+
   private renderChoosePathState() {
+    if (this.showExplore) return this.renderTaskChooser();
+
     return html`
       <div class="wizard-shell">
         ${this.renderStepHeader(
@@ -1134,27 +1301,6 @@ export class PreloopDeployWizard extends LitElement {
             }
           )}
         </div>
-        ${
-          this.showExplore
-            ? html`<div class="wizard-actions">
-                <sl-button
-                  class="wizard-explore"
-                  variant="text"
-                  size="small"
-                  @click=${() => {
-                    this.emitIntent('explore');
-                    this.dispatchEvent(
-                      new CustomEvent('deploy-wizard-done', {
-                        bubbles: true,
-                        composed: true,
-                      })
-                    );
-                  }}
-                  >Look around first</sl-button
-                >
-              </div>`
-            : nothing
-        }
       </div>
     `;
   }
@@ -1753,16 +1899,20 @@ export class PreloopDeployWizard extends LitElement {
               this.requestUpdate();
             }
           )}
-          ${this.renderOptionCard(
-            'diagram-3',
-            'Configure Event-Driven Flow',
-            'Start an agent when an event fires (issue created, webhook), stop it when the run completes.',
-            () => {
-              this.emitIntent('flows');
-              this.deploySubStep = 'flow-config';
-              this.requestUpdate();
-            }
-          )}
+          ${
+            !this.showExplore || this.canCreateFlow
+              ? this.renderOptionCard(
+                  'diagram-3',
+                  'Configure Event-Driven Flow',
+                  'Start an agent when an event fires (issue created, webhook), stop it when the run completes.',
+                  () => {
+                    this.emitIntent('flows');
+                    this.deploySubStep = 'flow-config';
+                    this.requestUpdate();
+                  }
+                )
+              : nothing
+          }
         </div>
 
         ${this.renderActions(!this.hideBack && this.initialPath !== 'deploy')}
