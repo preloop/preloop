@@ -19,7 +19,7 @@ export const permissionGroups: Record<string, Record<string, string>> = {
     view_approvals: 'View requests',
   },
   Rules: {
-    manage_tools: 'Manage tools (rule changes also need policy access)',
+    manage_tools: 'Manage tools (writes also require Change policies)',
     manage_policies: 'Change policies',
     manage_approval_workflows: 'Change approval workflows',
     view_policies: 'View policies',

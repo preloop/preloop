@@ -33,7 +33,7 @@ import {
 } from '../../api';
 import type { Tool, ApprovalWorkflow } from '../../components/tool-card';
 import type { McpDefault } from '../../types';
-import { hasPermission } from '../../permissions';
+import { canWriteToolRules, hasPermission } from '../../permissions';
 import {
   approvalRuleHref,
   isUnmatchedHookCall,
@@ -416,7 +416,7 @@ export class ToolRulePage extends LitElement {
         !hasPermission(profile.permissions, 'manage_policies');
       this.canTools = this.proposing
         ? hasPermission(profile.permissions, 'view_tools')
-        : hasPermission(profile.permissions, 'manage_tools');
+        : canWriteToolRules(profile.permissions);
       this.canModels =
         this.proposing ||
         (hasPermission(profile.permissions, 'manage_policies') &&

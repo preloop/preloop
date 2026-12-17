@@ -50,7 +50,11 @@ import '../../components/mcp-setup-dialog';
 import '../../components/mcp-connection-setup';
 import type { McpConnectionSetup } from '../../components/mcp-connection-setup';
 import type { UserProfile } from '../../api';
-import { canManageServer, hasPermission } from '../../permissions';
+import {
+  canManageServer,
+  canWriteToolRules,
+  hasPermission,
+} from '../../permissions';
 import '../../components/connected-mcp-clients';
 import '../../components/tool-sets-panel';
 import '../../components/approval-workflow-dialog';
@@ -1207,7 +1211,7 @@ export class ToolsView extends LitElement {
    * Offer the access choice when an OAuth server returns with a connection.
    */
   private _offerPendingRuleSuggestions() {
-    if (!this.can('manage_tools')) return;
+    if (!canWriteToolRules(this.permissions)) return;
     const serverId = pendingRuleSuggestions();
     if (!serverId) return;
     const server = this.mcpServers.find((s) => s.id === serverId);
@@ -1330,7 +1334,8 @@ export class ToolsView extends LitElement {
   }
 
   private _renderAccessChoice() {
-    if (!this.accessServer || !this.can('manage_tools')) return nothing;
+    if (!this.accessServer || !canWriteToolRules(this.permissions))
+      return nothing;
     const server =
       this.mcpServers.find((row) => row.id === this.accessServer?.id) ??
       this.accessServer;
@@ -2995,7 +3000,7 @@ export class ToolsView extends LitElement {
         ?inert=${this.toolsContextLoading || this.toolsSchemasLoading}
         @toggle-expand=${() => this.loadToolSchemas()}
         .mcpDefault=${this.mcpDefault}
-        .serverAccess=${this.can('manage_tools') ? this._serverAccessMessages() : {}}
+        .serverAccess=${canWriteToolRules(this.permissions) ? this._serverAccessMessages() : {}}
         @choose-access=${(e: CustomEvent<string>) => {
           const server = this.mcpServers.find((item) => item.id === e.detail);
           if (server) this._chooseAccess(server);
@@ -3324,7 +3329,7 @@ export class ToolsView extends LitElement {
       </p>
       ${this.can('manage_policies') ? this._renderNativeApprovalDefaultsCard() : nothing}
       ${
-        this.can('manage_tools')
+        canWriteToolRules(this.permissions)
           ? html`<p>
                 <sl-button
                   size="small"

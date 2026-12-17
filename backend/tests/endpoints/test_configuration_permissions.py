@@ -669,6 +669,13 @@ def test_route_permission_boundary(
         _grant_permission(
             db_session, permission_actor, case.permission, foreign=grant == "foreign"
         )
+        if case.permission == "manage_tools" and case.method != "GET":
+            _grant_permission(
+                db_session,
+                permission_actor,
+                "manage_policies",
+                foreign=grant == "foreign",
+            )
     elif grant == "primary":
         account = crud.crud_account.get(db_session, id=permission_actor.account_id)
         account.primary_user_id = permission_actor.id
@@ -822,8 +829,15 @@ def test_async_route_permission_check_runs_off_event_loop(
     response = route_client.request(case.method, case.path, json=case.body)
 
     assert response.status_code == 403, response.text
-    checked.assert_called_once()
-    assert query_on_loop == [False]
+    expected = [case.permission]
+    if case.permission in {
+        "edit_mcp_servers",
+        "delete_mcp_servers",
+        "manage_mcp_servers",
+    }:
+        expected.append("manage_own_mcp_servers")
+    assert [call.args[2] for call in checked.call_args_list] == expected
+    assert query_on_loop == [False] * len(expected)
 
 
 def test_approval_read_checks_admit_any_member_in_core(

@@ -77,6 +77,14 @@ export function humanizePermission(permission: string): string {
     .join(' ');
 }
 
+/** Direct tool configuration and rule writes require both grants. */
+export function canWriteToolRules(permissions: UserPermissions): boolean {
+  return (
+    hasPermission(permissions, 'manage_tools') &&
+    hasPermission(permissions, 'manage_policies')
+  );
+}
+
 /** A server creator may connect, scan, edit and delete only their own rows. */
 export function canManageServer(
   permissions: UserPermissions,

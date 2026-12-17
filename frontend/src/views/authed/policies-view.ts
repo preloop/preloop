@@ -48,7 +48,7 @@ import type {
 } from '../../api';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import type { RouterCommands, RouterLocation } from '../../router';
-import { hasPermission } from '../../permissions';
+import { canWriteToolRules, hasPermission } from '../../permissions';
 import type { ApprovalWorkflow } from '../../components/tool-card';
 import '../../components/policy-generate-dialog';
 import '../../components/sensitive-data-panel';
@@ -963,10 +963,7 @@ export class PoliciesView extends LitElement {
         profile?.permissions,
         'manage_approval_workflows'
       );
-      this._canManageTools = hasPermission(
-        profile?.permissions,
-        'manage_tools'
-      );
+      this._canManageTools = canWriteToolRules(profile.permissions);
       this._canManagePolicies = hasPermission(
         profile?.permissions,
         'manage_policies'

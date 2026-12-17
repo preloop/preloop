@@ -274,6 +274,7 @@ export class RolesView extends LitElement {
   private preview(grants: Set<string>): TemplateResult {
     const choices = [...this.groups.values()].flat();
     return html`<p>Other roles and team memberships can add permissions.</p>
+      ${grants.has('manage_tools') && !grants.has('manage_policies') ? html`<p>This role also needs Change policies to edit tool configurations and rules directly.</p>` : nothing}
       ${grants.has('view_policies') && !grants.has('manage_policies') ? html`<p>Propose rule changes for approval. Live rules stay unchanged until a policy manager approves.</p>` : nothing}
       ${[true, false].map(
         (can) =>

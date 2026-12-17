@@ -1,5 +1,6 @@
 import {
   canManageServer,
+  canWriteToolRules,
   hasPermission,
   type UserPermissions,
 } from '../permissions';
@@ -1278,9 +1279,8 @@ export class ToolsEditorComponent extends LitElement {
         server,
         'edit_mcp_servers'
       ) ||
-        ['manage_mcp_servers', 'delete_mcp_servers', 'manage_tools'].some((p) =>
-          this.can(p)
-        ))
+        canWriteToolRules(this.permissions) ||
+        ['manage_mcp_servers', 'delete_mcp_servers'].some((p) => this.can(p)))
         ? html`
             <div
               class="section-actions"
@@ -1299,7 +1299,9 @@ export class ToolsEditorComponent extends LitElement {
                 ></sl-button>
                 <sl-menu>
                   ${
-                    this.serverDirectory && this.serverAccess[group.id]
+                    this.serverDirectory &&
+                    canWriteToolRules(this.permissions) &&
+                    this.serverAccess[group.id]
                       ? html`<sl-menu-item
                           class="server-access-action"
                           @click=${() => this.dispatchEvent(new CustomEvent('choose-access', { detail: group.id }))}
@@ -1362,7 +1364,7 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    this.can('manage_tools')
+                    canWriteToolRules(this.permissions)
                       ? html`<sl-menu-item
                           data-action="suggest"
                           data-testid="suggest-server-rules"
@@ -1387,7 +1389,7 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    this.can('manage_tools')
+                    canWriteToolRules(this.permissions)
                       ? html`<sl-menu-item
                           data-action="add-rule"
                           @click=${(e: Event) => openRuleEditor(e.currentTarget as HTMLElement, undefined, undefined, { server: server.id })}
@@ -1447,7 +1449,7 @@ export class ToolsEditorComponent extends LitElement {
           }
           .mode=${this.mode}
           .sharedServer=${readOnly}
-          .readOnly=${readOnly || (this.mode === 'global' && !this.can('manage_tools'))}
+          .readOnly=${readOnly || (this.mode === 'global' && !canWriteToolRules(this.permissions))}
           .tool=${{ ...tool, is_enabled: toolIsEnabled }}
           .usageStat=${this.toolStats[tool.name] || null}
           .accessRules=${rules}

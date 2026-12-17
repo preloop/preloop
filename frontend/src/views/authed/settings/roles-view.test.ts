@@ -18,7 +18,7 @@ describe('Role definitions', () => {
         const data = path.includes('/features')
           ? { features: { rbac: entitled } }
           : path.includes('/auth/users/me')
-            ? { permissions: ['view_policies', 'view_tools'] }
+            ? { permissions: ['view_policies', 'view_tools', 'manage_tools'] }
             : {
                 can_manage: manager,
                 roles: [
@@ -39,6 +39,7 @@ describe('Role definitions', () => {
                   'view_policies',
                   'view_tools',
                   'manage_billing',
+                  'manage_tools',
                 ].map((name) => ({ name, category: 'test' })),
               };
         return new Response(JSON.stringify(data));
@@ -78,6 +79,19 @@ describe('Role definitions', () => {
       'view_policies',
     ]);
   });
+  it('explains why tool management alone does not grant direct writes', async () => {
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    root.querySelector<HTMLInputElement>('[value=view_policies]')!.click();
+    root.querySelector<HTMLInputElement>('[value=manage_tools]')!.click();
+    await waitUntil(() =>
+      root
+        .querySelector('aside')!
+        .textContent!.includes('Change policies to edit tool configurations')
+    );
+  });
+
   it('keeps the catalog read-only for a non-admin', async () => {
     manager = false;
     const root = await mount();

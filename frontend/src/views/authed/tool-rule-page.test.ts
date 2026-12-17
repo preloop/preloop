@@ -120,7 +120,7 @@ describe('Shared rule page', () => {
           overrides['auth/users/me'] = {
             id: 'viewer',
             account_id: 'account',
-            permissions: ['manage_tools'],
+            permissions: ['manage_tools', 'manage_policies'],
           };
         const page = await mount('from_approval=call&step=check');
         const root = page.shadowRoot!;
