@@ -2801,6 +2801,8 @@ describe('FlowExecutionView', () => {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
+      if (url.endsWith('/auth/users/me'))
+        return json({ permissions: ['view_flows', 'view_cost'] });
       if (url.includes('/flows/executions/exec-cost/gateway-events')) {
         return json({
           logs: [gatewayEvent('usage-a'), gatewayEvent('usage-b')],
