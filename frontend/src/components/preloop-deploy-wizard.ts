@@ -267,6 +267,7 @@ export class PreloopDeployWizard extends LitElement {
   // Populated after a successful register + mint. The token is shown ONCE.
   @state()
   private customAgentId: string | null = null;
+  private customAssignmentOwner?: string | null;
 
   @state() private deployedDetail?: { agent: ManagedAgentSummary };
 
@@ -338,6 +339,7 @@ export class PreloopDeployWizard extends LitElement {
     if (session) {
       this.releaseSetup = session.cache.onDispose(() => {
         this.setupAllowed = this.discovery = false;
+        this.deployedDetail = undefined;
         this.resetCustomState();
       });
     }
@@ -541,10 +543,15 @@ export class PreloopDeployWizard extends LitElement {
   ): Promise<void> {
     event.stopPropagation();
     const detail = event.detail;
-    if (detail?.agent?.id) {
+    if (
+      detail?.agent?.id &&
+      !detail.agent.is_shared &&
+      detail.agent.lifecycle_state === 'active'
+    ) {
       try {
         const response = await fetchWithAuth(
-          REST_API_PREFIX + '/upstream-connections'
+          REST_API_PREFIX + '/upstream-connections',
+          { cache: 'no-store', passive: true }
         );
         if (
           response.ok &&
@@ -552,6 +559,7 @@ export class PreloopDeployWizard extends LitElement {
             (row: { can_administer: boolean }) => row.can_administer
           )
         ) {
+          if (!this.isConnected || this.setupSession?.cache.disposed) return;
           this.deployedDetail = detail;
           return;
         }
@@ -665,6 +673,7 @@ export class PreloopDeployWizard extends LitElement {
     this.customError = '';
     this.customSelectedModelIds = [];
     this.customAgentId = null;
+    this.customAssignmentOwner = undefined;
     this.clearKey();
     this.customModelAlias = null;
     this.customConnState = 'waiting';
@@ -746,6 +755,16 @@ export class PreloopDeployWizard extends LitElement {
     this.requestUpdate();
   }
 
+  private async ownerCurrent(owner: string): Promise<boolean> {
+    const response = await fetchWithAuth(
+      REST_API_PREFIX + '/tool-sets/callers',
+      { cache: 'no-store', passive: true }
+    );
+    if (!response.ok) return false;
+    const callers: Caller[] = await response.json();
+    return callers.some((row) => row.kind === 'users' && row.id === owner);
+  }
+
   /** Recheck this selection without reading other sets or the server catalogue. */
   private async selectionCurrent(set: ToolSet): Promise<boolean> {
     const current: ToolSet | null = await fetchWithAuth(
@@ -823,19 +842,24 @@ export class PreloopDeployWizard extends LitElement {
       const owner = this.customOwner;
       const usage = this.customUsage;
       const set = this.assignedSet;
-      if (set) {
-        const current = await this.selectionCurrent(set);
+      if (set || owner) {
+        const [current, activeOwner] = await Promise.all([
+          set ? this.selectionCurrent(set) : true,
+          owner ? this.ownerCurrent(owner).catch(() => false) : true,
+        ]);
         if (generation !== this.registrationGeneration) return;
         if (
           !current ||
+          !activeOwner ||
           this.setupBlocked ||
           this.customUsage !== usage ||
           this.assignedSet !== set ||
           this.customOwner !== owner
         ) {
           this.emptySetAccepted = false;
-          this.customError =
-            'Could not confirm the reviewed tool set. Reopen setup to check the selection.';
+          this.customError = !activeOwner
+            ? 'Could not confirm the selected owner. Reopen setup to choose an active member.'
+            : 'Could not confirm the reviewed tool set. Reopen setup to check the selection.';
           return;
         }
       }
@@ -847,7 +871,12 @@ export class PreloopDeployWizard extends LitElement {
         ...(description ? { description } : {}),
       });
       createdAgentId = agent.id;
+      if (generation !== this.registrationGeneration) return;
       this.customAgentId = agent.id;
+      this.customAssignmentOwner =
+        !agent.is_shared && agent.lifecycle_state === 'active'
+          ? (agent.owner_user_id ?? null)
+          : undefined;
 
       // 2. Set the allowed model bindings: PUT /api/v1/agents/{id}/model-bindings
       // Each binding maps an account AI model to the gateway alias the agent
@@ -2060,9 +2089,10 @@ ${snippet}</pre>
           : nothing
       }
       ${
-        agentId
+        agentId && this.customAssignmentOwner !== undefined
           ? html`<upstream-connections
               .principalId=${agentId}
+              .ownerId=${this.customAssignmentOwner}
             ></upstream-connections>`
           : nothing
       }
@@ -2184,6 +2214,7 @@ ${snippet}</pre>
     if (detail)
       return html`<upstream-connections
           .principalId=${detail.agent.id}
+          .ownerId=${detail.agent.owner_user_id ?? null}
         ></upstream-connections>
         <sl-button
           variant="primary"

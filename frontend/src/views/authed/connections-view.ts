@@ -1,5 +1,6 @@
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { pinControl } from '../../components/pin-view';
+import { sameBinding } from './connection-binding';
 import { connectionsRoute } from './agent-routes';
 import '../../components/effective-access-preview';
 import '../../components/view-header';
@@ -82,7 +83,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
   @state() private fresh = false;
   @state() private issue = '';
   @state() private providers = false;
-  @state() private providerFor = '';
+  @state() private providerFor?: Connection;
   private generation = 0;
   private get manager(): boolean {
     return (
@@ -95,7 +96,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
   }
   private providerChanged = (): void => {
     invalidateTools(this.session.cache);
-    this.providerFor = '';
+    this.providerFor = undefined;
     this.refresh();
   };
   protected resetDraft(): void {
@@ -103,11 +104,21 @@ export class ConnectionsView extends AgentCollection<Connection> {
     this.connecting = this.providers = this.busy = this.fresh = false;
     this.choices?.pager.disconnect();
     this.editing = this.choices = this.projection = undefined;
-    this.issue = this.providerFor = '';
+    this.issue = '';
+    this.providerFor = undefined;
   }
   protected willUpdate(changes: Map<PropertyKey, unknown>): void {
     super.willUpdate(changes);
+    if (
+      this.providerFor &&
+      (!this.directory?.pager.rows.includes(this.providerFor) ||
+        this.directory.pager.pageFailed ||
+        this.directory.pager.loading ||
+        (this.providerFor.kind === 'key' && !this.manager))
+    )
+      this.providerFor = undefined;
     if (this.live && changes.has('address')) {
+      this.providerFor = undefined;
       const params = new URL(this.address || location.href, location.href)
         .searchParams;
       if (params.get('dialog') === 'connect') void this.openForm();
@@ -314,6 +325,59 @@ export class ConnectionsView extends AgentCollection<Connection> {
       >
     </sl-dialog>`;
   }
+  private get assignmentTarget(): string {
+    return this.filters.identify?.startsWith('key:')
+      ? new URL(this.address || location.href, location.href).searchParams.get(
+          'assign'
+        ) || ''
+      : '';
+  }
+  private assignments(row: Connection, server = ''): unknown {
+    if (
+      !this.manager ||
+      row.state !== 'active' ||
+      row.kind !== 'key' ||
+      !row.id.startsWith('key:') ||
+      !row.id.slice(4)
+    )
+      return nothing;
+    return keyed(
+      row,
+      html`<upstream-connections
+        ?embedded=${!server}
+        .kind=${row.agent_id ? 'agent' : 'key'}
+        .principalId=${row.agent_id || row.id.slice(4)}
+        .sourceKey=${row.id}
+        .ownerId=${row.user_id}
+        .focusServer=${server}
+        .checkBinding=${(signal: AbortSignal) => sameBinding(row, signal)}
+        @assignment-changed=${this.providerChanged}
+      ></upstream-connections>`
+    );
+  }
+
+  private recoverAssignment(): unknown {
+    if (!this.assignmentTarget || !this.directory) return nothing;
+    const pager = this.directory.pager;
+    if (pager.loading || (!pager.countConfirmed && !pager.countFailed))
+      return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    const row = pager.rows.find(
+      (r) =>
+        r.id === this.filters.identify &&
+        r.kind === 'key' &&
+        r.state === 'active'
+    );
+    if (!row || !this.manager)
+      return html`<p role="status">
+        Provider assignment unavailable. Ask an account admin to check the key
+        and service.
+      </p>`;
+    return html`<div>
+      <strong>${row.name} · ${row.subject}</strong
+      >${this.assignments(row, this.assignmentTarget)}
+    </div>`;
+  }
+
   private row = (r: Connection): ConsoleRow => {
     const access = [r.direct, ...r.inherited.map((s) => s.name)].filter(
       Boolean
@@ -361,21 +425,41 @@ export class ConnectionsView extends AgentCollection<Connection> {
                     : nothing
                 }
                 ${
-                  (r.kind === 'app' && r.own) ||
-                  (r.kind === 'key' && r.state === 'active' && this.manager)
+                  r.state === 'active' &&
+                  !this.directory?.pager.loading &&
+                  !this.directory?.pager.pageFailed &&
+                  ((r.kind === 'app' && r.own) ||
+                    (r.kind === 'key' &&
+                      this.manager &&
+                      !this.assignmentTarget))
                     ? html`<details
                         class="full"
+                        .open=${this.providerFor === r}
                         @toggle=${(e: Event) => {
-                          if ((e.target as HTMLDetailsElement).open)
-                            this.providerFor = r.id;
-                          else if (this.providerFor === r.id)
-                            this.providerFor = '';
+                          if ((e.target as HTMLDetailsElement).open) {
+                            this.providerFor = r;
+                            this.providers = false;
+                          } else if (this.providerFor === r)
+                            this.providerFor = undefined;
                         }}
                       >
-                        <summary>Provider sign-ins</summary>
-                        ${this.providerFor === r.id ? html`<upstream-connections @member-connections-changed=${this.providerChanged} .kind=${r.agent_id ? 'agent' : 'key'} .principalId=${r.kind === 'app' ? '' : r.agent_id || r.id.slice(4)}></upstream-connections>` : nothing}
+                        <summary
+                          style="min-height:var(--target);line-height:var(--target)"
+                        >
+                          ${r.kind === 'app' ? 'My provider sign-ins' : r.agent_id ? 'Agent provider assignments' : 'Key provider assignments'}
+                        </summary>
+                        ${this.providerFor === r ? (r.kind === 'app' ? html`<upstream-connections @member-connections-changed=${this.providerChanged}></upstream-connections>` : this.assignments(r)) : nothing}
                       </details>`
-                    : nothing
+                    : r.kind === 'key' &&
+                        r.own &&
+                        r.state === 'active' &&
+                        !this.manager &&
+                        !this.assignmentTarget
+                      ? html`<small
+                          >Ask an account admin to check provider
+                          assignments.</small
+                        >`
+                      : nothing
                 }
                 ${r.kind === 'app' && r.state === 'active' ? html`<sl-button size="small" class="danger" variant="danger" outline ?disabled=${this.busy} @click=${() => this.revoke(r)}>Revoke connection</sl-button>` : nothing}`
         }
@@ -468,13 +552,17 @@ export class ConnectionsView extends AgentCollection<Connection> {
       <div class="secondary">
         <sl-button
           size="small"
-          @click=${() => (this.providers = !this.providers)}
+          @click=${() => {
+            this.providerFor = undefined;
+            this.providers = !this.providers;
+          }}
           aria-expanded=${String(this.providers)}
           >My provider sign-ins</sl-button
         >
         ${this.manager ? html`<small>Check access before a call. Nothing runs or is saved.</small><effective-access-preview collapsed></effective-access-preview>` : nothing}
       </div>
       ${this.providers ? html`<upstream-connections @member-connections-changed=${this.providerChanged}></upstream-connections>` : nothing}
+      ${this.recoverAssignment()}
       <div class="bar">
         ${this.search(connectionsRoute.filters[0])}
         ${this.filterButton([this.filters.kind, this.filters.seen, this.filters.state !== 'active'].filter(Boolean).length, true)}
