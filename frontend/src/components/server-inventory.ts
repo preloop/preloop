@@ -1,4 +1,12 @@
+import {
+  anyOf,
+  inventoryFilters,
+  serverColumns as columns,
+  toolColumns,
+  serverTabs,
+} from './tools-route';
 import { pinControl } from './pin-view';
+import { anyOfLine, withoutValue, type AnyOfGroup } from './any-of-filters';
 import { html, css, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -458,8 +466,15 @@ export class ServerInventory extends LitElement {
       this.session.cache.disposed
     )
       return;
-    const single = this.server || params.get('mcp_server') || '';
-    const tools = !!this.server || params.get('scope') === 'all';
+    const many = this.many(params);
+    const single =
+      this.server || (many.mcp_server ? '' : params.get('mcp_server') || '');
+    // Repeated values filter tools, as the old page did, so open the tool list.
+    const tools =
+      !!this.server ||
+      params.get('scope') === 'all' ||
+      Object.keys(many).length > 0;
+    this.loadNames(many);
     const sort = params.get('mcp_sort') || 'name';
     const allowed = (tools ? toolColumns : columns).map((c) => c.sort);
     const filters = {
@@ -807,6 +822,95 @@ export class ServerInventory extends LitElement {
       </sl-menu></sl-dropdown
     >`;
   }
+  private many(params = new URLSearchParams(location.search)) {
+    return anyOf(params, [
+      'mcp_server',
+      'mcp_rule',
+      'mcp_status',
+      'mcp_workflow',
+    ]);
+  }
+  @state() private names: Record<string, string> = {};
+  /** Name the servers and workflows of a repeated filter from passive reads. */
+  private loadNames(many: Record<string, string[]>): void {
+    const ids = (many.mcp_server || []).filter((v) => v !== 'preloop');
+    if (ids.length) {
+      const path = inventory + '?servers=' + ids.join(',') + '&limit=50';
+      const read = this.session.cache.read(
+        { resource: inventory + '.names', filters: { servers: ids.join(',') } },
+        (signal) => request<{ items: ServerSummary[] }>(path, { signal })
+      );
+      const keep = (page: { items: ServerSummary[] }): void => {
+        this.names = {
+          ...this.names,
+          ...Object.fromEntries(page.items.map((r) => [r.id, r.name])),
+        };
+      };
+      if (read.hit) keep(read.hit.value);
+      void read.refresh.then(keep, () => undefined);
+    }
+    if (many.mcp_workflow && !this.workflows)
+      void getApprovalWorkflows().then(
+        (rows) => (this.workflows = rows.map((w) => [w.id, w.name])),
+        () => undefined
+      );
+  }
+  /** Readable groups for every repeated key; unknown ids stay visible. */
+  private groups(): AnyOfGroup[] {
+    const many = this.many(new URL(this.address || location.href).searchParams);
+    const flows = Object.fromEntries(this.workflows || []);
+    const named: Record<string, [string, (v: string) => string]> = {
+      mcp_server: [
+        'Server',
+        (v) =>
+          v === 'preloop'
+            ? 'Preloop tools'
+            : this.names[v] || 'Server ' + v.slice(0, 8),
+      ],
+      mcp_rule: [
+        'Rule state',
+        (v) => coverage.find(([k]) => k === v)?.[1] || v,
+      ],
+      mcp_status: [
+        'Access',
+        (v) =>
+          ({
+            enabled: 'Enabled',
+            disabled: 'Disabled',
+            unavailable: 'Unavailable',
+          })[v] || v,
+      ],
+      mcp_workflow: [
+        'Workflow',
+        (v) => flows[v] || 'Workflow ' + v.slice(0, 8),
+      ],
+    };
+    return Object.entries(many).map(([key, values]) => ({
+      key,
+      label: named[key][0],
+      values: values.map((value) => ({ value, label: named[key][1](value) })),
+    }));
+  }
+  private removeValue = async (key: string, value: string): Promise<void> => {
+    const url = withoutValue(new URL(location.href), key, value);
+    history.replaceState(history.state, '', url);
+    this.address = url.href;
+    await this.updateComplete;
+    // Keep focus on the line, or return it to the search when it is gone.
+    (
+      this.renderRoot.querySelector<HTMLElement>('[data-any-of]') ??
+      this.renderRoot.querySelector<HTMLElement>('sl-input')
+    )?.focus();
+  };
+  /** Carry the rule and access filters to the built-in list. */
+  private builtinQuery(): string {
+    const params = new URLSearchParams(location.search);
+    const out = new URLSearchParams();
+    for (const key of ['mcp_q', 'mcp_rule', 'mcp_status'])
+      for (const v of params.getAll(key)) out.append(key, v);
+    const text = out.toString();
+    return text ? '&' + text : '';
+  }
   private async loadWorkflows(): Promise<void> {
     this.advanced = !this.advanced;
     if (this.advanced && !this.workflows)
@@ -853,7 +957,9 @@ export class ServerInventory extends LitElement {
           @click=${this.loadWorkflows}
           >Filters</sl-button
         >
-        ${pinControl('tools', { scope: this.tools ? 'all' : '', mcp_status: f.status, state: f.state, mode: f.mode, mcp_rule: this.panel === 'rules' ? 'with_rules' : f.coverage, hint: f.hint, mcp_workflow: f.workflow, mcp_server: this.server || this.listFilters.server_id, mcp_sort: this.listFilters.sort })}
+        <span class="pin-slot">
+          ${Object.keys(this.many()).length ? nothing : pinControl('tools', { scope: this.tools ? 'all' : '', mcp_status: f.status, state: f.state, mode: f.mode, mcp_rule: this.panel === 'rules' ? 'with_rules' : f.coverage, hint: f.hint, mcp_workflow: f.workflow, mcp_server: this.server || this.listFilters.server_id, mcp_sort: this.listFilters.sort })}
+        </span>
         ${this.selected ? html`<a href=${reset}>Clear filters</a>` : nothing}
         ${this.list && !global ? html`<span class="reserve"><sl-skeleton effect="none"></sl-skeleton></span>` : nothing}
         ${global && global.rules_available !== false ? html`<a class="uncovered" href="/console/tools?scope=all&mcp_rule=no_rules">No rule · ${global.no_rule}</a>` : nothing}
@@ -901,6 +1007,8 @@ export class ServerInventory extends LitElement {
             </div>`
           : nothing
       }
+      ${anyOfLine(this.groups(), this.removeValue)}
+      ${this.many().mcp_server?.includes('preloop') ? html`<small>Preloop tools are listed on their own page. <a href=${'/console/tools?mcp_server=preloop' + this.builtinQuery()}>Preloop tools</a></small>` : nothing}
       ${count?.rules_available === false ? html`<div role="alert">Rule coverage is unavailable. <sl-button size="small" @click=${this.refresh}>Retry</sl-button></div>` : nothing}`;
   }
   private detailTabs(): unknown {

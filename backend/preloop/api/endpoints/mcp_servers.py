@@ -869,6 +869,42 @@ class InventoryFilter(BaseModel):
     cursor: str | None = Field(None, max_length=4096)
     limit: int = Field(50, ge=1, le=50)
     count: bool = False
+    # Comma-separated alternatives from multi-select bookmarks: a row matches
+    # any value of one list, and every list (and single filter) must match.
+    servers: str = Field("", max_length=4096)
+    coverages: str = Field("", max_length=256)
+    statuses: str = Field("", max_length=256)
+    workflows: str = Field("", max_length=4096)
+
+    def crud_filters(self) -> dict[str, Any]:
+        """Return CRUD keyword arguments with the lists parsed and checked.
+
+        Returns:
+            The filters for ``tool_inventory.inventory``.
+
+        Raises:
+            ValueError: When a list holds an unknown value or a malformed id.
+        """
+        allowed = {
+            "coverages": {
+                "with_rules",
+                "no_rules",
+                "disabled",
+                "unknown",
+                "require_approval",
+            },
+            "statuses": {"enabled", "disabled", "unavailable"},
+        }
+        data = self.model_dump()
+        for key in ("servers", "coverages", "statuses", "workflows"):
+            values = [v for v in data[key].split(",") if v]
+            if key in allowed:
+                if not set(values) <= allowed[key]:
+                    raise ValueError(key)
+                data[key] = values
+            else:
+                data[key] = [UUID(v) for v in values]
+        return data
 
 
 @router.get("/mcp-servers/inventory")
@@ -881,18 +917,18 @@ def read_inventory(
 ) -> dict[str, Any]:
     """Return bounded summaries, keeping unknown coverage out of No rule."""
     try:
+        params = filters.crud_filters()
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid inventory filter") from exc
+    try:
         try:
             with db.begin_nested():
-                result = tool_inventory.inventory(
-                    db, current_user, **filters.model_dump()
-                )
+                result = tool_inventory.inventory(db, current_user, **params)
         except DBAPIError:
             logger.warning(
                 "Rule coverage unavailable, retrying inventory without rules"
             )
-            result = tool_inventory.inventory(
-                db, current_user, rules=False, **filters.model_dump()
-            )
+            result = tool_inventory.inventory(db, current_user, rules=False, **params)
         if filters.count:
             result["can_manage"] = tool_sets.can_manage(db, current_user)
         return result

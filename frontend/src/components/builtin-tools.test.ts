@@ -106,8 +106,8 @@ describe('Console Preloop tools', () => {
     ).to.be.false;
     expect(
       useToolsDirectory('/console/tools', p('mcp_server=preloop&mcp_server=s0'))
-    ).to.be.false;
-    expect(useToolsDirectory('/console/tools', p('setup=access'))).to.be.false;
+    ).to.be.true;
+    expect(useToolsDirectory('/console/tools', p('setup=access'))).to.be.true;
     expect(
       toolsRoute('/console/tools', p('mcp_server=preloop'), [
         'view_tools',

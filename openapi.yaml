@@ -15367,6 +15367,38 @@ paths:
           type: boolean
           default: false
           title: Count
+      - name: servers
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 4096
+          default: ''
+          title: Servers
+      - name: coverages
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 256
+          default: ''
+          title: Coverages
+      - name: statuses
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 256
+          default: ''
+          title: Statuses
+      - name: workflows
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 4096
+          default: ''
+          title: Workflows
       responses:
         '200':
           description: Successful Response
@@ -18113,8 +18145,15 @@ paths:
       tags:
       - Tools
       summary: Rule Directory
-      description: Page the destination, native catalog or tool selector without private
-        data.
+      description: 'Page the destination, native catalog or tool selector without
+        private data.
+
+
+        ``states`` and ``sources`` are comma-separated alternatives kept from
+
+        multi-select bookmarks: a row matches any listed value of one filter and
+
+        must match every filter.'
       operationId: rule_directory_api_v1_console_rules_directory_get
       security:
       - bearerAuth: []
@@ -18191,6 +18230,22 @@ paths:
           minimum: 1
           default: 50
           title: Limit
+      - name: states
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 256
+          default: ''
+          title: States
+      - name: sources
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 4096
+          default: ''
+          title: Sources
       responses:
         '200':
           description: Successful Response
