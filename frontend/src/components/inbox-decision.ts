@@ -414,11 +414,12 @@ export class InboxDecision extends LitElement {
   }
 
   /** Focus the first decision control, for Review next and Home. */
-  focusDecision(): void {
+  focusDecision(options?: FocusOptions): boolean {
     const target = this.renderRoot.querySelector<HTMLElement>(
       'sl-button[data-decide], question-answer-panel, a[data-case]'
     );
-    target?.focus();
+    target?.focus(options);
+    return Boolean(target);
   }
 
   private async decide(
