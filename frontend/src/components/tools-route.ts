@@ -29,9 +29,13 @@ export function useToolsDirectory(
       panel === 'native' ||
       panel === 'clients') &&
     !['access', 'mcp'].includes(params.get('setup') || '') &&
-    params.get('editor') !== 'advanced' &&
-    params.get('mcp_server') !== 'preloop'
+    params.get('editor') !== 'advanced'
   );
+}
+
+/** Built-in Preloop tools have their own list; the editor keeps the full page. */
+export function builtinTools(params: URLSearchParams): boolean {
+  return params.get('mcp_server') === 'preloop' && !params.get('server');
 }
 
 export function inventoryFilters(
@@ -59,6 +63,12 @@ export const serverColumns: ConsoleColumn[] = [
   { label: 'Tools', sort: 'tools', numeric: true },
   { label: 'Sign-in', sort: 'mode' },
   { label: 'Last scan', sort: 'scan' },
+];
+export const builtinColumns: ConsoleColumn[] = [
+  { label: 'Tool', sort: 'name' },
+  { label: 'State', sort: 'state' },
+  { label: 'Rule state', sort: 'rules' },
+  { label: 'Needs' },
 ];
 export const toolColumns: ConsoleColumn[] = [
   { label: 'Tool', sort: 'name' },
@@ -672,6 +682,37 @@ export function toolsRoute(
     (inventory && !can('view_mcp_servers'))
   )
     return;
+  if (inventory && builtinTools(params))
+    return {
+      heading: 'Preloop tools',
+      columns: builtinColumns,
+      pending: {
+        styles: [toolsLayout, placeholderStyles],
+        content: html`<div class="page">
+          <div class="links"><a href="/console/tools">← Tools</a></div>
+          <header>
+            <div>
+              <h1 tabindex="-1">Preloop tools</h1>
+              <div class="state">
+                Built into Preloop. Rules apply as for any server.
+              </div>
+            </div>
+          </header>
+          ${tabs('Servers')}
+          <div class="bar" inert aria-hidden="true">
+            <span class="search-slot"></span><span class="filter-slot"></span
+            ><span class="filter-slot"></span>
+            <span class="count" data-skeleton-count data-kind="tools"></span>
+          </div>
+          <console-windowed-list
+            inert
+            loading
+            label="Preloop tools"
+            .columns=${builtinColumns}
+          ></console-windowed-list>
+        </div>`,
+      },
+    };
   const server = inventory && (params.get('server') || params.get('connect'));
   const detail = params.has('connect')
     ? 'connections'
@@ -780,7 +821,7 @@ export function toolsRoute(
                   advanced
                     ? html`<div class="bar" inert aria-hidden="true">
                         ${Array.from({ length: servers ? 4 : 3 }, () => html`<span class="filter-slot"></span>`)}
-                        <a>Built-in tools</a>
+                        <a>Preloop tools</a>
                       </div>`
                     : nothing
                 }
