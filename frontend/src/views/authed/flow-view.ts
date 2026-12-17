@@ -26,7 +26,15 @@ import { formatUsd, formatUsdExact } from '../../utils/money';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
-import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
+import {
+  LitElement,
+  html,
+  css,
+  nothing,
+  unsafeCSS,
+  type TemplateResult,
+} from 'lit';
+import { guard } from 'lit/directives/guard.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
 import { Router, type RouterCommands, type RouterLocation } from '../../router';
@@ -62,6 +70,7 @@ import {
   executionStatusVariant,
 } from '../../utils/execution-presentation';
 import { flowTriggerSummary } from '../../utils/flow-trigger';
+import { gitLabProjectSummary } from '../../utils/gitlab-project-filter';
 import { governorHeldLine } from '../../utils/flow-governor';
 import { flowRuntimeLabel } from '../../utils/flow-runtime';
 import {
@@ -524,6 +533,9 @@ export class FlowView extends LitElement {
           color: var(--console-meta-color);
           font-size: var(--console-text-meta);
           margin: 0;
+        }
+        .flow-page .gitlab-projects {
+          overflow-wrap: anywhere;
         }
         .tool-list {
           display: flex;
@@ -2184,6 +2196,9 @@ export class FlowView extends LitElement {
   /** Trigger, model and cost per review in one row of facts. */
   private renderFacts(loading: boolean) {
     const stroke = html`<span class="stroke" aria-hidden="true"></span>`;
+    const projects = loading
+      ? ''
+      : gitLabProjectSummary(this.flow.trigger_config);
     const stats = this.flow.execution_stats;
     const total = Number(stats?.total_execs || 0);
     const cost = stats?.estimated_cost;
@@ -2201,6 +2216,7 @@ export class FlowView extends LitElement {
         <strong title=${loading ? nothing : this.getTriggerSummary().title}
           >${loading ? stroke : this.getTriggerSummary().label}</strong
         >
+        ${projects ? html`<span class="fact-label">GitLab project IDs · ${projects}</span>` : nothing}
       </div>
       <div>
         <span class="fact-label">Model</span>
@@ -2786,6 +2802,7 @@ export class FlowView extends LitElement {
       try {
         const fresh = await getFlow(flowId);
         if (controller.signal.aborted || flowId !== this.flowId) return;
+        this.editOriginal = fresh;
         this.editBaseRevision = fresh?.revision ?? null;
       } catch {
         if (controller.signal.aborted) return;
@@ -2874,6 +2891,23 @@ export class FlowView extends LitElement {
     }
   }
 
+  private renderGitLabReview(): TemplateResult | typeof nothing {
+    if (!this.editReview || !this.editDraft) return nothing;
+    const before = gitLabProjectSummary(this.editOriginal?.trigger_config);
+    const after =
+      'trigger_config' in this.editDraft
+        ? gitLabProjectSummary(this.editDraft.trigger_config)
+        : before;
+    if (after === '' && before === '') return nothing;
+    return html`<p class="gitlab-projects">
+      ${
+        after === ''
+          ? html`This change removes the GitLab project ID filter (${before}).`
+          : html`GitLab project IDs · <strong>${after}</strong>`
+      }
+    </p>`;
+  }
+
   private renderConsoleEdit() {
     const loading = !this.permissionsKnown || !this.flowReady;
     const requested = new URLSearchParams(this._routeSearch).get('revision');
@@ -2916,6 +2950,7 @@ export class FlowView extends LitElement {
         step === 2
           ? html`<section class="flow-card" data-edit-step="2">
               <h2 class="edit-step-title" tabindex="-1">Review the change</h2>
+              ${this.renderGitLabReview()}
               ${this.editChanged ? html`<p role="alert">Access or affected resources changed. Review the new comparison before saving.</p>` : nothing}
               <flow-edit-review
                 .review=${this.editReview}
@@ -3187,6 +3222,9 @@ export class FlowView extends LitElement {
 
   /** Flow details: agent, model, trigger, scope, limits and state. */
   private renderDetailsCard() {
+    const projects = this.consolePage
+      ? gitLabProjectSummary(this.flow.trigger_config)
+      : '';
     return html`
       <sl-card data-flow-details>
         <div slot="header">
@@ -3226,7 +3264,14 @@ export class FlowView extends LitElement {
           <span title=${this.getTriggerSummary().title}
             >${this.getTriggerSummary().label}</span
           >
-
+          ${
+            projects !== ''
+              ? html`
+                  <span class="detail-label">GitLab project IDs</span>
+                  <span class="gitlab-projects">${projects}</span>
+                `
+              : nothing
+          }
           ${
             this.flow.trigger_organization_id
               ? html`
@@ -4190,14 +4235,17 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   }
 
   renderForm() {
+    // Review rerenders the parent. Let the mounted editor keep its working
+    // copy until a new flow is loaded, including when returning with Back.
+    const editable = this.consolePage && !this.isNew;
     return repeat(
       this.flowReady ? [this._formInstanceId] : [],
       (instanceId) => instanceId,
       () => html`
         <preloop-flow-form
-          .flow=${this.flow}
-          .reviewChanges=${this.consolePage && !this.isNew}
-          submitLabel=${this.consolePage && !this.isNew ? 'Continue' : ''}
+          .flow=${editable ? guard([this.flow], () => this.flow) : this.flow}
+          .reviewChanges=${editable}
+          submitLabel=${editable ? 'Continue' : ''}
           .loadFlows=${this.loadEditorFlows}
           .prefetchedAgents=${this.agentsLoaded ? this.longRunningAgents : null}
           @flow-submit=${(e: CustomEvent) => {
