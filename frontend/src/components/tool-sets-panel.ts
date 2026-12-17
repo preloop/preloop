@@ -280,7 +280,7 @@ export class ToolSetsPanel extends LitElement {
       this.dirty = false;
     }
     this.dispatchEvent(
-      new CustomEvent('tool-set-changed', { detail: toolSet?.slug || '' })
+      new CustomEvent('tool-set-changed', { detail: toolSet })
     );
   }
 
