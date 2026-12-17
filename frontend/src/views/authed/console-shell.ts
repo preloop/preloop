@@ -3238,6 +3238,16 @@ export class ConsoleShell extends LitElement {
     );
   }
 
+  /**
+   * Why Find cannot offer Ask, in the new frame only. Said plainly, so a
+   * person is not left with a control that does nothing. No agent request.
+   */
+  private _agentUnavailableReason(): string {
+    if (!this._newFrame || this._windowMode || !this._featuresLoaded) return '';
+    if (this._agentOffered()) return '';
+    return 'The Preloop agent is not turned on for this Preloop instance.';
+  }
+
   private _renderAgentPanel(): TemplateResult | typeof nothing {
     if (!this._agentOffered()) return nothing;
     void import('../../components/preloop-agent-panel');
@@ -3360,7 +3370,8 @@ export class ConsoleShell extends LitElement {
         .canStartSession=${access.can(['control_managed_agent'])}
         .launch=${this._launch}
         ?ask=${this._agentOffered()}
-        @refresh-actions=${this._refreshActions}
+        askUnavailable=${this._agentUnavailableReason()}
+        @refresh-actions=${this._refreshFindActions}
         scope=${this._scope}
       ></console-find-dialog>
       <console-add-menu
