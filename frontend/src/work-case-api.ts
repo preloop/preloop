@@ -108,6 +108,21 @@ export interface RunAttempt {
   href: string;
 }
 
+export interface RunApprovalEvidence {
+  called_at: string;
+  approval_id: string;
+  tool_name: string;
+  rule: 'matched' | 'default' | 'hook' | 'error' | 'unavailable';
+  source: 'decision' | 'request' | null;
+  status: 'pending' | 'approved' | 'declined' | 'expired' | 'cancelled';
+  scope: 'once' | 'session' | 'always' | null;
+  automatic: 'ai' | 'timeout' | 'unreviewed' | null;
+  wait_seconds: number | null;
+  deadline_passed: boolean;
+  enforcement: 'allowed' | 'denied' | 'held' | 'timed_out' | null;
+  outcome: 'succeeded' | 'failed' | 'refused' | 'cancelled' | null;
+}
+
 export interface RunCase {
   kind: 'run';
   id: string;
@@ -119,6 +134,7 @@ export interface RunCase {
   started_at: string | null;
   ended_at: string | null;
   failure_category: string | null;
+  evidence?: RunApprovalEvidence[];
   attempts: RunAttempt[];
   cost: {
     estimated_cost: number | null;

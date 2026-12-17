@@ -13,8 +13,20 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import or_
+from sqlalchemy import (
+    ColumnElement,
+    Row,
+    String,
+    and_,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+)
 from sqlalchemy.orm import Session, load_only
+
+from preloop.models import models
 
 from ..models.approval_event import ApprovalEvent
 from ..models.approval_request import ApprovalRequest
@@ -50,6 +62,10 @@ SESSION_RULE_LIMIT = 5
 #: Most attempts of one run's retry lineage a case lists.
 LINEAGE_LIMIT = 20
 
+#: Bound the candidates and the compact run summary separately.
+RUN_EVIDENCE_WINDOW = 50
+RUN_APPROVAL_LIMIT = 5
+
 
 @dataclass(frozen=True)
 class SessionApprovalRows:
@@ -84,6 +100,74 @@ class RunCaseRows:
     execution: FlowExecution
     flow: Flow
     attempts: list[FlowExecution]
+
+
+def _run_caller_scope(
+    account_id: uuid.UUID, execution: FlowExecution
+) -> ColumnElement[bool]:
+    """Require the recorded session, principal and any key bindings to agree."""
+    request = models.ApprovalRequest
+    session = models.RuntimeSession
+    key = models.ApiKey
+    agent = models.ManagedAgent
+    run_id = str(execution.id)
+    details: Any = execution.trigger_event_details
+    binding = details.get("_agent_control") if isinstance(details, dict) else None
+    binding = binding if isinstance(binding, dict) else {}
+    # A session must identify this execution or its bound managed agent.
+    # The current session pointer on an agent can have moved since the run.
+    session_scope = and_(
+        request.managed_agent_id.is_(None),
+        session.session_source_type == "flow_execution",
+        session.session_source_id == run_id,
+        or_(
+            session.runtime_principal_type.is_(None),
+            session.runtime_principal_type == "flow_execution",
+        ),
+        or_(
+            session.runtime_principal_id.is_(None),
+            session.runtime_principal_id == run_id,
+        ),
+    )
+    if binding.get("managed_agent_id"):
+        session_scope = and_(
+            request.managed_agent_id == _uuid(binding["managed_agent_id"]),
+            agent.account_id == account_id,
+            or_(
+                and_(
+                    agent.session_source_type == session.runtime_principal_type,
+                    agent.session_source_id == session.runtime_principal_id,
+                ),
+                and_(
+                    session.runtime_principal_type == "managed_agent",
+                    session.runtime_principal_id == cast(agent.id, String),
+                ),
+            ),
+            session.session_source_type != "flow_execution",
+        )
+    scope: list[ColumnElement[bool]] = [
+        session.account_id == account_id,
+        session_scope,
+        or_(request.api_key_id.is_(None), key.account_id == account_id),
+    ]
+    bound_session = execution.runtime_session_id if binding else None
+    if bound_session:
+        scope.append(request.runtime_session_id == _uuid(bound_session))
+    principal = key.context_data["runtime_principal"]
+    for field, expected in (
+        (principal["type"], session.runtime_principal_type),
+        (principal["id"], session.runtime_principal_id),
+        (key.context_data["flow_execution_id"], run_id),
+        (key.context_data["flow_id"], str(execution.flow_id)),
+        (
+            key.context_data["runtime_session_id"],
+            cast(request.runtime_session_id, String),
+        ),
+        (key.context_data["managed_agent_id"], cast(request.managed_agent_id, String)),
+    ):
+        value = field.as_string()
+        scope.append(or_(value.is_(None), value == expected))
+    return and_(*scope)
 
 
 class CRUDWorkCase:
@@ -355,6 +439,161 @@ class CRUDWorkCase:
         )
         return {str(user.id): user for user in rows}
 
+    def run_approvals(
+        self, db: Session, *, account_id: uuid.UUID, execution: FlowExecution
+    ) -> list[Row[Any]]:
+        """Resolve recent tool approvals against this attempt's recorded calls.
+
+        Args:
+            db: Database session.
+            account_id: Authorized account.
+            execution: Execution admitted through the run case.
+
+        Returns:
+            At most five verified requests. Both sources use execution indexes.
+            No argument, vote, rule text, summary or result body is loaded.
+        """
+        from preloop.models.crud.owner_consent import visible_approval
+
+        request = models.ApprovalRequest
+        session = models.RuntimeSession
+        key = models.ApiKey
+        agent = models.ManagedAgent
+        run_id = str(execution.id)
+        source = request.decision_evidence["rule"]
+        # An older or hidden request must still make a gateway reference
+        # ambiguous. Check the execution index before visibility and LIMIT.
+        in_run = (request.account_id == account_id, request.execution_id == run_id)
+        duplicates = (
+            select(request.correlation_id)
+            .where(*in_run, request.correlation_id.isnot(None))
+            .group_by(request.correlation_id)
+            .having(func.count() > 1)
+        )
+        # Hook request ids and gateway correlation UUIDs are distinct namespaces.
+        # Both refer to calls, never to the provider's tool-call id.
+        gateway_id = request.correlation_id
+        eligible = (
+            select(
+                request.id,
+                request.runtime_session_id,
+                request.api_key_id,
+                request.tool_name,
+                request.status,
+                request.requested_at,
+                request.resolved_at,
+                request.expires_at,
+                request.approval_scope,
+                request.decided_by_ai,
+                request.auto_approved_reason.isnot(None).label("automatic"),
+                (request.auto_approved_reason == "timeout").label("timed_out"),
+                func.jsonb_typeof(request.decision_evidence).label("evidence_type"),
+                request.decision_evidence["version"].label("version"),
+                source["source"].astext.label("decision_source"),
+                source["decision"].astext.label("decision_action"),
+                request.rule_context["source"].astext.label("request_source"),
+                request.rule_context["decision"].astext.label("request_action"),
+                gateway_id.is_(None).label("native"),
+                func.coalesce(gateway_id, cast(request.id, String)).label("reference"),
+            )
+            .join(session, session.id == request.runtime_session_id)
+            .outerjoin(key, key.id == request.api_key_id)
+            .outerjoin(agent, agent.id == request.managed_agent_id)
+            .where(
+                *in_run,
+                _run_caller_scope(account_id, execution),
+                # Owner consent is a separate resource even when renamed.
+                visible_approval(None),
+                request.item_kind.is_(None),
+                request.tool_name.notin_(("ask_user", "request_approval")),
+                request.tool_name.regexp_match(r"^[A-Za-z0-9_.:-]+$"),
+                or_(
+                    gateway_id.is_(None),
+                    and_(
+                        gateway_id.regexp_match(
+                            r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                        ),
+                        gateway_id.not_in(duplicates),
+                    ),
+                ),
+            )
+            .order_by(request.requested_at.desc(), request.id.desc())
+            .limit(RUN_EVIDENCE_WINDOW)
+            .cte("eligible")
+        )
+
+        # Count every occurrence in this attempt, before comparing attributes
+        # or limiting results. Labels and timestamps cannot break a tie.
+        call = models.RuntimeSessionActivity
+        meta = call.metadata_
+        native = meta["approval_request_id"].astext
+        correlation = meta["correlation_id"].astext
+        # A malformed call with both keys cannot verify either namespace,
+        # but still counts as a collision for each of its references.
+        calls = select(
+            call.runtime_session_id,
+            call.api_key_id,
+            call.tool_name,
+            call.status,
+            call.timestamp,
+            meta["decision"].astext.label("decision"),
+        ).where(
+            call.account_id == account_id,
+            call.flow_execution_id == execution.id,
+            call.activity_type == "tool_call",
+        )
+        origin = meta["origin"].astext
+        recorded = (
+            calls.add_columns(
+                literal(True).label("native"),
+                native.label("reference"),
+                and_(origin == "native_hook", correlation.is_(None)).label("valid"),
+            )
+            .where(native.is_not(None))
+            .union_all(
+                calls.add_columns(
+                    literal(False),
+                    correlation,
+                    and_(origin.is_(None), native.is_(None)),
+                ).where(correlation.is_not(None))
+            )
+            .subquery()
+        )
+        activity = recorded.c
+        candidate = eligible.c
+        matches = (
+            select(
+                eligible,
+                activity.status.label("call_status"),
+                activity.timestamp.label("called_at"),
+                activity.decision,
+                func.count().over(partition_by=candidate.id).label("occurrences"),
+                and_(
+                    activity.valid,
+                    activity.runtime_session_id == candidate.runtime_session_id,
+                    activity.api_key_id.is_not_distinct_from(candidate.api_key_id),
+                    activity.tool_name == candidate.tool_name,
+                ).label("bound"),
+            )
+            .select_from(recorded)
+            .join(
+                eligible,
+                and_(
+                    candidate.native == activity.native,
+                    candidate.reference == activity.reference,
+                ),
+            )
+            .subquery()
+        )
+        return list(
+            db.execute(
+                select(matches)
+                .where(matches.c.occurrences == 1, matches.c.bound)
+                .order_by(matches.c.requested_at.desc(), matches.c.id.desc())
+                .limit(RUN_APPROVAL_LIMIT)
+            ).all()
+        )
+
     def session_approvals(
         self,
         db: Session,
@@ -381,8 +620,6 @@ class CRUDWorkCase:
         Returns:
             The newest rows and the count of each status.
         """
-        from sqlalchemy import func
-
         session_uuid = _uuid(runtime_session_id) if runtime_session_id else None
         names: list[Any] = []
         if session_uuid is not None:
@@ -445,8 +682,6 @@ class CRUDWorkCase:
         Returns:
             Totals; zero requests when nothing was metered.
         """
-        from sqlalchemy import func
-
         from ..models.api_usage import ApiUsage
 
         session_uuid = _uuid(runtime_session_id) if runtime_session_id else None
