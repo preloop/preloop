@@ -910,3 +910,95 @@ def test_navigation_and_title_search(
         )
     assert page["total"] == 1
     assert [row["id"] for row in page["items"]] == [str(ordinary.id)]
+
+
+@pytest.mark.asyncio
+async def test_routing_projections_and_retirement(
+    db_session: Session, reserved: models.Flow, test_user: models.User
+) -> None:
+    """Check independent wire links and internal retirement on both host types."""
+    from unittest.mock import AsyncMock
+
+    from preloop.schemas.auth import TokenData
+    from preloop.services import db_executor
+    from preloop.services import realtime_visibility as routing
+    from preloop.services.event_webhooks import outbox
+    from preloop.services.execution_event_cost import ExecutionRecipient
+    from preloop.services.websocket_manager import WebSocketManager
+
+    db, account = db_session, UUID(str(reserved.account_id))
+    member, unbound = AsyncMock(), AsyncMock()
+    manager = WebSocketManager()
+    key = await manager.connect_with_account(member, str(account))
+    # Execution frames reach only a connection with an authenticated reader.
+    test_user._auth_token_data = TokenData(  # type: ignore[attr-defined]
+        sub=str(test_user.id), gen=test_user.auth_generation
+    )
+    manager.execution_recipients[key] = ExecutionRecipient.from_user(test_user)
+    await manager.connect(unbound)
+    lookup = AsyncMock(side_effect=lambda operation: operation(db))
+    shared = _flow(db, account, "second")
+    with (
+        patch.object(routing, "run_db_async", lookup),
+        patch.object(db_executor, "run_db_async", lookup),
+    ):
+        for flow in (shared, reserved):
+            ordinary = flow is shared
+            run = CRUDBase(models.FlowExecution).create(
+                db, obj_in=dict(flow_id=flow.id, status="SUCCEEDED"), commit=False
+            )
+            runtime = _runtime(
+                db,
+                account,
+                session_source_type="flow_execution",
+                session_source_id=str(run.id),
+            )
+            for event in (
+                {"topic": "runtime_sessions", "payload": {"id": str(runtime.id)}},
+                {"payload": {"history_session_id": str(runtime.id)}},
+                {"payload": {"root_session_id": str(runtime.id)}},
+                {
+                    "metadata": {
+                        "runtime_principal_type": "flow_execution",
+                        "runtime_principal_id": f"{run.id}-1",
+                    }
+                },
+                {"payload": {"details": {"parent_execution_id": str(run.id)}}},
+                {
+                    "execution_id": str(run.id),
+                    "payload": {
+                        "fleet_context": {"resume_from_execution_id": str(run.id)}
+                    },
+                },
+                {
+                    "gateway_subject": {
+                        "subject_type": "flow",
+                        "subject_id": str(flow.id),
+                    }
+                },
+                {
+                    "topic": "agent_control",
+                    "payload": {"agent_payload": {"flow_execution_id": str(run.id)}},
+                },
+            ):
+                assert await routing.event_visible(event, str(account)) is ordinary
+                assert not await routing.event_visible(event, None)
+            await manager.broadcast_json(
+                {"type": "status_update", "execution_id": str(run.id)}, str(account)
+            )
+            with patch.object(
+                outbox, "enqueue_event", return_value=outbox.EnqueueResult()
+            ) as send:
+                assert crud_runtime_session.end_for_execution(
+                    db,
+                    account_id=account,
+                    execution_id=str(run.id),
+                    ended_at=datetime.now(UTC),
+                )
+                assert runtime.ended_at is not None
+                assert send.called is ordinary
+        member.send_text.assert_awaited_once()
+        unbound.send_text.assert_not_awaited()
+        await manager.broadcast_json({"topic": "activity_metrics"}, str(account))
+        assert member.send_text.await_count == 2
+        unbound.send_text.assert_not_awaited()

@@ -226,7 +226,7 @@ async def test_consent_update_is_private(
 
         # Authenticating with a managed key must drop the previous human scope.
         test_user.__dict__["_auth_api_key"] = SimpleNamespace(
-            context_data={"flow_execution_id": str(uuid4())}
+            id=uuid4(), context_data={"flow_execution_id": str(uuid4())}
         )
         try:
             await websockets._set_topic_visibility(key, test_user)
