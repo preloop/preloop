@@ -660,6 +660,7 @@ describe('DashboardView', () => {
             email: 'tester@example.com',
             email_verified: true,
             is_superuser: meSuperuser,
+            is_account_owner: true,
             permissions: mePermissions,
           });
         }
@@ -677,6 +678,8 @@ describe('DashboardView', () => {
           if (toolsGate) await toolsGate;
           return json(toolsResponse);
         }
+
+        if (url === '/api/v1/runners') return json([]);
 
         if (url.startsWith('/api/v1/flows/executions')) {
           if (executionsGate) await executionsGate;
@@ -1604,6 +1607,32 @@ describe('DashboardView', () => {
       ).to.exist;
     });
 
+    it('uses only the owner profile for the hint and withdraws it on account change', async () => {
+      mePermissions = ['view_agents', 'view_flows'];
+      agentsResponse = { ...agentsResponse, total: 0, items: [] };
+      flowsResponse = [];
+      flowExecutionsResponse = [];
+      runtimeSessionsResponse = { items: [], total: 0 };
+      const element = await mountDashboard();
+      const hint = (): boolean =>
+        !!element.shadowRoot
+          ?.querySelector('.welcome-container')
+          ?.textContent?.includes('tester@example.com');
+      await waitUntil(hint);
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) =>
+            /\/api\/v1\/(users|invitations)(?:[/?]|$)/.test(
+              String(call.args[0])
+            )
+          )
+      ).to.equal(false);
+      invalidateApiCaches();
+      await element.updateComplete;
+      expect(hint()).to.equal(false);
+    });
+
     it('remembers a dismissed get-started card even before any agent exists', async () => {
       // An admin who starts with policies or teams dismisses the takeover,
       // goes elsewhere and comes back: it must not take the Overview again.
@@ -1616,6 +1645,13 @@ describe('DashboardView', () => {
       await waitUntil(
         () => element.shadowRoot?.querySelector('.welcome-container'),
         'get-started card never rendered'
+      );
+      expect(
+        element.shadowRoot
+          ?.querySelector('.welcome-container')
+          ?.textContent?.replace(/\s+/g, ' ')
+      ).to.contain(
+        'Waiting for an invitation? Ask your admin to invite tester@example.com'
       );
       // The theme-aware badge is decorative for screen readers.
       expect(

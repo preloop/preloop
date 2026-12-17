@@ -295,6 +295,9 @@ export function invalidateApiCaches(reason?: 'refresh'): void {
   invalidateOverviewLoads();
   if (typeof sessionStorage !== 'undefined') {
     try {
+      // A renewal during the return lookup still needs the draft so the
+      // new profile can verify its account, membership and invite permission.
+      if (reason !== 'refresh') sessionStorage.removeItem('invitationCheckout');
       sessionStorage.removeItem('preloop.agents.gateway_summary.v1');
       // The bell reads these counts from sessionStorage, which survives the
       // full page navigation sign-out does, so without this the next account
@@ -569,6 +572,10 @@ export async function fetchWithTimeout(
  */
 export interface AuthFetchOptions extends RequestInit {
   passive?: boolean;
+  /** A superseded operation must not be replayed after authentication. */
+  isCurrent?: () => boolean;
+  /** Revalidate a scoped operation before replaying a rejected request. */
+  verifySession?: () => Promise<boolean>;
 }
 
 /**
@@ -732,6 +739,8 @@ export async function fetchWithAuth(
     method === 'GET' &&
     !options.body &&
     !options.signal &&
+    !options.isCurrent &&
+    !options.verifySession &&
     !options.headers &&
     options.cache !== 'reload' &&
     options.cache !== 'no-store';
@@ -799,11 +808,20 @@ async function performFetchWithAuth(
   url: string,
   requested: AuthFetchOptions = {}
 ): Promise<Response> {
-  // `passive` is a rule about this console, not about the request: strip it
-  // here so nothing downstream can mistake it for a fetch option.
-  const { passive: isPassive, ...options } = requested;
+  // Keep the console's effect and lifetime guards out of the fetch options.
+  const {
+    passive: isPassive,
+    isCurrent,
+    verifySession,
+    ...options
+  } = requested;
   const passive = isPassive === true;
   const session = sessionEpoch;
+  // A response can arrive before abort while its body is still being parsed.
+  const current = (): boolean =>
+    session === sessionEpoch &&
+    !options.signal?.aborted &&
+    (!isCurrent || isCurrent());
   let accessToken = localStorage.getItem('accessToken');
 
   if (!accessToken) {
@@ -839,18 +857,22 @@ async function performFetchWithAuth(
   const overviewResponse = overviewRead ? await overviewRead : null;
   let response = overviewResponse ?? (await fetch(url, options));
 
+  if (!current()) return response;
   if (response.status === 401) {
-    if (session !== sessionEpoch) return response;
     // Check if the 401 is actually a gateway upstream error (e.g., invalid Anthropic or OpenAI API key).
     // Gateway errors return a JSON envelope with an 'error' object rather than FastAPI's 'detail'.
     let isUpstreamGatewayError = false;
     try {
       const errorData = await response.clone().json();
-      if (session !== sessionEpoch) return response;
+      if (!current()) return response;
       if (errorData?.detail?.code === 'step_up_required') {
         if (passive) return response;
         const { requestStepUp } = await import('./components/step-up-dialog');
+        if (!current()) return response;
         if (await requestStepUp(errorData.detail.methods || ['enroll'])) {
+          if (!current()) return response;
+          if (verifySession && (!(await verifySession()) || !current()))
+            return response;
           headers.set(
             'Authorization',
             `Bearer ${localStorage.getItem('accessToken')}`
@@ -873,13 +895,14 @@ async function performFetchWithAuth(
       // Ignore parse errors, assume it's a normal access token expiration
     }
 
-    if (isUpstreamGatewayError || session !== sessionEpoch) {
+    if (isUpstreamGatewayError || !current()) {
       return response;
     }
 
     // If another tab or process already refreshed the token, use the new one directly
     const currentToken = localStorage.getItem('accessToken');
-    if (!currentToken) return response;
+    if (!currentToken || (isCurrent && currentToken !== accessToken))
+      return response;
     if (currentToken !== accessToken) {
       // Storage events may arrive after the response. Never replay a
       // previous membership's request under a different subject.
@@ -891,7 +914,11 @@ async function performFetchWithAuth(
     }
 
     const refreshResult = await refreshToken();
-    if (refreshResult.token && session === sessionEpoch) {
+    if (refreshResult.token && current()) {
+      if (verifySession && (!(await verifySession()) || !current()))
+        return response;
+      if (localStorage.getItem('accessToken') !== refreshResult.token)
+        return response;
       headers.set('Authorization', `Bearer ${refreshResult.token}`);
       options.headers = headers;
       // Retry the request with the new token
@@ -905,13 +932,14 @@ async function performFetchWithAuth(
     // response without destroying the session. The next request retries.
   }
 
+  if (!current()) return response;
   if (response.status === 403) {
     const body = await response
       .clone()
       .json()
       .catch(() => null);
     if (
-      session === sessionEpoch &&
+      current() &&
       body?.detail?.code === 'strong_sign_in_required' &&
       body.detail.enroll_only === true
     ) {
@@ -927,10 +955,12 @@ async function performFetchWithAuth(
     // pushes per minute, operator notes per hour, a full delivery queue), and
     // on a deployment that sells nothing the upgrade dialog led to a page
     // saying there are no plans. Say what the server said, as a toast.
+    const message = await rateLimitMessage(response);
+    if (!current()) return response;
     window.dispatchEvent(
       new CustomEvent('show-toast', {
         detail: {
-          message: await rateLimitMessage(response),
+          message,
           variant: 'warning',
         },
       })
@@ -949,6 +979,7 @@ async function performFetchWithAuth(
     } catch {
       // Non-JSON 402: still show the generic upgrade modal.
     }
+    if (!current()) return response;
     window.dispatchEvent(
       new CustomEvent('show-upgrade-modal', {
         detail: { feature, code: 'upgrade_required' },
@@ -1012,9 +1043,18 @@ let _checkoutInFlight = false;
 export async function startCheckout(
   planId: string,
   interval: 'month' | 'year',
-  returnTo?: string
+  returnTo?: string,
+  isCurrent?: () => boolean,
+  verifySession?: () => Promise<boolean>
 ): Promise<CheckoutOutcome | null> {
-  return runCheckout(planId, interval, returnTo, false);
+  return runCheckout(
+    planId,
+    interval,
+    returnTo,
+    false,
+    isCurrent,
+    verifySession
+  );
 }
 
 /**
@@ -1039,7 +1079,9 @@ async function runCheckout(
   planId: string,
   interval: 'month' | 'year',
   returnTo: string | undefined,
-  anonymous: boolean
+  anonymous: boolean,
+  isCurrent?: () => boolean,
+  verifySession?: () => Promise<boolean>
 ): Promise<CheckoutOutcome | null> {
   if (_checkoutInFlight) return null; // double-click guard: one Stripe tab
   _checkoutInFlight = true;
@@ -1060,7 +1102,7 @@ async function runCheckout(
         )
       : await fetchWithAuth(
           REST_API_PREFIX + '/billing/create-checkout-session',
-          request
+          { ...request, isCurrent, verifySession }
         );
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
@@ -1082,6 +1124,8 @@ async function runCheckout(
       typeof result?.message === 'string' && result.message.trim()
         ? result.message
         : '';
+    if (verifySession && !(await verifySession())) return null;
+    if (isCurrent && !isCurrent()) return null;
     const outcome: CheckoutOutcome = {
       action: typeof result?.action === 'string' ? result.action : '',
       code: typeof result?.code === 'string' ? result.code : undefined,
@@ -9598,10 +9642,12 @@ export async function decideApprovalsBatch(
 
 export async function getUsers(
   skip = 0,
-  limit = 100
+  limit = 100,
+  isCurrent?: () => boolean
 ): Promise<import('./types').UserListResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/users?skip=${skip}&limit=${limit}`
+    `${REST_API_PREFIX}/users?skip=${skip}&limit=${limit}`,
+    { isCurrent }
   );
   if (!response.ok) {
     throw new ApiError('Failed to fetch users', response.status);
@@ -9682,10 +9728,12 @@ export async function deactivateUser(userId: string): Promise<void> {
 
 export async function getTeams(
   skip = 0,
-  limit = 100
+  limit = 100,
+  isCurrent?: () => boolean
 ): Promise<import('./types').TeamListResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/teams?skip=${skip}&limit=${limit}`
+    `${REST_API_PREFIX}/teams?skip=${skip}&limit=${limit}`,
+    { isCurrent }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch teams');
@@ -9851,13 +9899,14 @@ export async function removeTeamRole(
 export async function getInvitations(
   skip = 0,
   limit = 100,
-  status?: 'pending' | 'accepted' | 'expired' | 'cancelled'
+  status?: 'pending' | 'accepted' | 'expired' | 'cancelled',
+  isCurrent?: () => boolean
 ): Promise<import('./types').InvitationListResponse> {
   let url = `${REST_API_PREFIX}/invitations?skip=${skip}&limit=${limit}`;
   if (status) {
-    url += `&status=${status}`;
+    url += `&status_filter=${status}`;
   }
-  const response = await fetchWithAuth(url);
+  const response = await fetchWithAuth(url, { isCurrent });
   if (!response.ok) {
     throw new Error('Failed to fetch invitations');
   }
@@ -9865,28 +9914,63 @@ export async function getInvitations(
 }
 
 export async function createInvitation(
-  invitationData: import('./types').InvitationCreate
+  invitationData: import('./types').InvitationCreate,
+  options: Pick<
+    AuthFetchOptions,
+    'passive' | 'isCurrent' | 'verifySession'
+  > = {}
 ): Promise<import('./types').UserInvitation> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/invitations', {
     method: 'POST',
+    passive: options.passive,
+    isCurrent: options.isCurrent,
+    verifySession: options.verifySession,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(invitationData),
   });
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to create invitation')
+    const data = await response.json().catch(() => null);
+    const detail = data?.detail;
+    const code = detail?.code;
+    // Older servers only identified the gate and suggested the next tier.
+    const teamRequired =
+      response.status === 402 &&
+      (detail?.required_plan === 'team' ||
+        (code === 'seat_limit_reached' &&
+          ['free', 'pro'].includes(detail.plan_id)) ||
+        (code === 'upgrade_required' && detail.feature === 'rbac'));
+    let message = extractErrorMessage(data, 'Failed to create invitation');
+    if (teamRequired) {
+      message = 'Inviting teammates needs the Team plan';
+    } else if (
+      detail &&
+      typeof detail === 'object' &&
+      !Array.isArray(detail) &&
+      !detail.message
+    ) {
+      message =
+        code === 'seat_limit_reached'
+          ? 'No seats are available on this plan.'
+          : 'The invitation was refused. Check your access and try again.';
+    }
+    throw new ApiError(
+      message,
+      response.status,
+      code,
+      teamRequired ? { ...detail, required_plan: 'team' } : detail
     );
   }
   return response.json();
 }
 
 export async function resendInvitation(
-  invitationId: string
+  invitationId: string,
+  isCurrent?: () => boolean
 ): Promise<import('./types').InvitationEmailDelivery> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/invitations/${invitationId}/resend`,
     {
+      isCurrent,
       method: 'POST',
     }
   );
@@ -9901,10 +9985,14 @@ export async function resendInvitation(
   return response.json();
 }
 
-export async function cancelInvitation(invitationId: string): Promise<void> {
+export async function cancelInvitation(
+  invitationId: string,
+  isCurrent?: () => boolean
+): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/invitations/${invitationId}`,
     {
+      isCurrent,
       method: 'DELETE',
     }
   );
@@ -9920,8 +10008,12 @@ export async function cancelInvitation(invitationId: string): Promise<void> {
 // Role Management API Functions
 // ============================================================================
 
-export async function getRoles(): Promise<import('./types').RoleListResponse> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/roles');
+export async function getRoles(
+  isCurrent?: () => boolean
+): Promise<import('./types').RoleListResponse> {
+  const response = await fetchWithAuth(REST_API_PREFIX + '/roles', {
+    isCurrent,
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch roles');
   }

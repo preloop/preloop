@@ -22,7 +22,12 @@ import {
   type ConnectionState,
 } from '../utils/mcp-sign-in';
 import { currentConsoleSession } from '../console-session';
-import { ApiError, fetchWithAuth, getAccountAgent } from '../api';
+import {
+  ApiError,
+  fetchWithAuth,
+  getAccountAgent,
+  type AuthFetchOptions,
+} from '../api';
 import { REST_API_PREFIX } from '../api-path';
 
 interface Assignment {
@@ -63,11 +68,13 @@ async function request<T = void>(
   path: string,
   method = 'GET',
   body?: object,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  isCurrent?: AuthFetchOptions['isCurrent']
 ): Promise<T> {
   const response = await fetchWithAuth(root + path, {
     method,
     signal,
+    isCurrent,
     passive: method === 'GET',
     cache: 'no-store',
     ...(body
@@ -465,7 +472,8 @@ export class UpstreamConnections extends LitElement {
           : '',
         'GET',
         undefined,
-        signal
+        signal,
+        current
       );
       if (!current()) return;
       const eligible =
@@ -508,7 +516,8 @@ export class UpstreamConnections extends LitElement {
                 '/' + row.server_id + '/members',
                 'GET',
                 undefined,
-                signal
+                signal,
+                current
               );
             } catch (error) {
               // Personal controls depend on the self read alone. Assignment
@@ -523,7 +532,8 @@ export class UpstreamConnections extends LitElement {
               this.path(row),
               'GET',
               undefined,
-              signal
+              signal,
+              current
             );
             if (!current()) return;
             binding.sign_in_error = signInError(
@@ -736,14 +746,14 @@ export class UpstreamConnections extends LitElement {
   /** A service grant can outlive its assignment. Retry never assigns it again. */
   private async checkRetry(
     row: SignInTarget,
-    generation: number,
+    current: () => boolean,
     expected?: Assignment
   ): Promise<boolean> {
     const signal = this.lifetime.signal;
     await verifySignInViewer(signal);
-    if (!this.current(generation)) return false;
+    if (!current()) return false;
     if (this.checkBinding && !(await this.checkBinding(signal))) return false;
-    if (!this.current(generation)) return false;
+    if (!current()) return false;
     if (
       this.kind === 'agent' &&
       this.principalId &&
@@ -751,14 +761,15 @@ export class UpstreamConnections extends LitElement {
       (await agentOwner(this.principalId, signal)) !== this.currentOwner
     )
       return false;
-    if (!this.current(generation)) return false;
+    if (!current()) return false;
     const all = await request<Connection[]>(
       '?server_id=' + encodeURIComponent(row.server_id),
       'GET',
       undefined,
-      signal
+      signal,
+      current
     );
-    if (!this.current(generation)) return false;
+    if (!current()) return false;
     const fresh = all.find((item) => item.server_id === row.server_id);
     if (!fresh || fresh.name !== row.name || fresh.auth_type !== 'oauth')
       return false;
@@ -773,10 +784,11 @@ export class UpstreamConnections extends LitElement {
       this.path(row),
       'GET',
       undefined,
-      signal
+      signal,
+      current
     );
     return (
-      this.current(generation) &&
+      current() &&
       this.validAssignment(assignment) &&
       assignment.mode === 'service' &&
       !!assignment.id &&
@@ -802,7 +814,7 @@ export class UpstreamConnections extends LitElement {
     try {
       if (
         !current() ||
-        !(await this.checkRetry(row, generation, expected)) ||
+        !(await this.checkRetry(row, current, expected)) ||
         !current()
       )
         throw new Error('Connection changed.');
@@ -810,12 +822,13 @@ export class UpstreamConnections extends LitElement {
         scope + '/authorize-token',
         'POST',
         undefined,
-        this.lifetime.signal
+        this.lifetime.signal,
+        current
       );
       if (
         !current() ||
         !authorize_token ||
-        !(await this.checkRetry(row, generation, expected)) ||
+        !(await this.checkRetry(row, current, expected)) ||
         !current()
       )
         throw new Error('Connection changed.');

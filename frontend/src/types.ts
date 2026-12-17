@@ -2757,7 +2757,8 @@ export interface UserInvitation {
   id: string;
   account_id: string;
   email: string;
-  invited_by_user_id: string;
+  invited_by: string | null;
+  role_ids: string | null;
   status: 'pending' | 'accepted' | 'expired' | 'cancelled';
   expires_at: string;
   accepted_at: string | null;
@@ -2776,6 +2777,9 @@ export interface InvitationEmailDelivery {
 }
 
 export interface InvitationCreate {
+  tool_set_id?: string;
+  workflow_id?: string;
+  no_tools?: boolean;
   email: string;
   role_ids?: string[];
   team_ids?: string[];

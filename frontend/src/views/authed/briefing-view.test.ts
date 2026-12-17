@@ -143,6 +143,25 @@ describe('Home in the new frame', () => {
     invalidateApiCaches();
   });
 
+  it('shows the owner hint on first-run Home when the route stays put', async () => {
+    const original = location.href;
+    history.replaceState({}, '', '/console?tab=overview');
+    try {
+      read = outcomes({ landing: 'start' });
+      plan = { ...railPlan, kind: 'none', outcomes: [], rails: [] };
+      (window.fetch as sinon.SinonStub)
+        .withArgs(sinon.match(/auth\/users\/me$/))
+        .resolves(json({ email: 'owner@example.com', is_account_owner: true }));
+      const view = await mount();
+      await waitUntil(() =>
+        view.shadowRoot!.textContent!.includes('owner@example.com')
+      );
+      expect(go.calledWith('/console/start')).to.equal(false);
+    } finally {
+      history.replaceState({}, '', original);
+    }
+  });
+
   it('orders Needs you, Your plan, then the operator sections', async () => {
     const view = await mount();
     // The plan's holder is layout-neutral: its parts are items of the stack.

@@ -30,10 +30,17 @@ describe('InvitationManagementView', () => {
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/auth/users/me')) {
-          return new Response(JSON.stringify({ permissions: null }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
+          return new Response(
+            JSON.stringify({
+              id: 'member',
+              account_id: 'account',
+              permissions: null,
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          );
         }
         const method = (init?.method || 'GET').toUpperCase();
 
@@ -125,7 +132,7 @@ describe('InvitationManagementView', () => {
       .map((call) => String(call.args[0]))
       .filter((url) => url.includes('/invitations?'));
     expect(requests).to.have.length(1);
-    expect(requests[0]).to.contain('status=accepted');
+    expect(requests[0]).to.contain('status_filter=accepted');
     root.querySelector<HTMLElement>('sl-tab[panel="all"]')!.click();
     await waitUntil(() => location.search.includes('tab=all'));
     expect(location.search).to.contain('other=1');
@@ -220,6 +227,9 @@ describe('InvitationManagementView', () => {
     await element.updateComplete;
     await dialog.updateComplete;
     expect((element as any).isCreateModalOpen).to.equal(true);
+    expect(
+      element.shadowRoot!.querySelector('preloop-invite-dialog') === dialog
+    ).to.equal(true);
     expect(dialog.open).to.equal(true);
     expect(dialog.shadowRoot!.textContent).to.contain('invitee@example.com');
     expect(dialog.shadowRoot!.textContent).to.contain('SMTP_HOST');
@@ -244,7 +254,7 @@ describe('InvitationManagementView', () => {
       html`<invitation-management-view></invitation-management-view>`
     );
     await waitUntil(() => (element as any).invitations?.length === 1);
-    await element.handleResendInvitation(sampleInvitation as any);
+    await element.handleResendInvitation(element['invitations'][0]!);
     await waitUntil(() =>
       [...document.querySelectorAll('sl-alert')].some((alert) =>
         alert.textContent?.includes('invitee@example.com')
@@ -402,9 +412,11 @@ describe('InvitationManagementView', () => {
     expect(after).to.be.greaterThan(before);
     const acceptedCall = fetchStub
       .getCalls()
-      .find((c) => String(c.args[0]).includes('status=accepted'));
-    expect(acceptedCall, 'expected a request filtered by status=accepted').to
-      .exist;
+      .find((c) => String(c.args[0]).includes('status_filter=accepted'));
+    expect(
+      acceptedCall,
+      'expected a request filtered by status_filter=accepted'
+    ).to.exist;
   });
 
   it('asks before cancelling an invitation', async () => {

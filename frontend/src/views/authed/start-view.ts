@@ -1,3 +1,4 @@
+import { getUserProfile } from '../../api';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -52,6 +53,7 @@ export function continueTarget(choices: OutcomeChoice[]): string {
 export class StartView extends LitElement {
   @state() private selected = new Set<OutcomeChoice>();
   @state() private outcomes?: ConsoleOutcomes;
+  @state() private ownerEmail = '';
   @state() private readError = false;
   @state() private saving = false;
   @state() private saveError = '';
@@ -280,6 +282,7 @@ export class StartView extends LitElement {
         cache.onDispose(() => {
           this.abort.abort();
           this.scopeLost = true;
+          this.ownerEmail = '';
           this.stopListening();
           this.words = '';
           this.outcomes = undefined;
@@ -314,13 +317,24 @@ export class StartView extends LitElement {
 
   private async read(): Promise<void> {
     this.readError = false;
+    const { signal } = this.abort;
+    this.ownerEmail = '';
     try {
-      const outcomes = await fetchOutcomes(this.abort.signal);
-      if (this.abort.signal.aborted) return;
+      const outcomes = await fetchOutcomes(signal);
+      if (signal.aborted) return;
       this.outcomes = outcomes;
       if (!outcomes.can_edit) this.stopListening();
+      if (outcomes.landing === 'start' && outcomes.can_edit) {
+        const profile = await getUserProfile().catch(() => null);
+        if (
+          !signal.aborted &&
+          this.outcomes === outcomes &&
+          profile?.is_account_owner
+        )
+          this.ownerEmail = profile.email;
+      }
     } catch {
-      if (!this.abort.signal.aborted) this.readError = true;
+      if (!signal.aborted) this.readError = true;
     }
   }
 
@@ -663,6 +677,16 @@ export class StartView extends LitElement {
               >`
         }
       </header>
+      ${
+        this.ownerEmail &&
+        this.outcomes?.landing === 'start' &&
+        this.outcomes.can_edit
+          ? html`<p style="overflow-wrap:anywhere">
+              Waiting for an invitation? Ask your admin to invite
+              <strong>${this.ownerEmail}</strong>
+            </p>`
+          : nothing
+      }
       ${
         denied
           ? html`<div class="denied" role="status">
