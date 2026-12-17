@@ -35,11 +35,13 @@ from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
 from preloop.utils.agent_kind import normalize_agent_kind
 from preloop.utils.agent_name import short_hostname
 
+from .agent_usage_unpriced import unpriced_counter_available
 from .api_usage import (
     EMPTY_CACHE_SPLIT,
     cache_split_columns,
     cache_split_from_row,
     gateway_action_condition,
+    unpriced_execution_condition,
 )
 from .base import CRUDBase
 from .name_search import NameSearch
@@ -382,6 +384,7 @@ def _empty_usage_aggregate() -> dict[str, Any]:
         "total_tokens": 0,
         **EMPTY_CACHE_SPLIT,
         "estimated_cost": 0.0,
+        "unpriced_requests": 0,
         "latest_model_alias": None,
         "latest_provider_name": None,
         "last_request_at": None,
@@ -447,8 +450,47 @@ def _usage_total_columns() -> list[Any]:
         ),
         func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
         func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label("estimated_cost"),
+        _unpriced_count_column(),
         *cache_split_columns(),
     ]
+
+
+def _unpriced_count_column() -> Any:
+    """Count requests with billable tokens and no resolved price.
+
+    The same rule as the usage totals' ``unpriced_requests``: a NULL cost on a
+    call with tokens that subscription did not cover. ``SUM(estimated_cost)``
+    skips these rows, so the sum alone cannot tell them from a real zero.
+    """
+    return func.coalesce(
+        func.sum(case((unpriced_execution_condition(), 1), else_=0)), 0
+    ).label("unpriced_requests")
+
+
+def priced_cost(aggregate: dict[str, Any]) -> Optional[float]:
+    """Return an aggregate's spend, or None when none of it is priced.
+
+    A sum over only unpriced requests is not a zero: it is unknown. When some
+    requests are priced and some are not, the sum of the priced ones is kept
+    and ``unpriced_requests`` says how many are missing from it.
+
+    Args:
+        aggregate: One principal usage aggregate.
+
+    Returns:
+        The spend, or None when every counted request with tokens is unpriced,
+        or when nothing is priced and coverage was not counted yet.
+    """
+    cost = float(aggregate.get("estimated_cost") or 0.0)
+    unpriced = aggregate.get("unpriced_requests", 0)
+    if cost == 0.0 and (
+        (unpriced is None and int(aggregate.get("total_tokens") or 0) > 0)
+        or (unpriced is not None and int(unpriced) > 0)
+    ):
+        # Nothing priced, and either some requests are unpriced or the stored
+        # counters have not checked yet: unknown, not a confirmed zero.
+        return None
+    return cost
 
 
 def _add_usage_totals(aggregate: dict[str, Any], row: Any) -> None:
@@ -460,6 +502,15 @@ def _add_usage_totals(aggregate: dict[str, Any], row: Any) -> None:
     aggregate["completion_tokens"] += int(row.completion_tokens or 0)
     aggregate["total_tokens"] += int(row.total_tokens or 0)
     aggregate["estimated_cost"] += float(row.estimated_cost or 0.0)
+    # None (not counted) is sticky: an unknown part makes the whole unknown.
+    if aggregate.get("unpriced_requests", 0) is None or int(
+        getattr(row, "unpriced_unknown", 0) or 0
+    ):
+        aggregate["unpriced_requests"] = None
+    else:
+        aggregate["unpriced_requests"] = int(
+            aggregate.get("unpriced_requests") or 0
+        ) + int(getattr(row, "unpriced_requests", 0) or 0)
     for key, value in cache_split_from_row(row).items():
         aggregate[key] = int(aggregate.get(key) or 0) + value
 
@@ -740,11 +791,26 @@ def _read_stored_usage(
         "sub_covered",
         "sub_equivalent",
     )
+    # Code can run before revision agent_usage_unpriced adds the column; then
+    # every scope's price coverage is unknown.
+    counted = unpriced_counter_available(db)
 
     def sums() -> list[Any]:
-        return [
+        columns = [
             func.coalesce(func.sum(getattr(total, name)), 0).label(name)
             for name in fields
+        ]
+        if not counted:
+            return [*columns, literal_column("1").label("unpriced_unknown")]
+        return [
+            *columns,
+            func.coalesce(func.sum(total.unpriced_requests), 0).label(
+                "unpriced_requests"
+            ),
+            # Scopes not yet counted: their price coverage is unknown.
+            func.count()
+            .filter(total.unpriced_requests.is_(None))
+            .label("unpriced_unknown"),
         ]
 
     direct_filter = [
@@ -2432,7 +2498,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             summary["successful_requests"] = aggregate["successful_requests"]
             summary["failed_requests"] = aggregate["failed_requests"]
             summary["token_usage"] = _token_usage_from_aggregate(aggregate)
-            summary["estimated_cost"] = aggregate["estimated_cost"]
+            summary["estimated_cost"] = priced_cost(aggregate)
+            summary["cost_unpriced_requests"] = aggregate["unpriced_requests"]
             summary["subscription_usage"] = aggregate["subscription_usage"]
             summary["subscription_usage_computed"] = bool(
                 aggregate.get("_stored_totals")
@@ -2498,7 +2565,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             if include_usage
             else [
                 literal_column("0").label("request_count"),
-                literal_column("0.0").label("estimated_cost"),
+                literal_column("NULL").label("estimated_cost"),
                 literal_column("NULL").label("latest_model_alias"),
                 literal_column("NULL").label("latest_provider_name"),
                 literal_column("NULL").label("last_request_at"),
@@ -2674,7 +2741,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         summary["successful_requests"] = aggregate["successful_requests"]
         summary["failed_requests"] = aggregate["failed_requests"]
         summary["token_usage"] = _token_usage_from_aggregate(aggregate)
-        summary["estimated_cost"] = aggregate["estimated_cost"]
+        summary["estimated_cost"] = priced_cost(aggregate)
+        summary["cost_unpriced_requests"] = aggregate["unpriced_requests"]
         summary["subscription_usage"] = aggregate["subscription_usage"]
         summary["subscription_usage_computed"] = True
         summary["latest_model_alias"] = aggregate["latest_model_alias"]
@@ -2959,7 +3027,10 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             "total_requests": int(row.request_count or 0),
             "successful_requests": 0,
             "failed_requests": 0,
-            "estimated_cost": float(row.estimated_cost or 0.0),
+            # NULL when usage was not read: unknown, not free.
+            "estimated_cost": None
+            if row.estimated_cost is None
+            else float(row.estimated_cost),
             "latest_model_alias": row.latest_model_alias,
             "latest_provider_name": row.latest_provider_name,
             "last_request_at": row.last_request_at,

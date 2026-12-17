@@ -46,6 +46,7 @@ import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { parseUTCDate } from '../../utils/date';
 import { formatUsd, formatUsdExact } from '../../utils/money';
+import { aggregateSpend, spendWords } from '../../utils/agent-spend';
 import { subscriptionEstimate } from '../../utils/subscription-estimate';
 import {
   LitElement,
@@ -2442,7 +2443,7 @@ export class AgentDetailView extends LitElement {
             }
           </span>
           <span class="strip-value"
-            >${aggregate ? html`<span title=${formatUsdExact(aggregate.estimated_cost)}>${formatUsd(aggregate.estimated_cost)}</span>` : '—'}</span
+            >${aggregate ? this.renderAggregateSpend(aggregate) : '—'}</span
           >
           ${this.renderWithoutSubscriptions(aggregate)}
           <span
@@ -2471,6 +2472,18 @@ export class AgentDetailView extends LitElement {
    * spend would have been at pay-per-use prices, as an estimate with the
    * coverage the Cost page uses. Nothing for an agent with no subscription use.
    */
+  /** The strip's spend: a lower bound or "Unpriced", never a false zero. */
+  private renderAggregateSpend(aggregate: ManagedAgentUsageAggregate) {
+    const words = spendWords(
+      aggregateSpend(aggregate),
+      formatUsd,
+      formatUsdExact
+    );
+    return html`<span data-testid="agent-spend" title=${words.title}
+      >${words.text}</span
+    >`;
+  }
+
   private renderWithoutSubscriptions(
     aggregate: ManagedAgentUsageAggregate | null
   ): TemplateResult | typeof nothing {
@@ -2940,6 +2953,17 @@ export class AgentDetailView extends LitElement {
           ((payload.status_code ?? 200) >= 400 ? 1 : 0),
         estimated_cost:
           this.aggregate.estimated_cost + Number(payload.estimated_cost ?? 0),
+        // A call with tokens and no price is not a free call.
+        unpriced_requests:
+          // An explicit null; a payload masked for a reader without
+          // view_cost has no figure at all and is not counted.
+          'estimated_cost' in payload &&
+          payload.estimated_cost === null &&
+          Number(payload.total_tokens ?? 0) > 0 &&
+          payload.cost_source !== 'subscription' &&
+          typeof this.aggregate.unpriced_requests === 'number'
+            ? this.aggregate.unpriced_requests + 1
+            : this.aggregate.unpriced_requests,
         last_request_at: nextActivityAt ?? this.aggregate.last_request_at,
         latest_model_alias:
           (payload.model_alias as string | null) ??
@@ -5841,6 +5865,9 @@ export class AgentDetailView extends LitElement {
       !!aggregate &&
       aggregate.total_requests === 0 &&
       aggregate.session_count > 0;
+    const factSpend = aggregate
+      ? spendWords(aggregateSpend(aggregate), formatUsd, formatUsdExact)
+      : null;
     const fact = (label: string, value: unknown, title = '') =>
       html`<div class="ap-fact">
         <dt>${label}</dt>
@@ -5871,8 +5898,9 @@ export class AgentDetailView extends LitElement {
             ? '—'
             : notMetered
               ? 'Cost not metered'
-              : formatUsd(aggregate?.estimated_cost ?? 0) + ' est.',
-          aggregate ? formatUsdExact(aggregate.estimated_cost) : ''
+              : factSpend!.text +
+                (factSpend!.text === 'Unpriced' ? '' : ' est.'),
+          factSpend ? factSpend.title : ''
         )}
         ${fact(
           'Last seen',

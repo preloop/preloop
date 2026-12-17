@@ -919,8 +919,17 @@ export interface ManagedAgentSummary {
   failed_requests?: number;
   /** Tokens the agent spent, stated before cost in the agents list. */
   token_usage?: GatewayTokenUsage;
-  /** Null when `cost_withheld`: the reader may not see this agent's cost. */
+  /**
+   * Spend of the priced requests. Null when `cost_withheld`, when usage was
+   * not read, or when every request with tokens is unpriced: unknown, not 0.
+   */
   estimated_cost: number | null;
+  /**
+   * Requests with tokens and no price, left out of `estimated_cost` (a
+   * partial figure when both are above 0). Null when coverage was not
+   * counted yet or cost is withheld; absent from older servers.
+   */
+  cost_unpriced_requests?: number | null;
   /** The server withheld spend because the reader lacks view_cost here. */
   cost_withheld?: boolean;
   configured_model_alias: string | null;
@@ -1140,6 +1149,8 @@ export interface ManagedAgentUsageAggregate {
   failed_requests: number;
   token_usage: GatewayTokenUsage;
   estimated_cost: number;
+  /** Requests with tokens and no price, left out of `estimated_cost`. */
+  unpriced_requests?: number | null;
   latest_model_alias: string | null;
   latest_provider_name: string | null;
   last_request_at: string | null;

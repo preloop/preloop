@@ -1,4 +1,5 @@
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
+import type { ConsoleReadCache } from '../../console-read-cache';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import {
   currentConsoleSession,
@@ -41,6 +42,13 @@ import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { formatUsd, formatUsdExact } from '../../utils/money';
+import {
+  agentSpendOf,
+  agentSpendSortValue,
+  withholdAgentCost,
+  withholdFlowCost,
+  type AgentSpend,
+} from '../../utils/agent-spend';
 import { editionOf } from '../../capabilities';
 import type { Edition } from '../../api';
 import { LitElement, css, html, unsafeCSS, nothing } from 'lit';
@@ -248,20 +256,13 @@ export interface AgentListRow {
    * tokens for (a flow node, whose stats window may hold no run).
    */
   tokenUsage: GatewayTokenUsage | null;
-  /** Null when unmeasured or withheld; never a stand-in zero. */
-  spend: number | null;
-  /** The server withheld this row's spend: the person lacks view_cost. */
-  spendWithheld: boolean;
+  /** Amount, unpriced, unknown or withheld; never a stand-in zero. */
+  spend: AgentSpend;
   withoutSubscriptions: SubscriptionEstimate | null;
   withoutSubscriptionsStale?: boolean;
   lastSeen: string | null;
   /** The original API item, so row actions keep working on the real object. */
   source: any;
-}
-
-/** A spend figure the server sent, or null when it was absent or withheld. */
-function agentSpend(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 const CANVAS_LAYOUT_VERSION = 'polygon-rings-v1';
@@ -312,6 +313,7 @@ function agentListSnapshot(
       usage_computed: agent.usage_computed,
       token_usage: agent.token_usage,
       estimated_cost: agent.estimated_cost,
+      cost_unpriced_requests: agent.cost_unpriced_requests,
       cost_withheld: agent.cost_withheld,
       subscription_usage: agent.subscription_usage,
       subscription_usage_computed: agent.subscription_usage_computed,
@@ -440,6 +442,8 @@ export class AgentsView extends LitElement {
   @state() private computeFeatureEnabled = false;
   @state() private edition: Edition = 'oss';
   @state() private isAdmin = false;
+  /** view_cost from the profile, for a frame without a console session. */
+  @state() private profileCostPermission: boolean | null = null;
   @state() private showDeployDialog = false;
 
   // Canvas Viewport State
@@ -1592,6 +1596,10 @@ export class AgentsView extends LitElement {
     try {
       const user = await getUserProfile();
       this.isAdmin = user?.is_superuser || false;
+      this.profileCostPermission = hasPermission(
+        user?.permissions ?? null,
+        'view_cost'
+      );
     } catch (error) {
       console.error('Failed to fetch user profile:', error);
       this.isAdmin = false;
@@ -1617,7 +1625,13 @@ export class AgentsView extends LitElement {
       });
       if (!isCurrent()) return;
       received = true;
-      this.gatewaySummary = gatewayData;
+      // Only the token figures are shown; no spend total is kept in state.
+      this.gatewaySummary = {
+        period_start: gatewayData.period_start,
+        period_end: gatewayData.period_end,
+        token_usage: gatewayData.token_usage,
+        requests_by_day: gatewayData.requests_by_day ?? [],
+      };
       void scope.then((identity) => {
         if (isCurrent())
           writeConsoleSnapshot(identity, AGENT_GATEWAY_SNAPSHOT_KEY, {
@@ -1709,6 +1723,9 @@ export class AgentsView extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.unwatchCostScope?.();
+    this.unwatchCostScope = null;
+    this.costScope = null;
     this.unsubscribeFrame?.();
     this.unsubscribeScope?.();
     this.classic = false;
@@ -1877,6 +1894,8 @@ export class AgentsView extends LitElement {
     // Explicit null means no subscription traffic. An omitted block means
     // unavailable, even if an older/partial response claims it was computed.
     return (
+      this.costVisible() &&
+      agent.cost_withheld !== true &&
       agent.subscription_usage_computed === true &&
       agent.subscription_usage !== undefined &&
       typeof agent.estimated_cost === 'number' &&
@@ -2019,7 +2038,7 @@ export class AgentsView extends LitElement {
           snapshotKey
         );
         if (!Array.isArray(snapshot?.items) || !snapshot.items.length) return;
-        this.agents = snapshot;
+        this.agents = this.withheldPage(snapshot);
         this.showingAgentSnapshot = true;
         this.loading = false;
         this.initializeNodePositions(false);
@@ -2066,10 +2085,10 @@ export class AgentsView extends LitElement {
           // A page without items (an older server, a partial stub) is an
           // empty page. Every count below reads items.length, and one
           // missing array used to crash the whole render.
-          const data = {
+          const data = this.withheldPage({
             ...page,
             items: Array.isArray(page?.items) ? page.items : [],
-          };
+          });
           if (isCurrent()) {
             received = true;
             this.showingAgentSnapshot = false;
@@ -2116,11 +2135,13 @@ export class AgentsView extends LitElement {
       }
 
       // Filter flows locally if lastSeenAfter is set (since backend getFlows doesn't support it)
-      let activeFlows = includeFlows
-        ? Array.isArray(flowsData)
-          ? flowsData
-          : (flowsData as any).items || []
-        : [];
+      let activeFlows = this.withheldFlows(
+        includeFlows
+          ? Array.isArray(flowsData)
+            ? flowsData
+            : (flowsData as any).items || []
+          : []
+      );
 
       // Filter flows locally by query
       if (params.query) {
@@ -3596,6 +3617,8 @@ export class AgentsView extends LitElement {
   private selectionRows: AgentListRow[] = [];
 
   protected willUpdate(): void {
+    this.watchCostScope();
+    if (!this.costVisible()) this.withholdHeldCost();
     // The canvas has no checkboxes, so it offers no rows and the selection
     // empties itself the moment the operator switches to it.
     this.selectionRows =
@@ -3904,19 +3927,105 @@ export class AgentsView extends LitElement {
 
   /** Model label + link target for one agent, shared by the list and cards. */
   /**
-   * One spend figure: the amount, a dash for nothing measured, or a dash
-   * that says the figure is withheld. Never a stand-in $0.00.
+   * One spend figure: the amount (a lower bound when some requests have no
+   * price), "Unpriced" when none has, or a dash for nothing measured or a
+   * figure this reader may not see. Never a stand-in $0.00.
    */
-  private renderSpend(spend: number | null, withheld: boolean) {
-    if (spend !== null)
-      return html`<span title=${formatUsdExact(spend)}
-        >${formatUsd(spend)}</span
+  private renderSpend(spend: AgentSpend) {
+    if (spend.kind === 'amount') {
+      const exact = formatUsdExact(spend.value);
+      if (typeof spend.unpriced === 'number' && spend.unpriced > 0) {
+        const why = `${exact} priced; leaves out ${spend.unpriced.toLocaleString()} unpriced ${spend.unpriced === 1 ? 'request' : 'requests'}`;
+        return html`<span data-testid="spend-partial" title=${why}
+          ><span aria-hidden="true">≥ ${formatUsd(spend.value)}</span
+          ><span class="visually-hidden">${why}</span></span
+        >`;
+      }
+      if (spend.unpriced === null)
+        return html`<span
+          data-testid="spend-coverage-unknown"
+          title=${`${exact}; price coverage not checked yet`}
+          >${formatUsd(spend.value)}</span
+        >`;
+      return html`<span title=${exact}>${formatUsd(spend.value)}</span>`;
+    }
+    if (spend.kind === 'unpriced') {
+      const why =
+        spend.count === null
+          ? 'No price recorded yet; coverage not checked'
+          : `${spend.count.toLocaleString()} ${spend.count === 1 ? 'request has' : 'requests have'} no price`;
+      return html`<span data-testid="spend-unpriced" title=${why}
+        ><span aria-hidden="true">Unpriced</span
+        ><span class="visually-hidden">${why}</span></span
       >`;
-    const why = withheld ? 'Cost not shown to you' : 'No spend recorded';
+    }
+    const why =
+      spend.kind === 'withheld' ? 'Cost not shown to you' : 'No spend recorded';
     return html`<span data-testid="spend-absent" title=${why}
       ><span aria-hidden="true">—</span
       ><span class="visually-hidden">${why}</span></span
     >`;
+  }
+
+  /**
+   * Whether this reader may see cost: the live session's permissions, the
+   * profile's where no session exists, and no while either is unknown.
+   */
+  private costVisible(): boolean {
+    const session = currentConsoleSession();
+    if (session) return hasPermission(session.permissions, 'view_cost');
+    if (consoleSessionResolving()) return false;
+    return this.profileCostPermission === true;
+  }
+
+  /** Strip spend from a page before it reaches state, a snapshot or a sort. */
+  private withheldPage<T extends AccountManagedAgentListResponse>(page: T): T {
+    if (this.costVisible() || !Array.isArray(page?.items)) return page;
+    return { ...page, items: page.items.map((a) => withholdAgentCost(a)) };
+  }
+
+  private withheldFlows<T extends object>(flows: T[]): T[] {
+    if (this.costVisible() || !Array.isArray(flows)) return flows;
+    return flows.map((flow) => withholdFlowCost(flow));
+  }
+
+  /**
+   * Drop every held figure once cost is not visible: rows, flow stats and
+   * remembered subscription estimates. Runs before each render, so a reply
+   * that landed before a permission change never paints or orders by cost.
+   */
+  private withholdHeldCost(): void {
+    this.subscriptionEstimates.clear();
+    if (this.agents?.items?.length) {
+      const items = this.agents.items.map((a) => withholdAgentCost(a));
+      if (items.some((item, i) => item !== this.agents!.items[i]))
+        this.agents = { ...this.agents, items };
+    }
+    if (this.flows?.length) {
+      const flows = this.flows.map((flow) => withholdFlowCost(flow));
+      if (flows.some((flow, i) => flow !== this.flows[i])) this.flows = flows;
+    }
+  }
+
+  private costScope: ConsoleReadCache | null = null;
+  private unwatchCostScope: (() => void) | null = null;
+
+  /**
+   * Re-render when the session's access changes: the shell replaces the
+   * read cache on any permission change, and disposing the old one tells
+   * this view to check cost again.
+   */
+  private watchCostScope(): void {
+    const cache = currentConsoleSession()?.cache ?? null;
+    if (cache === this.costScope) return;
+    this.unwatchCostScope?.();
+    this.costScope = cache;
+    this.unwatchCostScope = cache
+      ? cache.onDispose(() => {
+          this.subscriptionEstimates.clear();
+          this.requestUpdate();
+        })
+      : null;
   }
 
   private getAgentModelPresentation(agent: ManagedAgentSummary): {
@@ -4087,6 +4196,7 @@ export class AgentsView extends LitElement {
         offset: this.agents.items.length,
       });
       if (generation !== this.agentsLoadGeneration || !this.agents) return;
+      page.items = this.withheldPage(page).items;
       const seen = new Set(this.agents.items.map((item) => item.id));
       this.rememberSubscriptionEstimates(
         page.items.filter((item) => !seen.has(item.id))
@@ -4170,6 +4280,7 @@ export class AgentsView extends LitElement {
 
   /** Flattens agents and flow nodes into the rows the table renders. */
   private getListRows(): AgentListRow[] {
+    const costVisible = this.costVisible();
     return this.getCanvasItems({ includeExiting: false }).map((item: any) => {
       const isFlow =
         'flow_status' in item || ('name' in item && !('display_name' in item));
@@ -4197,8 +4308,7 @@ export class AgentsView extends LitElement {
           modelGated: Boolean(item.ai_model_id),
           requests: stats.total_execs || 0,
           tokenUsage: stats.token_usage || null,
-          spend: agentSpend(stats.estimated_cost),
-          spendWithheld: false,
+          spend: agentSpendOf(stats, costVisible),
           withoutSubscriptions: null,
           lastSeen: stats.last_seen_at || null,
           source: item,
@@ -4235,16 +4345,16 @@ export class AgentsView extends LitElement {
         modelGated: model.gated,
         requests: agent.total_requests || 0,
         tokenUsage: agent.token_usage || null,
-        spend: agentSpend(agent.estimated_cost),
-        spendWithheld: agent.cost_withheld === true,
-        withoutSubscriptions: agent.cost_withheld
-          ? null
-          : this.hasSubscriptionEstimate(agent)
-            ? subscriptionEstimate(
-                agent.estimated_cost as number,
-                agent.subscription_usage
-              )
-            : (this.subscriptionEstimates.get(agent.id) ?? null),
+        spend: agentSpendOf(agent, costVisible),
+        withoutSubscriptions:
+          !costVisible || agent.cost_withheld
+            ? null
+            : this.hasSubscriptionEstimate(agent)
+              ? subscriptionEstimate(
+                  agent.estimated_cost as number,
+                  agent.subscription_usage
+                )
+              : (this.subscriptionEstimates.get(agent.id) ?? null),
         withoutSubscriptionsStale:
           this.showingAgentSnapshot ||
           this.loading ||
@@ -4410,9 +4520,9 @@ export class AgentsView extends LitElement {
         width: 110,
         headerTitle: 'Estimated spend, all time',
         headerLabel: 'Estimated spend, all time',
-        value: (row) => row.spend ?? Number.MIN_SAFE_INTEGER,
+        value: (row) => agentSpendSortValue(row.spend),
         searchText: () => '',
-        cell: (row) => this.renderSpend(row.spend, row.spendWithheld),
+        cell: (row) => this.renderSpend(row.spend),
       },
       {
         id: 'without_subscriptions',
@@ -4424,13 +4534,15 @@ export class AgentsView extends LitElement {
         headerTitle: 'Estimated spend without subscriptions, all time',
         headerLabel: 'Estimated spend without subscriptions, all time',
         value: (row) =>
-          row.withoutSubscriptions?.value ?? Number.NEGATIVE_INFINITY,
+          row.spend.kind === 'withheld'
+            ? Number.NEGATIVE_INFINITY
+            : (row.withoutSubscriptions?.value ?? Number.NEGATIVE_INFINITY),
         searchText: () => '',
         cell: (row) => {
           const estimate = row.withoutSubscriptions;
           if (!estimate)
-            return row.spendWithheld
-              ? this.renderSpend(null, true)
+            return row.spend.kind === 'withheld'
+              ? this.renderSpend(row.spend)
               : html`<span title="No subscription estimate available">—</span>`;
           return html`<span
             data-testid="without-subscriptions"
@@ -4555,10 +4667,11 @@ export class AgentsView extends LitElement {
     const totalRequests = isFlow
       ? flowNode?.execution_stats?.total_execs || 0
       : agent?.total_requests;
-    const estimatedCost = agentSpend(
-      isFlow ? flowNode?.execution_stats?.estimated_cost : agent?.estimated_cost
+    const estimatedCost = agentSpendOf(
+      isFlow ? flowNode?.execution_stats : agent,
+      this.costVisible()
     );
-    const costWithheld = !isFlow && agent?.cost_withheld === true;
+    const costWithheld = estimatedCost.kind === 'withheld';
     const model = agent
       ? this.getAgentModelPresentation(agent)
       : {
@@ -4827,7 +4940,7 @@ export class AgentsView extends LitElement {
               : html`<div class="metric-row" data-testid="card-spend">
                   <span class="label">Estimated spend</span>
                   <span class="value numeric"
-                    >${this.renderSpend(estimatedCost, false)}</span
+                    >${this.renderSpend(estimatedCost)}</span
                   >
                 </div>`
           }
@@ -5024,13 +5137,11 @@ export class AgentsView extends LitElement {
                   const totalExecs = isFlow
                     ? item.execution_stats?.total_execs || 0
                     : 0;
-                  const totalSpend = agentSpend(
-                    isFlow
-                      ? item.execution_stats?.estimated_cost
-                      : agent?.estimated_cost
+                  const totalSpend = agentSpendOf(
+                    isFlow ? item.execution_stats : agent,
+                    this.costVisible()
                   );
-                  const spendWithheld =
-                    !isFlow && agent?.cost_withheld === true;
+                  const spendWithheld = totalSpend.kind === 'withheld';
                   const lastSeenFlow = isFlow
                     ? item.execution_stats?.last_seen_at
                     : null;
@@ -5377,7 +5488,7 @@ export class AgentsView extends LitElement {
                                       >Spend</span
                                     >
                                     <strong
-                                      >${this.renderSpend(totalSpend, false)}</strong
+                                      >${this.renderSpend(totalSpend)}</strong
                                     >
                                   </div>`
                             }
@@ -5642,8 +5753,8 @@ export class AgentsView extends LitElement {
    */
   private renderModeHeader() {
     const permissions = currentConsoleSession()?.permissions ?? null;
-    // Cost figures follow view_cost on the server; do not promise them.
-    const cost = hasPermission(permissions, 'view_cost');
+    // Cost figures follow view_cost; do not promise them.
+    const cost = this.costVisible();
     const views = [
       ['', 'List'],
       ['metrics', cost ? 'Usage and cost' : 'Usage'],
@@ -5949,10 +6060,7 @@ export class AgentsView extends LitElement {
                             class="usage-window"
                             data-testid="agents-usage-window"
                             title=${
-                              hasPermission(
-                                currentConsoleSession()?.permissions ?? null,
-                                'view_cost'
-                              )
+                              this.costVisible()
                                 ? 'Requests, tokens and spend are totals over all time'
                                 : 'Requests and tokens are totals over all time'
                             }
