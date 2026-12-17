@@ -391,12 +391,24 @@ function substitute(
   );
 }
 
+/** Only the Tools directories own explicit setup links, even with an old tab. */
+export function toolsSetup(
+  params: URLSearchParams,
+  path = '/console/tools'
+): '' | 'mcp' | 'access' {
+  if (!/^\/console\/tools(?:\/tool-sets)?\/?$/.test(path)) return '';
+  const setup = params.get('setup');
+  return setup === 'mcp' || setup === 'access' ? setup : '';
+}
+
 /** Resolve both literal panel paths and old query links without changing history. */
 export function consolePanel(
   pathname: string,
   params: URLSearchParams
 ): string | undefined {
   const path = normalizePath(pathname);
+  const setup = toolsSetup(params, path);
+  if (setup) return setup === 'access' ? 'tool-sets' : 'mcp';
   const pinned = CONSOLE_ROUTE_ALIASES.find(
     (a) => a.panel && '/console/' + a.path === path
   );
@@ -442,9 +454,11 @@ export function consoleHref(href: string): string {
     );
     return '/console/spend' + url.search + url.hash;
   }
-  const panel = rest.startsWith('?')
-    ? consolePanel(path, new URLSearchParams(rest.split('#', 1)[0]))
+  const params = rest.startsWith('?')
+    ? new URLSearchParams(rest.split('#', 1)[0])
     : undefined;
+  if (params && toolsSetup(params, path)) return href;
+  const panel = params && consolePanel(path, params);
   for (const { alias, reverse } of matchers) {
     if (alias.panel && alias.panel !== panel) continue;
     if (

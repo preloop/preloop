@@ -1,13 +1,18 @@
 # Tool sets
 
-A tool set groups tools from selected servers and can add its own rules. A support tool set can read issues and reply. An investigation tool set can read issues and search other servers while blocking writes. Only an assignment is a hard limit.
+A tool set groups tools from selected servers and can add its own rules.
+Your assignments limit what you can call through every endpoint.
+A support set might allow reading issues and posting replies. An
+investigation set might allow read-only searches across several servers.
 
 ## Choose a tool set
 
 In the New UI, open **Tools → Tool sets**. Choose **Create tool set** or
 open a saved selection by name. Use **Who uses this tool set** to review
 an assignment. **Open Tool sets** in Connection setup leads to this directory.
-Use Back to return to the same service. Expand an enabled set to copy its
+Choose **Continue connection setup** to return to the same service. This
+guide offers enabled sets of individual tools from that service. It excludes
+whole servers and built-in tools. Expand an enabled set to copy its
 endpoint or choose **Connect an agent**. Turn on
 [Discovery mode](external-mcp.md#discovery-mode-for-agents) to use the
 same limit with on-demand tool search. In either interface, selecting
@@ -44,7 +49,14 @@ requires access to that tool.
 
 ## See your assignments
 
-**What you can call** shows the intersection of direct and team assignments.
+In New, open **Tools → Tool sets** to see direct and team assignments.
+In Classic, open **Tools** and look under **Your tool sets**.
+
+### What you can call
+
+In New, open **What you can call** from Tools or Connection setup. In Classic,
+the Tools list starts on this view. Only tools shared by all your assigned
+sets appear.
 **View full account catalogue** shows the other tools your role can see.
 **Connect an agent** includes the selected endpoint. When several sets apply,
 using any one of their URLs still enforces the intersection. In the New UI,
@@ -90,7 +102,13 @@ or agent. Member assignments apply to their clients and team assignments follow
 current membership. When several assignments apply, each must permit the call.
 A [custom agent](framework-agent.md) can receive its assignment during creation. Its **Agent credentials** card also lets administrators assign a tool set to an individual agent key.
 
-Under **Settings → API keys**, choose the tool set in the key’s **Tool set** column. For a client that uses sign-in, open **Tools**, choose **All tools**, then select its tool set under **Connected clients**. A connection belongs to one signed-in member and client registration. Its binding survives token refresh and signing in again. Consent through a tool set URL selects only the endpoint. An administrator assigns the binding separately.
+In New, open **Agents → Connections** and choose **Change tool set** on the
+key or signed-in app. In Classic, choose the key's **Tool set** under
+**Settings → API keys**. For a signed-in client, use **Tools → All tools →
+Connected clients**. A connection belongs to one signed-in member and client
+registration. Its binding survives token refresh and signing in again.
+Consent through a tool set URL selects only the endpoint. An administrator
+assigns the binding separately.
 
 A bound key is a tool credential. Use it with MCP or with `POST /api/v1/tools/{tool_name}/exec`, which accepts the tool arguments as a JSON object and returns the MCP response envelope. Use your console login for account administration. The CLI’s `preloop tools exec` uses MCP directly.
 
@@ -98,11 +116,11 @@ A bound key or sign-in client sees the same tool set at the account endpoint. Se
 
 ## Preview effective access
 
-In the new console, open **Connected clients** at `/console/agents/connections`.
-For administrators, **Preview effective access** shows what the
+In New, open **Agents → Connections** at `/console/agents/connections`.
+For administrators, **Test a call** shows what the
 MCP endpoint would decide for one member, agent or sign-in client calling one
-tool with sample arguments. **Preview** on a client row selects that client. The
-result is **Allowed**, **Approval required**, **Blocked** or **Cannot tell yet**.
+tool with sample arguments. **Test a call** on a client row selects that client.
+The result is **Allowed**, **Held**, **Refused** or **Cannot tell yet**.
 It names the controlling check, the tool set assignments (including sets a
 client inherits from its member or teams when it has no binding of its own),
 the Preloop and upstream credential type, and the approval workflow a held call

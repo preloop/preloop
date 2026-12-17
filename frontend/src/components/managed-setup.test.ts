@@ -118,13 +118,15 @@ describe('Managed setup across console entry points', () => {
         {
           path: '/api/v1/tools/summary',
           body: [
-            { source: 'builtin', name: 'list_projects' },
+            // The server marks each tool against the caller's assigned sets.
+            { source: 'builtin', name: 'list_projects', in_tool_sets: false },
             {
               source: 'mcp',
               source_id: 'service',
               is_enabled: true,
               name: 'list_items',
               upstream_name: 'list_items',
+              in_tool_sets: true,
             },
           ],
         },

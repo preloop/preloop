@@ -1,4 +1,11 @@
-import { directoryColumns, pendingSetActions, toolsSetup } from './tools-route';
+import {
+  continueSetup,
+  directoryColumns,
+  pendingSetActions,
+  serviceQuery,
+  setupReturn,
+  toolsSetup,
+} from './tools-route';
 import { hasInAppHistory } from '../utils/in-app-history';
 import { hasPermission } from '../permissions';
 import './grant-access-wizard';
@@ -153,6 +160,14 @@ export class ToolSetDirectory extends LitElement {
   @state() private mine?: MemberAccess;
   @state() private accessFailed = false;
   private granting = false;
+  private params = new URLSearchParams();
+  private get directoryHref(): string {
+    return setupReturn(this.params)
+      ? path +
+          '?setup_return=mcp' +
+          serviceQuery(this.params.get('setup_service'))
+      : path;
+  }
   private initialSetId = '';
   private returnFocus = false;
   private accessRead?: AbortController;
@@ -257,6 +272,7 @@ export class ToolSetDirectory extends LitElement {
     if (!changed.has('session') && !changed.has('address')) return;
     const params = new URL(this.address || location.href, location.href)
       .searchParams;
+    this.params = params;
     document.title = pageTitle('Tool sets');
     const returning = this.granting;
     this.granting = toolsSetup(params) === 'access';
@@ -762,13 +778,15 @@ export class ToolSetDirectory extends LitElement {
     const active = row.enabled && !!row.slug;
     const discovery = active && this.discoveryFor === row;
     const url = mcpEndpoint(row.slug, discovery);
+    const link = new URL(this.directoryHref, location.origin);
+    link.searchParams.set('set', row.id);
     const open = (): void => {
       void this.open(row.id, 'edit');
     };
     return {
       id: row.id,
       name: row.name,
-      href: path + '?set=' + row.id,
+      href: link.pathname + link.search,
       activate: open,
       facts: [
         row.enabled
@@ -1475,13 +1493,16 @@ export class ToolSetDirectory extends LitElement {
     )
       return html`<div class="page">
         <h1>Tool sets</h1>
-        ${tabs('Tool sets')} ${this.assignments()}
+        ${hasPermission(this.session.permissions, 'view_tools') ? continueSetup(this.params) : nothing}
+        ${tabs('Tool sets', undefined, this.directoryHref)}
+        ${this.assignments()}
         <p role="alert">
           You cannot manage tool sets here. An account admin can review your
           access. <a href="/console/tools">Return to Tools</a>
         </p>
       </div>`;
     return html`<div class="page">
+      ${continueSetup(this.params)}
       <header>
         <div>
           <h1 tabindex="-1">Tool sets</h1>
@@ -1524,7 +1545,7 @@ export class ToolSetDirectory extends LitElement {
           }
         </div>
       </header>
-      ${tabs('Tool sets')} ${this.assignments()}
+      ${tabs('Tool sets', undefined, this.directoryHref)} ${this.assignments()}
       ${
         this.accessFailed
           ? html`<p role="alert">
@@ -1591,7 +1612,8 @@ export class ToolSetDirectory extends LitElement {
                 directoryColumns.sets,
                 (r) => this.row(r),
                 (v) => this.changeFilter('sort', v),
-                html`No matches. <a href=${path}>Clear filters</a>`
+                html`No matches.
+                  <a href=${this.directoryHref}>Clear filters</a>`
               )}`
       }
       ${this.dialog()}
