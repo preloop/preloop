@@ -679,6 +679,7 @@ export interface Destination {
   useful: string;
   list?: string;
   sections?: Record<string, string>;
+  sectionHosts?: Record<string, string>;
   inline?: boolean;
 }
 
@@ -811,11 +812,55 @@ export function observe({
     const scope = root.shadowRoot ?? root;
     const matches = Array.from(scope.querySelectorAll(selector));
     for (const child of scope.querySelectorAll(
-      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,agent-inventory,connections-view,ci-directory,server-inventory,tool-directory-list,inspect-tool,tool-sets-panel,tool-set-directory,sessions-collection,session-table,work-case,inbox-needs-you,console-runs-page,flow-windowed-list,console-flow-groups,plan-rows,plan-card,outcome-rail,member-home,dashboard-view,budget-policy-editor,budgets-view'
+      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,agent-inventory,connections-view,ci-directory,server-inventory,server-tool-rows,tool-directory-list,inspect-tool,tool-sets-panel,tool-set-directory,sessions-collection,session-table,work-case,inbox-needs-you,briefing-sections,console-runs-page,flow-windowed-list,console-flow-groups,plan-rows,plan-card,outcome-rail,member-home,dashboard-view,budget-policy-editor,budgets-view'
     )) {
       if (child.shadowRoot) matches.push(...find(child, selector));
     }
     return matches;
+  }
+  // Check clipping and busy ancestors across component and slot boundaries.
+  // A positive rectangle alone can still be outside a nested scrollport.
+  function presented(el: Element): boolean {
+    if (
+      !visible(el) ||
+      !el.textContent?.trim() ||
+      /^(loading[. …]*|—)$/i.test(el.textContent.trim()) ||
+      el.querySelector(
+        'sl-skeleton,sl-spinner,[data-skeleton],[aria-busy=true]'
+      )
+    )
+      return false;
+    let { top, bottom, left, right } = el.getBoundingClientRect();
+    let node: Element | null = el;
+    while (node) {
+      if (
+        node.matches(
+          '[aria-busy=true],[inert],[hidden],[aria-hidden=true],[data-skeleton],sl-skeleton,.skeleton,.placeholder'
+        )
+      )
+        return false;
+      const style = getComputedStyle(node);
+      if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
+        const box = node.getBoundingClientRect();
+        if (style.overflowX !== 'visible') {
+          left = Math.max(left, box.left);
+          right = Math.min(right, box.right);
+        }
+        if (style.overflowY !== 'visible') {
+          top = Math.max(top, box.top);
+          bottom = Math.min(bottom, box.bottom);
+        }
+      }
+      const root = node.getRootNode();
+      node =
+        node.assignedSlot ??
+        node.parentElement ??
+        (root instanceof ShadowRoot ? root.host : null);
+    }
+    return (
+      Math.max(0, top) < Math.min(innerHeight, bottom) &&
+      Math.max(0, left) < Math.min(innerWidth, right)
+    );
   }
   const marked = new Set<string>();
   function mark(name: string) {
@@ -921,7 +966,7 @@ export function observe({
       !state.ready &&
       find(leaf, destination.useful).some(
         (el) =>
-          visible(el) &&
+          (destination.sections ? presented(el) : visible(el)) &&
           !el.closest('[aria-busy=true], [inert], [data-skeleton]') &&
           Boolean(el.textContent?.trim() || el.shadowRoot?.textContent?.trim())
       );
@@ -952,19 +997,28 @@ export function observe({
     }
 
     for (const [name, selector] of Object.entries(destination.sections ?? {})) {
+      if (marked.has(name)) continue;
+      const host = destination.sectionHosts?.[name];
+      const roots = host ? find(leaf, host) : [leaf];
       if (
-        !marked.has(name) &&
-        find(leaf, selector).some((el) => {
-          const scope = el.shadowRoot ?? el;
-          return (
-            visible(el) &&
-            !el.closest('[aria-busy=true],[inert],[data-skeleton]') &&
-            !scope.querySelector(
-              'sl-skeleton,[aria-busy=true],sl-spinner,[data-skeleton]'
-            ) &&
-            !!scope.textContent?.trim()
-          );
-        })
+        roots.some((root) =>
+          find(root, selector).some((el) => {
+            if (!presented(el)) return false;
+            if (name === 'plan' && destination.leaf === 'briefing-view') {
+              const plan = el.closest('section[aria-label="Your plan"]');
+              return (
+                !!plan?.querySelector(
+                  'a[href="/console/plan"],a[href^="/console/plan#"]'
+                ) &&
+                !plan.querySelector(
+                  'sl-skeleton,sl-spinner,[data-skeleton],[aria-busy=true]'
+                ) &&
+                /\d+ verified/.test(el.textContent ?? '')
+              );
+            }
+            return true;
+          })
+        )
       )
         mark(name);
     }
