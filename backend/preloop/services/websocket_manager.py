@@ -21,6 +21,7 @@ from sqlalchemy.exc import (
 from preloop.sync.services.event_bus import get_task_publisher
 from preloop.sync.services.realtime_publisher import PERSISTED_FLAG
 from preloop.models.db.session import get_db_session as get_db
+from preloop.services.realtime_visibility import execution_scope
 from preloop.services.account_realtime import (
     ACCOUNT_REALTIME_TOPICS,
     ACCOUNT_TOPIC_PRESENCE,
@@ -712,6 +713,16 @@ class WebSocketManager:
             message: Message to broadcast
             account_id: If provided, only send to connections with matching account_id
         """
+        # Structured updates must pass through the same checks as the relay.
+        if message.lstrip().startswith("{"):
+            try:
+                data = json.loads(message)
+            except ValueError:
+                pass
+            else:
+                await self.broadcast_json(data, account_id=account_id)
+                return
+
         sent_count = 0
         for connection_id, connection in list(self.active_connections.items()):
             # If account_id is specified, only send to connections with matching account
@@ -799,6 +810,15 @@ class WebSocketManager:
             logger.info(
                 f"Broadcasting {msg_type} to all {len(self.active_connections)} connections"
             )
+
+        if msg_type == "agent_log_line":
+            if not account_id or data.get("account_id") != account_id:
+                return
+            execution_id, flow_id = data.get("execution_id"), data.get("flow_id")
+            if not execution_id or not flow_id or not self.active_connections:
+                return
+            if await execution_scope(execution_id) != (account_id, flow_id):
+                return
 
         topic = self.resolve_topic(data)
         sent_count = 0
@@ -905,17 +925,19 @@ async def nats_consumer(manager: "WebSocketManager"):
             # Extract account_id for filtering
             account_id = data.get("account_id")
 
-            # Broadcast to WebSocket clients with account filtering
-            # Only clients with matching account_id will receive the message
+            # Only unscoped activity has a legacy global audience. Reject
+            # inconsistent routing before considering the socket registry.
+            if msg.subject.startswith("flow-updates."):
+                run = data.get("execution_id")
+                if not run or msg.subject != f"flow-updates.{run}":
+                    return
+            if msg.subject.startswith("account-updates.") and (
+                msg.subject != f"account-updates.{account_id}"
+            ):
+                return
             if account_id:
                 await manager.broadcast_json(data, account_id=str(account_id))
-            else:
-                # If no account_id in message, log warning but still broadcast
-                # (for backward compatibility during migration)
-                logger.warning(
-                    f"Flow update message missing account_id: {data.get('type')} "
-                    f"for execution {data.get('execution_id')}"
-                )
+            elif msg.subject == "admin.activity":
                 await manager.broadcast_json(data)
 
         except json.JSONDecodeError:
