@@ -1491,6 +1491,18 @@ export class AgentDetailView extends LitElement {
         document.title = pageTitle(this.agent.display_name);
       if (changed.has('agent') && this.agent && !changed.get('agent'))
         this.restoreReturnFocus();
+      // Tell the frame the title exists so a keyboard entry or a cold load
+      // can land on it. The frame leaves a row or composer already focused.
+      const heading = this.renderRoot.querySelector('h1[data-agent-heading]');
+      if (heading && heading !== this.announcedHeading) {
+        this.announcedHeading = heading;
+        this.dispatchEvent(
+          new CustomEvent('console-view-heading-ready', {
+            bubbles: true,
+            composed: true,
+          })
+        );
+      }
     }
     if (
       changed.has('activeTab') &&
@@ -5641,6 +5653,35 @@ export class AgentDetailView extends LitElement {
     </span>`;
   }
 
+  /** The title last reported to the frame. */
+  private announcedHeading: Element | null = null;
+
+  /**
+   * Put focus back on More after a menu choice or a dialog it opened
+   * closes, unless the person has already moved focus elsewhere.
+   */
+  private returnFocusToMore(force = false): void {
+    void this.updateComplete.then(() => {
+      let active = document.activeElement;
+      while (active?.shadowRoot?.activeElement)
+        active = active.shadowRoot.activeElement;
+      if (!force && active && active !== document.body && active.isConnected)
+        return;
+      this.renderRoot
+        .querySelector<HTMLElement>('[data-testid="agent-more"]')
+        ?.focus();
+    });
+  }
+
+  /** Land on the title of a panel opened from More. */
+  private focusPanelHeading(): void {
+    void this.updateComplete.then(() =>
+      this.renderRoot
+        .querySelector<HTMLElement>('[data-panel-heading]')
+        ?.focus()
+    );
+  }
+
   /** Page actions: panels first, then edits, destructive ones last. */
   private renderMoreMenu(): TemplateResult {
     const agent = this.agent!;
@@ -5714,10 +5755,12 @@ export class AgentDetailView extends LitElement {
     if (value.startsWith('panel:')) {
       this.goToPlace(value.slice(6));
       if (value === 'panel:notes') void this.openNoteComposer();
+      else this.focusPanelHeading();
       return;
     }
     if (value === 'identity') {
       this.pageIdentity = true;
+      this.focusPanelHeading();
       return;
     }
     if (value === 'cursor-flow') {
@@ -5882,8 +5925,16 @@ export class AgentDetailView extends LitElement {
 
   private renderPagePanelHead(title: string): TemplateResult {
     return html`<div class="ap-panel-head">
-      <h2>${title}</h2>
-      <button class="ap-link-button" @click=${() => this.goToPlace('activity')}>
+      <h2 tabindex="-1" data-panel-heading>${title}</h2>
+      <button
+        class="ap-link-button"
+        data-panel-back
+        @click=${() => {
+          this.goToPlace('activity');
+          // Panels open from More, so Back returns there.
+          this.returnFocusToMore(true);
+        }}
+      >
         Back to Activity
       </button>
     </div>`;
@@ -6944,6 +6995,7 @@ export class AgentDetailView extends LitElement {
           if (e.target === e.currentTarget) {
             this.changeOwnerDialogOpen = false;
             if (!this.actionLoading) this.discardOwnerReview();
+            this.returnFocusToMore();
           }
         }}
       >
