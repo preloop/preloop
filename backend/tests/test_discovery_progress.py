@@ -958,3 +958,106 @@ def test_runner_and_findings_filters(
     assert client.get(PROGRESS + "?runner=never").status_code == 403
     assert client.get(PROGRESS + "?count=true").json()["runner_states"] is None
     assert client.get(PROGRESS).json()["items"][0]["runner_state"] is None
+
+
+def test_inventory_filter(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Classic ``inventory=`` filters page, count and cursor in the server scope."""
+    from preloop.models.crud import crud_extension_approval
+    from preloop.schemas.discovered_extension import ExtensionApprovalUpdate
+
+    from tests.test_extension_inventory import extension, report, store
+
+    db, user = db_session, test_user
+    enable(db, user)
+    fps = [f"{i + 1:064x}" for i in range(4)]
+    other = crud_account.create(
+        db, obj_in={"organization_name": "Other", "is_active": True}
+    )
+
+    def installed(account: UUID, fp: str, ids: list[str]) -> None:
+        payload = report([extension(id=name) for name in ids])
+        payload["workstation_fingerprint"] = fp
+        store(db, account, payload)
+
+    # 0: undecided and not allowed. 1: undecided. 2: none here, one elsewhere.
+    # 3: approved only.
+    installed(user.account_id, fps[0], ["undecided-one", "blocked-one"])
+    installed(user.account_id, fps[1], ["undecided-one"])
+    installed(other.id, fps[2], ["blocked-one"])
+    installed(user.account_id, fps[3], ["approved-one"])
+    for name, payload in (
+        ("blocked-one", ExtensionApprovalUpdate(approval_state="unapproved")),
+        (
+            "approved-one",
+            ExtensionApprovalUpdate(approval_state="approved", content_scope="any"),
+        ),
+    ):
+        crud_extension_approval.set_state(
+            db,
+            account_id=user.account_id,
+            agent_kind="claude_code",
+            extension_kind="plugin",
+            extension_id=name,
+            decided_by_user_id=user.id,
+            payload=payload,
+        )
+    for fp in fps:
+        observe(db, user, fp)
+    db.commit()
+
+    def page(**params: Any) -> list[str]:
+        body = client.get(PROGRESS, params=params).json()
+        return [row["fingerprint"] for row in body["items"]]
+
+    def total(**params: Any) -> int:
+        return client.get(PROGRESS, params={**params, "count": True}).json()["total"]
+
+    counts = client.get(PROGRESS + "?count=true").json()
+    assert counts["inventory"] == dict(
+        needs_decision=2, not_allowed=1, content_changed=0, none=1
+    )
+    assert page(inventory="needs_decision") == fps[:2]
+    assert page(inventory="not_allowed") == fps[:1]
+    assert page(inventory="content_changed") == []
+    # Another account's report never makes a machine "reported" here.
+    assert page(inventory="none") == [fps[2]]
+    rows = {
+        r["fingerprint"]: r
+        for r in client.get(PROGRESS, params={"inventory": "needs_decision"}).json()[
+            "items"
+        ]
+    }
+    assert all(r["extensions"]["needs_decision"] > 0 for r in rows.values())
+
+    # Independent counts follow the same intersected scope as the page.
+    assert total(inventory="needs_decision") == 2
+    assert total(inventory="needs_decision", query=fps[1][-6:]) == 1
+    scoped = client.get(
+        PROGRESS, params={"inventory": "needs_decision", "count": True}
+    ).json()
+    assert scoped["inventory"]["not_allowed"] == 1 and scoped["inventory"]["none"] == 0
+
+    # Two pages, stable ids, and a cursor bound to its filter.
+    first = client.get(PROGRESS, params={"inventory": "needs_decision", "limit": 1})
+    cursor = first.json()["next_cursor"]
+    rest = client.get(
+        PROGRESS, params={"inventory": "needs_decision", "limit": 1, "cursor": cursor}
+    ).json()
+    assert [r["fingerprint"] for r in first.json()["items"] + rest["items"]] == fps[:2]
+    assert rest["next_cursor"] is None
+    other_filter = {"inventory": "none", "cursor": cursor}
+    assert client.get(PROGRESS, params=other_filter).status_code == 400
+    assert client.get(PROGRESS, params={"inventory": "everything"}).status_code == 422
+
+    # Revoked visibility refuses the filtered read and its count alike.
+    monkeypatch.setattr(discovery_rule, "eligible", lambda *_a, **_k: False)
+    assert client.get(PROGRESS, params={"inventory": "none"}).status_code == 403
+    assert (
+        client.get(PROGRESS, params={"inventory": "none", "count": True}).status_code
+        == 403
+    )

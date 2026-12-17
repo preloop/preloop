@@ -115,6 +115,8 @@ export interface ProgressCounts {
   /** Machines with an open finding; null when findings are not visible. */
   open_findings?: number | null;
   open_finding_total?: number | null;
+  /** Machines per inventory filter in the same scope. */
+  inventory?: Partial<Record<InventoryFilter, number>>;
 }
 
 export interface DeviceSummary extends ProgressRow {
@@ -123,6 +125,15 @@ export interface DeviceSummary extends ProgressRow {
   policy_revision: number;
   roster_unavailable: boolean;
 }
+
+/** The classic fleet list's extension filters, by account decision. */
+export const INVENTORY_FILTERS = [
+  ['needs_decision', 'Need a decision'],
+  ['not_allowed', 'Not allowed, still in use'],
+  ['content_changed', 'Changed since approval'],
+  ['none', 'None reported'],
+] as const;
+export type InventoryFilter = (typeof INVENTORY_FILTERS)[number][0];
 
 /** Filters the page and its count share. Empty strings are omitted. */
 export interface ProgressQuery {
@@ -134,6 +145,7 @@ export interface ProgressQuery {
   governance: '' | 'governed' | 'discovered' | 'unassigned';
   runner: '' | RunnerFilter;
   findings: '' | 'open';
+  inventory: '' | InventoryFilter;
   sort: string;
   /** A fixed ISO start so cursors stay valid while the person pages. */
   since: string;
@@ -148,6 +160,7 @@ export const EMPTY_QUERY: ProgressQuery = {
   governance: '',
   runner: '',
   findings: '',
+  inventory: '',
   sort: 'device',
   since: '',
 };

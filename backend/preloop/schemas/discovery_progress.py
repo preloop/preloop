@@ -50,6 +50,11 @@ class ProgressQuery(BaseModel):
     ] = ""
     #: Machines with at least one open fleet finding.
     findings: Literal["open", ""] = ""
+    #: Machines by the account decision on their reported extensions, as in
+    #: the classic fleet list. ``none`` keeps machines with none present.
+    inventory: Literal[
+        "needs_decision", "not_allowed", "content_changed", "none", ""
+    ] = ""
     query: str = Field(default="", max_length=128)
     sort: str = Field(
         default="device", pattern=r"^-?(device|label|report|state|channel)$"

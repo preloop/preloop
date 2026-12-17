@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { sendKeys } from '@web/test-runner-commands';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession, type ConsoleSession } from '../../console-session';
 import {
@@ -14,6 +15,7 @@ import {
 } from '../../test-helpers/capability-api';
 import { CONSOLE_ROUTE_ALIASES } from '../../console-route-aliases';
 import {
+  classicSort,
   headerSentence,
   stripParts,
   type DeviceCoverage,
@@ -820,6 +822,132 @@ describe('Devices coverage (new console)', () => {
     expect(address.has('attention')).to.equal(false);
   });
 
+  it('maps classic inventory and last seen links onto the server filter and sort', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/devices?inventory=needs_decision&sort=last_seen&desc=1'
+    );
+    api = mockApi({ routes: routes() });
+    await mount();
+    await waitUntil(() => params('inventory').length >= 2);
+    for (const q of params('inventory')) {
+      expect(q.get('inventory')).to.equal('needs_decision');
+      if (q.get('count') !== 'true') expect(q.get('sort')).to.equal('-report');
+    }
+    expect(params('inventory').some((q) => q.get('count') === 'true')).to.equal(
+      true
+    );
+    const address = new URLSearchParams(location.search);
+    expect(address.get('inventory')).to.equal('needs_decision');
+    expect(address.get('sort')).to.equal('-report');
+    expect(address.has('desc')).to.equal(false);
+    expect(classicSort('last_seen', false)).to.equal('report');
+    expect(classicSort('device', true)).to.equal('-label');
+    expect(classicSort('owner', true)).to.equal('');
+  });
+
+  it('filters by extensions with counts, intersects, clears and comes back from the address', async () => {
+    session.permissions = [...session.permissions, 'view_flows'];
+    api = mockApi({
+      routes: routes({
+        counts: {
+          ...fleetCounts,
+          inventory: {
+            needs_decision: 6,
+            not_allowed: 2,
+            content_changed: 0,
+            none: 9,
+          },
+        },
+      }),
+    });
+    const root = await mount();
+    root.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click();
+    await waitUntil(() =>
+      root
+        .querySelector('select[aria-label="Extensions"] option[value=none]')
+        ?.textContent?.includes('9')
+    );
+    const select = root.querySelector<HTMLSelectElement>(
+      'select[aria-label="Extensions"]'
+    )!;
+    expect([...select.options].map((o) => o.textContent)).to.deep.equal([
+      'Any extensions',
+      'Need a decision · 6',
+      'Not allowed, still in use · 2',
+      'Changed since approval · 0',
+      'None reported · 9',
+    ]);
+    select.value = 'not_allowed';
+    select.dispatchEvent(new Event('change'));
+    const runner = root.querySelector<HTMLSelectElement>(
+      'select[aria-label="Runner"]'
+    )!;
+    runner.value = 'offline';
+    runner.dispatchEvent(new Event('change'));
+    await waitUntil(() =>
+      params('runner').some((q) => q.get('count') !== 'true')
+    );
+    for (const q of params('runner'))
+      expect(q.get('inventory')).to.equal('not_allowed');
+    expect(new URLSearchParams(location.search).get('inventory')).to.equal(
+      'not_allowed'
+    );
+    // Back or a reload reads the same filter from the address.
+    const before = location.search;
+    (root.host as HTMLElement).remove();
+    history.replaceState(null, '', '/console/devices' + before);
+    const again = await mount();
+    await waitUntil(() =>
+      again.querySelector<HTMLSelectElement>('select[aria-label="Extensions"]')
+    );
+    const restored = again.querySelector<HTMLSelectElement>(
+      'select[aria-label="Extensions"]'
+    );
+    if (restored) expect(restored.value).to.equal('not_allowed');
+    const clear = [...again.querySelectorAll('a')].find(
+      (a) => a.textContent?.trim() === 'Clear filters'
+    )!;
+    clear.click();
+    await waitUntil(
+      () => !new URLSearchParams(location.search).has('inventory')
+    );
+  });
+
+  it('keeps the extensions filter when its counts fail, and says when nothing matches', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/devices?inventory=content_changed'
+    );
+    api = mockApi({ routes: routes({ pages: [[]] }) });
+    const mocked = window.fetch;
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes('/discovery-progress') && url.includes('count=true'))
+        return new Response('{"detail":"Unavailable"}', { status: 500 });
+      return mocked(input, init);
+    };
+    try {
+      const root = await mount();
+      await waitUntil(
+        () => text(root).includes('No machine matches these filters'),
+        'empty filtered state'
+      );
+      const page = api
+        .callsTo(progress)
+        .map((c) => new URLSearchParams(c.search))
+        .find((q) => q.get('count') !== 'true')!;
+      expect(page.get('inventory')).to.equal('content_changed');
+      expect(new URLSearchParams(location.search).get('inventory')).to.equal(
+        'content_changed'
+      );
+    } finally {
+      window.fetch = mocked;
+    }
+  });
+
   it('names a runner filter this person cannot use and never sends it', async () => {
     history.replaceState(null, '', '/console/devices?runner=offline');
     api = mockApi({ routes: routes({ counts: fleetCounts }) });
@@ -890,5 +1018,93 @@ describe('Devices coverage (new console)', () => {
         a.textContent!.includes('Fleet detail and findings')
       )
     ).to.equal(false);
+  });
+
+  describe('Ask owners dismissal', () => {
+    const evidence = {
+      path: /\/evidence$/,
+      body: (call: RecordedCall) => ({
+        fingerprint: call.path.split('/')[5],
+        gaps: ['missing'],
+        token: 'a'.repeat(64),
+        recipients: [{ id: 'owner-1', name: 'Jane Doe', role: 'Owner' }],
+        assignments: [],
+      }),
+    };
+    const deepActive = (): Element | null => {
+      let active: Element | null = document.activeElement;
+      while (active?.shadowRoot?.activeElement)
+        active = active.shadowRoot.activeElement;
+      return active;
+    };
+    const skeleton = (root: ShadowRoot): ShadowRoot =>
+      root.querySelector('console-route-skeleton')!.shadowRoot!;
+
+    async function openFromMore(root: ShadowRoot): Promise<HTMLDialogElement> {
+      const summary =
+        skeleton(root).querySelector<HTMLElement>('.more summary')!;
+      summary.focus();
+      await sendKeys({ press: 'Enter' });
+      const askLink = (): HTMLAnchorElement | undefined =>
+        [
+          ...skeleton(root).querySelectorAll<HTMLAnchorElement>('.more a'),
+          ...root.querySelectorAll<HTMLAnchorElement>('a'),
+        ].find((a) => a.href.includes('dialog=ask-owners'));
+      await waitUntil(askLink, 'Ask owners link');
+      askLink()!.focus();
+      await sendKeys({ press: 'Enter' });
+      await waitUntil(() => root.querySelector('dialog')?.open, 'opens');
+      const dialog = root.querySelector('dialog')!;
+      await waitUntil(() => text(root).includes('Jane Doe · Owner'), 'rows');
+      return dialog;
+    }
+
+    for (const how of ['Escape', 'Cancel'] as const) {
+      it(`returns focus to More after ${how} from More`, async () => {
+        api = mockApi({ routes: [...routes(), evidence] });
+        const root = await mount();
+        await openFromMore(root);
+        if (how === 'Escape') await sendKeys({ press: 'Escape' });
+        else {
+          const cancel = [...root.querySelectorAll('dialog sl-button')].find(
+            (b) => b.textContent?.trim() === 'Cancel'
+          ) as HTMLElement;
+          cancel.focus();
+          await sendKeys({ press: 'Enter' });
+        }
+        await waitUntil(() => !root.querySelector('dialog'), 'dialog closes');
+        await new Promise((r) => setTimeout(r, 1000));
+        expect(
+          deepActive() === skeleton(root).querySelector('.more summary'),
+          `focus on More, not ${deepActive()?.tagName}`
+        ).to.equal(true);
+        expect(location.search).not.to.contain('dialog=');
+      });
+
+      it(`clears the address and lands on the heading after cold ${how}`, async () => {
+        history.replaceState(null, '', '/console/devices?dialog=ask-owners');
+        api = mockApi({ routes: [...routes(), evidence] });
+        const el = await fixture<DeviceCoverage>(
+          html`<device-coverage></device-coverage>`
+        );
+        const root = el.shadowRoot!;
+        await waitUntil(() => root.querySelector('dialog')?.open, 'opens');
+        await waitUntil(() => text(root).includes('Jane Doe · Owner'), 'rows');
+        if (how === 'Escape') await sendKeys({ press: 'Escape' });
+        else
+          (
+            [...root.querySelectorAll('dialog sl-button')].find(
+              (b) => b.textContent?.trim() === 'Cancel'
+            ) as HTMLElement
+          ).click();
+        await waitUntil(() => !root.querySelector('dialog'), 'dialog closes');
+        expect(location.search).not.to.contain('dialog=');
+        expect(
+          deepActive() === skeleton(root).querySelector('h1'),
+          `focus on the heading, not ${deepActive()?.tagName}`
+        ).to.equal(true);
+        expect(api.callsTo(/\/follow-up$/)).to.have.length(0);
+      });
+    }
   });
 });
