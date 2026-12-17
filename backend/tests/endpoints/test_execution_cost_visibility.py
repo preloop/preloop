@@ -1,5 +1,10 @@
 """Cost visibility on the execution readers used by the console."""
 
+import asyncio
+import json
+from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -11,6 +16,9 @@ from preloop.api.auth.permissions import has_permission
 from preloop.api.endpoints import flows
 from preloop.models import crud, models, schemas
 from preloop.plugins import account_hooks
+from preloop.services import websocket_manager
+from preloop.services.execution_event_cost import ExecutionRecipient
+from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
 from preloop.utils import permissions
 
 from tests.endpoints.test_flow_execution_totals import _create_flow, _gateway_row
@@ -315,3 +323,137 @@ def test_unknown_rollup_is_distinct_from_measured_zero(
                     assert "total_estimated_cost" not in group["rollup"]
                 else:
                     assert group["rollup"]["total_estimated_cost"] == amount
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "amount"), [("SUCCEEDED", 0.42), ("FAILED", 0.0), (None, 0.42)]
+)
+async def test_stored_and_live_status_cost(
+    db_session: Session,
+    test_viewer_user: models.User,
+    realtime_reads: None,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str | None,
+    amount: float,
+) -> None:
+    """Compare the same published update across storage and recipient changes."""
+    flow = _create_flow(db_session, test_viewer_user)
+    parent = crud.crud_flow_execution.create(db_session, _run(flow_id=flow.id))
+    run = crud.crud_flow_execution.create(
+        db_session,
+        _run(
+            flow_id=flow.id,
+            parent_execution_id=parent.id,
+            status="RUNNING" if status else "PARKED",
+        ),
+    )
+    dispatches = 0 if status == "FAILED" else None
+    _gateway_row(
+        db_session,
+        test_viewer_user,
+        run.id,
+        amount,
+        flow.id,
+        meta_data={
+            "gateway_request_id": "b" * 32,
+            "route_snapshot": {"strict": True},
+            "transport_attempts": dispatches,
+        },
+    )
+    ordinary = {
+        "text": "The cost is an input",
+        "cost": "label",
+        "tool_calls": [{"arguments": {"cost": 23, "usage": {"cost": 2}}}],
+    }
+    usage = {"input_tokens": 10, "output_tokens": 5}
+    result = {
+        **ordinary,
+        "usage": {**usage, "cost": amount},
+        "response": {
+            "usage": {**usage, "cost_details": {"fee": amount}},
+            "stream_events": [{"data": {"usage": {"cost_usd": amount, **usage}}}],
+        },
+    }
+    public_result = {
+        **ordinary,
+        "usage": usage,
+        "response": {"usage": usage, "stream_events": [{"data": {"usage": usage}}]},
+    }
+    bus = AsyncMock()
+    worker = FlowExecutionOrchestrator(db_session, flow.id, {}, bus)
+    worker.flow = flow
+    monkeypatch.setattr(worker, "execution_log", run)
+    # Park finalization sends the measurements without a status transition.
+    await worker._update_execution_log(
+        status=status,
+        result=result,
+        tool_calls_count=2,
+        total_tokens=15,
+        estimated_cost=amount,
+        end_time=datetime.now(UTC),
+    )
+    bus.publish.assert_awaited_once()
+    event = json.loads(bus.publish.await_args.args[1])
+    payload = event["payload"]
+    assert event["type"] == "status_update" and event["seq"] > 0
+    assert event["lifecycle_seq"] > 0
+    assert payload.get("status") == status
+    assert payload["fleet_context"]["parent_execution_id"] == str(parent.id)
+    assert payload["estimated_cost"] == amount and payload["result"] == result
+    assert payload["total_tokens"] == 15 and payload["tool_calls_count"] == 2
+
+    queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+    monkeypatch.setattr(websocket_manager, "get_log_queue", lambda: queue)
+    assert await websocket_manager.persist_flow_update(event)
+    entry = queue.get_nowait()
+    crud.crud_flow_execution_log.append_logs(db_session, [entry])
+
+    manager = websocket_manager.WebSocketManager()
+    sink = AsyncMock()
+    connection = await manager.connect_with_account(sink, event["account_id"])
+    manager.execution_recipients[connection] = ExecutionRecipient.from_user(
+        test_viewer_user
+    )
+    path = f"/flows/executions/{run.id}"
+    with _reader(db_session, test_viewer_user) as client:
+        for count, access in enumerate(("viewer", "denied", "oss"), start=1):
+            monkeypatch.setattr(
+                permissions,
+                "_plugin_require_permission",
+                object() if access == "viewer" else None,
+            )
+            monkeypatch.setattr(
+                account_hooks,
+                "_authorizer",
+                lambda context, action, resource, deny=access == "denied": (
+                    account_hooks.Decision(
+                        "deny" if action == "view_cost" and deny else "allow"
+                    )
+                ),
+            )
+            allowed = access == "oss"
+            detail = client.get(path).json()
+            (stored,) = client.get(f"{path}/logs").json()["logs"]
+            await manager.broadcast_json(event, event["account_id"])
+            assert sink.send_text.await_count == count
+            assert sink.send_text.await_args is not None
+            live = json.loads(sink.send_text.await_args.args[0])
+            assert stored["log_id"] == entry[1]["_persistence_id"]
+            assert stored["type"] == event["type"]
+            assert stored["execution_id"] == event["execution_id"]
+            assert detail["estimated_cost"] == (amount if allowed else None)
+            assert detail["total_tokens"] == 15 and detail["tool_calls_count"] == 2
+            expected = payload.copy()
+            if not allowed:
+                del expected["estimated_cost"]
+                expected["result"] = public_result
+            assert stored["payload"] == {**expected, "message": None}
+            assert live == {**event, "payload": expected}
+            assert detail["result"] == expected["result"]
+
+        # A dispatch count is independent of whether the run had a price.
+        (receipt,) = client.get(f"{path}/routing-receipt").json()["requests"]
+        assert receipt["gateway_request_id"] == "b" * 32
+        assert receipt["transport_attempts"] == dispatches
+        assert "estimated_cost" not in receipt

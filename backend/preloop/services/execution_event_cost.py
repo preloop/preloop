@@ -1,8 +1,8 @@
-"""Per-recipient cost visibility for live execution updates."""
+"""Per-recipient cost visibility for execution updates and their stored copies."""
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -76,11 +76,36 @@ def _without_amounts(value: Any, envelopes: set[str]) -> Any:
         return [_without_amounts(item, envelopes) for item in value]
     if not isinstance(value, dict):
         return value
-    return {
-        key: _without_amounts(item, envelopes) if key in envelopes else item
-        for key, item in value.items()
-        if key not in _COST_FIELDS and not key.endswith("_usd")
-    }
+    return _project_fields(value, envelopes)
+
+
+def _project_fields(
+    value: dict[str, Any],
+    envelopes: set[str],
+    *,
+    source: Literal["status", "result"] | None = None,
+) -> dict[str, Any]:
+    """Only the immediate result of an orchestrator update is an agent artifact."""
+    public: dict[str, Any] = {}
+    for key, item in value.items():
+        if source == "status" and key == "result" and isinstance(item, dict):
+            public[key] = without_result_cost(item)
+        elif source == "result" and key == "cost" and isinstance(item, str):
+            public[key] = item
+        elif key not in _COST_FIELDS and not key.endswith("_usd"):
+            public[key] = (
+                _without_amounts(item, envelopes) if key in envelopes else item
+            )
+    return public
+
+
+def without_result_cost(result: dict[str, Any]) -> dict[str, Any]:
+    """Project provider metering embedded in an agent's result artifact.
+
+    The artifact can have its own text label called cost. Inside a provider
+    usage envelope the same key is a charge, even when encoded as a string.
+    """
+    return _project_fields(result, _GATEWAY_FIELDS, source="result")
 
 
 async def cost_event_scope(
@@ -165,7 +190,11 @@ def without_execution_cost(event: dict[str, Any]) -> dict[str, Any]:
     public = _without_amounts(event, fields)
     payload = event.get("payload")
     if isinstance(payload, dict):
-        body = _without_amounts(payload, fields)
+        body = (
+            _project_fields(payload, _GATEWAY_FIELDS, source="status")
+            if kind == "status_update"
+            else _without_amounts(payload, fields)
+        )
         if kind == "milestone" and body.get("milestone") == "tree_stopped":
             coverage = models.flow_execution.STOP_COVERAGE_KEY
             if coverage in body:
