@@ -46,6 +46,136 @@ describe('ToolsEditorComponent – MCP server actions', () => {
     }
   });
 
+  for (const [state, label] of [
+    ['connected', 'Disconnect discovery'],
+    ['connecting', 'Cancel discovery sign-in'],
+  ]) {
+    it(`keeps the admin action ${label} separate from personal sign-in`, async () => {
+      const row = {
+        ...server,
+        auth_type: 'oauth',
+        status: 'active',
+        connection_mode: 'per_member',
+        connection_state: state,
+        member_connection_state: 'disconnected',
+      };
+      const el = await fixture<ToolsEditorComponent>(
+        html`<tools-editor-component
+          .serverDirectory=${true}
+          .mcpServers=${[row]}
+          .tools=${[tool]}
+        ></tools-editor-component>`
+      );
+      const root = el.shadowRoot!;
+      const action = root.querySelector<HTMLElement>(
+        '[data-testid=discovery-disconnect]'
+      );
+      expect(action?.textContent?.trim()).to.equal(label);
+      const disconnect = sinon.spy();
+      el.addEventListener('disconnect-oauth', disconnect);
+      action!.click();
+      expect(disconnect.firstCall.args[0].detail).to.equal(server.id);
+      expect(
+        root.querySelector('upstream-connections')?.shadowRoot?.textContent
+      ).to.contain('Not connected');
+    });
+  }
+
+  for (const mode of ['global', 'scoped']) {
+    it(`labels server health separately in ${mode} headers`, async () => {
+      const row = {
+        ...server,
+        auth_type: 'oauth',
+        status: 'error',
+        connection_mode: 'per_member',
+        connection_state: 'reconnect_required',
+        member_connection_state: 'connected',
+      };
+      const el = await fixture<ToolsEditorComponent>(
+        html`<tools-editor-component
+          .mode=${mode}
+          .mcpServers=${[row]}
+          .tools=${[tool]}
+        ></tools-editor-component>`
+      );
+      const root = el.shadowRoot!;
+      expect(
+        root
+          .querySelector('[data-testid=server-error-state]')
+          ?.textContent?.trim()
+      ).to.equal('Server · error');
+      expect(root.querySelector('[data-testid=oauth-connection-state]')).to.be
+        .null;
+      if (mode === 'global')
+        expect(
+          root.querySelector('upstream-connections')?.shadowRoot?.textContent
+        ).to.contain('Connected');
+    });
+  }
+
+  it('labels discovery separately from the member grant in server detail', async () => {
+    localStorage.setItem('accessToken', 'synthetic-session');
+    const fetch = sinon.stub(window, 'fetch').callsFake(async () =>
+      Response.json([
+        {
+          server_id: server.id,
+          auth_type: 'oauth',
+          name: server.name,
+          state: 'disconnected',
+          can_administer: false,
+        },
+      ])
+    );
+    try {
+      const row = {
+        ...server,
+        auth_type: 'oauth',
+        status: 'active',
+        connection_mode: 'per_member',
+        connection_state: 'connected',
+        member_connection_state: 'disconnected',
+      };
+      const el = await fixture<ToolsEditorComponent>(
+        html`<tools-editor-component
+          .detailView=${true}
+          .mcpServers=${[row]}
+          .tools=${[tool]}
+        ></tools-editor-component>`
+      );
+      const root = el.shadowRoot!;
+      const panel = root.querySelector('upstream-connections')!.shadowRoot!;
+      await waitUntil(() => !!panel.querySelector('sl-button'));
+      expect(panel.textContent).to.contain('Not connected');
+      expect(panel.textContent).to.contain('Sign in');
+      expect(root.textContent).to.contain('Discovery · Connected');
+      expect(root.querySelector('[data-testid=oauth-disconnect]')).to.be.null;
+    } finally {
+      fetch.restore();
+      localStorage.removeItem('accessToken');
+    }
+  });
+
+  it('keeps the admin and discovery states out of scoped tool badges', async () => {
+    const row = {
+      ...server,
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      connection_state: 'connected',
+      member_connection_state: 'connected',
+    };
+    const el = await fixture<ToolsEditorComponent>(
+      html`<tools-editor-component
+        mode="scoped"
+        .mcpServers=${[row]}
+        .tools=${[tool]}
+      ></tools-editor-component>`
+    );
+    expect(el.shadowRoot!.querySelector('[data-testid=oauth-connection-state]'))
+      .to.be.null;
+    expect(el.shadowRoot!.querySelector('upstream-connections')).to.be.null;
+  });
+
   it('shows shared server tools with read-only configuration controls', async () => {
     const el = await fixture<ToolsEditorComponent>(html`
       <tools-editor-component

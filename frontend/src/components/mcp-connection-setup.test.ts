@@ -127,8 +127,9 @@ describe('MCP connection setup', () => {
       ...server,
       auth_type: 'bearer',
       connection_mode: 'per_member' as const,
+      member_connection_state: 'disconnected' as const,
     };
-    let state = 'disconnected';
+    let state: 'disconnected' | 'connected' = 'disconnected';
     fetch.withArgs('/api/v1/upstream-connections').callsFake(async () =>
       json([
         {
@@ -158,20 +159,24 @@ describe('MCP connection setup', () => {
       permissions: ['view_tools', 'view_mcp_servers'],
     };
     const el = await mount(profile, individual);
-    await waitUntil(() =>
-      content(el).includes('Your own provider sign-in is needed')
-    );
+    el.addEventListener('member-connections-changed', () => {
+      el.servers = [{ ...individual, member_connection_state: state }];
+    });
+    await waitUntil(() => content(el).includes('Not connected'));
     expect(copy(el)).to.be.null;
     expect(button(el, 'Add a service')).to.be.undefined;
     expect(button(el, 'Refresh discovery')).to.be.undefined;
     expect(el.shadowRoot!.querySelector('upstream-connections')).to.be.null;
     expect(fetch.withArgs('/api/v1/upstream-connections').callCount).to.equal(
-      1
+      0
     );
     expect(el.shadowRoot!.querySelector('a[href="#mcp-setup-tool-sets"]')).to.be
       .null;
     const openPersonalDialog = async () => {
-      button(el, 'Manage my provider sign-in')!.click();
+      button(
+        el,
+        state === 'connected' ? 'Manage my provider sign-in' : 'Sign in'
+      )!.click();
       await el.updateComplete;
       const panel = el.shadowRoot!.querySelector('upstream-connections')!;
       await waitUntil(() => !!panel.shadowRoot!.querySelector('sl-button'));
@@ -193,7 +198,7 @@ describe('MCP connection setup', () => {
     await waitUntil(() => connect.textContent!.includes('Reconnect'));
     await closePersonalDialog();
     await waitUntil(() => copy(el) !== null);
-    expect(content(el)).to.contain('Your provider sign-in is authorized');
+    expect(content(el)).to.contain('Your connection · Connected');
     expect(el.shadowRoot!.querySelector('code')?.textContent).to.equal(
       location.origin + '/mcp/v1'
     );

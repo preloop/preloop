@@ -6,6 +6,8 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/switch/switch.js';
+import './upstream-connections';
+import type { ConnectionState } from '../utils/mcp-sign-in';
 import { consoleDialogStyles } from '../styles/console-dialog';
 
 export interface MCPServer {
@@ -21,8 +23,8 @@ export interface MCPServer {
   last_error?: string | null;
   added_by?: string | null;
   owner_user_id?: string | null;
-  connection_state?:
-    'disconnected' | 'connecting' | 'connected' | 'reconnect_required';
+  connection_state?: ConnectionState | null;
+  member_connection_state?: ConnectionState | null;
   created_at: string;
   updated_at: string;
   tool_count?: number;
@@ -216,9 +218,10 @@ export class MCPServerCard extends LitElement {
               variant=${this.server.status === 'active' ? 'success' : 'danger'}
               size="small"
             >
-              ${this.server.status}
+              ${this.server.connection_mode === 'per_member' ? 'Server · ' : ''}${this.server.status}
             </sl-badge>
           </div>
+          ${this.server.connection_mode === 'per_member' ? html`<upstream-connections .summary=${this.server}></upstream-connections>` : ''}
           <p class="server-url" title=${this.server.url}>${this.server.url}</p>
           <div class="server-meta">
             ${

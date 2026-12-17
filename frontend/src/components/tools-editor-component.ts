@@ -1183,23 +1183,21 @@ export class ToolsEditorComponent extends LitElement {
       } as Record<string, string>
     )[server.auth_type];
     return html`<section class="connection" aria-label="Connection">
-      <h2>
-        ${server.connection_mode === 'per_member' ? 'Discovery connection' : 'Connection'}
-      </h2>
       ${
         server.connection_mode === 'per_member'
-          ? html`<p>
-                Each member signs in. This administrator connection discovers
-                the tools available to the account.
-              </p>
-              <upstream-connections
+          ? html`<upstream-connections
                 .serverId=${server.id}
-              ></upstream-connections>`
-          : nothing
+                .inventory=${this.mcpServers}
+              ></upstream-connections>
+              <h2>Discovery connection</h2>
+              <p>This administrator connection lists tools for the account.</p>`
+          : html`<h2>Connection</h2>`
       }
       <p>
-        <strong>${state}</strong> ${method ? `· ${method}` : ''}
-        ${host ? `· ${host}` : ''}
+        <strong
+          >${server.connection_mode === 'per_member' ? 'Discovery · ' : ''}${state}</strong
+        >
+        ${method ? `· ${method}` : ''} ${host ? `· ${host}` : ''}
       </p>
       <p class="facts">
         ${
@@ -1232,7 +1230,7 @@ export class ToolsEditorComponent extends LitElement {
                       ?disabled=${server.connection_state === 'connecting' && !incompleteSignIn(server)}
                       @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
                     >
-                      ${incompleteSignIn(server) ? 'Retry' : server.connection_state === 'disconnected' ? 'Sign in' : 'Reconnect'}</sl-button
+                      ${server.connection_mode === 'per_member' ? 'Sign in for discovery' : incompleteSignIn(server) ? 'Retry' : server.connection_state === 'disconnected' ? 'Sign in' : 'Reconnect'}</sl-button
                     >`
                   : nothing
               }
@@ -1248,6 +1246,7 @@ export class ToolsEditorComponent extends LitElement {
 
   private _renderGroupActions(group: ToolGroup, readOnly: boolean) {
     const server = group.server;
+    const discovery = server?.connection_mode === 'per_member';
     return html` ${
       group.type === 'imported' &&
       this.mode === 'global' &&
@@ -1314,23 +1313,33 @@ export class ToolsEditorComponent extends LitElement {
                       this.memberId,
                       server,
                       'edit_mcp_servers'
-                    ) && server.auth_type === 'oauth'
+                    ) &&
+                    server.auth_type === 'oauth' &&
+                    (!discovery || this.can('manage_account'))
                       ? html`
                           <sl-menu-item
-                            data-testid="oauth-connect"
+                            data-testid=${discovery ? 'discovery-connect' : 'oauth-connect'}
                             ?disabled=${server.connection_state === 'connecting' && !incompleteSignIn(server)}
                             @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
                           >
-                            ${incompleteSignIn(server) ? 'Retry' : server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(server.connection_state || '') ? 'Reconnect' : 'Connect'}
+                            ${discovery ? 'Sign in for discovery' : incompleteSignIn(server) ? 'Retry' : server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(server.connection_state || '') ? 'Reconnect' : 'Connect'}
                           </sl-menu-item>
                           ${
                             server.connection_state &&
                             server.connection_state !== 'disconnected'
                               ? html` <sl-menu-item
-                                  data-testid="oauth-disconnect"
+                                  data-testid=${discovery ? 'discovery-disconnect' : 'oauth-disconnect'}
                                   @click=${() => this.dispatchEvent(new CustomEvent('disconnect-oauth', { detail: server.id }))}
                                 >
-                                  ${server.connection_state === 'connecting' ? 'Cancel connection' : 'Disconnect'}
+                                  ${
+                                    server.connection_state === 'connecting'
+                                      ? discovery
+                                        ? 'Cancel discovery sign-in'
+                                        : 'Cancel connection'
+                                      : discovery
+                                        ? 'Disconnect discovery'
+                                        : 'Disconnect'
+                                  }
                                 </sl-menu-item>`
                               : ''
                           }
@@ -1652,18 +1661,24 @@ export class ToolsEditorComponent extends LitElement {
         </div>
         <div class="card-meta">
           ${
-            server
-              ? html`<span
-                  role=${server.auth_type === 'oauth' ? 'status' : nothing}
-                  class="card-status ${server.status === 'error' || status === 'Reconnect required' ? 'problem' : ''}"
-                  data-testid=${server.status === 'error' ? 'server-error-state' : server.auth_type === 'oauth' ? 'oauth-connection-state' : nothing}
-                  title=${server.last_error || nothing}
-                  >${status}</span
-                >`
-              : nothing
+            server?.connection_mode === 'per_member'
+              ? html`<upstream-connections
+                    .summary=${server}
+                  ></upstream-connections>
+                  ${server.status !== 'active' ? html`<span>Server · ${server.status}</span>` : nothing}`
+              : server
+                ? html`<span
+                    role=${server.auth_type === 'oauth' ? 'status' : nothing}
+                    class="card-status ${server.status === 'error' || status === 'Reconnect required' ? 'problem' : ''}"
+                    data-testid=${server.status === 'error' ? 'server-error-state' : server.auth_type === 'oauth' ? 'oauth-connection-state' : nothing}
+                    title=${server.last_error || nothing}
+                    >${status}</span
+                  >`
+                : nothing
           }
           ${
             server &&
+            server.connection_mode !== 'per_member' &&
             incompleteSignIn(server) &&
             !readOnly &&
             this.mode === 'global'
@@ -1788,13 +1803,14 @@ export class ToolsEditorComponent extends LitElement {
             }
             ${
               group.type === 'mcp' &&
-              server?.auth_type !== 'oauth' &&
+              (server?.connection_mode === 'per_member' ||
+                server?.auth_type !== 'oauth') &&
               server?.status === 'error'
                 ? html`<sl-badge
                     variant="danger"
                     data-testid="server-error-state"
                     title=${server.last_error || ''}
-                    >Cannot connect</sl-badge
+                    >${server.connection_mode === 'per_member' ? 'Server · error' : 'Cannot connect'}</sl-badge
                   >`
                 : ''
             }
@@ -1817,7 +1833,9 @@ export class ToolsEditorComponent extends LitElement {
                 : ''
             }
             ${
-              group.type === 'mcp' && server?.auth_type === 'oauth'
+              group.type === 'mcp' &&
+              server?.auth_type === 'oauth' &&
+              server.connection_mode !== 'per_member'
                 ? html`<sl-badge
                     data-testid="oauth-connection-state"
                     role="status"
@@ -1854,6 +1872,15 @@ export class ToolsEditorComponent extends LitElement {
                 >`
             )}
           </button>
+          ${
+            !this.detailView &&
+            this.mode === 'global' &&
+            server?.connection_mode === 'per_member'
+              ? html`<upstream-connections
+                  .summary=${server}
+                ></upstream-connections>`
+              : nothing
+          }
           <div class="section-line"></div>
           ${this._renderGroupActions(group, readOnly)}
         </div>

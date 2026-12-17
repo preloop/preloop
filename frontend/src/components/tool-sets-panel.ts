@@ -19,7 +19,9 @@ import { ruleActionLabel } from '../utils/rule-actions';
 import type { ToolSummary } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { confirmDialog } from './confirm-dialog';
+import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
 import './grant-access-wizard';
+import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -49,6 +51,8 @@ function sameMember(a: SetMember, b: SetMember) {
 
 @customElement('tool-sets-panel')
 export class ToolSetsPanel extends LitElement {
+  /** Embed only the new-set dialog when another form owns the selection. */
+  @property({ type: Boolean, attribute: 'create-only' }) createOnly = false;
   @property({ attribute: false }) tools: CatalogueTool[] = [];
   @property({ attribute: false }) servers: { id: string; name: string }[] = [];
   @state() private sets: ToolSet[] | null = null;
@@ -58,6 +62,7 @@ export class ToolSetsPanel extends LitElement {
   @state() private page = 0;
   @state() private busy = false;
   @state() private error = '';
+  @state() private discovery = false;
   @state() private selected: ToolSet | null = null;
   @state() private creating = false;
   @state() private showIntroduction = false;
@@ -74,6 +79,7 @@ export class ToolSetsPanel extends LitElement {
         display: block;
         font-size: var(--console-text-body, 0.875rem);
       }
+      .endpoint,
       header,
       footer,
       .actions,
@@ -85,6 +91,13 @@ export class ToolSetsPanel extends LitElement {
       header,
       .pager {
         justify-content: space-between;
+      }
+      .endpoint {
+        flex-wrap: wrap;
+        margin-block: var(--sl-spacing-medium);
+      }
+      .endpoint code {
+        overflow-wrap: anywhere;
       }
       h2 {
         font-size: 1.05rem;
@@ -216,6 +229,11 @@ export class ToolSetsPanel extends LitElement {
   ];
   connectedCallback() {
     super.connectedCallback();
+    if (this.createOnly) {
+      this.edit();
+      this.creating = true;
+      return;
+    }
     // `/console/tools?setup=access` lands here with the wizard already open.
     this.granting =
       new URLSearchParams(window.location.search).get('setup') === 'access';
@@ -253,6 +271,7 @@ export class ToolSetsPanel extends LitElement {
     }
   }
   private selectToolSet(toolSet: ToolSet | null) {
+    if (this.selected?.id !== toolSet?.id) this.discovery = false;
     this.selected = toolSet;
     this.creating = false;
     if (toolSet) this.edit(toolSet);
@@ -296,6 +315,12 @@ export class ToolSetsPanel extends LitElement {
         this.editing ? 'PUT' : 'POST',
         this.draft
       );
+      if (this.createOnly) {
+        this.dispatchEvent(
+          new CustomEvent('tool-set-created', { detail: saved })
+        );
+        return;
+      }
       this.selectToolSet(saved);
       await this.load();
     } catch (error) {
@@ -614,6 +639,11 @@ export class ToolSetsPanel extends LitElement {
     </div>`;
   }
 
+  private cancelCreation(): void {
+    if (this.createOnly) this.dispatchEvent(new CustomEvent('tool-set-cancel'));
+    else this.selectToolSet(this.selected);
+  }
+
   private editor() {
     const draft = this.draft;
     if (!draft) return nothing;
@@ -755,7 +785,7 @@ export class ToolSetsPanel extends LitElement {
           ?disabled=${!this.dirty || !draft.slug || !draft.name.trim()}
           >${this.creating ? 'Create tool set' : 'Save changes'}</sl-button
         >
-        ${this.creating ? html`<sl-button ?disabled=${this.busy} @click=${() => this.selectToolSet(this.selected)}>Cancel</sl-button>` : nothing}
+        ${this.creating ? html`<sl-button ?disabled=${this.busy} @click=${this.cancelCreation}>Cancel</sl-button>` : nothing}
       </footer>
     </form>`;
     return this.creating
@@ -764,7 +794,7 @@ export class ToolSetsPanel extends LitElement {
           label="New tool set"
           @sl-request-close=${(e: Event) => {
             if (this.busy) e.preventDefault();
-            else this.selectToolSet(this.selected);
+            else this.cancelCreation();
           }}
         >
           ${content}</sl-dialog
@@ -780,7 +810,9 @@ export class ToolSetsPanel extends LitElement {
       .replace(/^-|-$/g, '');
   }
   render() {
+    if (this.createOnly) return this.editor();
     const selected = this.selected;
+    const url = mcpEndpoint(selected?.slug ?? '', this.discovery);
     return html`<header>
         <label
           >Tool set:
@@ -852,7 +884,16 @@ export class ToolSetsPanel extends LitElement {
               <p>
                 Saved · ${this.toolCount(selected)} enabled tools ·
                 ${selected.enabled ? 'Enabled' : 'Disabled'}
-              </p>`
+              </p>
+              <div class="endpoint">
+                <strong>MCP URL</strong>
+                <code>${url}</code>
+                <sl-copy-button
+                  .value=${url}
+                  copy-label="Copy MCP URL"
+                ></sl-copy-button>
+                ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
+              </div>`
           : nothing
       }
       ${this.editor()}${this.assignmentDialog()}${this.grantDialog()}`;
