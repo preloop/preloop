@@ -11,9 +11,13 @@ The assertion is the plan, not the wall clock.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
+from typing import Any
+from uuid import UUID
 
-from sqlalchemy import event, text
+from sqlalchemy import Engine, Select, event, text
 from sqlalchemy.orm import Session
 
 from preloop.models.crud import (
@@ -31,6 +35,7 @@ OLD_ROWS = 400_000
 # stand-in for "this model's recent rows".
 OTHER_ROWS = 200_000
 SESSIONS = 40
+PAGE_SIZE = 10
 INDEX = "ix_api_usage_account_model_ts"
 
 
@@ -43,7 +48,7 @@ def test_omitted_model_detail_window_is_seven_days() -> None:
     assert model_detail_window(explicit, explicit) == (explicit, explicit)
 
 
-def _committed_seed(engine) -> dict:
+def _committed_seed(engine: Engine) -> dict[str, Any]:
     """Insert the busy model outside the test transaction and analyze it.
 
     ``ANALYZE`` only sees committed rows. A seed that stays inside the test's
@@ -53,6 +58,7 @@ def _committed_seed(engine) -> dict:
     side = Session(bind=engine)
     account_id = side.execute(text("SELECT gen_random_uuid()")).scalar()
     model_id = side.execute(text("SELECT gen_random_uuid()")).scalar()
+    assert isinstance(account_id, UUID) and isinstance(model_id, UUID)
     try:
         side.execute(
             text(
@@ -119,7 +125,7 @@ def _committed_seed(engine) -> dict:
     return {"account_id": account_id, "model_id": model_id, "engine": engine}
 
 
-def _delete_seed(side: Session, account_id) -> None:
+def _delete_seed(side: Session, account_id: UUID) -> None:
     side.execute(
         text(
             """
@@ -143,7 +149,7 @@ def _delete_seed(side: Session, account_id) -> None:
     side.execute(text("DELETE FROM account WHERE id = :id"), {"id": account_id})
 
 
-def _seed(db_session, account_id, model_id) -> None:
+def _seed(db_session: Session, account_id: UUID, model_id: UUID) -> None:
     db_session.execute(
         text(
             """
@@ -289,12 +295,32 @@ def _seed(db_session, account_id, model_id) -> None:
     db_session.flush()
 
 
-def _capture(db_session, call):
-    statements = []
+Statement = tuple[str, dict[str, Any], tuple[str, ...]]
+Plan = dict[str, Any]
 
-    def _record(conn, cursor, statement, parameters, context, executemany):
-        if statement.lstrip().upper().startswith("SELECT"):
-            statements.append((statement, parameters))
+
+def _capture(
+    db_session: Session, call: Callable[[], dict[str, Any]]
+) -> tuple[dict[str, Any], list[Statement]]:
+    """Record the outer projection separately from any visibility CTEs."""
+    statements: list[Statement] = []
+
+    def _record(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: dict[str, Any],
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
+            query = context.compiled.statement if context.compiled else None
+            columns = (
+                tuple(query.selected_columns.keys())
+                if isinstance(query, Select)
+                else ()
+            )
+            statements.append((statement, parameters, columns))
 
     bind = db_session.get_bind()
     event.listen(bind, "before_cursor_execute", _record)
@@ -305,10 +331,28 @@ def _capture(db_session, call):
     return result, statements
 
 
-def _plans(db_session, statements):
-    connection = db_session.connection()
-    raw = connection.connection.driver_connection
-    plans = []
+def _nodes(plan: Plan) -> Iterator[Plan]:
+    """Visit every plan node, including subplans for access checks."""
+    yield plan
+    for child in plan.get("Plans", []):
+        yield from _nodes(child)
+
+
+def _assert_probes(
+    db_session: Session, statements: list[Statement], projection: tuple[str, ...]
+) -> None:
+    """Check the page query itself, separately from later hydration."""
+    matched = []
+    for statement, parameters, columns in statements:
+        assert not re.search(r"\bselect\s+count\(", statement, re.I), (
+            "exact count still runs"
+        )
+        if columns == projection:
+            matched.append((statement, parameters))
+    assert matched, "page probe was not issued"
+    assert len(matched) == 1, "page probe was issued more than once"
+    raw = db_session.connection().connection.driver_connection
+    assert raw is not None
     with raw.cursor() as cursor:
         # The fixture is the whole table, so a single-column index can cost
         # less than ``ix_api_usage_account_model_ts`` even though it reads
@@ -327,39 +371,52 @@ def _plans(db_session, statements):
               AND c.relname <> 'api_usage_pkey'
             """
         )
-        for statement, parameters in statements:
-            cursor.execute("EXPLAIN " + statement, parameters)
-            plans.append(
-                (
-                    " ".join(statement.split()),
-                    "\n".join(row[0] for row in cursor.fetchall()),
-                )
+        for statement, parameters in matched:
+            # The recursive history check is gated on reserved flows. Verify
+            # that it does no work here, even if its plan contains a scan.
+            cursor.execute(
+                "EXPLAIN (ANALYZE, TIMING OFF, SUMMARY OFF, FORMAT JSON) " + statement,
+                parameters,
             )
-    return plans
+            plan = cursor.fetchone()[0][0]["Plan"]
+            _assert_page_plan(plan, statement, interaction=projection == ("id",))
 
 
-def _assert_probes(plans, probe) -> None:
-    """The page probe uses the model/time index and does not scan the table.
+def _assert_page_plan(plan: Plan, statement: str, *, interaction: bool) -> None:
+    """Require one bounded usage scan across the entire executed plan."""
+    lookahead = PAGE_SIZE + 1
+    assert plan["Node Type"] == "Limit" and plan["Actual Rows"] == lookahead, plan
+    active = [node for node in _nodes(plan) if node["Actual Loops"]]
+    usage = [node for node in active if node.get("Relation Name") == "api_usage"]
+    documents = [
+        node
+        for node in active
+        if node.get("Relation Name") == "gateway_usage_search_document"
+    ]
+    assert len(usage) == 1, plan
+    scan = usage[0]
+    assert scan.get("Index Name") == INDEX and scan["Actual Loops"] == 1, plan
+    assert not scan.get("Rows Removed by Filter"), plan
+    for key in ("account_id =", "ai_model_id =", '"timestamp" >=', '"timestamp" <'):
+        assert key in scan["Index Cond"], plan
+    if interaction:
+        assert "ORDER BY api_usage.timestamp DESC, api_usage.id DESC" in statement
+        assert scan["Actual Rows"] == lookahead, plan
+        assert len(documents) == 1, plan
+        document = documents[0]
+        assert "api_usage_id = api_usage.id" in document.get("Index Cond", ""), plan
+        assert document["Actual Loops"] == lookahead, plan
+        assert document["Actual Rows"] == 1, plan
+    else:
+        assert "max(api_usage.timestamp)" in statement
+        assert scan["Actual Rows"] == ROWS, plan
+        assert not documents, plan
+        assert not any(node.get("Join Type") for node in active), plan
 
-    A later lookup that happens to touch the index must not hide a probe
-    that walked a different one.
-    """
-    matched = [(statement, plan) for statement, plan in plans if probe(statement)]
-    assert matched, "page probe was not issued"
-    for statement, _plan in plans:
-        if statement.lower().startswith("select count("):
-            raise AssertionError(f"exact count still runs:\n{statement[:400]}")
-    for _statement, plan in matched:
-        assert "Seq Scan on api_usage" not in plan, plan
-        assert "Seq Scan on gateway_usage_search_document" not in plan, plan
-        assert INDEX in plan, plan
-        assert "Limit" in plan, plan
 
-
-def test_busy_model_lists_use_the_model_time_index(db_session):
+def test_busy_model_lists_use_the_model_time_index(db_session: Session) -> None:
     """50k rows for one model: both lists are an index page, not a full scan."""
-    bind = db_session.get_bind()
-    engine = getattr(bind, "engine", bind)
+    engine = db_session.get_bind().engine
     seeded = _committed_seed(engine)
     account_id = str(seeded["account_id"])
     model_id = str(seeded["model_id"])
@@ -374,7 +431,9 @@ def test_busy_model_lists_use_the_model_time_index(db_session):
         side.close()
 
 
-def _assert_busy_model_lists(db_session, account_id, model_id, start, end) -> None:
+def _assert_busy_model_lists(
+    db_session: Session, account_id: str, model_id: str, start: datetime, end: datetime
+) -> None:
     interactions, interaction_sql = _capture(
         db_session,
         lambda: crud_gateway_usage_search_document.list_model_interaction_page(
@@ -383,20 +442,14 @@ def _assert_busy_model_lists(db_session, account_id, model_id, start, end) -> No
             ai_model_id=model_id,
             start_date=start,
             end_date=end,
-            limit=10,
+            limit=PAGE_SIZE,
             offset=0,
         ),
     )
-    assert len(interactions["items"]) == 10
+    assert len(interactions["items"]) == PAGE_SIZE
     assert interactions["has_more"] is True
     assert interactions["total"] is None
-    _assert_probes(
-        _plans(db_session, interaction_sql),
-        lambda statement: (
-            statement.lower().startswith("select api_usage.id ")
-            and "order by" in statement.lower()
-        ),
-    )
+    _assert_probes(db_session, interaction_sql, ("id",))
 
     sessions, session_sql = _capture(
         db_session,
@@ -406,17 +459,11 @@ def _assert_busy_model_lists(db_session, account_id, model_id, start, end) -> No
             start_date=start,
             end_date=end,
             ai_model_id=model_id,
-            limit=10,
+            limit=PAGE_SIZE,
             offset=0,
         ),
     )
-    assert len(sessions["items"]) == 10
+    assert len(sessions["items"]) == PAGE_SIZE
     assert sessions["has_more"] is True
     assert sessions["total"] is None
-    _assert_probes(
-        _plans(db_session, session_sql),
-        lambda statement: (
-            "max(api_usage.timestamp)" in statement.lower()
-            and " join " not in statement.lower()
-        ),
-    )
+    _assert_probes(db_session, session_sql, ("runtime_session_id", "last_request_at"))
