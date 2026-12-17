@@ -20,6 +20,7 @@ from preloop.plugins.account_hooks import (
     AuthorizationContext,
     VISIBLE_FLOW,
     filter_viewable,
+    get_authorizer,
 )
 from preloop.schemas.flow_conversation import (
     ConversationStart,
@@ -37,6 +38,7 @@ from preloop.services.flow_conversations import (
     budget_notice,
     interactive_settings,
     reconcile,
+    reconcile_page,
     resume_checkpoint,
 )
 from preloop.services.flow_trigger_service import FlowDispatchError, FlowTriggerService
@@ -73,7 +75,10 @@ def conversation(
     if row is None:
         raise HTTPException(404, "Conversation not found")
     flow = visible_flow(db, user, row.flow_id)
-    if flow.builtin_agent is True and row.owner_user_id != user.id:
+    if flow.builtin_agent is True and (
+        row.owner_user_id != user.id
+        or (not write and agent.history_flow_id(db, user) != flow.id)
+    ):
         raise HTTPException(404, "Conversation not found")
     if write:
         ensure_permission_in_oss(db, user, "execute_flows")
@@ -280,37 +285,33 @@ def list_conversations(
     current_user: models.User = Depends(get_current_active_user),
 ) -> list[ConversationResponse]:
     """List visible conversation identities for console, mobile and chat clients."""
+
+    def viewable(flows: list[models.Flow]) -> list[models.Flow]:
+        """Check candidate flows once per resource, before paging."""
+        return filter_viewable(db, current_user, VISIBLE_FLOW, flows)
+
     rows = crud.list_conversations(
         db,
         current_user.account_id,
         flow_id=flow_id,
         owner_id=current_user.id,
+        builtin_flow_id=agent.history_flow_id(db, current_user),
+        viewable=viewable if get_authorizer() is not None else None,
         offset=offset,
     )
-    parents = crud.page_flows(
-        db, current_user.account_id, {row.flow_id for row in rows}
+    reconcile_page(db, [row for row, _, _ in rows])
+    writable = (
+        any(builtin for _, _, builtin in rows)
+        and agent.eligibility(db, current_user)["available"]
     )
-    names = {
-        flow.id: str(flow.name)
-        for flow in filter_viewable(db, current_user, VISIBLE_FLOW, parents)
-    }
     result = []
-    for row in rows:
-        try:
-            flow = visible_flow(db, current_user, row.flow_id)
-        except HTTPException:
-            continue
-        reconcile(db, row)
+    for row, name, builtin in rows:
         item = ConversationResponse.model_validate(row)
-        item.can_write = row.owner_user_id == current_user.id
-        item.flow_name = flow.name
-        item.builtin_agent = flow.builtin_agent is True
-        if flow.builtin_agent:
-            item.can_write = (
-                item.can_write
-                and not row.end_requested
-                and agent.eligibility(db, current_user)["available"]
-            )
+        item.can_write = row.owner_user_id == current_user.id and (
+            not builtin or (writable and not row.end_requested)
+        )
+        item.flow_name = name
+        item.builtin_agent = builtin
         result.append(item)
     return result
 

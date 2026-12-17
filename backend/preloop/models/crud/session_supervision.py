@@ -257,7 +257,20 @@ def _owned_sessions(account_id: str, owner_id: UUID) -> Any:
     return select(session.id).where(session.account_id == account_id, owner == owner_id)
 
 
+def _visible_spawns(db: Session, account_id: str) -> list[Any]:
+    """Hide a private parent even when its worker remains unclaimed."""
+    from .agent_settings import private_aliases
+
+    spawn = models.SessionSpawn
+    return [
+        or_(column.is_(None), column.notin_(hidden))
+        for hidden in private_aliases(db, account_id)
+        for column in (spawn.parent_session_id, spawn.runtime_session_id)
+    ]
+
+
 def _worker_query(
+    db: Session,
     account_id: str,
     *,
     owner_id: UUID | None,
@@ -302,6 +315,7 @@ def _worker_query(
                 account_id,
             ),
             or_(finalized, outcome.id.is_not(None)),
+            *_visible_spawns(db, account_id),
         )
     )
     if owner_id is not None:
@@ -342,7 +356,7 @@ def worker_results(
     """Page invocations by start time, filtering their latest declaration first."""
     spawn = models.SessionSpawn
     query, status = _worker_query(
-        account_id, owner_id=owner_id, parent_id=parent_id, search=search
+        db, account_id, owner_id=owner_id, parent_id=parent_id, search=search
     )
     if result == "exceptions":
         query = query.where(status.in_(EXCEPTION_RESULTS))
@@ -377,7 +391,7 @@ def worker_result_counts(
         Counts by result, plus ``exceptions`` and ``all``.
     """
     query, status = _worker_query(
-        account_id, owner_id=owner_id, parent_id=parent_id, search=search
+        db, account_id, owner_id=owner_id, parent_id=parent_id, search=search
     )
     grouped = query.with_only_columns(status.label("result"), func.count()).group_by(
         status
@@ -411,7 +425,11 @@ def worker_by_spawn(
     """
     spawn = models.SessionSpawn
     row = db.scalar(
-        select(spawn).where(spawn.account_id == account_id, spawn.id == spawn_id)
+        select(spawn).where(
+            spawn.account_id == account_id,
+            spawn.id == spawn_id,
+            *_visible_spawns(db, account_id),
+        )
     )
     if row is None:
         return None
@@ -431,16 +449,19 @@ def tree_sessions(
     db: Session, account_id: str, root_id: UUID, owner_id: UUID | None = None
 ) -> Sequence[models.RuntimeSession]:
     """Walk children using the existing parent index, including legacy rows."""
+    from .agent_settings import private_aliases
+
     session = models.RuntimeSession
+    visible = [session.id.notin_(hidden) for hidden in private_aliases(db, account_id)]
     tree = (
         select(session.id)
-        .where(session.account_id == account_id, session.id == root_id)
+        .where(session.account_id == account_id, session.id == root_id, *visible)
         .cte(recursive=True)
     )
     children = (
         select(session.id)
         .join(tree, session.parent_session_id == tree.c.id)
-        .where(session.account_id == account_id)
+        .where(session.account_id == account_id, *visible)
     )
     if owner_id is not None:
         children = children.where(session.id.in_(_owned_sessions(account_id, owner_id)))

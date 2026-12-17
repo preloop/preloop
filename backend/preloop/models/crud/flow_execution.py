@@ -4,7 +4,17 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 from sqlalchemy import (
     ColumnElement,
@@ -21,6 +31,7 @@ from sqlalchemy import (
     literal_column,
     or_,
     true,
+    tuple_,
     union,
 )
 from sqlalchemy.engine import Connection, Row
@@ -629,6 +640,15 @@ class RunGroupRow:
     latest_start_time: datetime
 
 
+class ConversationRun(NamedTuple):
+    """The fields used to recover a conversation after a disconnect."""
+
+    flow_id: uuid.UUID
+    status: str
+    error_message: str | None
+    cli_session: dict[str, Any] | None
+
+
 class CRUDFlowExecution(CRUDBase[FlowExecution]):
     """CRUD operations for FlowExecution model."""
 
@@ -880,14 +900,42 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             query = self._private_execution(db, query)
         return query.first()
 
+    def conversation_page_executions(
+        self, db: Session, rows: list[models.FlowConversation]
+    ) -> dict[uuid.UUID, ConversationRun]:
+        """Fetch only lifecycle fields for the already authorized page."""
+        if not rows:
+            return {}
+        run = models.FlowExecution
+        query = (
+            db.query(run)
+            .join(models.Flow, models.Flow.id == run.flow_id)
+            .filter(
+                models.Flow.account_id == rows[0].account_id,
+                tuple_(run.flow_id, run.id).in_(
+                    [(row.flow_id, row.execution_id) for row in rows]
+                ),
+            )
+        )
+        projected = self._private_execution(db, query).with_entities(
+            run.id, run.flow_id, run.status, run.error_message, run.cli_session
+        )
+        return {key: ConversationRun(*fields) for key, *fields in projected}
+
     @staticmethod
     def _private_execution(
         db: Session, query: Query[FlowExecution]
     ) -> Query[FlowExecution]:
         """Filter legacy execution reads using the authenticated subject only."""
+        from .agent_settings import history_owner
+
         subject = db.info.get("artifact_reader")
         if not isinstance(subject, dict):
             return query
+        owner = history_owner(db, subject["account_id"])
+        if not owner:
+            return query.filter(Flow.builtin_agent.is_(False))
+        user_id, host = owner
         thread = models.FlowConversation
         message = models.FlowConversationMessage
         owned = (
@@ -895,12 +943,16 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .join(thread, thread.id == message.conversation_id)
             .where(
                 thread.account_id == subject["account_id"],
-                thread.owner_user_id == subject.get("user_id"),
+                thread.owner_user_id == user_id,
+                thread.flow_id == host,
                 message.execution_id.is_not(None),
             )
         )
         return query.filter(
-            or_(Flow.builtin_agent.is_(False), FlowExecution.id.in_(owned))
+            or_(
+                Flow.builtin_agent.is_(False),
+                and_(Flow.id == host, FlowExecution.id.in_(owned)),
+            )
         )
 
     @staticmethod
