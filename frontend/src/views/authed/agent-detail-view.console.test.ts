@@ -549,6 +549,37 @@ describe('AgentDetailView in the new console', () => {
     ).to.equal('Activity');
   });
 
+  it('tells the frame once when its title is ready', async () => {
+    const events: Event[] = [];
+    const listen = (event: Event) => events.push(event);
+    document.addEventListener('console-view-heading-ready', listen);
+    try {
+      const el = await mount();
+      await el.updateComplete;
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(events).to.have.length(1);
+      expect(events[0]!.composed).to.equal(true);
+    } finally {
+      document.removeEventListener('console-view-heading-ready', listen);
+    }
+  });
+
+  it('lands on the panel title when More opens Identity and tags', async () => {
+    const el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-more"]'));
+    $(el, 'sl-dropdown')!.dispatchEvent(
+      new CustomEvent('sl-select', { detail: { item: { value: 'identity' } } })
+    );
+    await waitUntil(
+      () => el.shadowRoot!.activeElement === $(el, '[data-panel-heading]'),
+      'panel title focus'
+    );
+    expect($(el, '[data-panel-heading]')!.textContent).to.contain(
+      'Identity and tags'
+    );
+  });
+
   it('opens Notes from More and returns to Activity', async () => {
     const el = await mount();
     await waitUntil(() => $(el, '[data-testid="agent-more"]'));
@@ -569,6 +600,12 @@ describe('AgentDetailView in the new console', () => {
     expect(
       $(el, '[role="tab"][aria-selected="true"]')!.textContent!.trim()
     ).to.equal('Activity');
+    // Back returns to More, the control that opened the panel.
+    await waitUntil(
+      () =>
+        el.shadowRoot!.activeElement === $(el, '[data-testid="agent-more"]'),
+      'More focus after Back'
+    );
   });
 
   it('raises no late page error when Notes closes before its box renders', async () => {
@@ -735,6 +772,20 @@ describe('AgentDetailView in the new console', () => {
       await el.updateComplete;
       expect($(el, '[data-owner-review]')).to.equal(null);
       expect(patches).to.have.length(0);
+    });
+
+    it('returns focus to More when the dialog closes', async () => {
+      const el = await openOwner(() =>
+        respond({ agent_id: 'agent-1', owner_user_id: 'user-1', revision: REV })
+      );
+      // Focus inside the closing dialog is lost when it hides.
+      (document.activeElement as HTMLElement | null)?.blur();
+      $(el, '.owner-dialog')!.dispatchEvent(new CustomEvent('sl-after-hide'));
+      await waitUntil(
+        () =>
+          el.shadowRoot!.activeElement === $(el, '[data-testid="agent-more"]'),
+        'More focus after Escape'
+      );
     });
 
     it('says what is unknown when the comparison is not permitted', async () => {

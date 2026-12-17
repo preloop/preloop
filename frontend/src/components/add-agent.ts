@@ -140,6 +140,10 @@ export class AddAgent extends LitElement {
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
       }
+      .steps:focus-visible {
+        outline: var(--sl-focus-ring);
+        outline-offset: var(--sl-focus-ring-offset);
+      }
       .fields {
         display: grid;
         gap: var(--sl-spacing-medium);
@@ -329,6 +333,22 @@ export class AddAgent extends LitElement {
 
   protected updated(changed: PropertyValues): void {
     if (changed.has('step') && this.step === 3) this.startPolling();
+    // Continue can turn disabled on the next step and drop focus. Land on
+    // the step line instead, which names the step and any refusal.
+    if (changed.has('step') && changed.get('step') !== undefined)
+      this.renderRoot.querySelector<HTMLElement>('[data-step-status]')?.focus();
+  }
+
+  /** "Step 3 of 4 · Review · …", with a refused review named. */
+  private stepLine(state: string): string {
+    const refused =
+      this.step === 2 &&
+      !this.reviewing &&
+      this.review &&
+      !this.review.can_create;
+    return `Step ${this.step + 1} of 4 · ${STEPS[this.step]} · ${
+      refused ? 'This selection cannot be created.' : state
+    }`;
   }
 
   /** Read owners, tools and workflows. Only permitted choices are cached. */
@@ -1318,8 +1338,8 @@ export class AddAgent extends LitElement {
       }}
     >
       <div class="fields">
-        <small class="steps" role="status"
-          >Step ${this.step + 1} of 4 · ${STEPS[this.step]} · ${state}</small
+        <small class="steps" role="status" tabindex="-1" data-step-status
+          >${this.stepLine(state)}</small
         >
         ${this.renderBody()}
         ${this.step === 0 && this.phase === 'editing' ? this.renderPaths() : nothing}
