@@ -1,5 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { getApiKey } from '../api';
+import { assignableKey, boundAgent } from '../views/authed/settings/key-facts';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
 import { UpstreamConnections } from './upstream-connections';
@@ -300,9 +302,18 @@ describe('Your connections', () => {
 
   it('uses the personal OAuth endpoint from the directory', async () => {
     localStorage.setItem('accessToken', 'example-session');
-    const fetch = sinon
-      .stub(window, 'fetch')
-      .resolves(new Response(null, { status: 403 }));
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (_, init) =>
+      init?.method === 'GET'
+        ? Response.json([
+            {
+              server_id: 'example',
+              name: 'Calendar',
+              auth_type: 'oauth',
+              state: 'disconnected',
+            },
+          ])
+        : new Response(null, { status: 403 })
+    );
     const server = {
       id: 'example',
       name: 'Calendar',
@@ -317,7 +328,8 @@ describe('Your connections', () => {
     expect(fetch.called).to.equal(false);
     el.shadowRoot!.querySelector('sl-button')!.click();
     await waitUntil(() => !!el.shadowRoot!.querySelector('[role=alert]'));
-    expect(fetch.firstCall.args[0]).to.equal(
+    expect(fetch.firstCall.args[1]?.method).to.equal('GET');
+    expect(fetch.secondCall.args[0]).to.equal(
       '/api/v1/upstream-connections/example/authorize-token'
     );
   });
@@ -354,8 +366,12 @@ describe('Your connections', () => {
     expect(panel.shadowRoot!.querySelector('sl-button')).to.equal(null);
   });
 
-  for (const target of ['example', 'unknown']) {
-    it(`shows missing assignments and scrolls only to a matching key row (${target})`, async () => {
+  for (const [kind, target] of [
+    ['agent', 'example'],
+    ['key', 'example'],
+    ['key', 'unknown'],
+  ]) {
+    it(`shows missing assignments and scrolls only to a matching ${kind} row (${target})`, async () => {
       const original = location.href;
       const scroll = sinon.stub(Element.prototype, 'scrollIntoView');
       try {
@@ -378,8 +394,8 @@ describe('Your connections', () => {
         });
         const panel = await fixture<UpstreamConnections>(
           html`<upstream-connections
-            principalId="example-key"
-            kind="key"
+            principalId="example-machine"
+            .kind=${kind}
           ></upstream-connections>`
         );
         await waitUntil(() => !!panel.shadowRoot!.querySelector('sl-button'));
@@ -400,6 +416,417 @@ describe('Your connections', () => {
       }
     });
   }
+
+  it('refreshes only while the dedicated grant is pending', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    let expired = false;
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (url) => {
+      if (String(url).endsWith('/members')) return Response.json([]);
+      if (String(url).includes('/assignments/'))
+        return Response.json({
+          mode: 'service',
+          id: 'binding',
+          state: expired ? 'reconnect_required' : 'connecting',
+          sign_in_error: expired ? 'expired' : null,
+        });
+      return Response.json([
+        {
+          server_id: 'example',
+          name: 'Calendar',
+          auth_type: 'oauth',
+          state: 'connected',
+          can_administer: true,
+        },
+      ]);
+    });
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    try {
+      const el = await fixture<UpstreamConnections>(
+        html`<upstream-connections
+          principalId="machine"
+        ></upstream-connections>`
+      );
+      await clock.tickAsync(100);
+      expect(el.shadowRoot!.textContent).to.contain('Sign-in in progress');
+      expired = true;
+      await clock.tickAsync(30100);
+      expect(el.shadowRoot!.textContent).to.contain('Request expired');
+      const count = fetch.callCount;
+      await clock.tickAsync(60000);
+      expect(fetch.callCount).to.equal(count);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  for (const kind of ['member', 'agent', 'key']) {
+    it(`retries an incomplete ${kind} sign-in on its own grant`, async () => {
+      localStorage.setItem('accessToken', 'example-session');
+      const personal = kind === 'member';
+      const failed = {
+        state: 'reconnect_required',
+        sign_in_error: 'invalid_scope',
+      };
+      const fetch = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+        if (init?.method === 'POST') return new Response(null, { status: 403 });
+        if (String(url).endsWith('/members')) return Response.json([]);
+        if (String(url).includes('/assignments/'))
+          return Response.json({ id: 'binding', mode: 'service', ...failed });
+        return Response.json([
+          {
+            server_id: 'example',
+            name: 'Calendar',
+            auth_type: 'oauth',
+            can_administer: true,
+            ...(personal ? failed : { state: 'connected' }),
+          },
+        ]);
+      });
+      const el = await fixture<UpstreamConnections>(
+        html`<upstream-connections
+          .principalId=${personal ? '' : 'machine'}
+          .kind=${kind}
+        ></upstream-connections>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('sl-button'));
+      expect(root.textContent).to.contain('Sign-in not completed');
+      expect(root.textContent).to.contain('invalid_scope');
+      const retry = Array.from(root.querySelectorAll('sl-button')).find(
+        (b) => b.textContent?.trim() === 'Retry'
+      )!;
+      retry.click();
+      await waitUntil(() => !!root.querySelector('[role=alert]'));
+      const scope = personal ? '' : '/assignments/' + kind + '/machine';
+      expect(fetch.lastCall.args[0]).to.equal(
+        '/api/v1/upstream-connections/example' + scope + '/authorize-token'
+      );
+      expect(fetch.lastCall.args[1]?.method).to.equal('POST');
+      expect(
+        fetch.getCalls().filter((c) => c.args[1]?.method !== 'GET')
+      ).to.have.length(1);
+    });
+  }
+
+  for (const change of ['role', 'binding', 'state', 'target', 'mode']) {
+    it(`blocks a dedicated retry after a change of ${change}`, async () => {
+      localStorage.setItem('accessToken', 'inert');
+      let changed = false;
+      const fetch = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+        if (init?.method !== 'GET') return new Response(null, { status: 403 });
+        if (String(url).endsWith('/members')) return Response.json([]);
+        if (String(url).includes('/assignments/'))
+          return Response.json({
+            id: changed && change === 'binding' ? 'other' : 'binding',
+            agent_id: changed && change === 'target' ? 'other' : 'agent',
+            mode: changed && change === 'mode' ? 'owner' : 'service',
+            state:
+              changed && change === 'state'
+                ? 'connected'
+                : 'reconnect_required',
+            sign_in_error: 'access_denied',
+          });
+        return Response.json([
+          {
+            ...calendar,
+            auth_type: 'oauth',
+            can_administer: !(changed && change === 'role'),
+          },
+        ]);
+      });
+      const panel = await fixture<UpstreamConnections>(
+        html`<upstream-connections principalId="agent"></upstream-connections>`
+      );
+      const root = panel.shadowRoot!;
+      await waitUntil(() => root.textContent!.includes('Retry'));
+      changed = true;
+      root.querySelector('sl-button')!.click();
+      await waitUntil(() => !!root.querySelector('[role=alert]'));
+      expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
+        .true;
+      expect(root.textContent).not.to.contain('Retry');
+    });
+  }
+
+  it('stops watching a stuck sign-in and clears the old label on sign-out', async () => {
+    localStorage.setItem('accessToken', 'inert');
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () =>
+        Response.json([
+          { ...calendar, state: 'connecting', auth_type: 'oauth' },
+        ])
+      );
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections></upstream-connections>`
+    );
+    await clock.tickAsync(100);
+    expect(panel.shadowRoot!.textContent).not.to.contain('Previous identity');
+    expect(fetch.callCount).to.equal(1);
+    await clock.tickAsync(29_800);
+    expect(fetch.callCount).to.equal(1);
+    for (let i = 0; i < 22; i++) {
+      await clock.tickAsync(30_000);
+      for (let j = 0; j < 12 && fetch.callCount < i + 2; j++)
+        await clock.tickAsync(10);
+    }
+    const count = fetch.callCount;
+    expect(count).to.equal(23);
+    await clock.tickAsync(60_000);
+    expect(fetch.callCount).to.equal(count);
+    localStorage.removeItem('accessToken');
+    window.dispatchEvent(new Event('auth-change'));
+    await panel.updateComplete;
+    expect(panel.shadowRoot!.textContent).not.to.contain('Calendar');
+  });
+
+  it('keeps self-service available without a refused roster', async () => {
+    localStorage.setItem('accessToken', 'inert');
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async (url) =>
+        String(url).endsWith('/members')
+          ? new Response(null, { status: 403 })
+          : Response.json([calendar])
+      );
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections serverId="calendar"></upstream-connections>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('sl-button'));
+    expect(root.querySelector('table')).to.be.null;
+    expect(root.textContent).to.contain('Previous identity');
+  });
+
+  it('does not follow a pending retry across sign-out', async () => {
+    localStorage.setItem('accessToken', 'inert');
+    let release!: () => void;
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (_, init) => {
+      if (init?.method === 'POST') {
+        return new Promise<Response>((resolve) => {
+          release = () => resolve(Response.json({ authorize_token: 'inert' }));
+        });
+      }
+      return Response.json([
+        {
+          ...calendar,
+          auth_type: 'oauth',
+          state: 'reconnect_required',
+          sign_in_error: 'invalid_scope',
+        },
+      ]);
+    });
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections></upstream-connections>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('sl-button'));
+    root.querySelector('sl-button')!.click();
+    await waitUntil(() => !!release);
+    const count = fetch.callCount;
+    localStorage.removeItem('accessToken');
+    window.dispatchEvent(new Event('auth-change'));
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetch.callCount).to.equal(count);
+    expect(root.querySelector('sl-button')).to.be.null;
+  });
+
+  for (const change of [
+    'permission',
+    'person',
+    'owner',
+    'assignment',
+    'principal',
+    'service',
+  ]) {
+    it('cancels a dedicated return on a late change of ' + change, async () => {
+      localStorage.setItem('accessToken', 'inert');
+      const cache = new ConsoleReadCache({
+        person: 'self',
+        effectivePerson: 'self',
+        account: 'account',
+        scope: 'own',
+        accessRevision: 'one',
+      });
+      setConsoleSession({
+        enabled: true,
+        cache,
+        permissions: ['manage_account'],
+      });
+      const requests: string[] = [];
+      let late = false;
+      const reads: string[] = [];
+      sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+        const path = String(url);
+        if ((init?.method ?? 'GET') !== 'GET') {
+          requests.push(init!.method + ' ' + path);
+          late = true;
+          return Response.json({ authorize_token: 'inert' });
+        }
+        reads.push(path);
+        if (path.endsWith('/auth/users/me')) {
+          expect(init?.cache).to.equal('no-store');
+          return Response.json({
+            id: 'self',
+            person_id: late && change === 'person' ? 'other' : 'self',
+            account_id: 'account',
+            permissions:
+              late && change === 'permission' ? [] : ['manage_account'],
+          });
+        }
+        if (path.includes('/agents/worker?'))
+          return Response.json({
+            agent: {
+              id: 'worker',
+              lifecycle_state: 'active',
+              owner_user_id: late && change === 'owner' ? 'other' : 'self',
+            },
+          });
+        if (path.endsWith('/members')) return Response.json([]);
+        if (path.includes('/assignments/'))
+          return Response.json({
+            id: late && change === 'assignment' ? 'next' : 'binding',
+            mode: 'service',
+            agent_id: late && change === 'principal' ? 'other' : 'worker',
+            state:
+              late && change === 'service' ? 'connected' : 'reconnect_required',
+            sign_in_error: 'expired',
+          });
+        return Response.json([{ ...calendar, auth_type: 'oauth' }]);
+      });
+      try {
+        const panel = await fixture<UpstreamConnections>(
+          html`<upstream-connections
+            principalId="worker"
+            .ownerId=${'self'}
+            .focusServer=${'calendar'}
+          ></upstream-connections>`
+        );
+        const root = panel.shadowRoot!;
+        await waitUntil(() => root.textContent?.includes('Retry'));
+        root.querySelector('sl-button')!.click();
+        await waitUntil(() => !!root.querySelector('[role=alert]'));
+        expect(requests).to.deep.equal([
+          'POST /api/v1/upstream-connections/calendar/assignments/agent/worker/authorize-token',
+        ]);
+        expect(reads.filter((r) => r.endsWith('users/me'))).to.have.length(2);
+        expect(root.querySelector('sl-button')).to.be.null;
+      } finally {
+        setConsoleSession(null);
+      }
+    });
+  }
+
+  it('keeps the assignment draft through a passive update', async () => {
+    localStorage.setItem('accessToken', 'inert');
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (url) => {
+      if (String(url).endsWith('/members')) return Response.json([]);
+      if (String(url).includes('/assignments/'))
+        return Response.json({
+          mode: 'service',
+          id: 'binding',
+          state: 'connecting',
+          agent_id: 'agent',
+        });
+      return Response.json([{ ...calendar, auth_type: 'oauth' }]);
+    });
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections principalId="agent"></upstream-connections>`
+    );
+    await clock.tickAsync(100);
+    const root = panel.shadowRoot!;
+    Array.from(root.querySelectorAll('sl-button'))
+      .find((b) => b.textContent!.trim() === 'Assign connection')!
+      .click();
+    await panel.updateComplete;
+    const draft = root.querySelector('select')!;
+    draft.value = 'owner';
+    draft.dispatchEvent(new Event('change'));
+    const count = fetch.callCount;
+    await clock.tickAsync(30100);
+    expect(fetch.callCount).to.equal(count);
+    expect(root.querySelector('select')!.value).to.equal('owner');
+    root.querySelectorAll('form sl-button')[1].click();
+    await clock.tickAsync(30100);
+    expect(fetch.callCount).to.be.greaterThan(count);
+    expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
+      .true;
+  });
+
+  it('does not authorize an old key after it becomes agent-bound', async () => {
+    localStorage.setItem('accessToken', 'inert');
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (url) => {
+      if (String(url).endsWith('/auth/api-keys/key'))
+        return Response.json({
+          id: 'key',
+          managed_agent_id: 'agent',
+        });
+      if (String(url).endsWith('/members')) return Response.json([]);
+      if (String(url).includes('/assignments/'))
+        return Response.json({
+          mode: 'service',
+          id: 'binding',
+          state: 'reconnect_required',
+          sign_in_error: 'expired',
+        });
+      return Response.json([{ ...calendar, auth_type: 'oauth' }]);
+    });
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections
+        kind="key"
+        sourceKey="key"
+        .checkBinding=${async (signal: AbortSignal) => {
+          const key = await getApiKey('key', signal);
+          return assignableKey(key) && !boundAgent(key);
+        }}
+        principalId="key"
+      ></upstream-connections>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('sl-button'));
+    root.querySelector('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(fetch.getCalls().some((c) => c.args[1]?.method === 'POST')).to.be
+      .false;
+    expect(root.querySelector('sl-button')).to.be.null;
+  });
+
+  it('discards a draft after its assignment changes before Save', async () => {
+    localStorage.setItem('accessToken', 'inert');
+    let binding = 'initial';
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (url) => {
+      if (String(url).endsWith('/members')) return Response.json([]);
+      if (String(url).includes('/assignments/'))
+        return Response.json({
+          mode: 'owner',
+          id: binding,
+          agent_id: 'agent',
+        });
+      return Response.json([calendar]);
+    });
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections principalId="agent"></upstream-connections>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('sl-button'));
+    root.querySelector('sl-button')!.click();
+    await panel.updateComplete;
+    binding = 'replacement';
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.querySelector('form')).to.be.null;
+    expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
+      .true;
+  });
 });
 
 describe('Machine connection recovery', () => {

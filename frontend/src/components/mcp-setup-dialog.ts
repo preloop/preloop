@@ -11,9 +11,20 @@ import './upstream-connections';
 import type { MCPServer } from './mcp-server-card';
 import './preloop-deploy-wizard';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
-import type { ToolSet } from '../services/tool-sets';
+import {
+  assignmentBlocker,
+  type MemberAccess,
+  type ToolSet,
+} from '../services/tool-sets';
 import type { ConsoleSession } from '../console-session';
-import { knownState, type ConnectionState } from '../utils/mcp-sign-in';
+import {
+  knownState,
+  signInError,
+  verifySignInViewer,
+  temporarySignInFailure,
+  watchPendingSignIns,
+  type ConnectionState,
+} from '../utils/mcp-sign-in';
 import { request } from './tool-directory';
 import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
@@ -38,6 +49,7 @@ type ClientServer = Pick<
   | 'auth_type'
   | 'connection_mode'
   | 'member_connection_state'
+  | 'member_sign_in_error'
   | 'is_shared'
 > & { status?: string };
 
@@ -53,6 +65,7 @@ interface ClientSetup {
     auth: string;
     mode: string;
     state?: ConnectionState;
+    sign_in_error?: string | null;
     assignment?: string;
   }[];
 }
@@ -96,6 +109,9 @@ export async function clientServers(
       connection_mode: 'per_member',
       member_connection_state:
         !s.assignment && knownState(s.state) ? s.state : null,
+      member_sign_in_error: s.assignment
+        ? null
+        : signInError(s.state, s.sign_in_error),
     }));
 }
 
@@ -215,7 +231,82 @@ export class MCPSetupDialog extends LitElement {
   @state() private pending = false;
   @state() private error = '';
   private generation = 0;
-  private scopeChanged = false;
+  @state() private scopeChanged = false;
+  @property({ attribute: false }) clientSession?: ConsoleSession;
+  @property({ attribute: false }) clientAccess?: MemberAccess;
+
+  private async checkedServers(signal: AbortSignal): Promise<ClientServer[]> {
+    const session = this.clientSession;
+    if (!session || session.cache.disposed) throw new Error('Session changed.');
+    const selection = this.setId
+      ? { id: this.setId, slug: this.setSlug }
+      : undefined;
+    const [access, servers] = await Promise.all([
+      request<MemberAccess>('/tool-sets/mine', { signal, cache: 'no-store' }),
+      clientServers(session, signal, selection),
+    ]);
+    if (
+      signal.aborted ||
+      session.cache.disposed ||
+      assignmentBlocker(access) ||
+      JSON.stringify(access) !== JSON.stringify(this.clientAccess) ||
+      (selection && !access.can_manage) ||
+      servers.length !== this.servers.length ||
+      servers.some(
+        (row, i) =>
+          row.id !== this.servers[i].id ||
+          row.name !== this.servers[i].name ||
+          row.auth_type !== this.servers[i].auth_type
+      )
+    )
+      throw new Error('Access changed.');
+    return servers;
+  }
+
+  private readonly signInCurrent = watchPendingSignIns(
+    this,
+    () =>
+      !!this.clientSession &&
+      this.open &&
+      !this.blocker &&
+      !this.custom &&
+      this.servers.some((s) => s.member_connection_state === 'connecting'),
+    async (signal) => {
+      const previous = this.servers;
+      const generation = this.generation;
+      const current = () =>
+        this.signInCurrent() &&
+        !signal.aborted &&
+        generation === this.generation &&
+        previous === this.servers &&
+        this.open &&
+        !this.pending &&
+        !this.custom &&
+        !this.blocker;
+      if (!current()) return;
+      try {
+        await verifySignInViewer(signal);
+        if (!current()) return;
+        const servers = await this.checkedServers(signal);
+        if (
+          current() &&
+          servers.some(
+            (row, i) =>
+              row.member_connection_state !==
+                previous[i].member_connection_state ||
+              row.member_sign_in_error !== previous[i].member_sign_in_error
+          )
+        )
+          this.servers = servers;
+      } catch (error) {
+        if (current() && !temporarySignInFailure(error))
+          this.scopeChanged = true;
+      }
+    },
+    () => {
+      this.scopeChanged = true;
+    }
+  );
 
   private get blocker(): string {
     return this.scopeChanged
@@ -375,7 +466,34 @@ export class MCPSetupDialog extends LitElement {
         this.open && personal.length
           ? html`<section>
               <h3>Your connections</h3>
-              ${personal.map((server) => html`<p class="provider"><strong>${server.name}</strong><upstream-connections .summary=${server}></upstream-connections></p>`)}
+              ${personal.map(
+                (server) =>
+                  html`<p class="provider">
+                    <strong>${server.name}</strong
+                    ><upstream-connections
+                      .summary=${server}
+                      .checkBinding=${
+                        this.clientSession
+                          ? async (signal: AbortSignal) => {
+                              const rows = await this.checkedServers(signal);
+                              return (
+                                this.open &&
+                                !this.blocker &&
+                                rows.some(
+                                  (r) =>
+                                    r.id === server.id &&
+                                    r.member_connection_state ===
+                                      server.member_connection_state &&
+                                    r.member_sign_in_error ===
+                                      server.member_sign_in_error
+                                )
+                              );
+                            }
+                          : undefined
+                      }
+                    ></upstream-connections>
+                  </p>`
+              )}
             </section>`
           : nothing
       }

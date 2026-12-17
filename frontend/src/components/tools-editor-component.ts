@@ -13,7 +13,7 @@ import {
 import { styleMap } from 'lit/directives/style-map.js';
 import { repeat } from 'lit/directives/repeat.js';
 import './upstream-connections';
-import { incompleteSignIn } from '../utils/mcp-sign-in';
+import { incompleteSignIn, serverProblem } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
@@ -1225,7 +1225,7 @@ export class ToolsEditorComponent extends LitElement {
         ${server.created_at ? html` · ${formatAbsoluteTime(server.created_at)}` : nothing}
         ${server.tool_prefix ? html` · Tool prefix <code>${server.tool_prefix}_</code>` : nothing}
       </p>
-      ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${server.last_error || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
+      ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${serverProblem(server) || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
       ${
         readOnly ||
         !this.can('edit_mcp_servers') ||
@@ -1659,7 +1659,7 @@ export class ToolsEditorComponent extends LitElement {
                     role=${server.auth_type === 'oauth' ? 'status' : nothing}
                     class="card-status ${server.status === 'error' || status === 'Reconnect required' ? 'problem' : ''}"
                     data-testid=${server.status === 'error' ? 'server-error-state' : server.auth_type === 'oauth' ? 'oauth-connection-state' : nothing}
-                    title=${server.last_error || nothing}
+                    title=${serverProblem(server) || nothing}
                     >${status}</span
                   >`
                 : nothing
@@ -1797,7 +1797,7 @@ export class ToolsEditorComponent extends LitElement {
                 ? html`<sl-badge
                     variant="danger"
                     data-testid="server-error-state"
-                    title=${server.last_error || ''}
+                    title=${serverProblem(server) || ''}
                     >${server.connection_mode === 'per_member' ? 'Server · error' : 'Cannot connect'}</sl-badge
                   >`
                 : ''

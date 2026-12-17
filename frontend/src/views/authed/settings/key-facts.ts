@@ -23,9 +23,11 @@ function allowsToolCalls(scopes: unknown): boolean {
 
 /** A managed runtime principal takes precedence during upstream resolution. */
 export function boundAgent(key: ApiKey): string | null {
-  return key.runtime_principal_type === 'managed_agent'
-    ? (key.runtime_principal_id ?? '')
-    : (key.managed_agent_id ?? null);
+  if (key.runtime_principal_type !== 'managed_agent')
+    return key.managed_agent_id ?? null;
+  if (key.managed_agent_id && key.managed_agent_id !== key.runtime_principal_id)
+    return '';
+  return key.runtime_principal_id ?? '';
 }
 
 export function assignableKey(key: ApiKey): boolean {

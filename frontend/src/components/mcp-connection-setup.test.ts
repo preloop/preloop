@@ -121,6 +121,19 @@ describe('MCP connection setup', () => {
     ).to.equal(true);
   });
 
+  it('offers Retry for a failed personal sign-in with healthy discovery', async () => {
+    const el = await mount(user, {
+      ...server,
+      auth_type: 'oauth',
+      connection_mode: 'per_member',
+      member_connection_state: 'reconnect_required',
+      member_sign_in_error: 'access_denied',
+    });
+    await waitUntil(() => content(el).includes('Sign-in not completed'));
+    expect(content(el)).to.contain('access_denied');
+    expect(button(el, 'Retry')).to.exist;
+  });
+
   it('lets an invited member authorize their own provider identity without showing admin controls', async () => {
     fetch.withArgs('/api/v1/tool-sets').callsFake(async () => json({}, 403));
     const individual = {

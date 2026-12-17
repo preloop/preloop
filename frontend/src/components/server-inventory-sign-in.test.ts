@@ -199,6 +199,78 @@ describe('Provider sign-in in the server inventory', () => {
     personal_state: 'disconnected',
   };
 
+  it('settles pending inventory in one page read and sanitizes before caching', async () => {
+    servers = [{ ...healthy, personal_state: 'connecting' }];
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    try {
+      await open();
+      await clock.tickAsync(150);
+      expect(list().textContent).to.contain('Sign-in in progress');
+      const count = requests.length;
+      servers = [
+        {
+          ...healthy,
+          personal_state: 'reconnect_required',
+          personal_sign_in_error: 'untrusted detail',
+        },
+      ];
+      await clock.tickAsync(30000);
+      for (
+        let i = 0;
+        i < 12 && !list().textContent?.includes('Sign-in not completed');
+        i++
+      )
+        await clock.tickAsync(10);
+      expect(list().textContent).to.contain('Sign-in not completed');
+      expect(list().textContent).to.contain('Retry');
+      expect(list().textContent).not.to.contain('untrusted detail');
+      expect(
+        (host().host as any).list.pager.rows[0].personal_sign_in_error
+      ).to.equal('authorization_failed');
+      expect(
+        requests.slice(count).filter((x) => x.includes('inventory'))
+      ).to.have.length(2);
+      const after = requests.length;
+      await clock.tickAsync(60000);
+      expect(requests).to.have.length(after);
+      expect(requests.some((r) => r.includes('upstream-connections'))).to.be
+        .false;
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('keeps personal expiry distinct from a failed discovery and from a disabled server', async () => {
+    servers = [
+      {
+        ...pending,
+        connection_mode: 'per_member',
+        personal_state: 'reconnect_required',
+        personal_sign_in_error: 'expired',
+      },
+      {
+        ...healthy,
+        id: 'off',
+        status: 'disabled',
+        personal_state: 'reconnect_required',
+        personal_sign_in_error: 'expired',
+      },
+    ];
+    await open();
+    await waitUntil(() => !!list().querySelector('[data-id="off"]'));
+    expect(
+      list().querySelector('[data-id="documents"]')?.textContent
+    ).to.contain('Request expired');
+    expect(list().querySelector('[data-id="off"]')?.textContent).not.to.contain(
+      'Request expired'
+    );
+    await detail();
+    await waitUntil(() => !!retry(host()));
+    expect(host().textContent).to.contain('Request expired');
+  });
+
   it('keeps personal sign-in distinct from health on every closed row without per-card reads', async () => {
     servers = [
       healthy,
@@ -231,6 +303,21 @@ describe('Provider sign-in in the server inventory', () => {
       'GET /mcp-servers/inventory',
       'GET /mcp-servers/inventory',
     ]);
+  });
+
+  it('ignores unknown return hints and reads the current personal state', async () => {
+    servers = [{ ...healthy, personal_state: 'connected' }];
+    self = 'connected';
+    await open('/console/tools?connect=documents&result=unknown_detail');
+    await waitUntil(() =>
+      host()
+        .querySelector('upstream-connections')
+        ?.shadowRoot?.textContent?.includes('Connected')
+    );
+    expect(location.search).to.equal('?connect=documents');
+    expect(host().textContent).not.to.contain('did not finish');
+    expect(host().textContent).not.to.contain('unknown_detail');
+    expect(requests.every((r) => r.startsWith('GET '))).true;
   });
 
   it('uses the self read after a service return and refreshes the header after a change', async () => {
@@ -312,6 +399,53 @@ describe('Provider sign-in in the server inventory', () => {
     expect(host().querySelector(controls)).to.be.null;
     expect(requests.every((r) => r.startsWith('GET '))).true;
   });
+
+  for (const receipt of [false, true]) {
+    it(
+      'updates only pending provider facts in the New ' +
+        (receipt ? 'receipt' : 'editor'),
+      async () => {
+        servers = [healthy];
+        self = 'connecting';
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout'],
+        });
+        try {
+          const el = await fixture<HTMLElement>(
+            html`<connect-server
+              .resume=${receipt ? 'documents' : ''}
+              .server=${receipt ? undefined : { ...healthy, member_connection_state: 'connecting', connection_state: 'connected', url: 'https://example.com/mcp' }}
+            ></connect-server>`
+          );
+          const panel = () =>
+            el.shadowRoot!.querySelector('upstream-connections')?.shadowRoot;
+          await clock.tickAsync(150);
+          expect(panel()?.textContent).to.contain('Sign-in in progress');
+          if (!receipt) (el as any).serverName = 'Unfinished edit';
+          const start = requests.length;
+          self = 'reconnect_required';
+          servers = [{ ...healthy, member_sign_in_error: 'expired' }];
+          await clock.tickAsync(30000);
+          for (
+            let i = 0;
+            i < 15 && !panel()?.textContent?.includes('Retry');
+            i++
+          )
+            await clock.tickAsync(10);
+          expect(panel()?.textContent).to.contain('Request expired');
+          if (!receipt)
+            expect((el as any).serverName).to.equal('Unfinished edit');
+          await clock.tickAsync(60000);
+          expect(requests.slice(start)).to.deep.equal([
+            'GET /auth/users/me',
+            'GET /mcp-servers/documents',
+          ]);
+        } finally {
+          clock.restore();
+        }
+      }
+    );
+  }
 
   it('shows both saved identities in edit without starting discovery or a grant', async () => {
     servers = [healthy];

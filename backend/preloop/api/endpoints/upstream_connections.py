@@ -267,8 +267,9 @@ def authorize_service(
     require_admin(db, current_user)
     selector = {"agent_id" if kind == "agent" else "api_key_id": principal_id}
     row = connections.owned(db, server, selector)
-    if row is None:
+    binding = connections.service_assignment_id(db, server, row) if row else None
+    if not row or not binding:
         raise HTTPException(404, "Assign a service connection before signing in.")
     return mint_authorize_token(
-        request, current_user, str(server.id), "service", row.id
+        request, current_user, str(server.id), "service", row.id, binding
     )

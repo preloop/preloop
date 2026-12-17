@@ -1135,6 +1135,7 @@ def personal_plan(
     ).all()
     states = upstream_connections.member_states(db, user, [row.id for row in providers])
     for row in providers:
+        personal = states.get(row.id)
         steps.append(
             Step(
                 f"sign_in:{row.id}",
@@ -1145,7 +1146,10 @@ def personal_plan(
                     "provider": row.name,
                     "server_id": str(row.id),
                     "auth_type": row.auth_type,
-                    "member_connection_state": states.get(row.id),
+                    "member_connection_state": personal.state if personal else None,
+                    "member_sign_in_error": personal.sign_in_error
+                    if personal
+                    else None,
                 },
             )
         )

@@ -1650,6 +1650,8 @@ export class ToolSetDirectory extends LitElement {
         this.clientSet && this.mine && !assignmentBlocker(this.mine)
           ? html`<mcp-setup-dialog
               open
+              .clientSession=${this.session}
+              .clientAccess=${this.mine}
               .servers=${this.clientServers}
               @member-connections-changed=${() => {
                 invalidateTools(this.session.cache);

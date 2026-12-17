@@ -26,6 +26,9 @@ import { Router } from '../router';
 import { pageTitle } from '../utils/page-title';
 import {
   discoveryDiagnostic,
+  watchPendingSignIns,
+  verifySignInViewer,
+  temporarySignInFailure,
   knownState,
   memberConnection,
   signInFailure,
@@ -366,8 +369,52 @@ export class ServerInventory extends LitElement {
   @state() private message = '';
   @state() private discovery?: MCPServer['connection_state'];
   @state() private selfState?: MCPServer['member_connection_state'];
+  @state() private selfError?: string | null;
   private discoveryRead?: AbortController;
+  private readonly signInCurrent = watchPendingSignIns(
+    this,
+    () => {
+      const pager = (this.source ?? this.list)?.pager;
+      // The targeted Connections panel owns the newer self read.
+      return (
+        this.panel !== 'connections' &&
+        !!pager &&
+        !pager.pageFailed &&
+        pager.rows.some((row) => row.personal_state === 'connecting')
+      );
+    },
+    async (signal) => {
+      const pager = (this.source ?? this.list)?.pager;
+      const generation = this.generation;
+      if (!pager || pager.loading || this.form || this.pending) return;
+      try {
+        await verifySignInViewer(signal);
+        if (
+          !signal.aborted &&
+          this.signInCurrent() &&
+          generation === this.generation &&
+          !this.form &&
+          !this.pending &&
+          !pager.loading
+        )
+          await pager.refresh();
+      } catch (error) {
+        if (
+          !signal.aborted &&
+          generation === this.generation &&
+          !this.form &&
+          !this.pending &&
+          !temporarySignInFailure(error)
+        ) {
+          this.stop();
+          this.signInDenied = true;
+        }
+      }
+    },
+    () => this.stop()
+  );
 
+  @state() private signInDenied = false;
   @state() private pending = '';
   @state() private cases?: CaseLink[];
   @state() private caseError = false;
@@ -435,7 +482,7 @@ export class ServerInventory extends LitElement {
     this.caseRequest?.abort();
     this.discoveryRead?.abort();
     this.editingRead?.abort();
-    this.discovery = this.selfState = undefined;
+    this.selfError = this.discovery = this.selfState = undefined;
     window.clearTimeout(this.timer);
   }
   disconnectedCallback(): void {
@@ -446,6 +493,8 @@ export class ServerInventory extends LitElement {
   protected willUpdate(changed: PropertyValues<this>): void {
     if (!changed.has('address') && !changed.has('session')) return;
     if (this.session.cache.disposed) return;
+    if (changed.has('session')) this.signInDenied = false;
+    if (this.signInDenied) return;
     const url = new URL(this.address || location.href, location.href);
     // The shell can deliver the cleaned address after the initial render.
     // Keep the receipt and recovery controls until an actual navigation.
@@ -479,11 +528,10 @@ export class ServerInventory extends LitElement {
       const id = hash.get('server');
       if (outcome) {
         // A dedicated service authorization has the same return as a member.
-        this.message =
-          outcome === 'connected'
-            ? 'Provider sign-in returned. Check your connection or the service assignment.'
-            : 'Provider sign-in did not finish. Check the connection and try again.';
-        // The separate client wizard watches the original popup address.
+        if (outcome === 'connected' || outcome === 'failed')
+          this.message =
+            'Provider sign-in returned. Check your connection or the service assignment.';
+        // The wizard verifies the provider on return, even after URL cleanup.
         if (!window.opener) params.delete('result');
       } else if (result === 'success' || result === 'discovery') {
         this.message =
@@ -500,7 +548,7 @@ export class ServerInventory extends LitElement {
           this.resume = pending;
           this.form = true;
         }
-      } else {
+      } else if (result === 'error') {
         this.message =
           'Provider sign-in did not finish. ' + signInFailure(hash);
         const recovery = id || pending;
@@ -774,7 +822,11 @@ export class ServerInventory extends LitElement {
       : this.panel === 'connections' && this.selfState !== undefined
         ? this.selfState
         : row.personal_state;
-    const member = memberConnection(knownState(state) ? state : null);
+    const reason =
+      this.panel === 'connections' && this.selfState !== undefined
+        ? this.selfError
+        : row.personal_sign_in_error;
+    const member = memberConnection(knownState(state) ? state : null, reason);
     return html`<span class="personal"
       >${member.label}
       ${
@@ -1325,9 +1377,13 @@ export class ServerInventory extends LitElement {
             html`<upstream-connections
               .serverId=${row.id}
               @member-connection-read=${(
-                event: CustomEvent<MCPServer['member_connection_state']>
+                event: CustomEvent<{
+                  state: MCPServer['member_connection_state'];
+                  sign_in_error: string | null;
+                }>
               ) => {
-                this.selfState = event.detail;
+                this.selfState = event.detail.state;
+                this.selfError = event.detail.sign_in_error;
               }}
             ></upstream-connections>`
           )}
@@ -1390,6 +1446,10 @@ export class ServerInventory extends LitElement {
       : nothing;
   }
   render(): unknown {
+    if (this.signInDenied)
+      return html`<p role="alert">
+        Access changed. Reload Tools to check your access.
+      </p>`;
     if (
       this.session.cache.disposed ||
       !this.can('view_tools') ||

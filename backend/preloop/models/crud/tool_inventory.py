@@ -388,7 +388,9 @@ def inventory(
             ],
         )
         for row in result["items"]:
-            row["personal_state"] = states.get(row["id"])
+            personal = states.get(row["id"])
+            row["personal_state"] = personal.state if personal else None
+            row["personal_sign_in_error"] = personal.sign_in_error if personal else None
     if tools:
         # Offer conditional decisions without loading schemas for every row.
         # Dispatch checks the configured profile and requires approval otherwise.

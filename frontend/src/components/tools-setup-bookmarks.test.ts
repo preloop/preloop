@@ -827,6 +827,24 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     expect(writes).empty;
   });
 
+  it('only carries known setup failure codes into the recovery address', () => {
+    const tools = location.origin + '/console/tools';
+    for (const [incoming, suffix] of [
+      ['stage=private_failure&reason=dns', ''],
+      ['stage=constructor&reason=dns', ''],
+      ['stage=registration&reason=dns', '&stage=registration'],
+      ['stage=discovery&reason=private_detail', '&stage=discovery'],
+      ['stage=discovery&reason=dns', '&stage=discovery&reason=dns'],
+    ]) {
+      rememberSetup('personal:s1', session);
+      expect(
+        resumeSetupAddress(tools + '#server=s1&setup_mcp=error&' + incoming)
+      ).to.equal(
+        tools + '?setup=mcp&setup_service=s1#setup_mcp=error' + suffix
+      );
+    }
+  });
+
   it('retires abandoned setup context before a later uncorrelated result', () => {
     const tools = location.origin + '/console/tools';
     rememberSetup('discovery:s1', session);

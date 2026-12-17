@@ -1251,6 +1251,50 @@ def test_crud_update_refuses_stranding_introspection(db_session, test_user):
     assert server.auth_config["introspection"] == _INTROSPECTION
 
 
+def test_personal_oauth_redirect_header_size(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    synthetic_oauth: list[httpx.Request],
+) -> None:
+    """Measure a personal sign-in with enough scopes to exceed an 8 KiB page."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.models.crud import crud_mcp_server
+
+    scopes = [f"project:resource_{i:03d}:read" for i in range(320)]
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "name": "Example",
+            "url": "https://ext.example/mcp",
+            "account_id": test_user.account_id,
+            "auth_type": "oauth",
+            "auth_config": {"scopes": scopes},
+            "connection_mode": "per_member",
+            "status": "active",
+        },
+    )
+    ticket = client.post(f"/api/v1/upstream-connections/{server.id}/authorize-token")
+    assert ticket.status_code == 200
+    response = client.get(
+        f"/api/v1/mcp-servers/{server.id}/oauth/authorize",
+        params={"code": ticket.json()["authorize_token"]},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    (location,) = response.headers.get_list("location")
+    assert parse_qs(urlsplit(location).query)["scope"] == [" ".join(scopes)]
+    (cookie,) = response.headers.get_list("set-cookie")
+    assert cookie.startswith("mcp_oauth_") and len(cookie) < 256
+
+    # nginx reads the status line, all header fields and the final CRLF together.
+    header_bytes = len(b"HTTP/1.1 302 Found\r\n\r\n") + sum(
+        len(name) + len(value) + 4 for name, value in response.headers.raw
+    )
+    assert 8 * 1024 < header_bytes < 32 * 1024
+
+
 def test_shared_oauth_callback_replaces_member_grants(
     client: TestClient,
     db_session: Session,
@@ -1306,11 +1350,38 @@ def test_shared_oauth_callback_replaces_member_grants(
     listed = client.get("/api/v1/mcp-servers").json()[0]
     assert listed["connection_state"] == "connected"
     assert listed["member_connection_state"] == "disconnected"
+    for error, expected in (
+        ("access_denied", "access_denied"),
+        ("unrecognized-private-value", "authorization_failed"),
+    ):
+        denied = client.get(
+            "/api/v1/mcp-servers/oauth/callback",
+            params={
+                "state": authorize(f"{path}/authorize-token"),
+                "error": error,
+                "error_description": "Private provider detail",
+            },
+        )
+        assert denied.status_code == 400
+        assert "Private provider detail" in denied.text
+        for row in (
+            client.get("/api/v1/mcp-servers").json()[0],
+            client.get(f"/api/v1/mcp-servers/{server.id}").json(),
+        ):
+            assert row["member_connection_state"] == "reconnect_required"
+            assert row["member_sign_in_error"] == expected
+            assert row["connection_state"] == "connected"
+            assert row["last_error"] is None
+            assert "Private provider detail" not in str(row)
+        personal = client.get("/api/v1/upstream-connections").json()[0]
+        assert personal["sign_in_error"] == expected
+
     assert callback(authorize(f"{path}/authorize-token"), "member-code").endswith(
         "result=connected"
     )
     detail = client.get(f"/api/v1/mcp-servers/{server.id}").json()
     assert detail["member_connection_state"] == "connected"
+    assert detail["member_sign_in_error"] is None
     member = upstream_connections.owned(db_session, server, owner)
     assert member is not None
     member_id = member.id
@@ -1398,3 +1469,56 @@ def test_oauth_saves_working_transport_after_callback(
     assert saved["connection_state"] == "connected"
     assert saved["url"] == url[:-1]
     mock_tool_scan.assert_awaited_once()
+
+
+def test_service_callback_retries_only_the_assigned_grant(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    synthetic_oauth: list[httpx.Request],
+) -> None:
+    """A denied service callback returns to that assignment, never personal OAuth."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.models import crud
+
+    server = crud.crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "name": "Example calendar",
+            "url": "https://ext.example/mcp",
+            "account_id": test_user.account_id,
+            "auth_type": "oauth",
+            "connection_mode": "per_member",
+            "status": "active",
+        },
+    )
+    key, _ = crud.crud_api_key.issue(
+        db_session,
+        obj_in={
+            "name": "Example service",
+            "account_id": test_user.account_id,
+            "user_id": test_user.id,
+            "scopes": ["mcp:read"],
+        },
+    )
+    path = f"/api/v1/upstream-connections/{server.id}/assignments/key/{key.id}"
+    assert client.put(path, json={"mode": "service"}).status_code == 204
+    ticket = client.post(path + "/authorize-token").json()["authorize_token"]
+    start = client.get(
+        f"/api/v1/mcp-servers/{server.id}/oauth/authorize",
+        params={"code": ticket},
+        follow_redirects=False,
+    )
+    state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
+    assert client.get(path).json()["state"] == "connecting"
+    denied = client.get(
+        "/api/v1/mcp-servers/oauth/callback",
+        params={"state": state, "error": "access_denied"},
+    )
+    assert denied.status_code == 400
+    assert client.get(path).json()["sign_in_error"] == "access_denied"
+    personal = client.get(f"/api/v1/mcp-servers/{server.id}").json()
+    assert personal["member_connection_state"] == "disconnected"
+    assert personal["member_sign_in_error"] is None
+    assert f"/console/settings/api-keys/{key.id}?assign={server.id}" in denied.text

@@ -731,10 +731,16 @@ def test_member_inventory_display_states(
     ) as batch:
         rows = client.get(INVENTORY).json()["items"]
         assert {s["id"]: s["personal_state"] for s in rows} == expected
+        reasons = {
+            key: "expired" if state == "reconnect_required" else None
+            for key, state in expected.items()
+        }
+        assert {s["id"]: s["personal_sign_in_error"] for s in rows} == reasons
         assert client.get(INVENTORY, params={"count": True}).status_code == 200
         batch.assert_called_once()
         listed = client.get(ROOT).json()
         assert {s["id"]: s["member_connection_state"] for s in listed} == expected
+        assert {s["id"]: s["member_sign_in_error"] for s in listed} == reasons
         assert batch.call_count == 2
     own = client.get("/api/v1/upstream-connections").json()
     assert {s["server_id"]: s["state"] for s in own} == {
@@ -759,6 +765,9 @@ def test_member_inventory_display_states(
     assert {row["id"]: row["state"] for row in client.get(setup).json()["servers"]} == {
         key: value for key, value in expected.items() if value is not None
     }
+    assert {
+        row["id"]: row["sign_in_error"] for row in client.get(setup).json()["servers"]
+    } == {key: reasons[key] for key, state in expected.items() if state is not None}
     # Disable the only route for one server. Identically named tools on other
     # servers remain in scope.
     first = next(iter(expected))

@@ -194,6 +194,84 @@ def test_tools_only_setup(
     assert setup(app) == 404
 
 
+@pytest.mark.parametrize("admin", [True, False])
+def test_setup_separates_service_and_member_sign_in(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    admin: bool,
+) -> None:
+    """A machine owner gets a service diagnostic only with management access."""
+    from uuid import UUID
+
+    from preloop.models.crud import tool_sets
+
+    inventory(db_session, test_user, 4)
+    path = "/api/v1/agents/connections"
+    key = client.get(path + "?kind=key&state=active&own=true").json()["items"][0]
+    agent = UUID(key["agent_id"])
+    server = CRUDBase(models.MCPServer).create(
+        db_session,
+        obj_in=dict(
+            name="Calendar",
+            account_id=test_user.account_id,
+            connection_mode="per_member",
+            auth_type="oauth",
+            url="https://example.com",
+        ),
+    )
+    CRUDBase(models.MCPTool).create(
+        db_session,
+        obj_in=dict(
+            mcp_server_id=server.id,
+            name="read",
+            input_schema={},
+            discovered_at="2026-01-01",
+        ),
+    )
+    grants = CRUDBase(models.UpstreamConnection)
+    grants.create(
+        db_session,
+        obj_in=dict(
+            user_id=test_user.id,
+            server_id=server.id,
+            state="reconnect_required",
+            sign_in_error="invalid_scope",
+            provider_identity="previous account",
+        ),
+    )
+    service = grants.create(
+        db_session,
+        obj_in=dict(
+            agent_id=agent,
+            server_id=server.id,
+            state="connecting",
+            version=3,
+        ),
+    )
+    CRUDBase(models.UpstreamAssignment).create(
+        db_session,
+        obj_in=dict(
+            agent_id=agent,
+            server_id=server.id,
+            connection_id=service.id,
+            mode="service",
+        ),
+    )
+    monkeypatch.setattr(tool_sets, "can_manage", lambda *_: admin)
+    personal = client.get(path + "/setup").json()["servers"][0]
+    assert personal["sign_in_error"] == "invalid_scope"
+    assert personal["provider_identity"] is None
+    machine = client.get(path + "/setup", params={"connection": key["id"]}).json()[
+        "servers"
+    ][0]
+    assert machine["state"] == "reconnect_required"
+    assert machine["assignment"] == "service"
+    assert machine.get("sign_in_error") == ("expired" if admin else None)
+    assert "provider_identity" not in machine
+
+
 def test_key_ceiling_and_owner_recheck(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
