@@ -517,7 +517,17 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
         if session_scope is not None:
             probe = probe.filter(session_scope.condition(account_id))
         id_rows = (
-            probe.order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+            db.query(ApiUsage.id)
+            .filter(
+                ApiUsage.account_id == account_id,
+                ApiUsage.ai_model_id == ai_model_id,
+                ApiUsage.action_type == "model_gateway",
+                ApiUsage.timestamp >= start_date,
+                ApiUsage.timestamp < end_date,
+                ordinary_usage(account_id),
+                has_document,
+            )
+            .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
             .limit(limit + 1)
             .offset(offset)
             .all()

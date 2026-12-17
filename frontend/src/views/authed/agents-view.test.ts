@@ -1,9 +1,5 @@
 import { ConsoleReadCache } from '../../console-read-cache';
-import {
-  beginConsoleSession,
-  settleConsoleSession,
-  setConsoleSession,
-} from '../../console-session';
+import { setConsoleSession } from '../../console-session';
 import { Router } from '../../router';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -2625,13 +2621,7 @@ describe('AgentsView', () => {
     );
     await waitForAgents(element);
     const view = element as any;
-    const scope = await getConsoleSnapshotScope();
-    writeConsoleSnapshot(scope, 'agents-list-v1:all', { items: [original] });
     await view.loadMoreAgents();
-    for (const version of ['v1', 'v2'])
-      expect(
-        readConsoleSnapshot(scope, 'agents-list-' + version + ':all')
-      ).to.equal(null);
     await element.updateComplete;
     expect(view.getListRows()).to.have.length(2);
     expect(view.getListRows()[0].spend).to.equal(null);

@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, tuple_
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
@@ -59,91 +59,24 @@ def list_conversations(
     viewable: Callable[[list[models.Flow]], list[models.Flow]] | None = None,
     offset: int = 0,
     limit: int = 50,
-) -> list[tuple[models.FlowConversation, str, bool]]:
-    """Page authorized identities and labels without reading any messages.
-
-    An owner alone never grants access to a private flow. A resource authorizer
-    can further narrow the set of flows before the visible offset is applied.
-    """
-    thread, flow = models.FlowConversation, models.Flow
-    visible: ColumnElement[bool] = flow.builtin_agent.is_(False)
-    if owner_id is not None and builtin_flow_id is not None:
-        visible |= (flow.id == builtin_flow_id) & (thread.owner_user_id == owner_id)
+) -> list[models.FlowConversation]:
+    """Return a bounded page of account conversations."""
     query = (
-        db.query(thread, flow.name, flow.builtin_agent)
-        .join(flow, thread.flow_id == flow.id)
-        .filter(thread.account_id == account_id, flow.account_id == account_id, visible)
-        .order_by(thread.created_at.desc(), thread.id.desc())
+        db.query(models.FlowConversation)
+        .filter(ordinary_conversation())
+        .filter_by(account_id=account_id)
     )
-    if flow_id is not None:
-        query = query.filter(thread.flow_id == flow_id)
-    if viewable is not None:
-        # The plugin accepts flow objects. Probe only flows that can affect this
-        # page, in batches. Each denial removes the entire flow from later probes.
-        allowed: set[UUID] = set()
-        while True:
-            prefix = query.with_entities(thread.flow_id).limit(offset + limit)
-            candidates = (
-                db.query(flow)
-                .filter(
-                    flow.account_id == account_id,
-                    flow.id.in_(prefix),
-                    flow.id.notin_(allowed),
-                )
-                .limit(100)
-                .all()
-            )
-            if not candidates:
-                break
-            allowed.update(row.id for row in viewable(candidates))
-            denied = {row.id for row in candidates} - allowed
-            if denied:
-                query = query.filter(thread.flow_id.notin_(denied))
-            elif len(candidates) < 100:
-                break
-        query = query.filter(thread.flow_id.in_(allowed))
-    return [
-        (row, name, builtin) for row, name, builtin in query.offset(offset).limit(limit)
-    ]
-
-
-def page_checkpoints(
-    db: Session, rows: list[models.FlowConversation]
-) -> dict[tuple[str, str], UUID]:
-    """Return usable latest checkpoint ids without fetching encrypted bodies."""
-    if not rows:
-        return {}
-    artifact = models.FlowArtifact
-    keys = [(row.flow_id, row.execution_id, str(row.id)) for row in rows]
-    latest = (
-        db.query(
-            artifact.thread_id,
-            artifact.kind,
-            artifact.id,
-            artifact.ciphertext.isnot(None).label("stored"),
-            artifact.expires_at,
-        )
+    if flow_id:
+        query = query.filter_by(flow_id=flow_id)
+    return (
+        db.query(models.Flow)
         .filter(
-            artifact.account_id == rows[0].account_id,
-            tuple_(artifact.flow_id, artifact.execution_id, artifact.thread_id).in_(
-                keys
-            ),
-            artifact.kind.in_(("native_session", "workspace")),
+            models.Flow.account_id == account_id,
+            models.Flow.id.in_(ids),
+            ordinary_flow(),
         )
-        .distinct(artifact.thread_id, artifact.kind)
-        .order_by(
-            artifact.thread_id,
-            artifact.kind,
-            artifact.created_at.desc(),
-            artifact.updated_at.desc(),
-        )
+        .all()
     )
-    now = datetime.now(UTC)
-    return {
-        (item.thread_id, item.kind): item.id
-        for item in latest
-        if item.stored and item.expires_at > now
-    }
 
 
 def page_flows(db: Session, account_id: UUID, ids: set[UUID]) -> list[models.Flow]:

@@ -796,13 +796,6 @@ class ApprovalService:
             if extra_data:
                 update_data = {**extra_data, **update_data}
 
-            # A linked run may have a narrower audience than this topic.
-            # Webhooks and the stored decision are independent of live delivery.
-            from preloop.services.realtime_visibility import event_visible
-
-            if not await event_visible(update_data, str(approval_request.account_id)):
-                return
-
             from preloop.services.realtime_visibility import can_share_event
 
             encoded = json.dumps(update_data, default=str).encode()

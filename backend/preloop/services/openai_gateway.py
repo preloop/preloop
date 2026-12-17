@@ -2294,9 +2294,8 @@ class OpenAIGatewayService:
                     },
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 },
-                runtime_session_id=runtime_session_id
-                or context.get("runtime_session_id"),
-                execution_id=execution,
+                runtime_session_id=runtime_session_id,
+                execution_id=context.get("flow_execution_id"),
                 flow_id=context.get("flow_id"),
             )
         )

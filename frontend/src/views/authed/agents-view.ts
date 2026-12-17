@@ -42,14 +42,15 @@ import {
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
-import { formatUsd, formatUsdExact } from '../../utils/money';
+import { formatUsd } from '../../utils/money';
 import {
-  agentSpendOf,
-  agentSpendSortValue,
-  withholdAgentCost,
-  withholdFlowCost,
-  type AgentSpend,
-} from '../../utils/agent-spend';
+  AGENT_SNAPSHOT_PREFIX,
+  agentSpend,
+  forgetAgentSnapshots,
+  agentUsageRead,
+  renderSpend,
+  spendFigure,
+} from './agent-spend';
 import { editionOf } from '../../capabilities';
 import type { Edition } from '../../api';
 import {
@@ -264,8 +265,7 @@ export interface AgentListRow {
    * tokens for (a flow node, whose stats window may hold no run).
    */
   tokenUsage: GatewayTokenUsage | null;
-  /** Amount, unpriced, unknown or withheld; never a stand-in zero. */
-  spend: AgentSpend;
+  spend: number | null;
   withoutSubscriptions: SubscriptionEstimate | null;
   withoutSubscriptionsStale?: boolean;
   lastSeen: string | null;
@@ -328,10 +328,13 @@ function agentListSnapshot(
       failed_requests: agent.failed_requests,
       usage_computed: agent.usage_computed,
       token_usage: agent.token_usage,
-      estimated_cost: agent.estimated_cost,
-      cost_unpriced_requests: agent.cost_unpriced_requests,
+      is_shared: agent.is_shared,
       cost_withheld: agent.cost_withheld,
-      subscription_usage: agent.subscription_usage,
+      cost_unpriced_requests: agent.cost_unpriced_requests,
+      estimated_cost: agentSpend(agent).amount,
+      subscription_usage: agentSpend(agent).complete
+        ? agent.subscription_usage
+        : undefined,
       subscription_usage_computed: agent.subscription_usage_computed,
       configured_model_alias: agent.configured_model_alias,
       configured_model_id: agent.configured_model_id,
@@ -1934,45 +1937,12 @@ export class AgentsView extends LitElement {
     );
   }
 
-  private access: AgentAccess | null = null;
-
-  private async checkAccess(generation: number): Promise<AgentAccess> {
-    const access = await readAgentAccess();
-    if (generation !== this.agentsLoadGeneration) return access;
-    const previous = this.access;
-    this.access = access;
-    if (!access.canSpend || previous?.scope?.owner !== access.scope?.owner) {
-      this.subscriptionEstimates.clear();
-      this.exitingCanvasItems.clear();
-      if (previous) {
-        forgetAgentSnapshots(previous.scope);
-        this.flows = this.flows.map(withoutFlowSpend);
-        if (this.agents)
-          this.agents = {
-            ...this.agents,
-            items: this.agents.items.map((row) => visibleAgent(row, false)),
-          };
-      }
-    }
-    return access;
-  }
-
-  private clearListSpend(): void {
-    this.subscriptionEstimates.clear();
-    this.exitingCanvasItems.clear();
-    if (this.agents)
-      this.agents = {
-        ...this.agents,
-        items: this.agents.items.map((row) => ({ ...row, ...uncheckedSpend })),
-      };
-  }
-
   private discardDeniedPage(): void {
     this.agents = null;
     this.showingAgentSnapshot = false;
     this.exitingCanvasItems.clear();
     this.subscriptionEstimates.clear();
-    forgetAgentSnapshots(this.access?.scope ?? null);
+    void forgetAgentSnapshots();
   }
 
   private rememberSubscriptionEstimates(agents: ManagedAgentSummary[]): void {
@@ -2195,17 +2165,21 @@ export class AgentsView extends LitElement {
           if (isCurrent()) {
             received = true;
             this.showingAgentSnapshot = false;
-            if (!canList || !canSpend || items.some((row) => row.cost_withheld))
-              forgetAgentSnapshots(scope);
-            if (snapshotKey && filter && canList) {
-              if (items.length)
-                writeConsoleSnapshot(
-                  scope,
-                  snapshotKey,
-                  agentListSnapshot(data)
-                );
-              else forgetAgentSnapshots(scope, filter);
-            }
+            const refused = data.items.some((agent) => agent.cost_withheld);
+            if (refused && !snapshotKey) void forgetAgentSnapshots();
+            if (snapshotKey && scope)
+              void scope.then((identity) => {
+                if (!isCurrent()) return;
+                if (refused)
+                  removeConsoleSnapshots(identity, AGENT_SNAPSHOT_PREFIX);
+                if (data.items.length)
+                  writeConsoleSnapshot(
+                    identity,
+                    snapshotKey,
+                    agentListSnapshot(data)
+                  );
+                else removeConsoleSnapshot(identity, snapshotKey);
+              });
             this.rememberSubscriptionEstimates(data.items);
             this.agents = data;
             this.loading = false;
@@ -2309,10 +2283,8 @@ export class AgentsView extends LitElement {
       if (generation !== this.agentsLoadGeneration) return;
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
         received = true;
-        await access;
-        if (!isCurrent()) return;
         this.discardDeniedPage();
-      } else this.clearListSpend();
+      }
       console.error('Failed to load managed agents or gateway summary:', error);
       this.error =
         error instanceof Error
@@ -4307,11 +4279,12 @@ export class AgentsView extends LitElement {
       });
       const { scope, canSpend } = await access;
       if (generation !== this.agentsLoadGeneration || !this.agents) return;
-      page.items = this.withheldPage(page).items;
-      const seen = new Set(this.agents.items.map((item) => item.id));
-      this.rememberSubscriptionEstimates(
-        page.items.filter((item) => !seen.has(item.id))
-      );
+      // An overlapping page may contain a newer refusal for a displayed row.
+      const rows = new Map(this.agents.items.map((item) => [item.id, item]));
+      for (const item of page.items) rows.set(item.id, item);
+      if (page.items.some((agent) => agent.cost_withheld))
+        void forgetAgentSnapshots();
+      this.rememberSubscriptionEstimates(page.items);
       this.agents = {
         ...this.agents,
         total: page.total,
@@ -4321,8 +4294,6 @@ export class AgentsView extends LitElement {
     } catch (error) {
       if (generation !== this.agentsLoadGeneration) return;
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
-        await access;
-        if (generation !== this.agentsLoadGeneration) return;
         this.discardDeniedPage();
       }
       showToast(
@@ -4459,18 +4430,17 @@ export class AgentsView extends LitElement {
         modelTitle: model.title,
         modelId: model.modelId,
         modelGated: model.gated,
-        requests: agent.total_requests || 0,
-        tokenUsage: agent.token_usage || null,
-        spend: agentSpendOf(agent, costVisible),
-        withoutSubscriptions:
-          !costVisible || agent.cost_withheld
-            ? null
-            : this.hasSubscriptionEstimate(agent)
-              ? subscriptionEstimate(
-                  agent.estimated_cost as number,
-                  agent.subscription_usage
-                )
-              : (this.subscriptionEstimates.get(agent.id) ?? null),
+        requests: measured ? (agent.total_requests ?? null) : null,
+        tokenUsage: measured ? (agent.token_usage ?? null) : null,
+        spend: spend.amount,
+        withoutSubscriptions: !spend.complete
+          ? null
+          : this.hasSubscriptionEstimate(agent)
+            ? subscriptionEstimate(
+                agent.estimated_cost,
+                agent.subscription_usage
+              )
+            : (this.subscriptionEstimates.get(agent.id) ?? null),
         withoutSubscriptionsStale:
           this.showingAgentSnapshot ||
           this.loading ||
@@ -4638,9 +4608,12 @@ export class AgentsView extends LitElement {
         width: 110,
         headerTitle: 'Estimated spend, all time',
         headerLabel: 'Estimated spend, all time',
-        value: (row) => agentSpendSortValue(row.spend),
+        value: (row) => row.spend ?? Number.NEGATIVE_INFINITY,
         searchText: () => '',
-        cell: (row) => this.renderSpend(row.spend),
+        cell: (row) =>
+          renderSpend(
+            row.isFlow ? spendFigure(row.spend) : agentSpend(row.source)
+          ),
       },
       {
         id: 'without_subscriptions',
@@ -4792,14 +4765,14 @@ export class AgentsView extends LitElement {
     const sessionSourceId = isFlow
       ? flowNode?.description || ''
       : agent?.session_source_id;
-    const totalRequests = isFlow
-      ? flowNode?.execution_stats?.total_execs || 0
-      : agent?.total_requests;
-    const estimatedCost = agentSpendOf(
-      isFlow ? flowNode?.execution_stats : agent,
-      this.costVisible()
-    );
-    const costWithheld = estimatedCost.kind === 'withheld';
+    const totalRequests = agent
+      ? agentUsageRead(agent)
+        ? agent.total_requests
+        : null
+      : flowNode?.execution_stats?.total_execs || 0;
+    const spend = agent
+      ? agentSpend(agent)
+      : spendFigure(flowNode?.execution_stats?.estimated_cost || 0);
     const model = agent
       ? this.getAgentModelPresentation(agent)
       : {
@@ -5062,16 +5035,10 @@ export class AgentsView extends LitElement {
                 : ''
             }
           </details>
-          ${
-            costWithheld
-              ? nothing
-              : html`<div class="metric-row" data-testid="card-spend">
-                  <span class="label">Estimated spend</span>
-                  <span class="value numeric"
-                    >${this.renderSpend(estimatedCost)}</span
-                  >
-                </div>`
-          }
+          <div class="metric-row">
+            <span class="label">Estimated spend</span>
+            <span class="value numeric">${renderSpend(spend)}</span>
+          </div>
 
           <div class="metric-row">
             <span class="label">${isFlow ? 'Executions' : 'Requests'}</span>
@@ -5265,11 +5232,9 @@ export class AgentsView extends LitElement {
                   const totalExecs = isFlow
                     ? item.execution_stats?.total_execs || 0
                     : 0;
-                  const totalSpend = agentSpendOf(
-                    isFlow ? item.execution_stats : agent,
-                    this.costVisible()
-                  );
-                  const spendWithheld = totalSpend.kind === 'withheld';
+                  const spend = agent
+                    ? agentSpend(agent)
+                    : spendFigure(item.execution_stats?.estimated_cost || 0);
                   const lastSeenFlow = isFlow
                     ? item.execution_stats?.last_seen_at
                     : null;
@@ -5608,22 +5573,15 @@ export class AgentsView extends LitElement {
                                 }</strong
                               >
                             </div>
-                            ${
-                              spendWithheld
-                                ? nothing
-                                : html`<div
-                                    data-testid="canvas-spend"
-                                    style="display: flex; flex-direction: column; text-align: center;"
-                                  >
-                                    <span
-                                      style="opacity: 0.7; font-size: 0.75rem; text-transform: uppercase;"
-                                      >Spend</span
-                                    >
-                                    <strong
-                                      >${this.renderSpend(totalSpend)}</strong
-                                    >
-                                  </div>`
-                            }
+                            <div
+                              style="display: flex; flex-direction: column; text-align: center;"
+                            >
+                              <span
+                                style="opacity: 0.7; font-size: 0.75rem; text-transform: uppercase;"
+                                >Spend</span
+                              >
+                              <strong>${renderSpend(spend)}</strong>
+                            </div>
                             <div
                               style="display: flex; flex-direction: column; text-align: right;"
                             >

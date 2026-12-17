@@ -619,49 +619,50 @@ describe('AIModelsView', () => {
     expect(filterModels(models, '', '', 'enabled')).to.deep.equal([]);
   });
 
-  for (const choice of ['unset', 'off']) {
-    it(`keeps Classic rows, actions and local search with q and the switch ${choice}`, async () => {
-      const original = location.href;
-      if (choice === 'off') setNewConsoleForTest(false);
+  for (const choice of [null, false, true]) {
+    it(`only restores the URL search in the new console (choice ${choice})`, async () => {
+      const start = location.href;
       try {
-        history.replaceState(null, '', '/console/ai-models?q=absent#models');
+        if (choice !== null) setNewConsoleForTest(choice);
+        const path = choice ? '/console/models' : '/console/ai-models';
+        history.replaceState({}, '', path + '?q=absent#list');
         const element = await fixture<AIModelsView>(
           html`<ai-models-view></ai-models-view>`
         );
+        await waitUntil(() => element.modelTable.rows.length > 0);
         element.onAfterEnter();
-        await waitUntil(() => !element['isLoading']);
         await element.updateComplete;
         const root = element.shadowRoot!;
-        expect(
-          root.querySelector('.model-link')?.getAttribute('href')
-        ).to.equal('/console/ai-models/model-1');
-        const menu = root.querySelector('.model-row resource-actions');
-        expect(
-          Array.from(
-            menu!.shadowRoot!.querySelectorAll('sl-menu-item'),
-            (item) => item.textContent?.trim()
-          )
-        ).to.deep.equal(['View', 'Edit', 'Delete']);
-
-        const search = async (value: string): Promise<void> => {
-          root
-            .querySelector('list-toolbar')!
-            .dispatchEvent(
-              new CustomEvent('search-change', { detail: { value } })
-            );
-          await element.updateComplete;
-        };
-        await search('absent');
-        expect(root.textContent).to.include('No models match');
-        await search('Primary');
+        const toolbar = root.querySelector('list-toolbar')!;
+        expect(toolbar.search).to.equal(choice ? 'absent' : '');
+        expect(!!root.querySelector('.model-row')).to.equal(!choice);
+        if (!choice) {
+          expect(
+            root.querySelector(
+              'a.model-link[href="/console/ai-models/model-1"]'
+            )
+          ).to.exist;
+          expect(root.querySelector('.model-row resource-actions')).to.exist;
+        }
+        toolbar.dispatchEvent(
+          new CustomEvent('search-change', { detail: { value: 'primary' } })
+        );
+        await element.updateComplete;
+        expect(location.search + location.hash).to.equal(
+          choice ? '?q=primary#list' : '?q=absent#list'
+        );
         element.onAfterEnter();
         await element.updateComplete;
-        expect(root.querySelectorAll('.model-row')).to.have.length(1);
-        expect(element['search']).to.equal('Primary');
-        expect(location.search + location.hash).to.equal('?q=absent#models');
+        expect(toolbar.search).to.equal('primary');
+        const href = root.querySelector('a.model-link')!.getAttribute('href')!;
+        expect(href.split('?')[0]).to.equal(path + '/model-1');
+        if (choice)
+          expect(
+            new URL(href, location.origin).searchParams.get('back')
+          ).to.equal(path + '?q=primary#list');
       } finally {
-        history.replaceState(null, '', original);
         resetConsolePreferencesForTest();
+        history.replaceState({}, '', start);
       }
     });
   }

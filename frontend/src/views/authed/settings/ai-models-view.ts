@@ -577,12 +577,8 @@ export class AIModelsView extends LitElement {
   }
 
   onAfterEnter(): void {
-    if (this.directory) {
-      this.directoryHost?.route();
-      return;
-    }
-    if (isNewConsole())
-      this.search = new URLSearchParams(location.search).get('q') ?? '';
+    if (!isNewConsole()) return;
+    this.search = new URLSearchParams(location.search).get('q') ?? '';
   }
 
   async connectedCallback() {

@@ -112,6 +112,7 @@ import {
 } from '../../components/console-launchers';
 import {
   getConsolePreferences,
+  getFrameAccount,
   getNavigation,
   invalidateConsoleFrame,
   isNewConsole,
@@ -121,7 +122,7 @@ import {
   preparedConsoleFrame,
   readFrameAccount,
   subscribeConsolePreferences,
-  type PreferenceChange,
+  type PreferenceReset,
 } from '../../utils/console-preferences';
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
@@ -1110,6 +1111,13 @@ export class ConsoleShell extends LitElement {
       .catch(() => {
         if (current()) this._ciSetupAvailable = false;
       });
+    const data = await prepareConsoleFrame();
+    if (!data || !current()) return;
+    const { profile, features } = data;
+    if (profile?.enroll_only) {
+      Router.go('/enroll-sign-in');
+      return;
+    }
     const membership = JSON.stringify([
       profile.id,
       profile.account_id,
@@ -1121,8 +1129,7 @@ export class ConsoleShell extends LitElement {
     this._applyProfile(profile);
     this.features = features?.features ?? {};
     this.serverVersion = features?.server_version ?? '';
-    this._accountName = accountName;
-    this._memberships = data.memberships;
+    this._applyFrameAccount();
     this._startPlanChoiceCheck(profile);
     this._featuresLoaded = this._permissionsLoaded = true;
     this._newFrame = isNewConsole();
@@ -1196,469 +1203,9 @@ export class ConsoleShell extends LitElement {
   }
 
   private _applyFrameAccount(): void {
-    const account = this._profile ? getFrameAccount() : undefined;
+    const account = getFrameAccount();
     this._accountName = account?.accountName ?? '';
     this._memberships = account?.memberships;
-  }
-
-  /**
-   * Keep one read cache per verified person, account, scope, impersonation
-   * and access revision. Any change disposes the old cache before a new
-   * one is published, so no list can read across a boundary.
-   */
-  private _refreshSession(): void {
-    const profile = this._profile;
-    const preferences = getConsolePreferences();
-    if (!this.isConnected || !profile || !preferences.scope) {
-      this._clearLaunchers();
-      setConsoleSession(null);
-      return;
-    }
-    const scope = {
-      person: profile.person_id || profile.id,
-      effectivePerson: profile.id,
-      account: profile.account_id,
-      scope: `${preferences.scope}${preferences.impersonating ? ':as' : ''}`,
-      // The profile's permissions, read for both frames, so entering the new
-      // frame (and its navigation read) never rebuilds a warm cache.
-      accessRevision: [...(this._permissions ?? ['*'])].sort().join(','),
-    };
-    const session = currentConsoleSession();
-    const cache =
-      session && sameScope(session.cache.scope, scope)
-        ? session.cache
-        : new ConsoleReadCache(scope);
-    setConsoleSession({
-      enabled: this._newFrame,
-      permissions: this._permissions ?? null,
-      advisories:
-        this._newFrame && session?.cache === cache
-          ? session.advisories
-          : undefined,
-      waiting:
-        this._newFrame && session?.cache === cache
-          ? session.waiting
-          : undefined,
-      cache,
-    });
-    // The classic bell may have finished its preview before the person's
-    // frame was known. Even someone with only advisories needs a cold count.
-    if (
-      this._newFrame &&
-      !this._windowMode &&
-      (!session?.enabled || session.cache !== cache)
-    ) {
-      this._pendingApprovalsCount = 0;
-      this._partialInbox = false;
-      void refreshInboxCount();
-    }
-    this._bindLaunchers(cache);
-  }
-
-  private _clearLaunchers = (): void => {
-    // Runs when the scope's cache is disposed or the scope changes.
-    this._forgetEntryOffsets();
-    this._unsubscribeLaunchers?.();
-    this._unsubscribeLaunchers = undefined;
-    this._form?.abort();
-    this._form = undefined;
-    this._findTarget = undefined;
-    this._operatorHome = this._activityOpen = false;
-    this._actions.clear();
-    this._catalogue = undefined;
-    this._findSessions?.clear();
-    this._findSessions = undefined;
-    this._scope = '';
-    clearFindCache();
-  };
-
-  /** The list cache may survive a frame switch. Find and Add must not. */
-  private _bindLaunchers(cache: ConsoleReadCache): void {
-    const nav = getNavigation();
-    const scope = cache.scope;
-    if (
-      !this._newFrame ||
-      this._windowMode ||
-      !scope.account ||
-      !scope.effectivePerson ||
-      !nav?.permission_revision ||
-      nav.scope !== getConsolePreferences().scope
-    ) {
-      this._clearLaunchers();
-      return;
-    }
-    const key = JSON.stringify([scope, nav.permission_revision]);
-    if (key === this._scope) return;
-    this._clearLaunchers();
-    this._scope = key;
-    this._unsubscribeLaunchers = cache.onDispose(this._clearLaunchers);
-    if (
-      nav.children.sessions?.includes('sessions') &&
-      this._navAccess().can(['view_runtime_sessions'])
-    ) {
-      this._findSessions = new SessionReads({
-        signedIn: scope.person,
-        effectiveUser: scope.effectivePerson,
-        account: scope.account,
-        scope: scope.scope,
-        accessRevision: nav.permission_revision,
-      });
-    }
-    void this._refreshActions();
-  }
-
-  private async _refreshActions(): Promise<ActionCatalogue | undefined> {
-    const session = currentConsoleSession();
-    const nav = getNavigation();
-    if (!session?.enabled || !nav || !this._scope) return;
-    const scope = session.cache.scope;
-    const read = this._actions.read({
-      newConsole: session.enabled,
-      signedInPerson: scope.person,
-      effectivePerson: scope.effectivePerson,
-      account: scope.account,
-      scope: scope.scope,
-      accessRevision: nav.permission_revision,
-    });
-    this._catalogue = read.cached?.catalogue;
-    // A cached descriptor can be shown offline. Launch requires a fresh read.
-    const snapshot = await read.refreshed.catch(() => undefined);
-    this._catalogue = this._actions.current;
-    return snapshot?.catalogue;
-  }
-
-  /** Match the operator Briefing and intersect each fleet source with the live mask. */
-  private _activityAvailable(): boolean {
-    const children = getNavigation()?.children;
-    const access = this._navAccess();
-    return !!(
-      this._scope &&
-      !this._phoneMap.matches &&
-      children?.home?.includes('briefing') &&
-      children.home.includes('map') &&
-      access.can(['manage_account']) &&
-      ((children.agents?.includes('agents') && access.can(['view_agents'])) ||
-        (children.models?.includes('models') &&
-          access.can(['view_ai_models'])) ||
-        (children.flows?.includes('flows') && access.can(['view_flows'])) ||
-        (children.people?.includes('members') && access.can(['view_users'])) ||
-        (children.devices?.includes('devices') &&
-          access.can(['view_device_fleet'])))
-    );
-  }
-
-  private async _checkActivityHome(): Promise<void> {
-    const cache = this._actionCache;
-    if (!cache || !this._activityAvailable()) return;
-    // Invited editors may still have the personal Home without the overlay.
-    const scope = this._scope;
-    const { refresh } = cache.read(
-      { resource: 'console.activity-available' },
-      async (signal) => {
-        const { fetchOutcomes } = await import('../../console-plan-api');
-        const result = await fetchOutcomes(signal);
-        return (
-          result.can_edit &&
-          (result.landing === 'briefing' || result.landing === 'start')
-        );
-      }
-    );
-    const allowed = await refresh.catch(() => false);
-    if (!cache.disposed && cache === this._actionCache && scope === this._scope)
-      this._operatorHome = allowed;
-  }
-
-  private _refreshFindActions(): void {
-    void this._refreshActions();
-    void this._checkActivityHome();
-  }
-
-  private _forms(catalogue?: ActionCatalogue): {
-    tree: NavEntry[];
-    foot: NavEntry[];
-    actions: AddAction[];
-    findActions: FindResult[];
-  } {
-    const access = this._navAccess();
-    const mask = this._scope ? getNavigation() : null;
-    const tree = permittedEntries(navigationTree(access), mask);
-    const foot = permittedEntries(navigationFoot(access), mask);
-    const members = tree.some((entry) =>
-      entry.links.some((link) => link.href === '/console/people')
-    );
-    const actions = catalogueActions(
-      addActionsFor(access, tree, foot),
-      catalogue,
-      members
-    );
-    const findActions = [
-      ...actionResults([
-        ...actions,
-        ...findOnlyActions(access, tree, catalogue),
-      ]),
-      ...roleActions(access, members, catalogue),
-      ...(this._operatorHome && this._activityAvailable()
-        ? [WORK_ACTIVITY]
-        : []),
-    ];
-    return { tree, foot, actions, findActions };
-  }
-
-  /**
-   * A Map lane plus asks for the same permitted Add entries as the top bar,
-   * filtered to that lane. Nothing is opened until the person picks one.
-   */
-  private _laneAdd = (
-    event: CustomEvent<{
-      ids: string[];
-      respond: (actions: AddAction[]) => void;
-    }>
-  ): void => {
-    event.stopPropagation();
-    const { actions } = this._forms(this._catalogue);
-    event.detail.respond(
-      actions.filter((action) => event.detail.ids.includes(action.id))
-    );
-  };
-
-  /** Opening from a lane goes through the same reauthorized launch. */
-  private _laneLaunch = (event: CustomEvent<{ id: string }>): void => {
-    event.stopPropagation();
-    void this._launch(event.detail.id);
-  };
-
-  /**
-   * A suggestion from the Preloop agent panel, after the person pressed it.
-   * The route comes from the console's own table. Navigation and the form's
-   * permission are read again; the page or form opens with a history entry,
-   * so Back returns. Nothing is saved or sent.
-   */
-  private _agentOpen = (event: CustomEvent<OpenRequest>): void => {
-    const { suggestion, scope, respond } = event.detail;
-    event.preventDefault();
-    void this._openSuggestion(suggestion, scope).then(respond, () =>
-      respond('failed')
-    );
-  };
-
-  /** The permitted tree, read again before a suggestion opens. */
-  private _readNavigation = (): ReturnType<typeof loadNavigation> =>
-    loadNavigation();
-
-  private async _openSuggestion(
-    suggestion: OpenRequest['suggestion'],
-    scope: string
-  ): Promise<OpenOutcome> {
-    if (!this._newFrame || this._windowMode || !scope || scope !== this._scope)
-      return 'denied';
-    const spec = destinationOf(suggestion);
-    const origin = location.href;
-    const [nav, catalogue] = await Promise.all([
-      this._readNavigation(),
-      spec.form ? this._refreshActions() : undefined,
-    ]);
-    if (scope !== this._scope || origin !== location.href) return 'failed';
-    if (!nav || (spec.form && !catalogue)) return 'failed';
-    const { tree, foot, actions } = this._forms(catalogue);
-    const target = new URL(spec.href, location.origin);
-    if (this._deniedPermissionForPath(target.pathname)) return 'denied';
-    if (spec.form === 'person.invite') {
-      if (!actions.some((action) => action.id === 'person.invite'))
-        return 'denied';
-      await this._launch('person.invite', suggestion.draft.email);
-      return location.pathname.startsWith('/console/people') &&
-        new URL(location.href).searchParams.get('dialog') === 'invite'
-        ? 'opened'
-        : 'failed';
-    }
-    if (spec.form === 'review.setup') {
-      if (
-        !actions.some((action) => action.id === 'flow.create') ||
-        !REVIEW_PERMISSIONS.every((p) => hasPermission(this._permissions, p))
-      )
-        return 'denied';
-      const cache = currentConsoleSession()?.cache;
-      if (!cache || cache.disposed) return 'failed';
-      offerDraft('review.setup', cache, suggestion.draft);
-    } else if (
-      ![...tree, ...foot].some(
-        (entry) =>
-          entry.href === spec.href ||
-          entry.links.some((link) => link.href === spec.href)
-      )
-    )
-      return 'denied';
-    const previous = router.location;
-    await router.render(spec.href, { history: 'push' });
-    if (previous === router.location || location.pathname !== target.pathname) {
-      clearDraft();
-      return 'failed';
-    }
-    return 'opened';
-  }
-
-  /** Reauthorize first, then hand the draft to the mounted host exactly once. */
-  private _launch = async (id: string, email?: string): Promise<void> => {
-    const scope = this._scope;
-    const newSession = id === NEW_SESSION_ACTION.id;
-    if (!scope || !this._newFrame) return;
-    if (newSession) {
-      if (
-        !this._findSessions ||
-        !this._navAccess().can(['control_managed_agent'])
-      )
-        return;
-    } else if (
-      !this._forms(this._catalogue).findActions.some((form) => form.id === id)
-    )
-      return;
-    this._form?.abort();
-    this._form = new AbortController();
-    const { signal } = this._form;
-    const origin = location.href;
-    try {
-      // The runner picker belongs to Sessions, outside the Add catalogue.
-      // Refresh its permission mask before handing off without any Find text.
-      const [nav, catalogue] = await Promise.all([
-        loadNavigation(),
-        newSession ? undefined : this._refreshActions(),
-      ]);
-      if (signal.aborted || scope !== this._scope || origin !== location.href)
-        return;
-      if (!nav || (!newSession && !catalogue)) throw new Error('Unavailable');
-      const action = newSession
-        ? nav.children.sessions?.includes('sessions') &&
-          this._findSessions &&
-          this._navAccess().can(['control_managed_agent']) &&
-          NEW_SESSION_ACTION
-        : this._forms(catalogue).findActions.find((form) => form.id === id);
-      if (!action) {
-        showToast(
-          'This action is no longer available. Ask an admin about access.',
-          'warning'
-        );
-        return;
-      }
-      if (id === WORK_ACTIVITY.id) {
-        await import('../../components/fleet-map-launcher');
-        if (
-          signal.aborted ||
-          scope !== this._scope ||
-          origin !== location.href ||
-          !this._operatorHome ||
-          !this._activityAvailable()
-        )
-          return;
-        this._activityOpen = true;
-        await this.updateComplete;
-        const overlay = this.renderRoot.querySelector('fleet-map-launcher');
-        if (!signal.aborted && overlay) {
-          const home =
-            this.querySelector('briefing-view')?.shadowRoot?.querySelector(
-              'fleet-map-launcher'
-            );
-          if (home) overlay.timeRange = home.timeRange;
-          await overlay.show();
-        }
-        return;
-      }
-      const target = new URL(action.href, location.origin);
-      if (newSession && location.pathname === target.pathname) {
-        // Reopening Find on this list must keep its filters and scroll
-        // position, without running a previous session query again.
-        const collection =
-          this.firstElementChild?.shadowRoot?.querySelector<SessionsCollection>(
-            'sessions-collection'
-          );
-        if (collection) return collection.startSession();
-      }
-      const previous = router.location;
-      await router.render(action.href, { history: 'push' });
-      if (
-        signal.aborted ||
-        previous === router.location ||
-        target.pathname !== location.pathname ||
-        this._deniedPermissionForPath(target.pathname)
-      )
-        return;
-      if (
-        newSession ||
-        id === 'flow.create' ||
-        id === 'rule.create' ||
-        id === 'role.assign' ||
-        id === 'connection.signin'
-      )
-        return;
-      // Controllers on freshly connected views share the profile read.
-      const host = this.firstElementChild as FormHost | null;
-      await getUserProfile();
-      if (
-        signal.aborted ||
-        !host?.isConnected ||
-        host !== this.firstElementChild ||
-        target.pathname !== location.pathname ||
-        scope !== this._scope
-      )
-        return;
-      this._pendingFocusPath = null;
-      await host.openConsoleForm({
-        id,
-        email: id === 'person.invite' ? email : undefined,
-        signal,
-      });
-    } catch {
-      if (!signal.aborted)
-        showToast(
-          id === WORK_ACTIVITY.id
-            ? 'Could not open the work activity map. Try again.'
-            : 'Could not open this form. Try again.',
-          'warning'
-        );
-    }
-  };
-
-  private _findObjects(access: NavAccess): ObjectSearch | null {
-    const nav = getNavigation();
-    if (!this._scope || !nav) return null;
-    const { children, scope } = nav;
-    const kinds: SearchKind[] = [];
-    if (children.agents?.includes('agents') && access.can(['view_agents']))
-      kinds.push('agent');
-    if (children.flows?.includes('flows') && access.can(['view_flows']))
-      kinds.push('flow');
-    if (children.people?.includes('members') && access.can(['view_users']))
-      kinds.push('person');
-    if (children.models?.includes('models') && access.can(['view_ai_models']))
-      kinds.push('model');
-    if (children.tools?.includes('tools') && access.can(['view_mcp_servers']))
-      kinds.push('server');
-    return kinds.length
-      ? (query, signal) => searchNames(scope, kinds, query, signal)
-      : null;
-  }
-
-  /** Entering the new frame or a new scope reads the permitted tree once. */
-  private _loadNavigation(): void {
-    const cache = currentConsoleSession()?.cache;
-    // A Classic boot did not need the new frame's account label.
-    if (cache && !this._accountName && this._profile) {
-      this._accountName = 'Account';
-      this._memberships = null;
-      void readFrameAccount(
-        this._profile.account_id,
-        hasCapability(this.features, 'multi_account')
-      ).then(({ accountName, memberships }) => {
-        if (!this.isConnected || cache !== currentConsoleSession()?.cache)
-          return;
-        this._memberships = memberships;
-        this._accountName = accountName;
-      });
-    }
-    void loadNavigation()
-      .catch(() => null)
-      .then(() => {
-        if (this.isConnected) this._refreshSession();
-      });
   }
 
   /**
@@ -1899,23 +1446,17 @@ export class ConsoleShell extends LitElement {
    * The frame choice changed (this tab's person menu, or another tab). Only
    * the chrome changes: the routed child, its draft, focus and scroll stay.
    */
-  private _handlePreferencesChanged = (change: PreferenceChange) => {
+  private _handlePreferencesChanged = (reason?: PreferenceReset) => {
     if (!this._permissionsLoaded) return;
     const preferences = getConsolePreferences();
-    // Classic access comes from the verified profile. An unavailable choice
-    // drops the scoped cache without withdrawing that profile or its guards.
-    if (
-      !preferences.scope &&
-      change === 'preferences' &&
-      !this._newFrame &&
-      this._profile
-    ) {
-      this._refreshSession();
-      return;
-    }
-    // Reset belongs to an identity change or a revocation. Neither is
-    // a request to switch frames or pin a Sessions URL.
+    // An optional preference failure drops its private cache. Classic still
+    // has its independent profile, feature and permission checks.
     if (!preferences.scope) {
+      setConsoleSession(null);
+      if (!this._newFrame && reason !== 'revoked') {
+        this._scope = '';
+        return;
+      }
       this._cancelPermissionCheck();
       // Another tab can change the scope without an identity change. The
       // reset lands first; the next valid scope reloads access from scratch.
@@ -1923,7 +1464,6 @@ export class ConsoleShell extends LitElement {
       this._forgetEntryOffsets();
       clearPendingAsk();
       this._profile = null;
-      setConsoleSession(null);
       this._permissions = [];
       this._profileUnavailable = true;
       this._fleetAllowed = this._isSuperuser = this._ciSetupAvailable = false;
@@ -1931,16 +1471,8 @@ export class ConsoleShell extends LitElement {
       this._memberships = null;
       return;
     }
-    if (this._scopeReset) {
-      this._scopeReset = false;
-      if (localStorage.getItem('accessToken') && !this._profileDenied) {
-        // The reload reads access from scratch, like an identity change, so
-        // the new scope's revision must not start a second, racing recheck.
-        this._accessRevision = '';
-        this._retryProfile();
-        return;
-      }
-    }
+    if (!this._scope && this._profile && !this._profileUnavailable)
+      this._applyProfile(this._profile);
     const revision = getNavigation()?.permission_revision;
     if (revision && revision !== this._accessRevision) {
       const recheck = !!this._accessRevision;
@@ -2010,6 +1542,7 @@ export class ConsoleShell extends LitElement {
       this._currentSearch = url.search;
     }
     this._newFrame = next;
+    this._applyFrameAccount();
     this._refreshSession();
     if (next) this._loadNavigation();
     // Regenerate frame-dependent links without disconnecting the view.

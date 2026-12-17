@@ -125,12 +125,11 @@ def _ensure_can_share(
 def _load_visible(
     db: Session,
     *,
-    account: models.Account,
-    user: models.User,
+    account: Account,
+    user: User,
     saved_search_id: UUID,
-    versions: tuple[int, ...],
     for_update: bool = False,
-) -> models.SessionSavedSearch:
+) -> SessionSavedSearch:
     """Load a saved search the caller may see, or refuse with a 404.
 
     A private saved search belonging to somebody else is not found rather
@@ -142,7 +141,6 @@ def _load_visible(
         account_id=account.id,
         user_id=user.id,
         saved_search_id=saved_search_id,
-        versions=versions,
         for_update=for_update,
     )
     if saved is None:
@@ -230,7 +228,9 @@ def _create(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(conflict)
         ) from conflict
-    return _snapshot_and_commit(db, saved, user)
+    response = saved_search_service.to_read(saved, caller_user_id=user.id)
+    crud_session_saved_search.commit(db)
+    return response
 
 
 def _update(
@@ -290,7 +290,10 @@ def _update(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(conflict)
         ) from conflict
-    return _snapshot_and_commit(db, updated, user)
+    # Snapshot this edit before releasing the lock to a newer writer.
+    response = saved_search_service.to_read(updated, caller_user_id=user.id)
+    crud_session_saved_search.commit(db)
+    return response
 
 
 def _changes_the_question(values: Dict[str, Any]) -> bool:
@@ -328,12 +331,7 @@ def _run(
 ) -> SessionSavedSearchRunResponse:
     """Authorize each visible question before resolving filters or ranking."""
     saved = _load_visible(
-        db,
-        account=account,
-        user=user,
-        saved_search_id=saved_search_id,
-        versions=versions,
-        for_update=True,
+        db, account=account, user=user, saved_search_id=saved_search_id, for_update=True
     )
     if saved.filters_version == VIEW_SCHEMA_VERSION:
         if paging.offset or paging.limit > 50:

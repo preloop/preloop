@@ -242,21 +242,24 @@ class RealtimePublisher:
             if client is None or getattr(client, "is_closed", False):
                 self._record_drop("not_connected")
                 return
-            # Account events and gateway execution copies share this bounded
-            # queue. Check its immutable snapshot before any legacy subscriber
-            # can receive it, off the producer's thread and transaction.
+            # Check the queued snapshot on the owner loop. Submitters may
+            # hold a transaction or have no event loop of their own.
             if subject.startswith(("account-updates.", "flow-updates.")):
-                from preloop.services.realtime_visibility import (
-                    event_visible,
-                    matches_subject,
-                )
+                from preloop.services.realtime_visibility import can_share_event
 
                 event = json.loads(payload)
-                if not matches_subject(subject, event) or not await asyncio.wait_for(
-                    event_visible(event, event.get("account_id")),
-                    timeout=self.publish_timeout,
+                account_id = event.get("account_id")
+                target = (
+                    event.get("execution_id")
+                    if subject.startswith("flow-updates.")
+                    else account_id
+                )
+                if (
+                    not target
+                    or subject.partition(".")[2] != target
+                    or not await can_share_event(event, account_id)
                 ):
-                    self._record_drop("event_scope")
+                    self._record_drop("visibility")
                     return
             # nats-py buffers while reconnecting and raises when that buffer is
             # full; a forced flush with no flush_timeout can otherwise wait

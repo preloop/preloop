@@ -896,8 +896,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             query = query.populate_existing()
         query = query.join(Flow).filter(ordinary_flow())
         if account_id:
-            query = query.join(Flow).filter(Flow.account_id == account_id)
-            query = self._private_execution(db, query)
+            query = query.filter(Flow.account_id == account_id)
         return query.first()
 
     def conversation_page_executions(
@@ -2297,7 +2296,10 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         from preloop.services.event_webhooks.events import EVENT_FLOW_EXECUTION_FINISHED
         from preloop.services.review_completion_evidence import result_availability
 
-        if not self.check_claimed_completion(db, delivery=delivery, endpoint=endpoint):
+        if blocked is None:
+            blocked = blocked_completions(db, [delivery])
+        if delivery.id in blocked:
+            withhold_completion(delivery)
             return False
         if delivery.event_type != EVENT_FLOW_EXECUTION_FINISHED:
             return True

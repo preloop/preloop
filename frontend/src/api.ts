@@ -5402,7 +5402,45 @@ export async function getUserProfile(): Promise<UserProfile> {
   return userProfileInflight;
 }
 
+// The header resolves before the opening page connects. Hand that page the
+// successful response once. A failed passive read must never suppress an
+// ordinary request or its sign-in challenge.
+export function shareBootAccount(
+  profile: UserProfile,
+  details: AccountOrganization
+): void {
+  if (userProfileCache?.data === profile && profile.account_id === details.id) {
+    userProfileCache.bootAccount = { pathname: location.pathname, details };
+  }
+}
+
+export function clearBootAccount(): void {
+  if (userProfileCache) delete userProfileCache.bootAccount;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(LOCATION_CHANGED, () => {
+    if (userProfileCache?.bootAccount?.pathname !== location.pathname)
+      clearBootAccount();
+  });
+}
+
+function takeBootAccount(): AccountOrganization | undefined {
+  const first = userProfileCache?.bootAccount;
+  clearBootAccount();
+  if (
+    first &&
+    first.pathname === location.pathname &&
+    userProfileCache &&
+    userProfileCache.expiresAt > Date.now() &&
+    localStorage.getItem('accessToken')
+  )
+    return first.details;
+}
+
 export async function getAccountDetails(options?: { passive: boolean }) {
+  const first = !options?.passive && takeBootAccount();
+  if (first) return first;
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/account/details',
     options
@@ -10213,14 +10251,10 @@ export interface AccountOrganization {
   updated_at: string;
 }
 
-export async function getAccountOrganization(
-  signal?: AbortSignal
-): Promise<AccountOrganization> {
+export async function getAccountOrganization(): Promise<AccountOrganization> {
   const first = takeBootAccount();
   if (first) return first;
-  const response = await fetchWithAuth(REST_API_PREFIX + '/account/details', {
-    signal,
-  });
+  const response = await fetchWithAuth(REST_API_PREFIX + '/account/details');
   if (!response.ok) {
     throw new Error('Failed to fetch account organization');
   }

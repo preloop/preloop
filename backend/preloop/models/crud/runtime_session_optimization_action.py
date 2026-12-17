@@ -154,9 +154,8 @@ class CRUDRuntimeSessionOptimizationAction(CRUDBase[RuntimeSessionOptimizationAc
             db.query(self.model)
             .filter(
                 self.model.account_id == account_id,
-                self.model.created_at >= start_date
-                if start_date is not None
-                else true(),
+                self.model.created_at >= start_date if start_date is not None else True,
+                ordinary_session_id(self.model.runtime_session_id, account_id),
                 self.model.runtime_session_id == runtime_session_id,
             )
             .order_by(self.model.created_at.desc(), self.model.id.desc())

@@ -35,9 +35,7 @@ from sqlalchemy.orm import Session, aliased, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from preloop.models import models
-from preloop.models.crud.flow_visibility import ordinary_session_id
 from preloop.models.crud.report_visibility import ordinary_usage
-from preloop.models.crud.session_supervision import _owned_sessions
 from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
 from ...services.cache_accounting import uncached_input_tokens
 from ...utils.jsonb_sanitize import sanitize_for_jsonb
@@ -2774,7 +2772,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
         identity = [
             ApiUsage.flow_id,
-            identifiable.label("identifiable"),
+            ordinary_usage(account_id).label("identifiable"),
             *[
                 case((ApiUsage.flow_id.is_(None), col)).label(col.key)
                 for col in (
@@ -3069,6 +3067,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
     ) -> list[Any]:
         """Row filter shared by the session aggregate and its key scan."""
         conditions = [
+            ordinary_usage(account_id),
             gateway_action_condition(),
             ApiUsage.account_id == account_id,
             exclude_customer_overhead_condition(),
@@ -6178,7 +6177,18 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             estimated_sum.label("estimated_cost"),
             reconciled_sum.label("reconciled_cost"),
             func.max(ApiUsage.timestamp).label("last_event_at"),
-        ).filter(window, visible)
+        ).filter(
+            ApiUsage.action_type == self.IMPORTED_USAGE_ACTION_TYPE,
+            ApiUsage.account_id == account_id,
+            ordinary_usage(account_id),
+            ApiUsage.conversation_id.isnot(None),
+            ApiUsage.timestamp >= start_date,
+            ApiUsage.timestamp < end_date,
+        )
+        if runtime_principal_id:
+            query = query.filter(ApiUsage.runtime_principal_id == runtime_principal_id)
+        if source:
+            query = query.filter(import_source == source)
         query = query.group_by(ApiUsage.conversation_id, import_source).order_by(
             func.max(ApiUsage.timestamp).desc()
         )

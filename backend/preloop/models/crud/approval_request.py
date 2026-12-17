@@ -90,74 +90,31 @@ def _sent_before_deadline(value: str | None, deadline: datetime) -> bool:
 class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
     """CRUD operations for ApprovalRequest model."""
 
-    def active_voter(
-        self, db: Session, *, account_id: UUID, user_id: UUID
-    ) -> models.User | None:
-        """Reload a decision's human membership inside the vote transaction."""
+    def get_visible(
+        self, db: Session, *, request_id: UUID, account_id: UUID, viewer_id: UUID | None
+    ) -> ApprovalRequest | None:
+        """Read a single approval within both account and consent scope."""
         return db.scalar(
-            select(models.User)
-            .join(models.Person, models.User.person_id == models.Person.id)
-            .join(models.Account, models.User.account_id == models.Account.id)
-            .where(
-                models.User.id == user_id,
-                models.User.account_id == account_id,
-                models.User.is_active.is_(True),
-                models.Person.identity_status == "active",
-                models.Account.is_active.is_(True),
+            select(self.model).where(
+                self.model.id == request_id,
+                self.model.account_id == account_id,
+                visible_approval(viewer_id),
             )
-            .execution_options(populate_existing=True)
-            .with_for_update(read=True, of=(models.User, models.Person))
         )
 
-    def workflow_routes_to(
-        self,
-        db: Session,
-        request: models.ApprovalRequest,
-        user: models.User,
-        *,
-        for_vote: bool = False,
-    ) -> bool:
-        """Check the current recipients of a workflow, independent of status.
-
-        A vote holds the route through commit. Notice delivery only reads it.
-        Escalation adds recipients once triggered. An unnamed workflow remains
-        open to account deciders.
-        """
-        if request.account_id != user.account_id or not user.is_active:
-            return False
-        query = select(models.ApprovalWorkflow).where(
-            models.ApprovalWorkflow.id == request.approval_workflow_id,
-            models.ApprovalWorkflow.account_id == request.account_id,
-        )
-        if for_vote:
-            query = query.with_for_update(read=True)
-        workflow = db.scalar(query.execution_options(populate_existing=True))
-        if workflow is None:
-            return False
-        users = list(workflow.approver_user_ids or ())
-        teams = list(workflow.approver_team_ids or ())
-        if not users and not teams:
-            return True
-        if request.escalation_triggered_at is not None:
-            users.extend(workflow.escalation_user_ids or ())
-            teams.extend(workflow.escalation_team_ids or ())
-        if user.id in users:
-            return True
-        if not teams:
-            return False
-        membership = (
-            select(models.TeamMembership.id)
-            .join(models.Team, models.Team.id == models.TeamMembership.team_id)
-            .where(
-                models.TeamMembership.user_id == user.id,
-                models.Team.id.in_(teams),
-                models.Team.account_id == request.account_id,
+    def visible_ids(
+        self, db: Session, *, ids: list[UUID], account_id: UUID, viewer_id: UUID | None
+    ) -> set[UUID]:
+        """Scope a selection before credential checks or decision processing."""
+        return set(
+            db.scalars(
+                select(self.model.id).where(
+                    self.model.id.in_(ids),
+                    self.model.account_id == account_id,
+                    visible_approval(viewer_id),
+                )
             )
-            .limit(1)
         )
-        if for_vote:
-            membership = membership.with_for_update(read=True)
-        return db.scalar(membership) is not None
 
     def _chat_receipts(self, db: Session, account_id: UUID) -> Query:
         """Join notification work to its request, within the owning account."""
@@ -668,12 +625,13 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         )
 
     def waiting_count(
-        self, db: Session, *, user: models.User, now: datetime
+        self, db: Session, *, user: models.User, viewer_id: UUID | None, now: datetime
     ) -> tuple[int, datetime | None]:
         """Return the waiting total and first expiry without fetching any rows."""
         query = self._account_query(
             db,
             account_id=str(user.account_id),
+            viewer_id=viewer_id,
             status="pending",
             now=now,
             inbox_user=user,
@@ -688,7 +646,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         db: Session,
         *,
         account_id: UUID | str,
-        visibility: ColumnElement[bool],
+        viewer_id: UUID | None = None,
         execution_id: Optional[str] = None,
         status: Optional[str] = None,
         runtime_session_id: Optional[Union[UUID, str]] = None,
@@ -712,7 +670,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         still wait on this user.
         """
         query = db.query(self.model).filter(
-            self.model.account_id == account_id, visibility
+            self.model.account_id == account_id, visible_approval(viewer_id)
         )
 
         if execution_id:
@@ -844,7 +802,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         query = self._account_query(
             db,
             account_id=account_id,
-            visibility=visible_approval(viewer_id),
+            viewer_id=viewer_id,
             execution_id=execution_id,
             status=status,
             runtime_session_id=runtime_session_id,
@@ -886,7 +844,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         query = self._account_query(
             db,
             account_id=account_id,
-            visibility=visible_approval(viewer_id),
+            viewer_id=viewer_id,
             execution_id=execution_id,
             status=status,
             runtime_session_id=runtime_session_id,
@@ -958,13 +916,13 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                     )
                 ),
             )
-            .filter(model.account_id == account_id, visible_approval(viewer_id))
+            .filter(*scope)
             .one()
         )
         tools = [
             name
             for (name,) in db.query(model.tool_name)
-            .filter(model.account_id == account_id, visible_approval(viewer_id))
+            .filter(*scope)
             .distinct()
             .order_by(model.tool_name)
             .limit(500)

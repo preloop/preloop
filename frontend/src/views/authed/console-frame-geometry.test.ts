@@ -13,6 +13,7 @@ import {
 import {
   getConsolePreferences,
   isNewConsole,
+  loadConsolePreferences,
   loadNavigation,
   setConsoleFramesAvailable,
   setNewConsole,
@@ -808,6 +809,80 @@ describe('console frame in the shell', () => {
     expect(el.shadowRoot!.querySelector('#console-main')).to.equal(main);
   });
 
+  it('resolves the account once on confirmed opt-in without moving Find', async () => {
+    let release!: (response: Response) => void;
+    const account = fetchStub
+      .withArgs(sinon.match(/account\/details$/))
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    const mask = fetchStub
+      .withArgs(sinon.match(/console\/navigation$/))
+      .callsFake(async () => consoleApi('/api/v1/console/navigation')!);
+    const el = await mount();
+    expect(account.called || mask.called).to.be.false;
+    const save = setNewConsole(true);
+    await waitUntil(() => account.called && mask.called);
+    expect(nav(el)).to.equal(null);
+    release(json({ id: 'account-1', organization_name: 'Selected account' }));
+    await save;
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
+    ).to.equal('Selected account');
+    expect(mask.callCount).to.equal(1);
+    expect(account.callCount).to.equal(1);
+  });
+
+  for (const status of [403, 404, 503]) {
+    it(`retains verified Classic access without stale preferences (${status})`, async () => {
+      choice = false;
+      const el = await mount();
+      const previous = currentConsoleSession()!;
+      const read = fetchStub.withArgs(sinon.match(/console\/me$/));
+      read.resetHistory();
+      read.resolves(new Response(null, { status }));
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: 'preloop.console.changed' })
+      );
+      await loadConsolePreferences();
+      window.dispatchEvent(new Event(LOCATION_CHANGED));
+      await el.updateComplete;
+      expect(read.callCount).to.equal(1);
+      expect(previous.cache.disposed).to.be.true;
+      expect(currentConsoleSession() === null).to.be.true;
+      expect(getConsolePreferences().scope).to.equal('');
+      expect(el.shadowRoot!.querySelector('#console-nav')).to.exist;
+      expect(el.shadowRoot!.querySelector('slot:not([name])')).to.exist;
+      expect(nav(el)).to.equal(null);
+      read.callsFake(async () => consoleApi('/api/v1/console/me')!);
+      choice = true;
+      await loadConsolePreferences();
+      await el.updateComplete;
+      expect(nav(el)).to.exist;
+      expect(
+        el.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
+      ).to.equal('Example Org');
+    });
+  }
+
+  it('does not restore access to a denied route when the preference fails', async () => {
+    fetchStub
+      .withArgs(sinon.match(/auth\/users\/me$/))
+      .callsFake(async () =>
+        json({ id: 'member-1', account_id: 'account-1', permissions: [] })
+      );
+    const el = await fixture<ConsoleShell>(
+      html`<console-shell></console-shell>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('permission-denied'));
+    fetchStub
+      .withArgs(sinon.match(/console\/me$/))
+      .resolves(new Response(null, { status: 403 }));
+    await loadConsolePreferences();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('permission-denied')).to.exist;
+    expect(el.shadowRoot!.querySelector('slot:not([name])')).to.equal(null);
+  });
+
   it('opens the drawer, makes the page inert, and returns focus on Escape', async () => {
     await setViewport({ width: 820, height: 800 });
     choice = true;
@@ -850,7 +925,7 @@ describe('console frame in the shell', () => {
     choice = true;
     let finish!: (response: Response) => void;
     const delayed = new Promise<Response>((resolve) => (finish = resolve));
-    fetchStub
+    const account = fetchStub
       .withArgs(sinon.match(/account\/details$/))
       .onFirstCall()
       .returns(delayed)
@@ -861,7 +936,7 @@ describe('console frame in the shell', () => {
     const el = await fixture<ConsoleShell>(
       html`<console-shell></console-shell>`
     );
-    await waitUntil(() => isNewConsole());
+    await waitUntil(() => account.called);
     expect(
       el.shadowRoot!.querySelector(
         'console-header,#console-nav,console-navigation'

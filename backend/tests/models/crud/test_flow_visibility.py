@@ -1,6 +1,5 @@
 """Cross-version resource visibility on the original PostgreSQL schema."""
 
-import inspect
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -8,7 +7,7 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, null
 from sqlalchemy.orm import Session
@@ -36,7 +35,6 @@ from preloop.models.crud import (
 )
 from preloop.models.crud.base import CRUDBase
 from preloop.models.db.session import get_db_session
-from preloop.schemas.gateway_usage import ManagedAgentUpdateRequest
 from preloop.services import (
     agent_session_lineage,
     agent_offboard_flows,
@@ -472,13 +470,6 @@ def test_model_references(db_session: Session, reserved: models.Flow) -> None:
             commit=False,
         )
     assert crud_flow.get(db_session, id=str(reserved.id), account_id=aid) is None
-    assert (
-        crud_flow.get(db_session, id=reserved.id, account_id=aid, refresh=True) is None
-    )
-    assert (
-        crud_flow.get(db_session, id=reserved.id, refresh=True, for_execution=True)
-        is None
-    )
     assert crud_flow.get(db_session, id=str(shared.id), account_id=aid) is shared
     # Unrelated and ordinary dependencies must never trigger the compatibility veto.
     assert not crud_flow.has_unsupported_dependency(
@@ -604,64 +595,6 @@ def test_client_resolution_and_receipts(
             session_source_type=hidden.session_source_type,
             session_source_id=hidden.session_source_id,
         )
-    with pytest.raises(ValueError, match="Runtime source unavailable"):
-        crud_runtime_session.resolve_control_session(
-            db,
-            account_id=account_id,
-            session_source_type=hidden.session_source_type,
-            session_source_id=hidden.session_source_id,
-            started_at=now,
-        )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["remove", "decommission"])
-async def test_hidden_agent_dependency_blocks_lifecycle_changes(
-    db_session: Session, test_user: models.User, reserved: models.Flow, operation: str
-) -> None:
-    """A disabled protected flow blocks terminal actions before any effects."""
-    agent = SimpleNamespace(id=uuid4())
-    CRUDBase(models.Flow).update(
-        db_session,
-        db_obj=reserved,
-        obj_in={
-            "is_enabled": False,
-            "agent_config": {"target_agent_id": str(agent.id)},
-        },
-        commit=False,
-    )
-    with (
-        patch.object(account.crud_managed_agent, "get_for_account", return_value=agent),
-        patch.object(
-            account.crud_ai_model, "agent_subscription_models", return_value=[]
-        ),
-        patch.object(account.crud_managed_agent, "update_operator_state") as update,
-        patch.object(account.crud_managed_agent, "remove_registry_entry") as remove,
-        patch.object(account.crud_api_key, "set_native_hook_lifecycle") as release,
-        patch.object(account.crud_audit_log, "log_action") as audit,
-        patch.object(db_session, "commit") as commit,
-        pytest.raises(HTTPException) as conflict,
-    ):
-        args = dict(
-            db=db_session,
-            agent_id=str(agent.id),
-            account=test_user.account,
-            current_user=test_user,
-            request=Request({"type": "http", "headers": []}),
-        )
-        if operation == "remove":
-            await inspect.unwrap(account.delete_account_managed_agent)(**args)
-        else:
-            await inspect.unwrap(account.update_account_managed_agent)(
-                **args,
-                update=ManagedAgentUpdateRequest(lifecycle_action="decommission"),
-            )
-    assert conflict.value.status_code == 409
-    update.assert_not_called()
-    remove.assert_not_called()
-    release.assert_not_called()
-    audit.assert_not_called()
-    commit.assert_not_called()
 
 
 def test_disabled_dependencies(

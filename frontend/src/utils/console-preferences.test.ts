@@ -1,6 +1,11 @@
 import { expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { invalidateApiCaches } from '../api';
+import {
+  getAccountDetails,
+  getAccountOrganization,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../api';
 import { LOCATION_CHANGED, router, type RouterCommands } from '../router';
 import {
   consoleSwitchState,
@@ -43,6 +48,7 @@ describe('console preferences', () => {
   let patches: Partial<ConsolePreferences>[];
   let allowed: Record<string, string[]>;
   beforeEach(() => {
+    invalidateApiCaches();
     localStorage.setItem('accessToken', 'synthetic');
     server = initial();
     patches = [];
@@ -74,6 +80,7 @@ describe('console preferences', () => {
     });
   });
   afterEach(async () => {
+    invalidateApiCaches();
     await setConsoleFramesAvailable(false);
     sinon.restore();
     history.replaceState(null, '', start);
@@ -282,6 +289,203 @@ describe('console preferences', () => {
       expect(await setNewConsole(true)).to.be.false;
     }
   });
+
+  function stubIdentity(): void {
+    fetch
+      .withArgs(sinon.match(/auth\/users\/me$/))
+      .callsFake(async () =>
+        json({ id: 'member', account_id: 'account', permissions: [] })
+      );
+    fetch
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () => json({ features: {} }));
+  }
+
+  it('settles once on Classic if the preference stalls and ignores even a late opt-in', async () => {
+    stubIdentity();
+    const timer = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    let release!: (response: Response) => void;
+    const read = fetch
+      .withArgs(sinon.match(/console\/me$/))
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    const boot = prepareConsoleFrame();
+    let settled = false;
+    void boot.then(() => (settled = true));
+    await timer.tickAsync(300);
+    expect(settled).to.be.false;
+    await timer.tickAsync(700);
+    expect(settled).to.be.true;
+    expect(read.firstCall.args[1].signal.aborted).to.be.true;
+    release(json({ ...server, new_console: true }));
+    await timer.tickAsync(1);
+    expect((await prepareConsoleFrame())?.profile?.id).to.equal('member');
+    expect(read.callCount).to.equal(1);
+    expect(consoleSwitchState()).to.equal('hidden');
+    expect(isNewConsole()).to.be.false;
+    expect(getConsolePreferences().scope).to.equal('');
+    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
+      .to.be.false;
+  });
+
+  it('does not activate or request a label or mask for an unavailable profile', async () => {
+    stubIdentity();
+    server.new_console = true;
+    fetch.withArgs(sinon.match(/auth\/users\/me$/)).resolves(json({}, 403));
+    await prepareConsoleFrame();
+    expect(isNewConsole()).to.be.false;
+    expect(consoleSwitchState()).to.equal('hidden');
+    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
+      .to.be.false;
+  });
+
+  it('keeps enrollment ahead of an explicit opt-in', async () => {
+    stubIdentity();
+    server.new_console = true;
+    fetch
+      .withArgs(sinon.match(/auth\/users\/me$/))
+      .resolves(
+        json({ id: 'member', account_id: 'account', enroll_only: true })
+      );
+    expect((await prepareConsoleFrame())?.profile?.enroll_only).to.be.true;
+    expect(isNewConsole()).to.be.false;
+    expect(getConsolePreferences().scope).to.equal('');
+    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
+      .to.be.false;
+  });
+
+  it('rejects a passive challenge and malformed choices without activating', async () => {
+    stubIdentity();
+    const read = fetch.withArgs(sinon.match(/console\/me$/));
+    for (const response of [
+      json({ detail: { code: 'step_up_required' } }, 401),
+      json({ ...server, new_console: 'true' }),
+      json({ ...server, new_console: true, revision: '' }),
+      json({ ...server, new_console: true, scope: '' }),
+    ]) {
+      read.resolves(response);
+      await prepareConsoleFrame();
+      expect(consoleSwitchState()).to.equal('hidden');
+      expect(isNewConsole()).to.be.false;
+      expect(getConsolePreferences().scope).to.equal('');
+      expect(localStorage.getItem('accessToken')).to.equal('synthetic');
+      await setConsoleFramesAvailable(false);
+    }
+    expect(read.callCount).to.equal(4);
+    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
+      .to.be.false;
+  });
+
+  it('lets only the replacement identity choose a frame after an interrupted boot', async () => {
+    stubIdentity();
+    let release!: (response: Response) => void;
+    const read = fetch.withArgs(sinon.match(/console\/me$/));
+    read
+      .onFirstCall()
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    read
+      .onSecondCall()
+      .resolves(json({ ...server, scope: 'second', new_console: false }));
+    const first = prepareConsoleFrame();
+    localStorage.setItem('accessToken', 'replacement');
+    window.dispatchEvent(new Event('auth-change'));
+    fetch
+      .withArgs(sinon.match(/auth\/users\/me$/))
+      .resolves(json({ id: 'other', account_id: 'second', permissions: [] }));
+    release(json({ ...server, new_console: true }));
+    expect(await first).to.equal(null);
+    expect((await prepareConsoleFrame())?.profile?.id).to.equal('other');
+    expect(read.callCount).to.equal(2);
+    expect(getConsolePreferences().scope).to.equal('second');
+    expect(isNewConsole()).to.be.false;
+    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
+      .to.be.false;
+  });
+
+  it('does not accept an opt-in under a different scope on refresh', async () => {
+    stubIdentity();
+    await prepareConsoleFrame();
+    server = { ...server, scope: 'other', new_console: true };
+    await loadConsolePreferences();
+    expect(getConsolePreferences().scope).to.equal('');
+    expect(isNewConsole()).to.be.false;
+    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
+      .to.be.false;
+  });
+
+  it('drops the old mask after switching off and back on before it arrives', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    let release!: (response: Response) => void;
+    fetch
+      .onSecondCall()
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    const previous = loadNavigation();
+    await setNewConsole(false);
+    await setNewConsole(true);
+    const current = loadNavigation();
+    release(json({ scope: 'one', permission_revision: 'old', children: {} }));
+    expect(await previous).to.equal(null);
+    expect((await current)?.permission_revision).to.equal('p1');
+    expect(getNavigation()?.permission_revision).to.equal('p1');
+  });
+
+  it('shares the verified account once with the opening page only', async () => {
+    history.replaceState({}, '', '/console/runs');
+    stubIdentity();
+    server.new_console = true;
+    const account = fetch
+      .withArgs(sinon.match(/account\/details$/))
+      .callsFake(async () =>
+        json({ id: 'account', default_runner_pool: 'pool' })
+      );
+    await Promise.all([prepareConsoleFrame(), prepareConsoleFrame()]);
+    expect((await getAccountOrganization()).default_runner_pool).to.equal(
+      'pool'
+    );
+    expect(account.callCount).to.equal(1);
+    await getAccountOrganization();
+    expect(account.callCount).to.equal(2);
+  });
+
+  for (const boundary of [
+    'path',
+    'profile',
+    'off',
+    'identity',
+    'mismatch',
+    'denied',
+    'write',
+  ]) {
+    it(`does not reuse boot account data after ${boundary}`, async () => {
+      history.replaceState({}, '', '/console/settings/account');
+      stubIdentity();
+      server.new_console = true;
+      const account = fetch.withArgs(sinon.match(/account\/details$/));
+      account.onFirstCall().resolves(
+        json(
+          {
+            id: boundary === 'mismatch' ? 'other' : 'account',
+            organization_name: 'Initial',
+          },
+          boundary === 'denied' ? 403 : 200
+        )
+      );
+      account
+        .onSecondCall()
+        .resolves(json({ id: 'account', organization_name: 'Current' }));
+      await prepareConsoleFrame();
+      if (boundary === 'path') history.replaceState({}, '', '/console/runs');
+      if (boundary === 'profile') invalidateUserProfileCache();
+      if (boundary === 'off') await setNewConsole(false);
+      if (boundary === 'write') await setShowEverything(true);
+      if (boundary === 'identity')
+        window.dispatchEvent(new Event('auth-change'));
+      expect((await getAccountDetails()).organization_name).to.equal('Current');
+      expect(account.callCount).to.equal(2);
+    });
+  }
 
   it('replays a stale pin once, keeps both pins and masks lost access', async () => {
     server.new_console = true;

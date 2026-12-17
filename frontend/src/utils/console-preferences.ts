@@ -1,11 +1,13 @@
 /** One in-memory snapshot for the current authenticated console membership. */
 import {
   ApiError,
+  clearBootAccount,
   getFeatures,
   getUserProfile,
   hasConsoleIdentity,
   getAccountDetails,
   isTokenRefresh,
+  shareBootAccount,
   type UserProfile,
   type FeaturesResponse,
 } from '../api';
@@ -81,8 +83,8 @@ const defaults: ConsolePreferences = {
   sections: {},
   home_tab: null,
 };
-export type PreferenceChange = 'preferences' | 'reset';
-type PreferenceListener = (change: PreferenceChange) => void;
+export type PreferenceReset = 'unavailable' | 'revoked';
+type PreferenceListener = (reason?: PreferenceReset) => void;
 const listeners = new Set<PreferenceListener>();
 const invalidationKey = 'preloop.console.changed';
 const FRAME_CHOICE_TIMEOUT_MS = 1000;
@@ -130,7 +132,8 @@ export function getNavigation(): ConsoleNavigation | null {
 export function consoleSwitchState():
   'hidden' | 'loading' | 'ready' | 'saving' {
   if (!framesReady) return 'hidden';
-  if (!preferences.scope) return reading ? 'loading' : 'hidden';
+  if (reading) return 'loading';
+  if (!preferences.scope) return 'hidden';
   return pending ? 'saving' : 'ready';
 }
 
@@ -142,17 +145,11 @@ export function subscribeConsolePreferences(
 }
 export { subscribeConsolePreferences as subscribe };
 
-function notify(change: PreferenceChange = 'preferences'): void {
-  listeners.forEach((listener) => listener(change));
+function notify(reason?: PreferenceReset): void {
+  listeners.forEach((listener) => listener(reason));
 }
 
-function clearNavigation(): void {
-  navigation = null;
-  projecting = initialMask = undefined;
-}
-
-function reset(change: PreferenceChange = 'reset'): void {
-  prepared = undefined;
+function reset(reason: PreferenceReset = 'revoked'): void {
   identity.abort();
   identity = new AbortController();
   preferences = defaults;
@@ -163,99 +160,87 @@ function reset(change: PreferenceChange = 'reset'): void {
   writes = Promise.resolve();
   stale = pending = false;
   version++;
-  notify(change);
+  notify(reason);
 }
 
 interface ConsoleFrame {
   profile: UserProfile | null;
   profileDenied: boolean;
   features: FeaturesResponse | null;
+}
+
+interface FrameAccount {
   accountName: string;
   memberships?: Membership[] | null;
 }
 
-/** Start the three identity reads and the account label in the same turn.
- * The router and the shell share this one boot, including an older server's
- * missing preference. No credential or display choice goes into storage.
- */
-async function readFrame(): Promise<ConsoleFrame> {
-  // Start the passive authorization read alongside the choice. Only a
-  // matching new-frame scope may consume it, once, via loadNavigation.
-  const { signal } = identity;
-  const signedIn = localStorage.getItem('accessToken');
-  const mask = signedIn ? fetchConsoleNavigation(signal) : undefined;
-  // A slow preference must not leave the speculative read unhandled.
-  void mask?.catch(() => undefined);
-  const account = signedIn
-    ? getAccountDetails({ passive: true }).catch(() => null)
-    : null;
-  let profileDenied = false;
-  const [user, features] = await Promise.all([
-    getUserProfile().catch((error: unknown) => {
-      profileDenied = error instanceof ApiError && error.status === 403;
-      return null;
-    }),
-    getFeatures().catch(() => null),
-    setConsoleFramesAvailable(true),
-  ]);
-  const profile = user?.enroll_only || hasConsoleIdentity(user) ? user : null;
-  if (signal.aborted || !profile || profile.enroll_only)
-    return { profile, profileDenied, features, accountName: '' };
+let account: FrameAccount | undefined;
 
-  // The Overview manifest includes private rows. Classic still needs it,
-  // but only after verifying membership, alongside the passive choice read.
-  beginOverviewShell();
-  await setConsoleFramesAvailable(true);
-  if (signal.aborted || !isNewConsole())
-    return { profile, profileDenied, features, accountName: '' };
-
-  // Hand the first read to loadNavigation even if it settles before the
-  // account label. The shell still handles denial and checks the scope.
-  if (!projecting && !initialMask) {
-    initialMask = fetchConsoleNavigation(signal);
-    void initialMask.catch(() => undefined);
-  }
-  const account = await readFrameAccount(
-    profile.account_id,
-    features?.features?.multi_account === true
-  );
-  return { profile, profileDenied, features, ...account };
+export function getFrameAccount(): FrameAccount | undefined {
+  return isNewConsole() ? account : undefined;
 }
 
-/** Resolve the new frame's label on direct entry or an in-place opt-in. */
-export async function readFrameAccount(
-  accountId: string,
-  multiAccount: boolean
-): Promise<Pick<ConsoleFrame, 'accountName' | 'memberships'>> {
-  const account = getAccountDetails({ passive: true }).catch(() => null);
-  // A membership label can differ from the organization name. Warm the
-  // optional control and pass its single authorized read into the first render.
-  let memberships: Membership[] | null | undefined;
-  if (multiAccount) {
+function clearNavigation(): void {
+  clearBootAccount();
+  navigation = null;
+  projecting = initialMask = undefined;
+  account = undefined;
+}
+
+/** Read the label before publishing the new frame, including an in-place switch. */
+async function readAccount(
+  profile: UserProfile,
+  multi: boolean,
+  signal: AbortSignal
+): Promise<FrameAccount> {
+  const accountId = profile.account_id;
+  if (multi) {
     const [rows, control] = await Promise.all([
       import('../hierarchy-api')
-        .then((api) => api.getMemberships())
+        .then((api) => {
+          signal.throwIfAborted();
+          return api.getMemberships();
+        })
         .catch(() => []),
       import('../views/authed/hierarchy/account-switcher').catch(() => null),
     ]);
-    memberships =
-      control && rows.some((row) => row.account_id === accountId) ? rows : null;
+    const member =
+      Array.isArray(rows) && rows.find((row) => row.account_id === accountId);
+    if (control && member)
+      return {
+        accountName: member.account_name || 'Account',
+        memberships: rows,
+      };
   }
-  const details = memberships ? null : await account;
-  const memberName = memberships?.find(
-    (row) => row.account_id === accountId
-  )?.account_name;
+  signal.throwIfAborted();
+  const details = await getAccountDetails({ passive: true }).catch(() => null);
+  signal.throwIfAborted();
+  if (details && !preferences.scope) shareBootAccount(profile, details);
   const name =
     details?.id === accountId && typeof details.organization_name === 'string'
       ? details.organization_name.trim()
-      : undefined;
+      : '';
   return {
-    memberships,
-    accountName: memberName || name || 'Account',
+    accountName: name || 'Account',
+    memberships: multi ? null : undefined,
   };
 }
 
-let boot: Promise<ConsoleFrame> | undefined;
+interface FrameReads {
+  profile: Promise<UserProfile | null>;
+  features: Promise<FeaturesResponse | null>;
+  choice: Promise<void>;
+}
+
+/** The router and shell share the same identity and optional preference reads. */
+function readFrame(): FrameReads {
+  const profile = getUserProfile().catch(() => null);
+  const features = getFeatures().catch(() => null);
+  const choice = setConsoleFramesAvailable(true);
+  return { profile, features, choice };
+}
+
+let boot: FrameReads | undefined;
 
 /** A deliberate retry replaces the failed boot without changing the saved frame. */
 export function invalidateConsoleFrame(): void {
@@ -265,10 +250,44 @@ export function invalidateConsoleFrame(): void {
 /** Resolve once per identity. Discard a superseded read even if fetch ignored abort. */
 export async function prepareConsoleFrame(): Promise<ConsoleFrame | null> {
   const attempt = (boot ??= readFrame());
-  const data = await attempt;
+  const [profile, features] = await Promise.all([
+    attempt.profile,
+    attempt.features,
+    attempt.choice,
+  ]);
   if (attempt !== boot) return null;
   if (stale && !pending && !legacyTarget()) await loadConsolePreferences();
-  return attempt === boot ? data : null;
+  return attempt === boot ? { profile, features } : null;
+}
+
+/** Only an acknowledged opt-in for the current member can warm the new header. */
+async function prepareChoice(
+  data: ConsolePreferences,
+  signal: AbortSignal
+): Promise<void> {
+  const frame = boot;
+  if (!frame) return;
+  const profile = await frame.profile;
+  signal.throwIfAborted();
+  if (!profile?.id || !profile.account_id || profile.enroll_only) {
+    reset();
+    return;
+  }
+  if (data.new_console !== true || isNewConsole()) return;
+  const mask = fetchConsoleNavigation(signal);
+  // loadNavigation consumes the result once, after checking the active scope.
+  // A fast rejection may arrive before the account control is ready.
+  void mask.catch(() => undefined);
+  const features = await frame.features;
+  signal.throwIfAborted();
+  const label = await readAccount(
+    profile,
+    features?.features?.multi_account === true,
+    signal
+  );
+  signal.throwIfAborted();
+  initialMask = mask;
+  account = label;
 }
 
 /** The shared shell opts in only once it can render BOTH frames. */
@@ -281,6 +300,32 @@ export function setConsoleFramesAvailable(ready: boolean): Promise<void> {
   return ready ? loadConsolePreferences() : Promise.resolve();
 }
 
+/** Leave time for the Classic route to load when an optional endpoint stalls. */
+const PREFERENCE_WAIT_MS = 500;
+
+async function readChoice(
+  identitySignal: AbortSignal
+): Promise<ConsolePreferences | null> {
+  const controller = new AbortController();
+  const abort = (): void => controller.abort();
+  identitySignal.addEventListener('abort', abort, { once: true });
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      fetchConsolePreferences(controller.signal),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => {
+          controller.abort();
+          reject(controller.signal.reason);
+        }, PREFERENCE_WAIT_MS);
+      }),
+    ]);
+  } finally {
+    window.clearTimeout(timer);
+    identitySignal.removeEventListener('abort', abort);
+  }
+}
+
 /** Await alongside identity on boot. A missing or unreachable server starts old. */
 export function loadConsolePreferences(): Promise<void> {
   if (reading) return reading;
@@ -290,57 +335,40 @@ export function loadConsolePreferences(): Promise<void> {
   }
   const { signal } = identity;
   const start = version;
-  // Bound boot and Classic invalidations. Only a mounted new frame can
-  // retain its verified choice through a transient refresh failure.
-  const needsChoice = !prepared || !isNewConsole();
-  let timer: number | undefined;
-  const choice = fetchConsolePreferences(signal);
-  const result = needsChoice
-    ? Promise.race([
-        choice,
-        new Promise<null>((resolve) => {
-          timer = window.setTimeout(
-            () => resolve(null),
-            FRAME_CHOICE_TIMEOUT_MS
-          );
-        }),
-      ])
-    : choice;
-  reading = result
-    .then((data) => {
+  stale = false;
+  reading = readChoice(signal)
+    .then(async (data) => {
       if (signal.aborted || start !== version) return;
       if (
-        typeof data?.scope !== 'string' ||
-        !data.scope.trim() ||
+        !data ||
+        typeof data.scope !== 'string' ||
+        !data.scope ||
         typeof data.revision !== 'string' ||
-        !data.revision.trim() ||
-        (data.new_console !== null && typeof data.new_console !== 'boolean')
+        !data.revision ||
+        !Array.isArray(data.revealed) ||
+        !(data.new_console === null || typeof data.new_console === 'boolean')
       ) {
-        reset('preferences');
+        reset('unavailable');
         return;
       }
       if (preferences.scope && preferences.scope !== data.scope) {
         reset();
-        preferences = data;
-        notify();
         return;
       }
-      if (!preferences.scope)
-        initialViews = location.pathname + location.search;
-      if (!data.impersonating || preferences.scope !== data.scope)
-        preferences = data;
+      if (data.impersonating && preferences.scope === data.scope) return;
+      await prepareChoice(data, signal);
+      if (signal.aborted || start !== version) return;
+      preferences = data;
       if (!isNewConsole()) clearNavigation();
-      stale = false;
-      version++;
     })
     .catch((error: unknown) => {
       if (signal.aborted || start !== version) return;
       if (error instanceof ApiError && error.status === 401) reset();
       else if (
-        needsChoice ||
+        !isNewConsole() ||
         (error instanceof ApiError && error.status === 403)
       )
-        reset('preferences');
+        reset('unavailable');
     })
     .finally(() => {
       window.clearTimeout(timer);
@@ -360,10 +388,9 @@ export function loadNavigation(): Promise<ConsoleNavigation | null> {
   const { signal } = identity;
   const read = initialMask ?? fetchConsoleNavigation(signal);
   initialMask = undefined;
-  const attempt: Promise<ConsoleNavigation | null> = read
+  const request = read
     .then((data) => {
-      if (signal.aborted || projecting !== attempt || !isNewConsole())
-        return null;
+      if (projecting !== request || !isNewConsole()) return null;
       if (!data || data.scope !== preferences.scope) {
         reset();
         // A mask from another scope means this person moved (for example in
@@ -381,16 +408,16 @@ export function loadNavigation(): Promise<ConsoleNavigation | null> {
       return data;
     })
     .catch((error: unknown) => {
-      if (signal.aborted || projecting !== attempt) return null;
+      if (projecting !== request) return null;
       if (error instanceof ApiError && [401, 403].includes(error.status))
         reset();
       throw error;
     })
     .finally(() => {
-      if (projecting === attempt) projecting = undefined;
+      if (projecting === request) projecting = undefined;
     });
-  projecting = attempt;
-  return attempt;
+  projecting = request;
+  return request;
 }
 
 function merge(
@@ -522,6 +549,10 @@ export function updateConsolePreferences(
         new_console: preferences.new_console,
         pins: undefined,
       };
+    }
+    if (saved.new_console === true && !isNewConsole()) {
+      await prepareChoice(saved, signal);
+      signal.throwIfAborted();
     }
     preferences = saved;
     if (!isNewConsole()) clearNavigation();
@@ -719,9 +750,12 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
 window.addEventListener('auth-change', (event) => {
   // A token refresh is the same person: keep the frame and the snapshot.
   if (isTokenRefresh(event)) return;
+  const hadFrame = !!boot;
   boot = undefined;
   reset();
-  if (framesReady) void loadConsolePreferences();
+  // The router or mounted shell starts the replacement frame with its own
+  // identity reads. Only a standalone switch needs a separate refresh.
+  if (framesReady && !hadFrame) void loadConsolePreferences();
 });
 window.addEventListener('storage', (event) => {
   if (event.key === invalidationKey && !preferences.impersonating) stale = true;

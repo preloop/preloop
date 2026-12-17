@@ -605,9 +605,8 @@ class TestWebSocketManager:
         account, flow, execution = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
         await manager.connect_with_account(mock_websocket, str(account))
         data = {
-            "type": "execution_update",
-            "execution_id": str(execution),
-            "account_id": str(account),
+            "type": "update",
+            "request_id": "request_123",
             "status": "running",
             "logs": [{"message": "Step 1 complete"}, {"message": "Step 2 started"}],
         }
@@ -832,8 +831,7 @@ class TestNatsConsumer:
 
         # Message without execution_id
         test_message = {"message": "No execution ID", "level": "INFO"}
-        mock_msg = MagicMock()
-        mock_msg.subject = "flow-updates.example"
+        mock_msg = MagicMock(subject="flow-updates.example")
         mock_msg.data.decode.return_value = json.dumps(test_message)
 
         with patch(
@@ -843,7 +841,7 @@ class TestNatsConsumer:
 
             # persist should not be called (no execution_id)
             assert not mock_persist.called
-            # A missing route must never become a global broadcast.
+            # An unscoped execution frame has no global audience.
             mock_ws.send_text.assert_not_awaited()
 
         # Clean up
@@ -920,8 +918,7 @@ class TestAdminAlertSupervision:
         mock_nc.subscribe = mock_subscribe
         consumer_task = asyncio.create_task(nats_consumer(manager))
         await asyncio.sleep(0.1)
-        mock_msg = MagicMock()
-        mock_msg.subject = "flow-updates.example"
+        mock_msg = MagicMock(subject="flow-updates.example")
         mock_msg.data.decode.return_value = json.dumps(
             {"account_id": "acct-1", "execution_id": "example"}
         )
