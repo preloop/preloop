@@ -18,6 +18,9 @@ from .issue_compliance_result import issue_compliance_result
 from .tracker import visible_projects, work_page
 
 
+CLOSED_STATES = ("closed", "done", "resolved", "completed")
+
+
 def _key_prefixes(slug: str, meta: Optional[Dict[str, Any]]) -> set[str]:
     """Return every prefix the project's synced issue keys may carry.
 
@@ -120,9 +123,8 @@ class CRUDIssue(CRUDBase[Issue]):
     ) -> Issue:
         """Write provider timestamps exactly, bypassing ``updated_at`` onupdate.
 
-        Only ``created_at``, ``updated_at`` and ``last_updated_external`` are
-        written; an unchanged ``updated_at`` would otherwise be restamped with
-        the current time by the column's ``onupdate``.
+        Keep the original update time when adding a missing close date.
+        Otherwise the column's ``onupdate`` would stamp the current time.
 
         Args:
             db: Database session. The method commits.
@@ -132,7 +134,7 @@ class CRUDIssue(CRUDBase[Issue]):
         Returns:
             The refreshed issue.
         """
-        allowed = {"created_at", "updated_at", "last_updated_external"}
+        allowed = {"created_at", "updated_at", "last_updated_external", "closed_at"}
         row = {key: value for key, value in values.items() if key in allowed}
         if row:
             db.execute(
@@ -680,6 +682,19 @@ class CRUDIssue(CRUDBase[Issue]):
     def update(self, db: Session, *, db_obj: Issue, obj_in: Dict) -> Optional[Issue]:
         """Update issue and optionally sync to tracker."""
         values = dict(obj_in)
+        # A comment on an already closed issue must not move its delivery
+        # date. Older rows use their first known provider update as a proxy.
+        if str(values.get("status", db_obj.status)).lower() not in CLOSED_STATES:
+            values.update(closed_at=None, closed_observed_at=None)
+        elif db_obj.status.lower() in CLOSED_STATES:
+            if not db_obj.closed_at and not db_obj.closed_observed_at:
+                values["closed_observed_at"] = (
+                    db_obj.last_updated_external or db_obj.updated_at
+                )
+        elif not values.get("closed_at"):
+            values["closed_observed_at"] = values.get(
+                "last_updated_external"
+            ) or datetime.now(timezone.utc).replace(tzinfo=None)
         if "meta_data" in values:
             # A webhook may have loaded this row before the writer committed
             # its receipt. Serialize metadata merges against the latest row.
@@ -700,6 +715,12 @@ class CRUDIssue(CRUDBase[Issue]):
         """Update issue status and optionally sync to tracker."""
         issue = self.get(db, id=id)
         if issue:
+            if status.lower() not in CLOSED_STATES:
+                issue.closed_at = issue.closed_observed_at = None
+            elif issue.status.lower() not in CLOSED_STATES:
+                issue.closed_observed_at = datetime.now(timezone.utc).replace(
+                    tzinfo=None
+                )
             issue.status = status
 
             if sync_to_tracker and issue.external_id:

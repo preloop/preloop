@@ -9,7 +9,8 @@ export default {
   },
   "delivery": {
     "range": "24h 7d 30d 1y",
-    "kind": "pull_request merge_request review artifact issue outcome",
+    "kind": "pull_request merge_request review artifact issue outcome tool session approval",
+    "measure": "recorded definition",
     "outcome_id": "@outcome"
   },
   "objects": {

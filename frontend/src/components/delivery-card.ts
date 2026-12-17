@@ -74,7 +74,7 @@ export class DeliveryCard extends LitElement {
    */
   @property({ type: String }) timeRange = '';
   /**
-   * Where the person manages delivery (reports and their schedule), when
+   * Where the person manages the account delivery definition, when
    * they may. Shown beside the title like Manage compliance.
    */
   @property({ type: String }) manageHref: string | null = null;

@@ -41,6 +41,7 @@ export function consolePage(
   switch (owner) {
     case 'home':
       if (legacy === '') page.title = 'Home';
+      if (legacy === 'delivery') page.title = 'What counts as delivery?';
       break;
     case 'inbox':
       if (legacy === 'attention') page.title = 'Inbox';
