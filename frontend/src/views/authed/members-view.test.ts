@@ -370,6 +370,7 @@ describe('members-view', () => {
       ...skeleton.shadowRoot!.querySelectorAll<HTMLAnchorElement>('.more a'),
     ];
     expect(more.map((a) => a.textContent)).to.deep.equal([
+      'Invite several people',
       'Create a member account',
       'Pending invitations',
       'Invitation history',
@@ -431,6 +432,54 @@ describe('members-view', () => {
     expect(
       skeleton.shadowRoot!.activeElement?.matches('.more summary')
     ).to.equal(true);
+    localStorage.removeItem('accessToken');
+  });
+
+  it('opens Invite several people from More and clears it on scope loss', async () => {
+    localStorage.setItem('accessToken', 't');
+    session(['view_users']);
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(page())));
+    let el = await mount();
+    let skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
+    expect(
+      [...skeleton.shadowRoot!.querySelectorAll('.more a')].map(
+        (a) => a.textContent
+      )
+    ).to.not.include('Invite several people');
+    el.remove();
+    fetch.resetHistory();
+
+    const cache = new ConsoleReadCache(scope);
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_users', 'invite_users'],
+      cache,
+    });
+    el = await mount();
+    skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
+    [...skeleton.shadowRoot!.querySelectorAll<HTMLAnchorElement>('.more a')]
+      .find((a) => a.textContent === 'Invite several people')!
+      .click();
+    await el.updateComplete;
+    const several = el.shadowRoot!.querySelector('invite-several')!;
+    expect(several.open).to.equal(true);
+    const area = several.shadowRoot!.querySelector('textarea')!;
+    area.value = 'one@example.com';
+    area.dispatchEvent(new Event('input'));
+    // Nothing about the typed address leaves the page.
+    expect(
+      fetch.getCalls().some((c) => String(c.args[0]).includes('example.com'))
+    ).to.equal(false);
+    cache.dispose();
+    await el.updateComplete;
+    await several.updateComplete;
+    // The dialog leaves with the scope and forgets the draft.
+    expect(
+      el.shadowRoot!.querySelector('invite-several')?.open ?? false
+    ).to.equal(false);
+    expect((several as unknown as { text: string }).text).to.equal('');
     localStorage.removeItem('accessToken');
   });
 
