@@ -3533,7 +3533,12 @@ describe('ToolsView – suggested rules', () => {
   });
 
   it('refreshes the server menu preview after a stale hint rejection', async () => {
-    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'connected',
+      },
+    ];
     tools = [
       { ...makeTool('srv-1', 'list_records'), read_only_hint: true },
       { ...makeTool('srv-1', 'update_record'), read_only_hint: false },
@@ -3550,12 +3555,16 @@ describe('ToolsView – suggested rules', () => {
     expect(dialog.textContent).to.contain('Reads run, writes need approval');
     const saveUrl = '/api/v1/mcp-servers/srv-1/rule-suggestions/save';
     const save = fetchStub.withArgs(saveUrl);
-    save.onFirstCall().resolves(
-      new Response(JSON.stringify({ detail: 'The read-only hints changed.' }), {
-        status: 400,
-      })
-    );
-    tools[0].read_only_hint = undefined;
+    save.onFirstCall().callsFake(async () => {
+      // Discovery changes between the final client read and the server check.
+      tools[0].read_only_hint = undefined;
+      return new Response(
+        JSON.stringify({ detail: 'The read-only hints changed.' }),
+        {
+          status: 400,
+        }
+      );
+    });
     accessButton(dialog, 'Apply preset').click();
     await waitUntil(
       () => dialog.querySelector('[role=alert]') && !(el as any).accessSaving
@@ -3573,7 +3582,12 @@ describe('ToolsView – suggested rules', () => {
   });
 
   it('keeps existing blocks and conditional rules out of a blanket change', async () => {
-    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'connected',
+      },
+    ];
     tools = [
       {
         ...makeTool('srv-1', 'list_records'),
@@ -3751,11 +3765,13 @@ describe('ToolsView – suggested rules', () => {
       return { el, done };
     }
 
-    afterEach(() => {
+    afterEach(async () => {
       resetConfirmDialogForTests();
-      document
-        .querySelectorAll('sl-alert[variant]')
-        .forEach((alert) => alert.remove());
+      // Shoelace removes each toast itself after the hide animation.
+      for (const alert of document.body.querySelectorAll('sl-alert')) {
+        await waitUntil(() => alert.open || !alert.isConnected);
+        if (alert.isConnected) await alert.hide();
+      }
     });
 
     it('explains the replacement and uploads nothing until confirmed', async () => {
@@ -3883,6 +3899,340 @@ describe('ToolsView – suggested rules', () => {
         toast?.querySelector('[data-toast-action]')?.textContent
       ).to.contain('Preview on Policies');
     });
+  });
+
+  function customInventory() {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z', 'Records'),
+        auth_type: 'none',
+        last_scan_at: '2026-02-01T00:00:00Z',
+      },
+    ];
+    tools = [
+      {
+        ...makeTool('srv-1', 'update_record'),
+        read_only_hint: true,
+        access_rules: [
+          { id: 'hold', action: 'require_approval', is_enabled: true },
+        ],
+      },
+      { ...makeTool('srv-1', 'list_records'), read_only_hint: false },
+      makeTool('srv-1', 'get_unknown'),
+    ];
+  }
+
+  const presetItem = (el: ToolsView) =>
+    el
+      .shadowRoot!.querySelector('tools-editor-component')
+      ?.shadowRoot!.querySelector<HTMLElement>('[data-action="read-preset"]');
+
+  async function returnToPreset(el: ToolsView) {
+    await waitUntil(() => presetItem(el), 'No direct preset action');
+    presetItem(el)!.click();
+    await waitUntil(() => accessDialog(el)?.querySelector('.read-preset'));
+    return accessDialog(el)!;
+  }
+
+  it('returns to the full custom split without mounting suggestions or writing', async () => {
+    customInventory();
+    tools[0].in_tool_sets = true;
+    tools[1].in_tool_sets = false;
+    tools[2].in_tool_sets = false;
+    tools.push({ ...makeTool('srv-1', 'unavailable'), is_supported: false });
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !(el as any).toolsContextLoading);
+    (el as any).filters = { ...(el as any).filters, query: 'update_record' };
+    await el.updateComplete;
+    fetchStub.resetHistory();
+    const dialog = await returnToPreset(el);
+    const groups = dialog.querySelectorAll('details');
+    expect(groups[0].textContent).to.contain('update_record');
+    expect(groups[1].textContent).to.contain('Need approval (2)');
+    expect(groups[1].textContent).to.contain('list_records');
+    expect(groups[1].textContent).to.contain('get_unknown');
+    expect(groups[2].textContent).to.contain('Existing rules to replace (1)');
+    expect(dialog.textContent).not.to.contain('unavailable');
+    expect(el.shadowRoot!.querySelector('server-rule-suggestions')).to.be.null;
+    accessButton(dialog, 'Cancel').click();
+    await el.updateComplete;
+    expect(accessDialog(el)).not.to.exist;
+    expect(
+      fetchStub
+        .getCalls()
+        .filter(
+          ({ args }) =>
+            args[1]?.method === 'POST' || String(args[0]).includes('ai-models')
+        )
+    ).to.be.empty;
+    const second = await returnToPreset(el);
+    second.dispatchEvent(new CustomEvent('sl-request-close'));
+    await el.updateComplete;
+    expect(accessDialog(el)).not.to.exist;
+    const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
+    expect(
+      editor.shadowRoot!.activeElement?.getAttribute('data-server-actions')
+    ).to.equal('srv-1');
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('uses only boolean hints on the server detail page and retries a refused save explicitly', async () => {
+    customInventory();
+    window.history.replaceState({}, '', '?tab=mcp&server=srv-1');
+    tools[0].read_only_hint = 'true';
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    expect(dialog.textContent).to.contain('Run without approval (0)');
+    expect(dialog.textContent).to.contain('Need approval (3)');
+    failSave = true;
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(
+      () => dialog.querySelector('[role=alert]') && !(el as any).accessSaving
+    );
+    expect(suggestionCalls()).to.have.length(1);
+    failSave = false;
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => !accessDialog(el));
+    expect(suggestionCalls()).to.have.length(2);
+    tools[1].read_only_hint = null;
+    await (el as any).loadData();
+    await el.updateComplete;
+    expect(presetItem(el)).not.to.exist;
+  });
+
+  it('hides the preset for shared, unscanned and inactive servers', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const server = servers[0];
+    for (const change of [
+      { is_shared: true },
+      { read_only: true },
+      { status: 'error' },
+      { last_scan_at: null },
+      { auth_type: 'oauth' },
+      { auth_type: 'oauth', connection_state: 'connecting' },
+    ]) {
+      servers = [{ ...server, ...change }];
+      await (el as any).loadData();
+      await el.updateComplete;
+      expect(presetItem(el)).not.to.exist;
+    }
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('checks enabled names and rule identities before one intentional save and readback', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    tools[0].access_rules[0].id = 'replacement';
+    tools.push(makeTool('srv-1', 'late_tool'));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(
+      () =>
+        dialog.querySelector('[role=alert]') &&
+        dialog.textContent?.includes('late_tool')
+    );
+    expect(suggestionCalls()).to.be.empty;
+    const apply = accessButton(dialog, 'Apply preset');
+    apply.click();
+    apply.click();
+    await waitUntil(() => !accessDialog(el));
+    expect(suggestionCalls()).to.have.length(1);
+    const [save] = suggestionCalls();
+    expect(JSON.parse(save.args[1].body)).to.deep.equal({
+      read_only_preset: true,
+      expected_rules: {
+        update_record: { id: 'replacement', action: 'require_approval' },
+        list_records: null,
+        get_unknown: null,
+        late_tool: null,
+      },
+      rules: tools.map(({ name }, i) => ({
+        tool: name,
+        action: i ? 'require_approval' : 'allow',
+      })),
+    });
+    expect(
+      fetchStub.withArgs('/api/v1/tools/summary').lastCall.calledAfter(save)
+    ).to.be.true;
+  });
+
+  it('blocks disabled and multiple rules even when the visible rule allows', async () => {
+    customInventory();
+    const blanket = { id: 'rule', action: 'allow', is_enabled: true };
+    tools[1].access_rules = [{ ...blanket, is_enabled: false }];
+    tools[2].access_rules = [blanket, { ...blanket, id: 'another' }];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    expect(dialog.textContent).to.contain('Existing rules to review (2)');
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('withholds the strict split after losing discovery or direct write authority', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    Object.assign(servers[0], {
+      auth_type: 'oauth',
+      connection_state: 'disconnected',
+      member_connection_state: 'connected',
+    });
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(
+      () => !dialog.querySelector('.read-preset') && !(el as any).refreshing
+    );
+    expect(presetItem(el)).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
+    servers[0].connection_state = 'connected';
+    for (const permissions of [['manage_tools'], ['manage_policies'], []]) {
+      invalidateApiCaches();
+      fetchStub
+        .withArgs('/api/v1/auth/users/me')
+        .callsFake(async () => Response.json({ id: 'user-1', permissions }));
+      await (el as any).loadData();
+      await el.updateComplete;
+      expect(presetItem(el)).not.to.exist;
+      expect(el.shadowRoot!.querySelector('.read-preset')).not.to.exist;
+    }
+  });
+
+  for (const change of [
+    { id: 'other' },
+    { id: 'user-1', account_id: 'other' },
+    { id: 'user-1', permissions: ['manage_tools'] },
+  ]) {
+    it(`discards the open preset after a profile change ${JSON.stringify(change)}`, async () => {
+      customInventory();
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const dialog = await returnToPreset(el);
+      fetchStub
+        .withArgs('/api/v1/auth/users/me')
+        .callsFake(async () => Response.json(change));
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(() => !accessDialog(el));
+      expect(suggestionCalls()).to.be.empty;
+    });
+  }
+
+  it('keeps inspection available without requesting suggestions for an annotated discovery', async () => {
+    customInventory();
+    tools[0].free_form_code = true;
+    fetchStub
+      .withArgs('/api/v1/mcp-servers/srv-1/catalog-entry')
+      .callsFake(async () => Response.json({ code_mode: true }));
+    rememberRuleSuggestions('srv-1');
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => (el as any).codeModeServerId);
+    await el.updateComplete;
+    const dialog = accessDialog(el)!;
+    expect(dialog.querySelector('.read-preset')).to.exist;
+    expect(suggestionCalls()).to.be.empty;
+    accessButton(dialog, 'Review code inspection').click();
+    await waitUntil(() => dialog.querySelector('code-rule-presets'));
+    expect(suggestionCalls()).to.have.length(1);
+    expect(JSON.parse(suggestionCalls()[0].args[1].body).code_tool).to.equal(
+      'update_record'
+    );
+  });
+
+  it('allows cancellation and ignores a pending check after the session changes', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    for (const cancel of ['close', 'auth']) {
+      const dialog = await returnToPreset(el);
+      let finish!: (response: Response) => void;
+      fetchStub
+        .withArgs('/api/v1/tools/summary')
+        .onCall(fetchStub.withArgs('/api/v1/tools/summary').callCount)
+        .returns(
+          new Promise<Response>((resolve) => {
+            finish = resolve;
+          })
+        );
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(() => (el as any).checkingPreset);
+      if (cancel === 'close')
+        dialog.dispatchEvent(new CustomEvent('sl-request-close'));
+      else window.dispatchEvent(new Event('auth-change'));
+      finish(Response.json(tools));
+      await waitUntil(() => !(el as any).checkingPreset);
+      expect(accessDialog(el)).not.to.exist;
+      expect(suggestionCalls()).to.be.empty;
+    }
+  });
+
+  it('requires a new review after a failed server load and a missing target', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const list = fetchStub.withArgs('/api/v1/mcp-servers');
+    list.onCall(list.callCount).resolves(new Response('{}', { status: 503 }));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => accessButton(dialog, 'Reload tools'));
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
+    accessButton(dialog, 'Reload tools').click();
+    await waitUntil(() => accessButton(dialog, 'Apply preset'));
+    servers = [];
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => dialog.textContent?.includes('no longer available'));
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('reloads a failed readback without resubmitting the batch', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const list = fetchStub.withArgs('/api/v1/mcp-servers');
+    list
+      .onCall(list.callCount + 1)
+      .resolves(new Response('{}', { status: 503 }));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => accessButton(dialog, 'Reload tools'));
+    expect(dialog.textContent).to.contain('Preset saved');
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    accessButton(dialog, 'Reload tools').click();
+    await waitUntil(() => !accessDialog(el));
+    expect(suggestionCalls()).to.have.length(1);
+  });
+
+  it('never retries a preset under another session after a 401', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const save = fetchStub.withArgs(
+      '/api/v1/mcp-servers/srv-1/rule-suggestions/save'
+    );
+    save.onFirstCall().callsFake(async () => {
+      localStorage.setItem('accessToken', 'other-session');
+      return new Response('{}', { status: 401 });
+    });
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => save.called && !(el as any).accessSaving);
+    expect(save.callCount).to.equal(1);
+  });
+
+  it('rejects a partial inventory and a failed workflow lookup', async () => {
+    customInventory();
+    servers[0].tool_count = tools.length;
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const workflows = fetchStub.withArgs('/api/v1/approval-workflows');
+    workflows
+      .onCall(workflows.callCount)
+      .resolves(new Response('{}', { status: 503 }));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => accessButton(dialog, 'Reload tools'));
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
+    tools.pop();
+    accessButton(dialog, 'Reload tools').click();
+    await waitUntil(() => !(el as any).refreshing);
+    await el.updateComplete;
+    expect(accessButton(dialog, 'Apply preset')).not.to.exist;
+    expect(suggestionCalls()).to.be.empty;
   });
 });
 
