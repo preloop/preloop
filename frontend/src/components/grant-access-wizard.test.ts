@@ -1,5 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import {
   applyGrant,
   emptyDraft,
@@ -111,6 +113,16 @@ function stubApi(fail: Record<string, number> = {}): Call[] {
         proposed: 'Support',
       });
     if (path === '/effective-access/samples') return json({ samples: [] });
+    if (path === '/tool-sets/mine')
+      return json({ can_manage: true, assignments: [] });
+    if (path === '/tool-sets/directory')
+      return json(
+        url.searchParams.has('count')
+          ? { matched: 0, total: 0 }
+          : { items: [], nextCursor: null }
+      );
+    if (path === '/tools/summary') return json(TOOLS);
+    if (path === '/mcp-servers') return json([{ id: 'desk', name: 'Desk' }]);
     if (path === '/tool-sets/callers')
       return json([
         {
@@ -264,6 +276,47 @@ describe('Grant access adapter', () => {
     expect(mutations(calls)).to.deep.equal([
       'PUT /tool-sets/principals/users/u-1',
     ]);
+  });
+
+  it('stops before adding a role if the form closes during the read', async () => {
+    const calls = stubApi();
+    const result = await applyGrant(
+      { ...emptyDraft('person', SET.id), memberId: 'u-1', roleId: 'r-dev' },
+      SET,
+      undefined,
+      {
+        revision: 'checked',
+        current: () => !calls.some((c) => c.path.endsWith('/roles')),
+      }
+    );
+    expect(result.error).to.contain('Access changed');
+    expect(mutations(calls)).to.deep.equal([
+      'PUT /tool-sets/principals/users/u-1',
+    ]);
+  });
+
+  it('withholds a late credential and limits cleanup to the issuing account', async () => {
+    const calls = stubApi();
+    for (const same of [true, false]) {
+      calls.length = 0;
+      const result = await applyGrant(
+        { ...emptyDraft('agent', SET.id), agentId: 'a-1' },
+        SET,
+        undefined,
+        {
+          revision: 'checked',
+          current: () => !calls.some((c) => c.path.endsWith('/credentials')),
+          sameSession: () => same,
+        }
+      );
+      expect(result.token).to.be.undefined;
+      expect(result.error).to.contain('Access changed');
+      expect(mutations(calls)).to.deep.equal([
+        'PUT /tool-sets/principals/agents/a-1',
+        'POST /agents/a-1/credentials',
+        ...(same ? ['DELETE /agents/a-1/credentials/c-1'] : []),
+      ]);
+    }
   });
 
   it('creates a new scope with no assignment and invites without binding a pending person', async () => {
@@ -474,6 +527,205 @@ describe('Grant access wizard', () => {
     button(el, label)!.click();
     await el.updateComplete;
   };
+
+  describe('Guided access from the New Tools directory', () => {
+    const open = async (): Promise<GrantAccessWizard> => {
+      setNewConsoleForTest(true);
+      const session = {
+        enabled: true,
+        permissions: ['view_tools', 'view_mcp_servers'],
+        cache: new ConsoleReadCache({
+          person: 'operator',
+          effectivePerson: 'operator',
+          account: 'account',
+          scope: 'account',
+          accessRevision: '1',
+        }),
+      };
+      setConsoleSession(session);
+      const panel = await fixture<ToolSetsPanel>(
+        html`<tool-sets-panel
+          .session=${session}
+          address="/console/tools?setup=access&set=set-1"
+        ></tool-sets-panel>`
+      );
+      const root =
+        panel.shadowRoot!.querySelector('tool-set-directory')!.shadowRoot!;
+      const wizard = (): GrantAccessWizard | null =>
+        root.querySelector('grant-access-wizard');
+      await waitUntil(() =>
+        wizard()?.shadowRoot?.querySelector('input[name=path]')
+      );
+      expect(root.querySelector('sl-dialog')).to.be.null;
+      return wizard()!;
+    };
+    const ready = async (el: GrantAccessWizard): Promise<void> =>
+      waitUntil(
+        () =>
+          el.shadowRoot!.querySelector('what-this-allows') &&
+          !(button(el, 'Apply') as HTMLButtonElement)?.disabled
+      );
+    const memberPlan = async (): Promise<GrantAccessWizard> => {
+      const el = await open();
+      await go(el, 'Next');
+      expect(el.shadowRoot!.querySelector('select')?.value).to.equal(SET.id);
+      await go(el, 'Next');
+      await choose(el, 'Member', 'u-1');
+      expect((button(el, 'Next') as HTMLButtonElement).disabled).to.be.true;
+      await choose(el, 'Role', 'r-dev');
+      await go(el, 'Next');
+      await ready(el);
+      return el;
+    };
+    afterEach(() => setConsoleSession(null));
+
+    it('rechecks authority before applying even a fresh plan', async () => {
+      const failures: Record<string, number> = {};
+      const calls = stubApi(failures);
+      const el = await memberPlan();
+      failures['GET /tool-sets/mine'] = 403;
+      await go(el, 'Apply');
+      await waitUntil(() => !button(el, 'Apply'));
+      expect(el.shadowRoot!.textContent).to.contain('account administrator');
+      expect(mutations(calls)).to.deep.equal([
+        'POST /access-bindings/preview',
+        'POST /effective-access/samples',
+      ]);
+    });
+
+    it('saves a new selection unbound and waits for a separate, reviewed invitation', async () => {
+      const calls = stubApi();
+      const el = await open();
+      const root = el.shadowRoot!;
+      await go(el, 'Next');
+      await choose(el, 'Tool set', '+');
+      await choose(el, 'New tool set name', 'Read only');
+      expect((button(el, 'Next') as HTMLButtonElement).disabled).to.be.true;
+      root.querySelectorAll<HTMLInputElement>('[name=read-mode]')[1].click();
+      root.querySelector<HTMLInputElement>('.tools input')!.click();
+      await el.updateComplete;
+      await go(el, 'Next');
+      await choose(el, 'Invite email', 'invite@example.com');
+      await choose(el, 'Role', 'r-dev');
+      await go(el, 'Next');
+      expect(mutations(calls)).to.be.empty;
+      await go(el, 'Create tool set');
+      await ready(el);
+      expect(mutations(calls)).to.deep.equal([
+        'POST /tool-sets',
+        'POST /effective-access/samples',
+      ]);
+      expect(calls.find((c) => c.method === 'POST')!.body).to.deep.include({
+        members: [{ mcp_server_id: 'desk', tool_name: 'read' }],
+        read_only: true,
+        include_builtins: false,
+      });
+      expect(
+        calls.find((c) => c.path.endsWith('/samples'))!.body?.invitee
+      ).to.deep.equal({ tool_set_id: 'set-new', team_ids: [] });
+      await go(el, 'Apply');
+      await waitUntil(() => root.textContent!.includes('apply on acceptance'));
+      expect(
+        calls.find((c) => c.path === '/invitations')!.body
+      ).to.deep.include({
+        tool_set_id: 'set-new',
+        role_ids: ['r-dev'],
+      });
+      expect(
+        mutations(calls).filter((m) => m === 'POST /tool-sets')
+      ).to.have.length(1);
+      expect(calls.some((c) => c.method === 'PUT')).to.be.false;
+    });
+
+    it('keeps the agent path available without the optional roles endpoint', async () => {
+      const calls = stubApi({ 'GET /roles': 404 });
+      const el = await open();
+      await go(el, 'Next');
+      await go(el, 'Next');
+      expect(el.shadowRoot!.textContent).to.contain('No roles are available');
+      expect((button(el, 'Next') as HTMLButtonElement).disabled).to.be.true;
+      await go(el, 'Back');
+      await go(el, 'Back');
+      el.shadowRoot!.querySelectorAll<HTMLInputElement>(
+        'input[name=path]'
+      )[1].click();
+      await go(el, 'Next');
+      await go(el, 'Next');
+      expect(el.shadowRoot!.querySelector('select[aria-label=Agent]')).to.exist;
+      expect(mutations(calls)).to.be.empty;
+    });
+
+    it('reviews a changed binding again, resumes after a role failure and keeps the limit on revoke', async () => {
+      const stale = 'PUT /tool-sets/principals/users/u-1';
+      const role = 'POST /users/u-1/roles';
+      const failures: Record<string, number> = { [stale]: 409 };
+      const calls = stubApi(failures);
+      const el = await memberPlan();
+      expect(calls.filter((c) => c.method === 'PUT')).to.be.empty;
+      await go(el, 'Apply');
+      await waitUntil(() => button(el, 'Review again'));
+      expect(mutations(calls)).not.to.include(role);
+      delete failures[stale];
+      failures[role] = 503;
+      await go(el, 'Review again');
+      await ready(el);
+      await go(el, 'Apply');
+      await waitUntil(() => button(el, 'Undo completed steps'));
+      delete failures[role];
+      await go(el, 'Review again');
+      await ready(el);
+      await go(el, 'Apply');
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('Assignment saved')
+      );
+      for (const call of calls.filter((c) => c.method === 'PUT'))
+        expect(call.body).to.deep.equal({
+          tool_set_id: SET.id,
+          revision: 'checked',
+        });
+      expect(mutations(calls).filter((m) => m === role)).to.have.length(2);
+      await go(el, 'Revoke');
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('Review previous assignment')
+      );
+      expect(mutations(calls).at(-1)).to.equal('DELETE /users/u-1/roles/r-dev');
+    });
+
+    it('limits a new agent credential, withholds it on failure and retries without another registration', async () => {
+      const limit = 'PUT /tool-sets/keys/k-1';
+      const failures: Record<string, number> = { [limit]: 500 };
+      const calls = stubApi(failures);
+      const el = await open();
+      const root = el.shadowRoot!;
+      root.querySelectorAll<HTMLInputElement>('input[name=path]')[1].click();
+      await go(el, 'Next');
+      expect(root.textContent).to.contain('desk_read');
+      await go(el, 'Next');
+      await choose(el, 'New agent name', 'Service');
+      expect((button(el, 'Next') as HTMLButtonElement).disabled).to.be.true;
+      root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+      await el.updateComplete;
+      await go(el, 'Next');
+      expect(mutations(calls)).to.be.empty;
+      await go(el, 'Apply');
+      await waitUntil(() => button(el, 'Retry'));
+      expect(root.querySelector('[data-secret]')).to.be.null;
+      expect(mutations(calls).at(-1)).to.equal(
+        'DELETE /agents/a-new/credentials/c-1'
+      );
+      delete failures[limit];
+      await go(el, 'Retry');
+      await waitUntil(() => root.querySelector('[data-secret]'));
+      expect(root.textContent).to.include('/mcp/v1/sets/support');
+      expect(
+        mutations(calls).filter((m) => m === 'POST /agents')
+      ).to.have.length(1);
+      expect(mutations(calls).at(-1)).to.equal(limit);
+      setConsoleSession(null);
+      await el.updateComplete;
+      expect(root.querySelector('[data-secret]')).to.be.null;
+    });
+  });
 
   it('requires a new comparison on stale assignments before adding a role', async () => {
     setNewConsoleForTest(true);

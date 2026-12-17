@@ -11,7 +11,7 @@ import { REST_API_PREFIX } from '../api-path';
 import { type ConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { Router } from '../router';
-import { type MemberAccess } from '../services/tool-sets';
+import { assignmentBlocker, type MemberAccess } from '../services/tool-sets';
 import type { ToolWithRules } from './tools-editor-component';
 import { pageTitle } from '../utils/page-title';
 import type { McpConnectionSetup } from './mcp-connection-setup';
@@ -120,7 +120,7 @@ export class ConnectionSetupPage extends LitElement {
       (s) => request<MemberAccess>('/tool-sets/mine', { signal: s }),
       signal
     );
-    if (access.hit) this.access = access.hit.value;
+    this.access = null;
     try {
       const [tools, servers, user, mine] = await Promise.all([
         cached.refresh,
@@ -204,7 +204,10 @@ export class ConnectionSetupPage extends LitElement {
   render(): unknown {
     const service = this.params.get('setup_service') || '';
     return html`<div class="page">
-      <div class="links"><a href="/console/tools">← Tools</a></div>
+      <div class="links">
+        <a href="/console/tools">← Tools</a>
+        ${this.can('view_tools') && !this.denied ? html`<a href="/console/tools?editor=advanced">What you can call</a>` : nothing}
+      </div>
       <header>
         <div>
           <h1 tabindex="-1">Connection setup</h1>
@@ -236,7 +239,9 @@ export class ConnectionSetupPage extends LitElement {
                 </div>`
               : html`<mcp-connection-setup
                   .user=${this.user}
-                  .assignedSlug=${this.access?.assignments[0]?.slug ?? ''}
+                  toolSetsHref="/console/tools/tool-sets"
+                  .assignedSlug=${this.access?.assignments?.[0]?.slug ?? ''}
+                  .assignmentBlocker=${this.loading ? 'Checking tool set access…' : assignmentBlocker(this.access)}
                   .servers=${this.servers}
                   .tools=${this.tools}
                   .serverId=${service}
@@ -263,8 +268,6 @@ export class ConnectionSetupPage extends LitElement {
                   @setup-personal-action=${(e: CustomEvent<string>) =>
                     remember('personal:' + e.detail)}
                   @setup-personal-finished=${() => remember(null)}
-                  @setup-open-tool-sets=${() =>
-                    go('/console/tools?setup=access')}
                 ></mcp-connection-setup>`
       }
     </div>`;

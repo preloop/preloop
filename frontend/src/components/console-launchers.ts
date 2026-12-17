@@ -214,6 +214,7 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
   '/console/people/access': ['access grants'],
   '/console/agents/connections/ci': ['ci identities', 'ci connections'],
   '/console/tools': ['mcp tools', 'mcp servers'],
+  '/console/tools?setup=access': ['grant access'],
   '/console/models': ['ai models'],
   '/console/settings/account?tab=sso': ['sso', 'single sign on'],
   '/console/settings/personal/notifications': ['notification preferences'],
@@ -280,6 +281,12 @@ export function pageResults(
       destinations.push('/console/rules/approval-workflows');
     if (entry.id === 'tools' && !tree.some((item) => item.id === 'agents'))
       add('Connections', '/console/agents/connections', 'Page · Agents');
+    if (entry.id === 'tools' && canPreview && access.can(['view_tools']))
+      add(
+        'Give access',
+        '/console/tools?setup=access',
+        'Tools · Person or agent'
+      );
     for (const href of destinations) {
       const [path, query] = href.split('?');
       const page = consolePage(path, query ?? '', access, tree, foot);
