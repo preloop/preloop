@@ -20,10 +20,17 @@ import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
  *
  * 1. Repository: tracker and repositories, hook health and existing reviewers.
  * 2. Reviewer: model and trigger, estimate, coverage per repository.
- * 3. Confirm: affected repositories, posting rights, Enable reviews.
+ * 3. Confirm: affected repositories, preset privacy, posting rights, Enable reviews.
  * 4. Receipt: first and latest attempts; only a provider receipt is "Posted".
  */
-import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
+import {
+  LitElement,
+  css,
+  html,
+  nothing,
+  unsafeCSS,
+  type TemplateResult,
+} from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -84,6 +91,38 @@ export function reviewEvents(kind: string, trigger: ReviewTrigger): string[] {
 const STEPS = ['Repository', 'Reviewer', 'Confirm', 'Receipt'] as const;
 const POLL_MS = 15_000;
 const SHOWN = 50;
+
+type PresetPrivacy = 'standard' | 'no-summaries' | 'strict';
+
+/** Match the outer options validated by flow_review_privacy. */
+async function readPresetPrivacy(
+  id: string
+): Promise<PresetPrivacy | undefined> {
+  const preset = await getFlowPreset(id);
+  if (
+    preset.slug !== REVIEW_SLUG ||
+    preset.account_id ||
+    preset.agent_type !== 'codex' ||
+    !preset.git_clone_config?.review_publication?.required ||
+    !preset.prompt_template ||
+    !preset.allowed_mcp_tools?.some(
+      (tool: { name?: string; tool_name?: string }) =>
+        (tool.tool_name || tool.name) === 'update_pull_request'
+    )
+  )
+    return;
+  const config = preset.agent_config;
+  if (config === null) return 'standard';
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return;
+  const inner = config.agent_config;
+  if (inner && typeof inner === 'object' && 'zdr_route' in inner) return;
+  for (const key of ['require_zdr', 'disable_session_summaries']) {
+    if (key in config && typeof config[key] !== 'boolean') return;
+    if (inner && typeof inner === 'object' && key in inner) return;
+  }
+  if (config.require_zdr) return 'strict';
+  return config.disable_session_summaries ? 'no-summaries' : 'standard';
+}
 
 type Tracker = {
   id: string;
@@ -225,6 +264,7 @@ export class ReviewSetup extends LitElement {
       }
       .sheet.confirm .inside {
         gap: var(--sl-spacing-small);
+        line-height: var(--sl-line-height-dense);
       }
       ul[aria-live] {
         max-height: min(45dvh, 30rem);
@@ -242,7 +282,14 @@ export class ReviewSetup extends LitElement {
         padding-block: var(--sl-spacing-medium);
       }
       .sheet.confirm .stack {
-        gap: var(--sl-spacing-small);
+        gap: var(--sl-spacing-x-small);
+      }
+      .sheet.confirm .review-actions {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        margin-right: auto;
       }
       .sheet.confirm ul {
         max-height: 12rem;
@@ -404,6 +451,16 @@ export class ReviewSetup extends LitElement {
         color: var(--console-link-color, var(--sl-color-primary-600));
       }
       @media (max-width: 767px), (pointer: coarse) {
+        .sheet.confirm li:has(.review-actions) {
+          row-gap: 0;
+        }
+        .sheet.confirm .review-actions {
+          order: 1;
+          flex-basis: 100%;
+        }
+        .review-actions sl-button::part(base) {
+          align-items: center;
+        }
         .sheet {
           max-height: calc(100dvh - 8rem);
           margin: 0;
@@ -456,7 +513,9 @@ export class ReviewSetup extends LitElement {
   /** Why a draft from the Preloop agent was not applied. */
   @state() private draftNote = '';
   @state() private confirmed = false;
-  @state() private coverage: ReviewCoverage | null = null;
+  @state() private coverage:
+    (ReviewCoverage & { privacy: PresetPrivacy }) | null = null;
+  private presetId = '';
   @state() private outcomes: Record<string, Outcome> = {};
   @state() private receipts: Record<string, ReviewReceipts> = {};
   @state() private minutes: number | null = null;
@@ -628,22 +687,14 @@ export class ReviewSetup extends LitElement {
         (p: { slug?: string; account_id?: string | null }) =>
           p.slug === REVIEW_SLUG && !p.account_id
       );
-      const preset = summary && (await getFlowPreset(summary.id));
+      const privacy = summary && (await readPresetPrivacy(summary.id));
       if (generation !== this.generation) return;
-      if (
-        preset?.slug !== REVIEW_SLUG ||
-        preset.agent_type !== 'codex' ||
-        !preset.git_clone_config?.review_publication?.required ||
-        !preset.prompt_template ||
-        !preset.allowed_mcp_tools?.some(
-          (tool: { name?: string; tool_name?: string }) =>
-            (tool.tool_name || tool.name) === 'update_pull_request'
-        )
-      ) {
+      if (!privacy) {
         this.blocked =
           'The built-in pull request reviewer with delivery verification is unavailable. Ask an administrator to update the preset catalog.';
         return;
       }
+      this.presetId = summary.id;
       this.trackers = (trackers as Tracker[])
         .filter(
           (t) =>
@@ -1049,7 +1100,19 @@ export class ReviewSetup extends LitElement {
         }
       }
       if (!coverage) throw new Error();
-      this.coverage = coverage;
+      // The plan binds the preset revision, but coverage only returns its ID.
+      // Refresh after the check so a long-lived draft cannot show old choices.
+      const privacy =
+        coverage.preset_id === this.presetId
+          ? await readPresetPrivacy(this.presetId).catch(() => undefined)
+          : undefined;
+      if (generation !== this.generation) return;
+      if (!privacy) {
+        this.error =
+          'Could not verify the reviewer preset. Retry before enabling.';
+        return;
+      }
+      this.coverage = { ...coverage, privacy };
       if (this.canViewCost)
         this.choices = { ...this.choices, [model]: coverage.estimate };
       this.selectedSample = '';
@@ -1574,16 +1637,63 @@ export class ReviewSetup extends LitElement {
       : 'Estimate unavailable';
   }
 
-  private renderEstimate(estimate: ReviewCoverage['estimate']) {
-    if (!this.canViewCost) return nothing;
+  private renderEstimate(
+    estimate: ReviewCoverage['estimate'],
+    reviewer?: string
+  ) {
+    if (!this.canViewCost)
+      return reviewer ? html`<b class="name">${reviewer}</b>` : nothing;
     const { low, high } = estimate;
     return html`<div>
-      <b class="name">${this.priceLabel(estimate)}</b>
+      <b class="name"
+        >${reviewer ? reviewer + ' · ' : ''}${this.priceLabel(estimate)}</b
+      >
       ${low != null && high != null && low !== high ? html`<span>Range ${this.money(low, estimate)} – ${this.money(high, estimate)}</span>` : nothing}
       <span class="meta"
         >${estimate.basis.replace(/^Estimate unavailable[:.] (.)/, (_, letter: string) => letter.toUpperCase())}</span
       >
     </div>`;
+  }
+
+  private fullSetup(project: string, name?: string): TemplateResult {
+    const params = new URLSearchParams({
+      preset_id: this.presetId,
+      trackerId: this.draft.tracker,
+      project,
+      ai_model_id: this.draft.model,
+      review_trigger: this.draft.trigger,
+    });
+    return html`<a
+      href=${consoleHref('/console/flows/new?' + params)}
+      aria-label=${name ? 'Customize in full setup for ' + name : nothing}
+      >Customize in full setup</a
+    >`;
+  }
+
+  private renderPrivacy(
+    privacy: PresetPrivacy,
+    project?: string
+  ): TemplateResult {
+    return html`<section aria-label="Preset privacy">
+      <div class="row-end">
+        <b class="grow">Preset privacy</b>
+        ${project && !this.busy ? this.fullSetup(project) : nothing}
+      </div>
+      <p class="meta">
+        ${
+          privacy === 'standard'
+            ? 'The gateway may send session context to the account’s default model for automatic summaries.'
+            : 'Automatic gateway summaries are off.'
+        }
+        ${
+          privacy === 'strict'
+            ? 'Strict review requires a zero data retention route. Gateway events omit message bodies and previews.'
+            : 'This preset doesn’t require zero data retention. Gateway events may include message content.'
+        }
+        Preloop can keep review output, logs, tool evidence and proof of
+        posting. These records may contain code.
+      </p>
+    </section>`;
   }
 
   private renderConfirm() {
@@ -1597,16 +1707,19 @@ export class ReviewSetup extends LitElement {
       rows.find((r) => r.project_id === this.selectedSample) ??
       rows.find((r) => r.samples?.length);
     const price = this.canViewCost ? coverage.estimate.per_review : null;
+    const uncovered = new Set(this.uncovered);
+    const canEnable =
+      uncovered.size > 0 ||
+      Object.values(this.outcomes).some((o) => o.state === 'failed');
     const sentence = reviewSentence(
       coverage.preview,
       {
         reviewer: 'The hosted reviewer',
         repositories:
-          this.uncovered.length === 1
-            ? coverage.repositories.find(
-                (r) => r.project_id === this.uncovered[0]
-              )?.name || 'the selected repository'
-            : this.uncovered.length + ' repositories',
+          uncovered.size === 1
+            ? coverage.repositories.find((r) => uncovered.has(r.project_id))
+                ?.name || 'the selected repository'
+            : uncovered.size + ' repositories',
         model: model?.name || 'the selected model',
         estimate:
           price == null
@@ -1618,11 +1731,17 @@ export class ReviewSetup extends LitElement {
       sample?.samples
     );
     return html`<div class="stack">
-      <b class="name">${model?.name ?? 'Model'} · ${trigger}</b>
-      ${this.renderEstimate(coverage.estimate)}
       <ul>
         ${rows.map((row) => {
           const project = byId.get(row.project_id);
+          const name =
+            row.name ||
+            (project ? this.repoName(project) : 'Repository unavailable');
+          const showAccess = row.samples?.length && rows.length > 1;
+          const customize =
+            !this.busy &&
+            coverage.repositories.length > 1 &&
+            uncovered.has(row.project_id);
           const outcome = this.outcomes[row.project_id];
           const label = outcome
             ? outcome.state === 'created'
@@ -1648,10 +1767,17 @@ export class ReviewSetup extends LitElement {
                         : this.chip('Unavailable');
           return html`<li>
             <span
-              >${row.name || (project ? this.repoName(project) : 'Repository unavailable')}
+              >${name}
               ${row.blocker ? html`<span class="meta">${row.blocker}</span>` : nothing}
-              ${row.samples?.length && rows.length > 1 ? html`<sl-button size="small" variant="text" @click=${() => (this.selectedSample = row.project_id)}>Review access</sl-button>` : nothing}
             </span>
+            ${
+              showAccess || customize
+                ? html`<span class="review-actions">
+                    ${showAccess ? html`<sl-button size="small" variant="text" @click=${() => (this.selectedSample = row.project_id)}>Review access</sl-button>` : nothing}
+                    ${customize ? this.fullSetup(row.project_id, name) : nothing}
+                  </span>`
+                : nothing
+            }
             <span class="row-end"
               >${label}
               ${
@@ -1685,30 +1811,26 @@ export class ReviewSetup extends LitElement {
         this.offset = offset;
         this.selectedSample = '';
       })}
+      ${this.renderEstimate(coverage.estimate, (model?.name ?? 'Model') + ' · ' + trigger)}
       <section class="stack" aria-label="What this allows">
         ${sample?.samples?.length ? html`<what-this-allows review subjectName="PR reviewer" .samples=${sample.samples} .allowCustom=${false}></what-this-allows>` : html`<span class="meta">No new reviewer checked on this page.</span>`}
       </section>
       ${this.draft.flows.length && !this.busy ? html`<sl-button @click=${() => void this.showReceipts()}>View receipts</sl-button>` : nothing}
       ${
-        this.uncovered.length ||
-        Object.values(this.outcomes).some((o) => o.state === 'failed')
+        canEnable
           ? html`<p class="meta">
-              ${sentence || 'The reviewer will request the diff and try to post comments on matching pull requests.'}
-              The provider checks access. Each review uses hosted minutes and
-              may incur model charges.
-            </p>`
-          : nothing
-      }
-      ${
-        this.uncovered.length ||
-        Object.values(this.outcomes).some((o) => o.state === 'failed')
-          ? html`<sl-checkbox
-              .checked=${this.confirmed}
-              ?disabled=${this.busy}
-              @sl-change=${(event: Event) =>
-                (this.confirmed = (event.target as HTMLInputElement).checked)}
-              >I confirm this sign-in can post reviews.</sl-checkbox
-            >`
+                ${sentence || 'The reviewer will request the diff and try to post comments on matching pull requests.'}
+                The provider checks access. Each review uses hosted minutes and
+                may incur model charges.
+              </p>
+              ${this.renderPrivacy(coverage.privacy, coverage.repositories.length === 1 && uncovered.size ? rows[0]?.project_id : undefined)}
+              <sl-checkbox
+                .checked=${this.confirmed}
+                ?disabled=${this.busy}
+                @sl-change=${(event: Event) =>
+                  (this.confirmed = (event.target as HTMLInputElement).checked)}
+                >I confirm this sign-in can post reviews.</sl-checkbox
+              >`
           : html`<p>No new reviewers can be enabled for this selection.</p>`
       }
     </div>`;

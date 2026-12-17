@@ -35,6 +35,11 @@ const reviewer = {
   id: 'reviewer',
   slug: 'pull-request-reviewer',
   name: 'Reviewer',
+  agent_type: 'codex',
+  agent_config: { disable_session_summaries: true, reasoning_effort: 'high' },
+  trigger_event_source: null,
+  trigger_event_types: ['pull_request_opened'],
+  schedule_config: null,
 };
 const trackerPreset = {
   ...preset,
@@ -97,6 +102,7 @@ describe('New flow', () => {
   let read: () => Response;
   let preview: () => Response;
   let failChoices: boolean;
+  let reviewState: string;
   let empty = false;
   let profile: string[] | null;
   beforeEach(() => {
@@ -113,6 +119,7 @@ describe('New flow', () => {
     writes = [];
     drafts = [];
     failChoices = false;
+    reviewState = 'uncovered';
     empty = false;
     profile = null;
     create = () => json(receipt);
@@ -159,6 +166,19 @@ describe('New flow', () => {
             }
           );
         if (path.endsWith('/presets/summary')) return json(rows);
+        if (path.endsWith('/review-setup/coverage'))
+          return json({
+            preset_id: 'reviewer',
+            events: ['pull_request_opened', 'pull_request_updated'],
+            repositories: [
+              {
+                project_id: 'repo',
+                state: reviewState,
+                plan_digest: 'reviewed',
+                samples: [{}],
+              },
+            ],
+          });
         if (path.endsWith('/presets/limits'))
           return json({
             ...trackerPreset,
@@ -368,6 +388,101 @@ describe('New flow', () => {
           u.pathname.endsWith('/new/choices')
       )
     ).false;
+  });
+  it('keeps both privacy controls on Classic reviewer preset links', async () => {
+    const classic = await host('?preset_id=reviewer', false);
+    await waitUntil(() => !!q(classic, 'preloop-flow-form'));
+    const form = q(classic, 'preloop-flow-form');
+    await waitUntil(() => !!q(form, '[data-field=require-zdr]'));
+    expect(
+      (q(form, '[data-field=disable-session-summaries]') as HTMLInputElement)
+        .checked
+    ).true;
+    expect(q(classic, 'review-setup,flow-creation')).to.be.null;
+    expect(urls.some((url) => url.pathname.includes('/review-setup/'))).false;
+    expect(writes).empty;
+  });
+  const fullReview =
+    '?preset_id=reviewer&trackerId=tracker&project=repo&ai_model_id=chosen&review_trigger=updates';
+
+  it('carries review choices into the full editor and keeps changes for explicit review', async () => {
+    const wizard = await start(fullReview);
+    const form = await editor(wizard);
+    const coverage = urls.find((url) =>
+      url.pathname.endsWith('/review-setup/coverage')
+    )!;
+    expect(Object.fromEntries(coverage.searchParams)).deep.equal({
+      tracker_id: 'tracker',
+      project_id: 'repo',
+      trigger: 'updates',
+      ai_model_id: 'chosen',
+    });
+    expect(form.flow).to.include({
+      trigger_event_source: 'tracker',
+      trigger_organization_id: 'org',
+      ai_model_id: 'chosen',
+      runner_pool: 'server',
+    });
+    expect(form.flow.trigger_event_types).deep.equal([
+      'pull_request_opened',
+      'pull_request_updated',
+    ]);
+    expect(form.flow.trigger_project_ids).deep.equal(['repo']);
+    const summaries = q(
+      form,
+      '[data-field=disable-session-summaries]'
+    ) as HTMLInputElement;
+    expect(summaries.checked).true;
+    expect(q(form, '[data-field=require-zdr]')).to.exist;
+    expect(drafts).empty;
+    expect(writes).empty;
+    summaries.checked = false;
+    summaries.dispatchEvent(new Event('sl-change'));
+    await review(wizard);
+    expect(drafts[0]).to.include({
+      source_preset_id: 'reviewer',
+      ai_model_id: 'chosen',
+    });
+    expect(drafts[0].agent_config).to.include({
+      disable_session_summaries: false,
+      reasoning_effort: 'high',
+    });
+    expect(writes).empty;
+  });
+
+  it('keeps tracker edits on reload of the quick setup link', async () => {
+    const wizard = await start(fullReview);
+    const form = await editor(wizard);
+    input(q(form, '[data-field=tracker]'), 'gitlab', 'sl-change');
+    await nextFrame();
+    wizard.remove();
+    const again = await start(fullReview);
+    await waitUntil(() => !!q(again, 'preloop-flow-form'));
+    const restored = q(again, 'preloop-flow-form') as PreloopFlowForm;
+    await waitUntil(() => !!q(restored, '.prompt'));
+    expect(restored.flow.trigger_event_source).equal('gitlab');
+    expect(restored.flow.trigger_project_ids).undefined;
+    expect(restored.flow.ai_model_id).equal('chosen');
+    expect(writes).empty;
+  });
+
+  it('does not prefill a reviewer when the selected scope is already covered', async () => {
+    reviewState = 'covered';
+    const wizard = await start(fullReview);
+    await waitUntil(() => !!q(wizard, '[role=alert]'));
+    expect(q(wizard, '[role=alert]').textContent).to.include('Set up review');
+    expect(q(wizard, '[data-name],preloop-flow-form')).to.be.null;
+    expect(drafts).empty;
+    expect(writes).empty;
+  });
+
+  it('does not open a scoped review draft with missing setup permissions', async () => {
+    profile = ['create_flows', 'view_flows'];
+    const wizard = await start(fullReview);
+    expect(q(wizard, '[role=alert]')).to.exist;
+    expect(q(wizard, 'preloop-flow-form,[data-primary]')).to.be.null;
+    expect(urls.some((url) => url.pathname.includes('/review-setup/'))).false;
+    expect(writes).empty;
   });
   it('does not preselect repositories and returns from Connect with the same edited draft', async () => {
     const wizard = await start('?preset_id=triage');
