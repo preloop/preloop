@@ -55,7 +55,12 @@ export function devicesShape(
   };
 }
 
-export const DEVICE_TABS = ['agents', 'extensions', 'evidence'] as const;
+export const DEVICE_TABS = [
+  'agents',
+  'extensions',
+  'evidence',
+  'findings',
+] as const;
 export type DeviceTab = (typeof DEVICE_TABS)[number];
 
 export function deviceTab(search: string): DeviceTab {
@@ -74,6 +79,7 @@ export function deviceShape(path: string): ConsoleRouteShape {
       { label: 'Agents', href: path },
       { label: 'Extensions', href: path + '?tab=extensions' },
       { label: 'Evidence', href: path + '?tab=evidence' },
+      { label: 'Findings', href: path + '?tab=findings' },
     ],
   };
 }

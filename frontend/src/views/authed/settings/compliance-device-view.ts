@@ -55,13 +55,24 @@ import {
   type ExtensionPage,
   type InstalledExtension,
 } from '../../../extension-inventory-api';
-import { fleetAccess, fleetHref, osLabel } from '../../../device-fleet-api';
+import {
+  fleetAccess,
+  fleetHref,
+  osLabel,
+  type FleetFinding,
+} from '../../../device-fleet-api';
+import { request } from '../../../components/tool-directory';
 
 export interface DeviceDetailDeps {
   device: (fingerprint: string) => Promise<DiscoveryDevice>;
   extensions: (filters: ExtensionFilters) => Promise<ExtensionPage>;
   access: () => Promise<{ view: boolean; manage: boolean }>;
   fleet: () => Promise<{ view: boolean }>;
+  /** Fleet findings on one machine; rejects with the HTTP status. */
+  findings?: (
+    fingerprint: string,
+    signal?: AbortSignal
+  ) => Promise<FleetFinding[]>;
   deleteDevice: (fingerprint: string) => Promise<void>;
   setLabel: (
     fingerprint: string,
@@ -74,6 +85,14 @@ export const DEFAULT_DEVICE_DETAIL_DEPS: DeviceDetailDeps = {
   extensions: getExtensions,
   access: extensionAccess,
   fleet: fleetAccess,
+  findings: async (fp, signal) =>
+    (
+      await request<{ device: { findings: FleetFinding[] } }>(
+        '/fleet/device-fleet/detail?device_key=' +
+          encodeURIComponent('fp:' + fp),
+        { signal }
+      )
+    ).device.findings,
   setLabel: setDeviceLabel,
   deleteDevice: deleteDiscoveryDevice,
 };

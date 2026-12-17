@@ -27,6 +27,7 @@ import {
   COVERAGE_LABEL,
   EMPTY_QUERY,
   ROSTER_SOURCE_LABEL,
+  RUNNER_LABEL,
   SETTINGS_LABEL,
   deviceSummaryPath,
   deviceTitle,
@@ -40,6 +41,7 @@ import {
   type DeviceRow,
   type ProgressCounts,
   type ProgressQuery,
+  type RunnerFilter,
 } from '../../discovery-progress-api';
 import { devicesShape } from './device-routes';
 import {
@@ -67,6 +69,16 @@ const FP = /^[0-9a-f]{64}$/;
 const evidenceHref = (fp: string): string =>
   '/console/devices/' + fp + '?tab=evidence';
 const decisionsHref = '/console/settings/compliance?tab=needs-decision';
+
+const RUNNER_FILTERS: readonly RunnerFilter[] = [
+  'online',
+  'busy',
+  'idle',
+  'asleep',
+  'offline',
+  'never',
+  'with_offline',
+];
 
 function plural(n: number, one: string, many = one + 's'): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
@@ -169,6 +181,8 @@ export class DeviceCoverage extends LitElement {
   @state() private askBusy = false;
   @state() private askMessage = '';
   @state() private filtersOpen = false;
+  /** Filters from the address this person may not use; named, not applied. */
+  @state() private unavailable: string[] = [];
   private pager?: ConsolePager<DeviceRow>;
   /** The first page of the current pager; Ask owners waits for it. */
   private firstPage: Promise<void> = Promise.resolve();
@@ -361,6 +375,9 @@ export class DeviceCoverage extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.readLocation(location.search);
+    // A classic attention link becomes the matching new filter in place.
+    if (new URLSearchParams(location.search).has('attention'))
+      this.writeLocation();
     void consoleSessionReady().then((session) => {
       if (!this.isConnected) return;
       this.session = session;
@@ -434,6 +451,13 @@ export class DeviceCoverage extends LitElement {
         'unknown',
       ]),
       governance: pick('governance', ['governed', 'discovered', 'unassigned']),
+      // Classic links say attention=offline or attention=open; keep them.
+      runner:
+        pick('runner', RUNNER_FILTERS) ||
+        (p.get('attention') === 'offline' ? 'with_offline' : ''),
+      findings:
+        pick('findings', ['open']) ||
+        (p.get('attention') === 'open' ? 'open' : ''),
       sort: /^-?(label|report|state|channel)$/.test(sort)
         ? sort
         : this.grouped
@@ -463,10 +487,57 @@ export class DeviceCoverage extends LitElement {
     return start.toISOString();
   }
 
+  /**
+   * Whether runner presence or findings may be filtered: the role first, then
+   * the account count, which is null when the server cannot show them.
+   * Undefined while the count is still on its way.
+   */
+  private fleetAccess(kind: 'runner' | 'findings'): boolean | undefined {
+    if (!this.can(kind === 'runner' ? 'view_flows' : 'view_device_fleet'))
+      return false;
+    // A failed count is not a refusal: keep the filter and wait for Retry.
+    if (!this.account) return undefined;
+    return kind === 'runner'
+      ? this.account.runner_states != null
+      : this.account.open_findings != null;
+  }
+
+  /**
+   * Never send a filter the server would refuse: a refusal ends the whole
+   * read scope. Wait for the account count, then drop and name what is
+   * not available instead of changing the list silently.
+   */
+  private gateFleetFilters(): boolean {
+    const blocked: string[] = [];
+    let waiting = false;
+    for (const [kind, label] of [
+      ['runner', 'Runner'],
+      ['findings', 'Findings'],
+    ] as const) {
+      if (!this.query[kind]) continue;
+      const access = this.fleetAccess(kind);
+      if (access === undefined) waiting = true;
+      else if (!access) blocked.push(label);
+    }
+    if (waiting) return false;
+    if (blocked.length) {
+      this.unavailable = [...new Set([...this.unavailable, ...blocked])];
+      this.query = {
+        ...this.query,
+        runner: blocked.includes('Runner') ? '' : this.query.runner,
+        findings: blocked.includes('Findings') ? '' : this.query.findings,
+      };
+      this.writeLocation();
+    }
+    return true;
+  }
+
   private start(): void {
     this.pager?.disconnect();
+    this.pager = undefined;
     this.counts = undefined;
     if (!this.allowed || !this.session) return;
+    if (!this.gateFleetFilters()) return;
     const query = { ...this.query, since: this.since() };
     const ticket = ++this.ticket;
     this.pager = new ConsolePager(
@@ -501,6 +572,8 @@ export class DeviceCoverage extends LitElement {
       (signal) => readCounts(since, signal)
     );
     if (counts.hit) this.account = counts.hit.value;
+    if (counts.hit && !this.pager && (this.query.runner || this.query.findings))
+      this.start();
     // The strip is optional: its refusal must not retire the page's scope.
     const summary = cache.read(
       { resource: summaryPath },
@@ -513,6 +586,8 @@ export class DeviceCoverage extends LitElement {
     if (!this.isConnected || !this.allowed) return;
     if (a.status === 'fulfilled') this.account = a.value;
     else this.accountFailed = true;
+    // A runner or findings filter from the address waited for this answer.
+    if (!this.pager && (this.query.runner || this.query.findings)) this.start();
     if (s.status === 'fulfilled') this.summary = s.value;
   }
 
@@ -527,6 +602,14 @@ export class DeviceCoverage extends LitElement {
       this.grouped = extra.grouped;
       this.query.sort = this.grouped ? 'channel' : 'label';
     }
+    if (next.runner !== undefined || next.findings !== undefined)
+      this.unavailable = [];
+    this.writeLocation();
+    this.start();
+    if (extra?.window !== undefined) void this.loadAccount();
+  }
+
+  private writeLocation(): void {
     const url = new URL(location.href);
     const values: Record<string, string> = {
       q: this.query.query,
@@ -535,6 +618,9 @@ export class DeviceCoverage extends LitElement {
       settings: this.query.settings,
       channel: this.query.channel,
       governance: this.query.governance,
+      runner: this.query.runner,
+      findings: this.query.findings,
+      attention: '',
       sort:
         this.query.sort === (this.grouped ? 'channel' : 'label')
           ? ''
@@ -546,21 +632,32 @@ export class DeviceCoverage extends LitElement {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
     history.replaceState(history.state, '', url);
-    this.start();
-    if (extra?.window !== undefined) void this.loadAccount();
   }
 
   private get secondaryCount(): number {
     const q = this.query;
-    return [q.settings, q.channel, q.governance, q.scope, this.window].filter(
-      Boolean
-    ).length;
+    return [
+      q.settings,
+      q.channel,
+      q.governance,
+      q.runner,
+      q.findings,
+      q.scope,
+      this.window,
+    ].filter(Boolean).length;
   }
 
   private get filtered(): boolean {
     const q = this.query;
     return Boolean(
-      q.query || q.scope || q.state || q.settings || q.channel || q.governance
+      q.query ||
+      q.scope ||
+      q.state ||
+      q.settings ||
+      q.channel ||
+      q.governance ||
+      q.runner ||
+      q.findings
     );
   }
 
@@ -614,11 +711,19 @@ export class DeviceCoverage extends LitElement {
       name: deviceTitle(row),
       href,
       warm: this.warm(row),
-      annotation: offRoster
-        ? html` <sl-badge class="chip" pill variant="neutral"
-            >Not on roster</sl-badge
-          >`
-        : nothing,
+      annotation: html`${
+        offRoster
+          ? html` <sl-badge class="chip" pill variant="neutral"
+              >Not on roster</sl-badge
+            >`
+          : nothing
+      }${
+        row.open_findings
+          ? html` <sl-badge class="chip" pill variant="warning"
+              >${plural(row.open_findings, 'open finding')}</sl-badge
+            >`
+          : nothing
+      }`,
       compactSummary: nothing,
       facts: [
         coverageChip(label, variant),
@@ -653,7 +758,30 @@ export class DeviceCoverage extends LitElement {
           ${row.complete_at ? when(row.complete_at) : 'None'}
         </div>
         ${row.bootstrap_state ? html`<div>Organization setup · ${row.bootstrap_state.replace(/_/g, ' ')}</div>` : nothing}
-        <div>Runners · ${row.runners}</div>
+        <div>
+          Runners ·
+          ${row.runners}${
+            row.runner_state == null
+              ? ''
+              : ` · ${RUNNER_LABEL[row.runner_state] ?? row.runner_state}`
+          }
+        </div>
+        ${
+          row.open_findings == null
+            ? nothing
+            : html`<div>
+                Open findings ·
+                ${
+                  row.open_findings
+                    ? html`<a
+                        href=${href + '?tab=findings'}
+                        @pointerdown=${pressConsoleLink}
+                        >${row.open_findings}</a
+                      >`
+                    : '0'
+                }
+              </div>`
+        }
         <div>
           Agents · ${row.governed} governed · ${row.discovered} discovered
         </div>
@@ -700,10 +828,19 @@ export class DeviceCoverage extends LitElement {
               : nothing
           }
           ${
+            row.open_findings
+              ? html`<a
+                  href=${href + '?tab=findings'}
+                  @pointerdown=${pressConsoleLink}
+                  >Findings</a
+                >`
+              : nothing
+          }
+          ${
             row.fleet_key
               ? html`<a
                   href=${'/console/devices?classic=1&device=' + encodeURIComponent(row.fleet_key)}
-                  >Fleet detail and findings</a
+                  >Fleet detail</a
                 >`
               : nothing
           }
@@ -823,6 +960,7 @@ export class DeviceCoverage extends LitElement {
                     governance: governance as ProgressQuery['governance'],
                   })
               )}
+              ${this.renderFleetFilters()}
               ${this.select(
                 'Roster',
                 q.scope,
@@ -861,6 +999,52 @@ export class DeviceCoverage extends LitElement {
           : nothing
       }
     </div>`;
+  }
+
+  /**
+   * Runner presence and open findings, offered only to people who may see
+   * them. Each option carries its account count so an empty choice is
+   * visible before it is picked.
+   */
+  private renderFleetFilters(): unknown {
+    const q = this.query;
+    const c = this.account;
+    const counted = (label: string, n: number | undefined): string =>
+      n === undefined ? label : `${label} · ${n.toLocaleString()}`;
+    return html`${
+      this.fleetAccess('runner')
+        ? this.select(
+            'Runner',
+            q.runner,
+            [
+              ['', 'Any runner'],
+              ...RUNNER_FILTERS.map(
+                (state) =>
+                  [
+                    state,
+                    counted(RUNNER_LABEL[state], c?.runner_states?.[state]),
+                  ] as const
+              ),
+            ],
+            (runner) =>
+              this.setQuery({ runner: runner as ProgressQuery['runner'] })
+          )
+        : nothing
+    }
+    ${
+      this.fleetAccess('findings')
+        ? this.select(
+            'Findings',
+            q.findings,
+            [
+              ['', 'Any findings'],
+              ['open', counted('Open findings', c?.open_findings ?? undefined)],
+            ],
+            (findings) =>
+              this.setQuery({ findings: findings as ProgressQuery['findings'] })
+          )
+        : nothing
+    }`;
   }
 
   private filterLink(label: unknown, next: Partial<ProgressQuery>): unknown {
@@ -932,6 +1116,7 @@ export class DeviceCoverage extends LitElement {
           }
           ${known && c.roster_source ? html`<span>Expected list from ${ROSTER_SOURCE_LABEL[c.roster_source] ?? c.roster_source}</span>` : nothing}
         </p>
+        ${this.renderFleetCounts(c)}
         ${
           channels.length
             ? html`<p class="compare" data-testid="rollout-channels">
@@ -941,6 +1126,41 @@ export class DeviceCoverage extends LitElement {
             : nothing
         }
       </details>`;
+  }
+
+  /** Runners and open findings across the account, each a filter. */
+  private renderFleetCounts(c: ProgressCounts): unknown {
+    const runners =
+      this.fleetAccess('runner') && c.runner_states ? c.runner_states : null;
+    const findings = this.fleetAccess('findings') ? c.open_findings : null;
+    if (!runners && findings == null) return nothing;
+    const parts = runners
+      ? RUNNER_FILTERS.filter((state) => runners[state]).map((state) =>
+          this.filterLink(
+            html`${RUNNER_LABEL[state]} <strong>${runners[state]}</strong>`,
+            { runner: state }
+          )
+        )
+      : [];
+    return html`<div data-testid="fleet-counts">
+      ${runners ? html`<p class="compare"><span>Runners</span>${parts.length ? parts : html`<span>None reported</span>`}</p>` : nothing}
+      ${
+        findings == null
+          ? nothing
+          : html`<p class="compare">
+              <span>Findings</span>${
+                findings
+                  ? this.filterLink(
+                      html`<strong>${findings}</strong>
+                        ${findings === 1 ? 'machine has' : 'machines have'} open
+                        findings`,
+                      { findings: 'open' }
+                    )
+                  : html`<span>None open</span>`
+              }
+            </p>`
+      }
+    </div>`;
   }
 
   private renderStrip(): unknown {
@@ -1082,9 +1302,13 @@ export class DeviceCoverage extends LitElement {
       removed: 'Check why settings were removed',
       version: 'Update to the pinned release',
     };
+    // The close event is queued: a list reopened meanwhile must stay open.
+    const generation = this.askGeneration;
     return html`<dialog
       aria-labelledby="ask-title"
-      @close=${() => (this.asking = null)}
+      @close=${() => {
+        if (generation === this.askGeneration) this.asking = null;
+      }}
       @cancel=${() => (this.asking = null)}
       aria-busy=${this.askLoading ? 'true' : 'false'}
     >
@@ -1199,6 +1423,26 @@ export class DeviceCoverage extends LitElement {
         <div slot="lead">${this.renderStrip()}</div>
         ${this.renderFilters()}
         <div slot="notice">
+          ${
+            this.unavailable.length
+              ? html`<p role="status" data-testid="filters-unavailable">
+                  ${this.unavailable.join(' and ')}
+                  ${this.unavailable.length === 1 ? 'filter is' : 'filters are'}
+                  not available to you here, so
+                  ${this.unavailable.length === 1 ? 'it was' : 'they were'} not
+                  applied.
+                </p>`
+              : nothing
+          }
+          ${
+            this.accountFailed &&
+            !pager &&
+            (this.query.runner || this.query.findings)
+              ? html`<p role="status">
+                  The runner and findings filters wait for the coverage counts.
+                </p>`
+              : nothing
+          }
           ${this.renderCompare()}
           ${
             pager?.pageFailed || pager?.countFailed

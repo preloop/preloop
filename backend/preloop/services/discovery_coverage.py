@@ -23,6 +23,50 @@ class FleetCoverage:
     unavailable: bool = False
 
 
+#: Most available first: one free runner makes the machine reachable.
+RUNNER_ORDER = ("online", "idle", "busy", "asleep", "offline")
+
+
+@dataclass
+class RunnerPresence:
+    """Per machine presence from the runners this caller may view."""
+
+    state: dict[str, str] = field(default_factory=dict)
+    with_offline: set[str] = field(default_factory=set)
+
+
+def runner_presence(db: Session, user: models.User) -> RunnerPresence:
+    """Aggregate heartbeat presence by workstation fingerprint.
+
+    Only unretired runners of the caller's own account count, after the
+    runner view hook. A runner shared in from another account never marks
+    a machine of this account. Machines without one read ``never``.
+    """
+    from preloop.models.crud import crud_flow_runner
+    from preloop.plugins.account_hooks import VISIBLE_RUNNER, filter_viewable
+    from preloop.services.runner_presence import derive_state
+
+    rows = [
+        row
+        for row in crud_flow_runner.list_for_account(
+            db, account_id=user.account_id, limit=None
+        )
+        if row.account_id == user.account_id
+        and row.retired_at is None
+        and row.workstation_fingerprint
+    ]
+    presence = RunnerPresence()
+    for row in filter_viewable(db, user, VISIBLE_RUNNER, rows):
+        fp = str(row.workstation_fingerprint)
+        state = derive_state(row)
+        if state in ("asleep", "offline"):
+            presence.with_offline.add(fp)
+        known = presence.state.get(fp)
+        if known is None or RUNNER_ORDER.index(state) < RUNNER_ORDER.index(known):
+            presence.state[fp] = state
+    return presence
+
+
 def fleet_coverage(db: Session, user: models.User) -> FleetCoverage:
     """Read optional enrichment after the caller has checked fleet visibility.
 
