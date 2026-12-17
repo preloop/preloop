@@ -441,25 +441,39 @@ export class AudioRecording {
       track.addEventListener('ended', () => {
         if (generation === this.generation) this.onDeviceLost?.();
       });
-    const recorder = new MediaRecorder(stream);
-    recorder.ondataavailable = (event: BlobEvent) => {
-      if (generation === this.generation && event.data.size > 0)
-        this.chunks.push(event.data);
-    };
-    recorder.onstop = () => {
-      if (generation !== this.generation) return;
-      const done = this.finished;
-      this.finished = null;
-      const audio = this.chunks.length
-        ? new Blob(this.chunks, { type: this.chunks[0]?.type || 'audio/webm' })
-        : null;
-      this.chunks = [];
-      this.releaseTracks();
-      this.recorder = null;
-      done?.(audio);
-    };
-    this.recorder = recorder;
-    recorder.start();
+    try {
+      const recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (generation === this.generation && event.data.size > 0)
+          this.chunks.push(event.data);
+      };
+      recorder.onstop = () => {
+        if (generation !== this.generation) return;
+        const done = this.finished;
+        this.finished = null;
+        const audio = this.chunks.length
+          ? new Blob(this.chunks, {
+              type: this.chunks[0]?.type || 'audio/webm',
+            })
+          : null;
+        this.chunks = [];
+        this.releaseTracks();
+        this.recorder = null;
+        done?.(audio);
+      };
+      // A recorder that fails mid-recording keeps nothing and says so once.
+      recorder.onerror = () => {
+        if (generation !== this.generation) return;
+        this.cancel();
+        this.onDeviceLost?.();
+      };
+      this.recorder = recorder;
+      recorder.start();
+    } catch (error) {
+      // Setup failed: release the microphone now, not at a later cancel.
+      if (generation === this.generation) this.cancel();
+      throw error;
+    }
   }
 
   /** Stop and hand back the audio (null when nothing was recorded). */
