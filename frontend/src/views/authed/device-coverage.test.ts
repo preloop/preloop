@@ -17,10 +17,12 @@ import { CONSOLE_ROUTE_ALIASES } from '../../console-route-aliases';
 import {
   classicSort,
   headerSentence,
+  lastSeenHref,
   stripParts,
   type DeviceCoverage,
 } from './device-coverage';
 import './device-coverage';
+import './device-fleet-view';
 import { notGoverned } from './agent-inventory';
 import {
   nextAction,
@@ -822,29 +824,70 @@ describe('Devices coverage (new console)', () => {
     expect(address.has('attention')).to.equal(false);
   });
 
-  it('maps classic inventory and last seen links onto the server filter and sort', async () => {
+  it('maps classic inventory and device sort links onto the server filter and sort', async () => {
     history.replaceState(
       null,
       '',
-      '/console/devices?inventory=needs_decision&sort=last_seen&desc=1'
+      '/console/devices?inventory=needs_decision&sort=device&desc=1'
     );
     api = mockApi({ routes: routes() });
     await mount();
     await waitUntil(() => params('inventory').length >= 2);
     for (const q of params('inventory')) {
       expect(q.get('inventory')).to.equal('needs_decision');
-      if (q.get('count') !== 'true') expect(q.get('sort')).to.equal('-report');
+      if (q.get('count') !== 'true') expect(q.get('sort')).to.equal('-label');
     }
     expect(params('inventory').some((q) => q.get('count') === 'true')).to.equal(
       true
     );
     const address = new URLSearchParams(location.search);
     expect(address.get('inventory')).to.equal('needs_decision');
-    expect(address.get('sort')).to.equal('-report');
+    expect(address.get('sort')).to.equal('-label');
     expect(address.has('desc')).to.equal(false);
-    expect(classicSort('last_seen', false)).to.equal('report');
     expect(classicSort('device', true)).to.equal('-label');
     expect(classicSort('owner', true)).to.equal('');
+  });
+
+  it('never reads a classic last seen sort as the last inventory report', async () => {
+    // Last seen is the latest fleet signal, heartbeats included; the last
+    // report is a different fact, so there is no silent mapping.
+    expect(classicSort('last_seen', true)).to.equal('');
+    expect(classicSort('last_seen', false)).to.equal('');
+    const host = document.createElement('device-fleet-view') as unknown as {
+      routeSearch: string;
+      coverageList: boolean;
+    };
+    host.routeSearch = '?sort=last_seen&desc=1&inventory=not_allowed';
+    expect(host.coverageList).to.equal(false);
+    host.routeSearch = '?sort=last_seen';
+    expect(host.coverageList).to.equal(false);
+    host.routeSearch = '?sort=-report&inventory=not_allowed';
+    expect(host.coverageList).to.equal(true);
+    host.routeSearch = '?sort=device&desc=1';
+    expect(host.coverageList).to.equal(true);
+  });
+
+  it('offers last seen as the classic sort, carrying the filters it understands', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/devices?inventory=not_allowed&sort=-report'
+    );
+    api = mockApi({ routes: routes() });
+    const root = await mount();
+    const link = root.querySelector<HTMLAnchorElement>('p.last-seen a')!;
+    expect(link.textContent).to.include('Sort by last seen');
+    const target = new URL(link.href);
+    expect(target.pathname).to.equal('/console/devices');
+    expect(target.searchParams.get('sort')).to.equal('last_seen');
+    expect(target.searchParams.get('desc')).to.equal('1');
+    expect(target.searchParams.get('inventory')).to.equal('not_allowed');
+    expect(lastSeenHref({ inventory: 'none', findings: 'open' })).to.equal(
+      '/console/devices?sort=last_seen&desc=1&inventory=none&attention=open'
+    );
+    expect(lastSeenHref({ inventory: '', findings: '' })).to.equal(
+      '/console/devices?sort=last_seen&desc=1'
+    );
   });
 
   it('filters by extensions with counts, intersects, clears and comes back from the address', async () => {

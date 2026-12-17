@@ -46,13 +46,29 @@ import {
 } from '../../discovery-progress-api';
 
 /**
- * A classic fleet sort (``sort=last_seen|device`` with ``desc=1``) as the
- * nearest sort here. Classic "Last seen" also counted runner heartbeats; the
- * closest sort with an authorized source is the last inventory report.
+ * A classic fleet sort by device (``sort=device`` with ``desc=1``) as the
+ * same sort here. ``sort=last_seen`` has no equivalent here: it is the
+ * latest fleet signal, heartbeats included, not the last inventory report,
+ * so the Devices host keeps that request on the classic list.
  */
 export function classicSort(sort: string, descending: boolean): string {
-  const key = { last_seen: 'report', device: 'label' }[sort];
+  const key = { device: 'label' }[sort];
   return key ? (descending ? '-' : '') + key : '';
+}
+
+/**
+ * The classic list sorted by last seen, keeping the filters it understands.
+ *
+ * @param query - The current filters of this list.
+ * @returns The address of the classic list, newest signal first.
+ */
+export function lastSeenHref(
+  query: Pick<ProgressQuery, 'inventory' | 'findings'>
+): string {
+  const params = new URLSearchParams({ sort: 'last_seen', desc: '1' });
+  if (query.inventory) params.set('inventory', query.inventory);
+  if (query.findings === 'open') params.set('attention', 'open');
+  return '/console/devices?' + params.toString();
 }
 import { devicesShape } from './device-routes';
 import {
@@ -277,8 +293,20 @@ export class DeviceCoverage extends LitElement {
       .details a,
       .strip a,
       .empty a,
-      .limits a {
+      .limits a,
+      .last-seen a {
         color: var(--console-link-color);
+      }
+      .last-seen {
+        margin: var(--sl-spacing-medium) 0 0;
+        font-size: var(--console-text-meta);
+      }
+      @media (max-width: 767px) {
+        .last-seen a {
+          display: inline-block;
+          min-height: 44px;
+          line-height: 44px;
+        }
       }
       details.coverage-more {
         margin: 0 0 var(--sl-spacing-small);
@@ -395,7 +423,7 @@ export class DeviceCoverage extends LitElement {
     if (
       classic.has('attention') ||
       classic.has('desc') ||
-      /^(last_seen|device)$/.test(classic.get('sort') ?? '')
+      classic.get('sort') === 'device'
     )
       this.writeLocation();
     void consoleSessionReady().then((session) => {
@@ -1549,6 +1577,11 @@ export class DeviceCoverage extends LitElement {
                 ></console-windowed-list>`
               : nothing
         }
+        <p class="last-seen">
+          <a href=${lastSeenHref(this.query)}
+            >Sort by last seen, including runner heartbeats</a
+          >
+        </p>
         <details class="limits">
           <summary>What this page can and cannot prove</summary>
           <p>

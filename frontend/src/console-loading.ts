@@ -95,7 +95,8 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
       path === '/console/devices' &&
       !['roster', 'settings'].includes(deviceSearch.get('tab') ?? '') &&
       !deviceSearch.get('device') &&
-      deviceSearch.get('view') !== 'canvas';
+      deviceSearch.get('view') !== 'canvas' &&
+      deviceSearch.get('sort') !== 'last_seen';
     const device = /^\/console\/devices\/[0-9a-f]{64}$/.test(path);
     if (devices || device)
       return consoleLoadingRenderer(
