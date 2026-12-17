@@ -1,3 +1,4 @@
+import { parseUTCDate } from '../../../utils/date';
 import { getApiKey } from '../../../api';
 import type { ApiKey } from '../../../types';
 
@@ -20,6 +21,24 @@ function allowsToolCalls(scopes: unknown): boolean {
   );
 }
 
+/** A managed runtime principal takes precedence during upstream resolution. */
+export function boundAgent(key: ApiKey): string | null {
+  return key.runtime_principal_type === 'managed_agent'
+    ? (key.runtime_principal_id ?? '')
+    : (key.managed_agent_id ?? null);
+}
+
+export function assignableKey(key: ApiKey): boolean {
+  return (
+    !!key.id &&
+    boundAgent(key) !== '' &&
+    !['revoked', 'expired', 'retired', 'inactive'].includes(
+      key.activity_status || ''
+    ) &&
+    (!key.expires_at || parseUTCDate(key.expires_at).getTime() > Date.now())
+  );
+}
+
 /** Old key records can have device credentials in structured scope entries. */
 export function keyFacts(row: ApiKey): KeyFacts {
   const {
@@ -28,7 +47,6 @@ export function keyFacts(row: ApiKey): KeyFacts {
     created_at,
     last_used_at,
     expires_at,
-    managed_agent_id,
     tool_set_id,
     last_activity_at,
     activity_status,
@@ -44,7 +62,7 @@ export function keyFacts(row: ApiKey): KeyFacts {
     created_at,
     last_used_at,
     expires_at,
-    managed_agent_id,
+    managed_agent_id: boundAgent(row),
     tool_set_id,
     last_activity_at,
     activity_status,

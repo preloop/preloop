@@ -6,7 +6,13 @@ import {
   consoleSessionReady,
   currentConsoleSession,
 } from '../../../console-session';
-import { readKeyFacts } from './key-facts';
+import {
+  assignmentHref,
+  managedConnection,
+  sameBinding,
+} from '../connection-binding';
+import type { Connection } from '../connections-view';
+import { assignableKey, boundAgent, readKeyFacts } from './key-facts';
 import { settingsStyles } from './settings-sections';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/upstream-connections';
@@ -287,11 +293,92 @@ export class ApiKeyView extends LitElement {
     return this.location?.params?.keyId as string | undefined;
   }
 
-  connectedCallback() {
-    super.connectedCallback();
-    if (this.keyId) {
-      this.loadData();
+  @state() private bindingReady = false;
+  @state() private recovery?: Connection;
+  private expiry?: number;
+
+  protected willUpdate(changes: Map<PropertyKey, unknown>): void {
+    if (changes.has('location')) {
+      this.reset();
+      if (this.keyId) void this.loadData();
     }
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (this.hasUpdated && this.keyId) void this.loadData();
+  }
+
+  private get assignmentTarget(): string {
+    return (
+      new URLSearchParams(this.location?.search ?? location.search).get(
+        'assign'
+      ) || ''
+    );
+  }
+
+  private renderRecovery(): unknown {
+    const row = this.recovery;
+    if (!this.assignmentTarget) return nothing;
+    if (!row)
+      return html`<p role="status">
+        Provider assignment unavailable. Ask an account admin to check the key
+        and service in Connections.
+      </p>`;
+    return isNewConsole()
+      ? html`<a href=${assignmentHref(row.id, this.assignmentTarget)}
+          >Review provider assignments in Connections</a
+        >`
+      : html`<p>${row.name} · ${row.subject}</p>
+          <upstream-connections
+            .kind=${row.agent_id ? 'agent' : 'key'}
+            .principalId=${row.agent_id || row.id.slice(4)}
+            .sourceKey=${row.id}
+            .ownerId=${row.user_id}
+            .focusServer=${this.assignmentTarget}
+            .checkBinding=${(signal: AbortSignal) => sameBinding(row, signal)}
+          ></upstream-connections>`;
+  }
+
+  private renderAssignment(): unknown {
+    const key = this.apiKey;
+    if (!this.bindingReady || key?.id !== this.keyId || !assignableKey(key))
+      return this.assignmentTarget && this.bindingReady
+        ? html`<p role="status">
+            Provider assignment unavailable for this key.
+          </p>`
+        : nothing;
+    const agent = boundAgent(key);
+    return html`<upstream-connections
+      .kind=${agent ? 'agent' : 'key'}
+      .principalId=${agent || key.id}
+      .sourceKey=${key.id}
+      .ownerId=${currentConsoleSession()?.cache.scope.effectivePerson}
+      .focusServer=${this.assignmentTarget}
+      .checkBinding=${async (signal: AbortSignal): Promise<boolean> => {
+        const fresh = await getApiKey(key.id, signal);
+        return (
+          fresh.id === key.id &&
+          assignableKey(fresh) &&
+          boundAgent(fresh) === agent &&
+          fresh.tool_set_id === key.tool_set_id
+        );
+      }}
+    ></upstream-connections>`;
+  }
+
+  private watchExpiry(): void {
+    const expiry = this.apiKey?.expires_at;
+    if (!expiry) return;
+    const remaining = parseUTCDate(expiry).getTime() - Date.now();
+    if (remaining > 0)
+      this.expiry = window.setTimeout(
+        () => {
+          this.requestUpdate();
+          this.watchExpiry();
+        },
+        Math.min(remaining, 2147483647)
+      );
   }
 
   private renderSample() {
@@ -331,6 +418,9 @@ export class ApiKeyView extends LitElement {
   private release?: () => void;
   private reset = (): void => {
     ++this.generation;
+    clearTimeout(this.expiry);
+    this.recovery = undefined;
+    this.bindingReady = false;
     this.release?.();
     this.apiKey = this.governance = this.usageSummary = null;
     this.toolCatalog =
@@ -353,6 +443,9 @@ export class ApiKeyView extends LitElement {
     const id = this.keyId;
     if (!id) return;
     if (this.apiKey?.id !== id) this.reset();
+    clearTimeout(this.expiry);
+    this.bindingReady = false;
+    this.recovery = undefined;
     const version = ++this.generation;
     const session = await consoleSessionReady();
     if (version !== this.generation) return;
@@ -415,7 +508,10 @@ export class ApiKeyView extends LitElement {
       ]);
 
       if (version !== this.generation || id !== this.keyId) return;
+      if (keyData.id !== id) throw Error('Key unavailable.');
       this.apiKey = keyData;
+      this.bindingReady = true;
+      this.watchExpiry();
       this.governance = governanceData;
       this.usageSummary = summaryData;
       this.aiModels = modelsData || [];
@@ -435,8 +531,19 @@ export class ApiKeyView extends LitElement {
       }
     } catch (err: any) {
       if (version !== this.generation) return;
+      if (
+        this.assignmentTarget &&
+        hasPermission(session?.permissions, 'manage_account')
+      ) {
+        const row = await managedConnection('key:' + id).catch(() => undefined);
+        if (version !== this.generation || id !== this.keyId) return;
+        // Only a different owner's visible row needs the management route.
+        // Never restore the caller's own controls after a failed detail read.
+        if (row && row.user_id !== session?.cache.scope.effectivePerson)
+          this.recovery = row;
+      }
+      this.apiKey = null;
       if (session?.enabled) {
-        this.apiKey = null;
         session.cache.invalidate('api-key', 'api-keys', 'api-keys.count');
         this.error =
           'This key is unavailable. Check your access and try again.';
@@ -877,6 +984,7 @@ export class ApiKeyView extends LitElement {
             ${this.error}
             ${isNewConsole() ? html`<sl-button @click=${this.loadData}>Retry</sl-button>` : nothing}
           </sl-alert>
+          ${this.renderRecovery()}
           <div style="margin-top: var(--sl-spacing-medium)">
             <sl-button
               @click=${() => Router.go(consoleHref('/console/settings/api-keys'))}
@@ -1061,14 +1169,7 @@ export class ApiKeyView extends LitElement {
               </div>
             </sl-card>
 
-            ${
-              isNewConsole() && this.isRetired()
-                ? nothing
-                : html`<upstream-connections
-                    kind="key"
-                    .principalId=${this.keyId || ''}
-                  ></upstream-connections>`
-            }
+            ${this.renderAssignment()}
             ${
               isNewConsole() &&
               this.usageSummary &&

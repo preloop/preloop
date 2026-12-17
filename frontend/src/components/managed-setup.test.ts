@@ -136,7 +136,19 @@ describe('Managed setup across console entry points', () => {
           path,
           body: ({ search }: RecordedCall) => ({
             items: search.includes('kind=key')
-              ? [{ id: 'key:binding', name: 'Existing', subject: 'Agent' }]
+              ? [
+                  {
+                    id: 'key:binding',
+                    name: 'Existing',
+                    subject: 'Agent',
+                    state: 'active',
+                    agent_id: 'agent',
+                    user_id: 'self',
+                    own: true,
+                    kind: 'key',
+                    tool_set_id: docs.id,
+                  },
+                ]
               : [],
             nextCursor: null,
             total: 1,
@@ -148,6 +160,7 @@ describe('Managed setup across console entry points', () => {
           body: ({ search }: RecordedCall) => ({
             member: 'self',
             bound: search.includes('connection=') ? docs.id : null,
+            agent_id: search.includes('connection=') ? 'agent' : null,
             sets: [docs],
             can_preview: search.includes('selection='),
             servers: [],
@@ -1192,6 +1205,47 @@ describe('Managed setup across console entry points', () => {
       }
     );
   }
+
+  it('shows assignments on a managed result only for the confirmed active agent', async () => {
+    const root = await custom(await dialog());
+    await waitUntil(() => root.querySelector('sl-option[value=owner]'));
+    const host = root.host as LitElement;
+    Object.assign(host, {
+      customAgentId: 'agent',
+      customSubStep: 'result',
+      customOwner: 'owner',
+    });
+    await host.updateComplete;
+    expect(root.querySelector('upstream-connections')).to.be.null;
+    Object.assign(host, { customAssignmentOwner: 'current-owner' });
+    host.requestUpdate();
+    await host.updateComplete;
+    const panel = root.querySelector('upstream-connections');
+    expect(panel).to.have.property('principalId', 'agent');
+    expect(panel).to.have.property('ownerId', 'current-owner');
+    expect(root.querySelector('[data-key]')).to.be.null;
+    expect(api.calls.every((call) => call.method === 'GET')).to.be.true;
+  });
+
+  it('rechecks the selected owner without joining an earlier caller read', async () => {
+    const bodies = registrationBodies();
+    const root = await custom(await dialog('docs'));
+    await waitUntil(
+      () => root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+    );
+    edit(root, '[name=display_name]', 'Reader');
+    edit(root, '[label=Owner]', 'owner');
+    const submit = root.querySelector<HTMLButtonElement>(registration)!;
+    await waitUntil(() => !submit.disabled);
+    const recheck = api.stub.withArgs('/api/v1/tool-sets/callers');
+    recheck.callsFake(async () => Response.json([]));
+    submit.click();
+    await waitUntil(() =>
+      root.textContent?.includes('Could not confirm the selected owner')
+    );
+    expect(recheck.lastCall.args[1].cache).to.equal('no-store');
+    expect(bodies).to.be.empty;
+  });
 
   it('keeps ordinary Classic registration independent of the optional catalogue', async () => {
     setConsoleSession(null);
