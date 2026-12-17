@@ -12,6 +12,17 @@ handlers use FastAPI's synchronous thread-pool dispatch. User and team
 management capability flags are present without commercial plugins, including
 with `DISABLE_PROPRIETARY_PLUGINS=true`.
 
+With the membership plugin, a valid invitation reports `existing_account`
+when its email belongs to a verified, active person who can sign in through
+an active membership in an active account. A person whose last membership
+was deleted can still use the standard acceptance form.
+
+Existing users sign in and choose **Join**. The authenticated
+`POST /api/v1/invitations/accept/existing` checks the invitation against the
+signed-in person and adds a membership without creating new credentials.
+The console then switches to the destination workspace. If switching fails,
+it can retry the switch without consuming the invitation again.
+
 Core applies no access control between users of the same account: there are
 no roles, no role assignment and no owner protection, and every active member
 can do everything in the account. Without the RBAC plugin

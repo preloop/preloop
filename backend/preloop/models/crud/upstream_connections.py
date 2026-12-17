@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID, uuid4
 
 from sqlalchemy import case, event, false, inspect, or_, select
@@ -207,6 +207,7 @@ def write_token(
         )
     row.encrypted_config = encrypt_value(json.dumps({field: value}))
     row.state = "connected"
+    row.sign_in_error = None
     row.version += 1
     row.authorization_id = uuid4()
 
@@ -404,35 +405,70 @@ def _display_state() -> Any:
     """An abandoned OAuth handshake becomes actionable at expiry."""
     connection = models.UpstreamConnection
     transaction = models.UpstreamMCPOAuthTransaction
+    now = datetime.now(timezone.utc)
     pending = (
         select(transaction.id)
         .where(
             transaction.connection_id == connection.id,
             transaction.version == connection.version,
-            transaction.expires_at > datetime.now(timezone.utc),
+            transaction.expires_at > now,
         )
         .correlate(connection)
         .exists()
     )
+    exchange_finished = connection.lease_until.is_(None) | (
+        connection.lease_until <= now
+    )
     return case(
-        ((connection.state == "connecting") & ~pending, "reconnect_required"),
+        (
+            (connection.state == "connecting") & ~pending & exchange_finished,
+            "reconnect_required",
+        ),
         else_=connection.state,
+    )
+
+
+class SignIn(NamedTuple):
+    """Public grant state and a diagnostic only for unfinished authorizations."""
+
+    state: ConnectionState
+    sign_in_error: str | None = None
+
+
+def _sign_in_fields() -> tuple[Any, ...]:
+    """Select the pending transaction once, without fetching grant secrets."""
+    connection = models.UpstreamConnection
+    return (
+        _display_state().label("state"),
+        connection.state.label("stored_state"),
+        connection.sign_in_error,
+    )
+
+
+def _sign_in(row: Any) -> SignIn:
+    """Distinguish expired attempts from revoked or rejected credentials."""
+    if row.state != "reconnect_required":
+        return SignIn(row.state)
+    return SignIn(
+        row.state, "expired" if row.stored_state == "connecting" else row.sign_in_error
     )
 
 
 def member_states(
     db: Session, servers: list[models.MCPServer], user_id: UUID
-) -> dict[UUID, ConnectionState]:
+) -> dict[UUID, SignIn]:
     """Read one member's display states for visible servers without loading secrets."""
-    states: dict[UUID, ConnectionState] = {
-        s.id: "disconnected" for s in servers if s.connection_mode == "per_member"
+    states: dict[UUID, SignIn] = {
+        s.id: SignIn("disconnected")
+        for s in servers
+        if s.connection_mode == "per_member"
     }
     if states:
         connection = models.UpstreamConnection
-        rows = db.query(connection.server_id, _display_state()).filter(
+        rows = db.query(connection.server_id, *_sign_in_fields()).filter(
             connection.server_id.in_(states.keys()), connection.user_id == user_id
         )
-        states.update({server_id: state for server_id, state in rows})
+        states.update({row.server_id: _sign_in(row) for row in rows})
     return states
 
 
@@ -443,14 +479,20 @@ def member_metadata(
     connection = models.UpstreamConnection
     row = (
         db.query(
-            _display_state().label("state"),
+            *_sign_in_fields(),
             connection.provider_identity,
             connection.last_used_at,
         )
         .filter(connection.server_id == server.id, connection.user_id == user_id)
         .one_or_none()
     )
-    return dict(row._mapping) if row else {"state": "disconnected"}
+    if row is None:
+        return {"state": "disconnected"}
+    return {
+        **_sign_in(row)._asdict(),
+        "provider_identity": row.provider_identity,
+        "last_used_at": row.last_used_at,
+    }
 
 
 def roster(db: Session, server: models.MCPServer) -> list[dict[str, Any]]:
@@ -502,6 +544,7 @@ def revoke_member(db: Session, server: models.MCPServer, user_id: UUID) -> None:
         synchronize_session=False
     )
     row.encrypted_config = row.provider_identity = None
+    row.sign_in_error = None
     row.lease_id = row.lease_until = row.retry_at = None
     row.version += 1
     row.authorization_id = uuid4()
@@ -515,6 +558,7 @@ def assignments(
     query = (
         db.query(
             models.UpstreamAssignment,
+            *_sign_in_fields(),
             models.UpstreamConnection.user_id,
             models.ManagedAgent.display_name,
             models.ApiKey.name,
@@ -540,15 +584,20 @@ def assignments(
         query = query.filter(getattr(models.UpstreamAssignment, key) == value)
     return [
         {
-            "id": a.id,
-            "mode": a.mode,
-            "agent_id": a.agent_id,
-            "api_key_id": a.api_key_id,
-            "user_id": user_id,
-            "consented_at": a.consented_at,
-            "principal_name": agent_name or key_name,
+            "id": row.UpstreamAssignment.id,
+            "mode": row.UpstreamAssignment.mode,
+            "agent_id": row.UpstreamAssignment.agent_id,
+            "api_key_id": row.UpstreamAssignment.api_key_id,
+            "user_id": row.user_id,
+            "consented_at": row.UpstreamAssignment.consented_at,
+            "principal_name": row.display_name or row.name,
+            **(
+                _sign_in(row)._asdict()
+                if row.UpstreamAssignment.mode == "service"
+                else {}
+            ),
         }
-        for a, user_id, agent_name, key_name in query
+        for row in query
     ]
 
 
@@ -702,6 +751,11 @@ def machine_roster(
                 principal_name=name,
                 mode=mode,
                 state=state or "disconnected",
+                sign_in_error=(
+                    "expired" if row.state == "connecting" else row.sign_in_error
+                )
+                if row and mode == "service" and state == "reconnect_required"
+                else None,
                 user_id=owner if personal else row.user_id if row else None,
                 id=assignment.id if assignment else None,
                 consented_at=assignment.consented_at if assignment else None,

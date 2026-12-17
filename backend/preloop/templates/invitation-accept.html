@@ -453,7 +453,7 @@
         <section class="card" aria-labelledby="page-title">
             <div class="header">
                 <h1 id="page-title"><span aria-hidden="true">✉️</span> You're invited!</h1>
-                <p>Create your account to join the organization</p>
+                <p id="invite-instructions"></p>
             </div>
 
             <div id="loading" class="loading" role="status" aria-live="polite">
@@ -705,6 +705,14 @@
                     return;
                 }
 
+                if (invitationData.existing_account) {
+                    // Carry the invitation through sign-in in this tab only.
+                    sessionStorage.setItem('pendingInvitation', token);
+                    window.location.replace('/join-invitation');
+                    return;
+                }
+                document.getElementById('invite-instructions').textContent =
+                    'Create your account to join the organization';
                 displayInvitation();
             } catch (error) {
                 showError('Error', error.message);

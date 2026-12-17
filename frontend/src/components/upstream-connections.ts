@@ -12,7 +12,11 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import type { MCPServer } from './mcp-server-card';
-import { memberConnection, type ConnectionState } from '../utils/mcp-sign-in';
+import {
+  memberConnection,
+  watchPendingSignIns,
+  type ConnectionState,
+} from '../utils/mcp-sign-in';
 import { fetchWithAuth } from '../api';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/relative-time/relative-time.js';
@@ -22,6 +26,7 @@ import { REST_API_PREFIX } from '../api-path';
 interface Assignment {
   id: string;
   mode: string;
+  sign_in_error?: string | null;
   user_id?: string;
   agent_id?: string;
   api_key_id?: string;
@@ -39,13 +44,14 @@ interface Connection {
   name: string;
   auth_type: string;
   state: ConnectionState;
+  sign_in_error?: string | null;
   can_administer: boolean;
   provider_identity?: string;
   assignments: Assignment[];
 }
 type SignInTarget = Pick<
   Connection,
-  'server_id' | 'name' | 'auth_type' | 'state'
+  'server_id' | 'name' | 'auth_type' | 'state' | 'sign_in_error'
 >;
 
 interface Member {
@@ -61,6 +67,7 @@ const states: Record<string, string> = {
   reconnect_required: 'Needs sign-in',
   connecting: 'Sign-in in progress',
   disconnected: 'Not connected',
+  unassigned: 'Unassigned',
   consent_required: 'Awaiting consent',
   confirmation_required: 'Confirm account',
   member_unavailable: 'Refused',
@@ -110,6 +117,22 @@ export class UpstreamConnections extends LitElement {
   @state() private error = '';
   @state() private busy = false;
   private generation = 0;
+
+  constructor() {
+    super();
+    watchPendingSignIns(
+      this,
+      () =>
+        !this.summary &&
+        !this.inventory &&
+        this.rows.some((row) =>
+          this.principalId
+            ? this.assigned[row.server_id]?.state === 'connecting'
+            : row.state === 'connecting'
+        ),
+      () => this.load(false)
+    );
+  }
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -286,6 +309,8 @@ export class UpstreamConnections extends LitElement {
         return (
           !row ||
           row.state !== server.member_connection_state ||
+          (row.sign_in_error ?? null) !==
+            (server.member_sign_in_error ?? null) ||
           row.name !== server.name ||
           row.auth_type !== server.auth_type
         );
@@ -299,7 +324,7 @@ export class UpstreamConnections extends LitElement {
     );
   }
 
-  private async load(): Promise<void> {
+  private async load(scroll = true): Promise<void> {
     const generation = ++this.generation;
     this.loading = true;
     this.error = '';
@@ -334,6 +359,7 @@ export class UpstreamConnections extends LitElement {
       this.admin = !all.length || all.some((r) => r.can_administer);
       this.members = members;
       this.assigned = assigned;
+      if (!scroll) return;
       const params = new URLSearchParams(location.search);
       const target = params.get('connect');
       if (this.principalId) {
@@ -378,9 +404,10 @@ export class UpstreamConnections extends LitElement {
           new CustomEvent('member-connections-changed', {
             bubbles: true,
             composed: true,
-            detail: this.rows.map(({ server_id, state }) => ({
+            detail: this.rows.map(({ server_id, state, sign_in_error }) => ({
               server_id,
               state,
+              sign_in_error,
             })),
           })
         );
@@ -479,7 +506,7 @@ export class UpstreamConnections extends LitElement {
       return html`<sl-badge class="chip" pill variant="success"
         >${label}</sl-badge
       >`;
-    if (state === 'disconnected')
+    if (state === 'disconnected' || state === 'unassigned')
       return html`<sl-badge class="chip" pill variant="neutral"
         >${label}</sl-badge
       >`;
@@ -556,9 +583,17 @@ export class UpstreamConnections extends LitElement {
           ? 'Legacy owner · no recorded consent'
           : a.mode === 'member'
             ? 'Assigned member · ' + member
-            : !roster && this.kind === 'key'
-              ? 'No connection assigned to this key'
-              : 'Unassigned';
+            : roster
+              ? 'Unassigned'
+              : 'No connection assigned to this ' + this.kind;
+    const retry =
+      own &&
+      row.auth_type === 'oauth' &&
+      (state === 'reconnect_required' ||
+        state === 'connecting' ||
+        state === 'disconnected')
+        ? memberConnection(state, a.sign_in_error)
+        : null;
     const reason =
       state === 'consent_required'
         ? member + ' must allow this caller in Your connections.'
@@ -575,7 +610,9 @@ export class UpstreamConnections extends LitElement {
                   ['reconnect_required', 'disconnected'].includes(state)
                 ? member + ' must reconnect in Your connections.'
                 : own && state === 'reconnect_required'
-                  ? 'The credential expired or was rejected.'
+                  ? a.sign_in_error && retry
+                    ? retry.label
+                    : 'The credential expired or was rejected.'
                   : '';
     const edit = (choice: string): void => {
       this.editing = row.server_id;
@@ -596,28 +633,29 @@ export class UpstreamConnections extends LitElement {
           <small>${label}</small
           >${reason ? html`<small>${reason}</small>` : nothing}
         </div>
-        ${this.badge(state)} ${this.lastUse(a.last_used_at)}
+        ${this.badge(empty && !roster ? 'unassigned' : state)}
+        ${this.lastUse(a.last_used_at)}
         ${
           roster || personal
             ? nothing
             : html`<div class="actions">
                 ${pending ? html`<sl-button size="small" variant="primary" ?disabled=${this.busy} @click=${() => this.confirmAccount(row, a)}>Confirm account</sl-button>` : nothing}
+                <sl-button
+                  size="small"
+                  variant=${empty ? 'primary' : 'default'}
+                  ?disabled=${this.busy}
+                  @click=${() => (retry ? this.act(() => this.oauth(row, this.path(row))) : edit('service'))}
+                  >${retry?.action ?? (own ? (state === 'connected' || pending ? 'Replace' : 'Reconnect') : 'Use own connection')}</sl-button
+                >
                 ${
                   state === 'connecting'
                     ? nothing
-                    : html` <sl-button
-                          size="small"
-                          variant=${empty ? 'primary' : 'default'}
-                          ?disabled=${this.busy}
-                          @click=${() => edit('service')}
-                          >${own ? (state === 'connected' || pending ? 'Replace' : 'Reconnect') : 'Use own connection'}</sl-button
-                        >
-                        <sl-button
-                          size="small"
-                          ?disabled=${this.busy}
-                          @click=${() => edit('member')}
-                          >${refused ? 'Review access' : !own && !empty ? 'Replace' : 'Assign member'}</sl-button
-                        >`
+                    : html`<sl-button
+                        size="small"
+                        ?disabled=${this.busy}
+                        @click=${() => edit('member')}
+                        >${refused ? 'Review access' : !own && !empty ? 'Replace' : 'Assign member'}</sl-button
+                      >`
                 }
                 ${empty ? nothing : html`<sl-button size="small" variant="text" ?disabled=${this.busy} @click=${() => this.disconnect(row)}>Disconnect</sl-button>`}
               </div>`
@@ -635,7 +673,7 @@ export class UpstreamConnections extends LitElement {
           return this.act(() => this.oauth(row, '/' + row.server_id));
         this.editing = row.server_id;
       }}
-      >${memberConnection(row.state).action}</sl-button
+      >${memberConnection(row.state, row.sign_in_error).action}</sl-button
     >`;
   }
 
@@ -645,8 +683,9 @@ export class UpstreamConnections extends LitElement {
       name: server.name,
       auth_type: server.auth_type,
       state: server.member_connection_state ?? 'disconnected',
+      sign_in_error: server.member_sign_in_error,
     };
-    const member = memberConnection(row.state);
+    const member = memberConnection(row.state, row.sign_in_error);
     return html`<span
       class="summary"
       @click=${(event: Event) => event.stopPropagation()}
@@ -677,7 +716,7 @@ export class UpstreamConnections extends LitElement {
         <div class="title">
           <strong>${row.name}</strong>
           <small
-            >${memberConnection(row.state).label}${row.provider_identity ? ' as ' + row.provider_identity : ''}</small
+            >${memberConnection(row.state, row.sign_in_error).label}${row.state === 'connected' && row.provider_identity ? ' as ' + row.provider_identity : ''}</small
           >
         </div>
         ${this.action(row)}

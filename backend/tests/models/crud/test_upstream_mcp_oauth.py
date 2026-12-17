@@ -877,6 +877,35 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
         callback = store.consume(
             db, state="service", browser_nonce="browser", redirect_uri=CALLBACK
         )
+        exchanging = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert exchanging["state"] == "connecting"
+        assert exchanging["sign_in_error"] is None
+        store.fail(db, callback, provider_error="invalid_scope")
+        failed = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert failed["state"] == "reconnect_required"
+        assert failed["sign_in_error"] == "invalid_scope"
+        assert (
+            connections.member_metadata(db, server, user_id)["state"] == "disconnected"
+        )
+        retry = store.member_setup(
+            db, server_id, account_id, user_id, service_id=service.id
+        )
+        store.begin(
+            db,
+            retry,
+            user_id=user_id,
+            state="retry",
+            browser_nonce="browser",
+            verifier="verifier",
+            config=CONFIG,
+        )
+        store.fail(db, callback, provider_error="access_denied")
+        pending = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert pending["state"] == "connecting"
+        assert pending["sign_in_error"] is None
+        callback = store.consume(
+            db, state="retry", browser_nonce="browser", redirect_uri=CALLBACK
+        )
         assert store.complete(
             db,
             callback,
@@ -941,6 +970,18 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
             connections.member_metadata(db, server, user_id)["state"]
             == "reconnect_required"
         )
+        store.cleanup(db)
+        assert (
+            connections.member_metadata(db, server, user_id)["sign_in_error"]
+            == "expired"
+        )
+        assert (
+            connections.member_states(db, [server], user_id)[server.id].sign_in_error
+            == "expired"
+        )
+        assigned = connections.assignments(db, server, api_key_id=key.id)[0]
+        assert assigned["state"] == "connected"
+        assert assigned["sign_in_error"] is None
         assert store.prepare(db, server_id).config["access_token"] == "discovery"
 
 

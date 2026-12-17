@@ -155,8 +155,12 @@ describe('Your connections', () => {
     expect(panel.shadowRoot!.querySelector('sl-button')).to.equal(null);
   });
 
-  for (const target of ['example', 'unknown']) {
-    it(`shows missing assignments and scrolls only to a matching key row (${target})`, async () => {
+  for (const [kind, target] of [
+    ['agent', 'example'],
+    ['key', 'example'],
+    ['key', 'unknown'],
+  ]) {
+    it(`shows missing assignments and scrolls only to a matching ${kind} row (${target})`, async () => {
       const original = location.href;
       const scroll = sinon.stub(Element.prototype, 'scrollIntoView');
       try {
@@ -179,8 +183,8 @@ describe('Your connections', () => {
         });
         const panel = await fixture<UpstreamConnections>(
           html`<upstream-connections
-            principalId="example-key"
-            kind="key"
+            principalId="example-machine"
+            .kind=${kind}
           ></upstream-connections>`
         );
         await waitUntil(() => !!panel.shadowRoot!.querySelector('sl-button'));
@@ -199,6 +203,95 @@ describe('Your connections', () => {
       } finally {
         history.replaceState({}, '', original);
       }
+    });
+  }
+
+  it('refreshes only while the dedicated grant is pending', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    let expired = false;
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (url) => {
+      if (String(url).endsWith('/members')) return Response.json([]);
+      if (String(url).includes('/assignments/'))
+        return Response.json({
+          mode: 'service',
+          state: expired ? 'reconnect_required' : 'connecting',
+          sign_in_error: expired ? 'expired' : null,
+        });
+      return Response.json([
+        {
+          server_id: 'example',
+          name: 'Calendar',
+          auth_type: 'oauth',
+          state: 'connected',
+          can_administer: true,
+        },
+      ]);
+    });
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    try {
+      const el = await fixture<UpstreamConnections>(
+        html`<upstream-connections
+          principalId="machine"
+        ></upstream-connections>`
+      );
+      await clock.tickAsync(100);
+      expect(el.shadowRoot!.textContent).to.contain('Sign-in in progress');
+      expired = true;
+      await clock.tickAsync(30100);
+      expect(el.shadowRoot!.textContent).to.contain('Request expired');
+      const count = fetch.callCount;
+      await clock.tickAsync(60000);
+      expect(fetch.callCount).to.equal(count);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  for (const kind of ['member', 'agent', 'key']) {
+    it(`retries an incomplete ${kind} sign-in on its own grant`, async () => {
+      localStorage.setItem('accessToken', 'example-session');
+      const personal = kind === 'member';
+      const failed = {
+        state: 'reconnect_required',
+        sign_in_error: 'invalid_scope',
+      };
+      const fetch = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+        if (init?.method === 'POST') return new Response(null, { status: 403 });
+        if (String(url).endsWith('/members')) return Response.json([]);
+        if (String(url).includes('/assignments/'))
+          return Response.json({ mode: 'service', ...failed });
+        return Response.json([
+          {
+            server_id: 'example',
+            name: 'Calendar',
+            auth_type: 'oauth',
+            can_administer: true,
+            ...(personal ? failed : { state: 'connected' }),
+          },
+        ]);
+      });
+      const el = await fixture<UpstreamConnections>(
+        html`<upstream-connections
+          .principalId=${personal ? '' : 'machine'}
+          .kind=${kind}
+        ></upstream-connections>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('sl-button'));
+      expect(root.textContent).to.contain('Sign-in not completed');
+      expect(root.textContent).to.contain('invalid_scope');
+      const retry = Array.from(root.querySelectorAll('sl-button')).find(
+        (b) => b.textContent?.trim() === 'Retry'
+      )!;
+      retry.click();
+      await waitUntil(() => !!root.querySelector('[role=alert]'));
+      const scope = personal ? '' : '/assignments/' + kind + '/machine';
+      expect(fetch.lastCall.args[0]).to.equal(
+        '/api/v1/upstream-connections/example' + scope + '/authorize-token'
+      );
+      expect(fetch.lastCall.args[1]?.method).to.equal('POST');
     });
   }
 });

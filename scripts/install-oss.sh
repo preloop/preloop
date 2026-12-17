@@ -735,6 +735,9 @@ $(gateway_proxy_locations)
 
     location / {
         proxy_pass http://console:80;
+        proxy_buffer_size 32k;
+        proxy_buffers 4 32k;
+        proxy_busy_buffers_size 64k;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -781,6 +784,9 @@ $(gateway_proxy_locations)
 
     location / {
         proxy_pass http://console:80;
+        proxy_buffer_size 32k;
+        proxy_buffers 4 32k;
+        proxy_busy_buffers_size 64k;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;

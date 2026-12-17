@@ -43,6 +43,7 @@ class UpstreamConnection(Base):
     )
     encrypted_config: Mapped[str | None] = mapped_column(Text, deferred=True)
     state: Mapped[str] = mapped_column(String(32), default="disconnected")
+    sign_in_error: Mapped[str | None] = mapped_column(String(64))
     version: Mapped[int] = mapped_column(default=1)
     authorization_id: Mapped[UUID] = mapped_column(default=uuid4)
     provider_identity: Mapped[str | None] = mapped_column(String(255))
