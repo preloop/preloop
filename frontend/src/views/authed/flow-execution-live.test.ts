@@ -220,7 +220,7 @@ describe('execution live metadata', () => {
     view.remove();
     release({ ...snapshot, status: 'FAILED', error_message: 'stale' });
     await settle();
-    expect((view as any).execution.error_message).not.to.equal('stale');
+    expect((view as any).execution).to.equal(null);
   });
 
   it('ignores the old response when navigating to another execution', async () => {

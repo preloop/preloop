@@ -218,6 +218,21 @@ describe('Run investigation', () => {
     expect(api.callsTo(path + '/session-1')).to.have.length(1);
   });
 
+  it('honors a run-level cost refusal while keeping session links', async () => {
+    api = mockApi({ routes: [{ path, body: { items: [row] } }] });
+    const panel = await fixture<RunInvestigation>(
+      html`<run-investigation
+        executionId="run-1"
+        .hideCost=${true}
+      ></run-investigation>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('article a'));
+    expect(root.textContent).not.to.contain('Spend');
+    expect(root.textContent).not.to.contain('$0.25');
+    expect(api.callsTo(path + '/session-1')).to.be.empty;
+  });
+
   it('denies session reads without permission', async () => {
     api = mockApi({ profile: { permissions: ['view_flows'] } });
     const panel = await fixture<RunInvestigation>(
