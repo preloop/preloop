@@ -50,7 +50,6 @@ from preloop.services.upstream_mcp_oauth import (
 from preloop.utils.secret_scrubbing import scrub_secrets
 
 from preloop.models.schemas.mcp_server import (
-    ConnectionState,
     MCPServerCreate,
     MCPServerResponse,
     MCPServerUpdate,
@@ -871,7 +870,7 @@ async def get_mcp_server(
 
 def _member_states(
     db: Session, servers: list[MCPServer], current_user: User
-) -> dict[UUID, ConnectionState]:
+) -> dict[UUID, upstream_connections.SignIn]:
     """Never present a machine credential's owner as the signed-in member."""
     if (
         not isinstance(current_user, User)
@@ -888,7 +887,7 @@ def _server_response(
     warnings_by_server: Dict[str, List[str]] | None = None,
     states: dict[UUID, str | None] | None = None,
     added_by: str | None = None,
-    member_states: dict[UUID, ConnectionState] | None = None,
+    member_states: dict[UUID, upstream_connections.SignIn] | None = None,
 ) -> MCPServerResponse:
     """Server response with its tool-collision warnings (#1135).
 
@@ -899,7 +898,9 @@ def _server_response(
     response.added_by = added_by
     if member_states is None:
         member_states = _member_states(db, [server], current_user)
-    response.member_connection_state = member_states.get(server.id)
+    if personal := member_states.get(server.id):
+        response.member_connection_state = personal.state
+        response.member_sign_in_error = personal.sign_in_error
     response.connection_state = (
         states[server.id]
         if states is not None
@@ -1355,6 +1356,7 @@ def mint_authorize_token(
     server_id: str,
     permission: str,
     connection_id: UUID | None = None,
+    assignment_id: UUID | None = None,
 ) -> dict[str, str]:
     """Bind the browser exchange to the authorized credential scope."""
     from datetime import timedelta
@@ -1371,6 +1373,7 @@ def mint_authorize_token(
             "server_id": server_id,
             "permission": permission,
             **({"connection_id": str(connection_id)} if connection_id else {}),
+            **({"assignment_id": str(assignment_id)} if assignment_id else {}),
         },
         expires_delta=timedelta(seconds=MCP_OAUTH_AUTHORIZE_TTL_SECONDS),
         auth_generation=user_auth_generation(current_user),
@@ -1521,6 +1524,7 @@ async def mcp_server_oauth_authorize(
                     current_user.account_id,
                     current_user.id,
                     service_id,
+                    assignment_id=payload.get("assignment_id"),
                 )
             )
         else:
@@ -1672,7 +1676,9 @@ return to Tools and start sign-in again.</p>
         )
     except (OAuthError, OAuthContextError):
         try:
-            await run_db_off_loop(lambda: crud_upstream_mcp_oauth.fail(db, snapshot))
+            await run_db_off_loop(
+                lambda: crud_upstream_mcp_oauth.fail(db, snapshot, provider_error=error)
+            )
         except OAuthContextError:
             pass  # Deletion/replacement already invalidated this transaction.
     await _evict_mcp_client(snapshot.server_id)
@@ -1690,7 +1696,16 @@ return to Tools and start sign-in again.</p>
         if success
         else _oauth_failure_location(str(snapshot.server_id), snapshot.url, stage)
     )
-    if snapshot.connection_id is not None:
+    back_label = "Back to Tools"
+    if snapshot.agent_id:
+        location = (
+            f"/console/agents/{snapshot.agent_id}?tab=tools&assign={snapshot.server_id}"
+        )
+        back_label = "Back to agent"
+    elif snapshot.api_key_id:
+        location = f"/console/settings/api-keys/{snapshot.api_key_id}?assign={snapshot.server_id}"
+        back_label = "Back to API key"
+    elif snapshot.connection_id is not None:
         location = f"/console/tools?connect={snapshot.server_id}&result={'connected' if success else 'failed'}"
     response: Response
     if error is not None:
@@ -1713,7 +1728,7 @@ return to Tools and start sign-in again.</p>
 <h1>Sign-in not completed</h1>
 <p>The provider returned this error</p>
 <blockquote><bdi>{detail}</bdi></blockquote>
-<p><a href="{escape(location)}">Back to Tools</a> to retry sign-in.</p>
+<p><a href="{escape(location)}">{back_label}</a> to retry sign-in.</p>
 </main></html>""",
             status_code=400,
             headers={

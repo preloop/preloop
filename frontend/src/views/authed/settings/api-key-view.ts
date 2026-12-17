@@ -1,5 +1,5 @@
 import { consoleHref } from '../../../console-route-aliases';
-import '../../../components/upstream-connections';
+import { keyPrincipal } from '../../../components/upstream-connections';
 import { apiKeyDisplayName } from '../../../utils/api-key-name';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, css, html, unsafeCSS, nothing } from 'lit';
@@ -695,6 +695,14 @@ export class ApiKeyView extends LitElement {
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
             <strong>Error loading API key</strong><br />
             ${this.error}
+            ${
+              new URLSearchParams(location.search).has('assign')
+                ? html`<p>
+                    Ask the key owner and an account administrator to check the
+                    assignment.
+                  </p>`
+                : nothing
+            }
           </sl-alert>
           <div style="margin-top: var(--sl-spacing-medium)">
             <sl-button
@@ -712,6 +720,9 @@ export class ApiKeyView extends LitElement {
     }
 
     const displayName = apiKeyDisplayName(this.apiKey.name);
+    const principal =
+      this.apiKey.id === this.keyId ? keyPrincipal(this.apiKey) : null;
+    const returnedToKey = new URLSearchParams(location.search).has('assign');
     return html`
       <div class="container">
         <view-header headerText=${displayName.name}>
@@ -855,10 +866,23 @@ export class ApiKeyView extends LitElement {
               </div>
             </sl-card>
 
-            <upstream-connections
-              kind="key"
-              .principalId=${this.keyId || ''}
-            ></upstream-connections>
+            ${
+              principal && this.keyId
+                ? principal !== this.keyId && returnedToKey
+                  ? html`<p role="status">
+                      This key now uses an agent assignment.
+                      <a
+                        href=${consoleHref('/console/agents/' + encodeURIComponent(principal) + '?tab=tools')}
+                        >Review the agent’s connections</a
+                      >
+                    </p>`
+                  : html`<upstream-connections
+                      .kind=${principal === this.keyId ? 'key' : 'agent'}
+                      .sourceKeyId=${this.keyId}
+                      .principalId=${principal}
+                    ></upstream-connections>`
+                : nothing
+            }
             <sl-card>
               <h2 class="section-header">Session observer</h2>
               <preloop-session-observer

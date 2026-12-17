@@ -1,5 +1,6 @@
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import {
+  getConsolePreferences,
   isNewConsole,
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
@@ -17,6 +18,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import {
   ApiError,
+  tokenSubject,
   getTools,
   getToolsSummary,
   getMCPServers,
@@ -48,7 +50,13 @@ import type { AccountGovernanceDefaults, McpDefault } from '../../types';
 import '../../components/mcp-server-form';
 import type { MCPServerForm } from '../../components/mcp-server-form';
 import '../../components/upstream-connections';
-import type { ConnectionState } from '../../utils/mcp-sign-in';
+import {
+  watchPendingSignIns,
+  knownState,
+  personalServer,
+  signInError,
+  type ConnectionState,
+} from '../../utils/mcp-sign-in';
 import {
   clearRuleSuggestions,
   pendingRuleSuggestions,
@@ -191,6 +199,14 @@ interface NativeFilters {
 
 const TAB_STORAGE_KEY = 'preloop.tools.tab';
 const MCP_SETUP_RESUME = 'preloop.tools.mcpSetup';
+const MCP_SETUP_SCOPE = MCP_SETUP_RESUME + '.scope';
+
+function setupScope(): string {
+  return JSON.stringify([
+    getConsolePreferences().scope,
+    tokenSubject(localStorage.getItem('accessToken')),
+  ]);
+}
 
 const VIEW_MODE_KEY = 'preloop.tools.view_mode';
 // Cards only until the flat table lands; a List/Cards toggle would persist
@@ -226,6 +242,121 @@ function selectValue(event: Event): string {
 
 @customElement('tools-view')
 export class ToolsView extends LitElement {
+  private readonly signInCurrent = watchPendingSignIns(
+    this,
+    () =>
+      this.mcpServers.some(
+        (s) => personalServer(s) && s.member_connection_state === 'connecting'
+      ),
+    (signal) => this.refreshSignIns(signal),
+    () => {
+      ++this.toolsLoadGeneration;
+      this.clearTools();
+      this._clearMcpSetupReturn();
+      this.loading = this.refreshing = false;
+    }
+  );
+
+  /** Keep passive reads independent of setup edits and explicit refreshes. */
+  private async refreshSignIns(signal: AbortSignal): Promise<void> {
+    if (this.refreshing || this.loading) return;
+    const generation = this.toolsLoadGeneration;
+    const previous = this.mcpServers;
+    const current = () =>
+      !signal.aborted &&
+      this.signInCurrent() &&
+      generation === this.toolsLoadGeneration &&
+      this.mcpServers === previous;
+    try {
+      const options = { cache: 'no-store', passive: true, signal } as const;
+      const read = async <T>(path: string): Promise<T> => {
+        const response = await fetchWithAuth(REST_API_PREFIX + path, options);
+        if (!response.ok) throw new Error('Access unavailable.');
+        return response.json();
+      };
+      const selected = this.selectedToolSet;
+      const [servers, profile, access, sets] = await Promise.all([
+        getMCPServers(options),
+        read<UserProfile>('/auth/users/me'),
+        this.memberAccess ? read<MemberAccess>('/tool-sets/mine') : null,
+        selected ? read<ToolSet[]>('/tool-sets') : null,
+      ]);
+      if (!current()) return;
+      if (
+        !profile?.id ||
+        profile.enroll_only ||
+        profile.id !== this.currentUser?.id ||
+        profile.account_id !== this.currentUser.account_id ||
+        profile.person_id !== this.currentUser.person_id ||
+        JSON.stringify(profile.permissions) !==
+          JSON.stringify(this.currentUser.permissions) ||
+        JSON.stringify(access) !== JSON.stringify(this.memberAccess)
+      ) {
+        this.clearTools();
+        this.setupError = 'Access changed. Refresh tools.';
+        return;
+      }
+      if (
+        selected &&
+        this.selectedToolSet === selected &&
+        !sets?.some(
+          (set) =>
+            set.id === selected.id && set.enabled && set.slug === selected.slug
+        )
+      ) {
+        this.showSetupDialog = false;
+        this.selectedToolSet = null;
+        this.lostToolSet = true;
+        this.renderRoot
+          .querySelector<ToolSetsPanel>('tool-sets-panel')
+          ?.refreshSets(sets ?? []);
+      }
+      const fresh = new Map<string, MCPServer>(servers.map((s) => [s.id, s]));
+      const targets = previous.filter(personalServer);
+      const legacy = targets.flatMap(({ id }) => {
+        const server = fresh.get(id);
+        return server &&
+          personalServer(server) &&
+          server.member_connection_state === undefined
+          ? [server]
+          : [];
+      });
+      if (legacy.length) await this.loadLegacyMemberStates(legacy, signal);
+      if (!current()) return;
+      const removed = new Set<string>();
+      const rows = targets.map((old) => {
+        const server = fresh.get(old.id);
+        if (
+          !server ||
+          !personalServer(server) ||
+          server.auth_type !== old.auth_type ||
+          server.url !== old.url ||
+          server.name !== old.name
+        ) {
+          removed.add(old.id);
+          return { server_id: old.id, state: null };
+        }
+        return {
+          server_id: old.id,
+          state: server.member_connection_state ?? null,
+          sign_in_error: server.member_sign_in_error,
+        };
+      });
+      if (removed.size) {
+        this.mcpServers = previous.filter((s) => !removed.has(s.id));
+        if (this.editingMCPServer && removed.has(this.editingMCPServer.id))
+          this.editingMCPServer = null;
+        this.showSetupDialog = false;
+        this.setupError = 'Services changed. Refresh tools.';
+      }
+      this._updateMemberConnections(rows);
+    } catch {
+      if (!current()) return;
+      this.clearTools();
+      this.setupError = 'Could not refresh connections. Refresh tools.';
+    }
+  }
+
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private tools: ToolWithRules[] = [];
   @state() private mcpServers: MCPServer[] = [];
@@ -808,6 +939,7 @@ export class ToolsView extends LitElement {
   private _resolveInitialTab(): ToolsTab {
     this._tabFromMemory = false;
     const params = new URLSearchParams(window.location.search);
+    if (params.get('connect')) return 'mcp';
     const fromUrl =
       !isNewConsole() && location.pathname === '/console/tools'
         ? params.get('tab')
@@ -904,18 +1036,32 @@ export class ToolsView extends LitElement {
   }
 
   /** Older inventories omit member state. An explicit null stays unavailable. */
-  private async loadLegacyMemberStates(servers: MCPServer[]): Promise<void> {
+  private async loadLegacyMemberStates(
+    servers: MCPServer[],
+    signal?: AbortSignal
+  ): Promise<void> {
     try {
       const response = await fetchWithAuth(
         REST_API_PREFIX + '/upstream-connections',
-        { cache: 'no-store' }
+        { cache: 'no-store', passive: true, signal }
       );
       if (!response.ok) return;
-      const rows: { server_id: string; state: ConnectionState }[] =
-        await response.json();
-      const states = new Map(rows.map((row) => [row.server_id, row.state]));
-      for (const server of servers)
-        server.member_connection_state = states.get(server.id);
+      const rows: {
+        server_id: string;
+        state: ConnectionState;
+        sign_in_error?: string | null;
+      }[] = await response.json();
+      const states = new Map(rows.map((row) => [row.server_id, row]));
+      for (const server of servers) {
+        const row = states.get(server.id);
+        server.member_connection_state = knownState(row?.state)
+          ? row.state
+          : null;
+        server.member_sign_in_error = signInError(
+          row?.state,
+          row?.sign_in_error
+        );
+      }
     } catch {
       // Discovery alone cannot confirm a personal connection.
     }
@@ -1028,7 +1174,7 @@ export class ToolsView extends LitElement {
             }
             return tools;
           }),
-          getMCPServers().catch(() => null),
+          getMCPServers({ cache }).catch(() => null),
           getApprovalWorkflows().catch(() => this.approvalPolicies),
           getFeatures().catch(() => ({ features: this.features })),
           getUserProfile().catch(() => null),
@@ -1041,9 +1187,7 @@ export class ToolsView extends LitElement {
       const member = !!currentUser?.id && !currentUser.enroll_only;
       const legacy = servers?.filter(
         (server: MCPServer) =>
-          server.connection_mode === 'per_member' &&
-          !server.is_shared &&
-          server.member_connection_state === undefined
+          personalServer(server) && server.member_connection_state === undefined
       );
       if (member && legacy?.length) {
         await this.loadLegacyMemberStates(legacy);
@@ -1141,7 +1285,39 @@ export class ToolsView extends LitElement {
       this.mcpServers = (servers ?? []).filter(
         (server: MCPServer) => member || server.connection_mode !== 'per_member'
       );
-      if (!servers || !member) this.editingMCPServer = null;
+      for (const server of this.mcpServers) {
+        if (
+          !personalServer(server) ||
+          !knownState(server.member_connection_state)
+        )
+          server.member_connection_state = null;
+        server.member_sign_in_error = signInError(
+          server.member_connection_state,
+          server.member_sign_in_error
+        );
+      }
+      if (!servers || !member || membershipChanged)
+        this.editingMCPServer = null;
+      if (this.editingMCPServer && personalServer(this.editingMCPServer)) {
+        const fresh = this.mcpServers.find(
+          (server) => server.id === this.editingMCPServer?.id
+        );
+        if (
+          !fresh ||
+          !personalServer(fresh) ||
+          !this.canConfigure(fresh) ||
+          fresh.auth_type !== this.editingMCPServer.auth_type
+        )
+          this.editingMCPServer = null;
+        else
+          this._updateMemberConnections([
+            {
+              server_id: fresh.id,
+              state: fresh.member_connection_state ?? null,
+              sign_in_error: fresh.member_sign_in_error,
+            },
+          ]);
+      }
       if (member && servers?.length)
         void this._checkMcpSetup(agents, generation);
       else this.mcpSetupComplete = false;
@@ -3239,19 +3415,29 @@ export class ToolsView extends LitElement {
     `;
   }
 
-  private _memberConnectionsChanged(
-    event: CustomEvent<
-      Array<{ server_id: string; state: ConnectionState | null }>
-    >
+  private _updateMemberConnections(
+    rows: Array<{
+      server_id: string;
+      state: ConnectionState | null;
+      sign_in_error?: string | null;
+    }>
   ): void {
-    const states = new Map(
-      event.detail.map((row) => [row.server_id, row.state])
-    );
+    const states = new Map(rows.map((row) => [row.server_id, row]));
     const update = (server: MCPServer): MCPServer => {
-      const state = states.get(server.id);
-      return state !== undefined && server.connection_mode === 'per_member'
-        ? { ...server, member_connection_state: state }
-        : server;
+      const row = states.get(server.id);
+      if (!row || !personalServer(server)) return server;
+      const state = knownState(row.state) ? row.state : null;
+      const error = signInError(state, row.sign_in_error);
+      if (
+        state === server.member_connection_state &&
+        error === server.member_sign_in_error
+      )
+        return server;
+      return {
+        ...server,
+        member_connection_state: state,
+        member_sign_in_error: error,
+      };
     };
     this.mcpServers = this.mcpServers.map(update);
     if (this.editingMCPServer)
@@ -3620,8 +3806,12 @@ export class ToolsView extends LitElement {
         (url.searchParams.has('connect') && url.searchParams.has('result')))
     ) {
       try {
-        resume = sessionStorage.getItem(MCP_SETUP_RESUME);
-        sessionStorage.removeItem(MCP_SETUP_RESUME);
+        const scope = sessionStorage.getItem(MCP_SETUP_SCOPE);
+        // An older discovery marker can resume only in an unscoped legacy frame.
+        if (scope === setupScope() || (!scope && setupScope() === '["",null]'))
+          resume = sessionStorage.getItem(MCP_SETUP_RESUME);
+        else clearRuleSuggestions();
+        this._clearMcpSetupReturn();
       } catch {
         // The setup entry point remains available when storage is disabled.
       }
@@ -3631,10 +3821,14 @@ export class ToolsView extends LitElement {
       const personalId = url.searchParams.get('connect');
       const discoveryId = oauth.get('server');
       const serverId =
-        kind === 'personal' && personalId === savedId
+        kind === 'personal' &&
+        personalId === savedId &&
+        ['connected', 'failed'].includes(url.searchParams.get('result') || '')
           ? savedId
           : kind === 'discovery' &&
-              oauth.has('setup_mcp') &&
+              ['success', 'discovery', 'error'].includes(
+                oauth.get('setup_mcp') || ''
+              ) &&
               (!savedId || !discoveryId || discoveryId === savedId)
             ? discoveryId || savedId || pendingRuleSuggestions()
             : null;
@@ -3674,6 +3868,7 @@ export class ToolsView extends LitElement {
       return;
     }
     try {
+      sessionStorage.setItem(MCP_SETUP_SCOPE, setupScope());
       sessionStorage.setItem(MCP_SETUP_RESUME, `${kind}:${serverId}`);
     } catch {
       // The OAuth callback can still be handled by the normal Tools view.
@@ -3683,6 +3878,7 @@ export class ToolsView extends LitElement {
   private _clearMcpSetupReturn(): void {
     try {
       sessionStorage.removeItem(MCP_SETUP_RESUME);
+      sessionStorage.removeItem(MCP_SETUP_SCOPE);
     } catch {
       // Storage is optional.
     }
@@ -4033,7 +4229,7 @@ export class ToolsView extends LitElement {
       <div class="column-layout extra-wide">
         <div
           class="main-column"
-          @member-connections-changed=${this._memberConnectionsChanged}
+          @member-connections-changed=${(event: CustomEvent) => this._updateMemberConnections(event.detail)}
         >
           ${
             this.isAddingMCPServer && this._canCreateMcpServer()
@@ -4277,7 +4473,15 @@ export class ToolsView extends LitElement {
                   : this._renderTabs()
           }
           <mcp-setup-dialog
-            .servers=${this.visibleServers}
+            .servers=${
+              selected
+                ? this.visibleServers.filter((server) =>
+                    selected.members.some(
+                      (member) => member.mcp_server_id === server.id
+                    )
+                  )
+                : this.visibleServers
+            }
             .selectedSet=${selected}
             .setSlug=${selected?.slug || this.assignments[0]?.slug || ''}
             .assignedSets=${this.assignments.map((a) => a.name)}

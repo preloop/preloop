@@ -18,7 +18,12 @@ import {
 import { auditHref } from '../utils/audit-link';
 import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/ide-configs';
 import type { ToolWithRules } from './tools-editor-component';
-import { incompleteSignIn, memberConnection } from '../utils/mcp-sign-in';
+import {
+  incompleteSignIn,
+  memberConnection,
+  knownState,
+  personalServer,
+} from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import './upstream-connections';
 
@@ -140,7 +145,8 @@ export class McpConnectionSetup extends LitElement {
       this.serverId !== this.personalServerId ||
       target?.connection_mode !== 'per_member' ||
       target.status === 'disabled' ||
-      target.member_connection_state == null
+      !personalServer(target) ||
+      !knownState(target.member_connection_state)
     ) {
       this.personalServerId = '';
       this.send('setup-personal-finished');
@@ -378,8 +384,9 @@ export class McpConnectionSetup extends LitElement {
           ${
             this.inventoryReady &&
             member &&
-            server?.member_connection_state != null &&
-            server.status !== 'disabled'
+            server &&
+            personalServer(server) &&
+            knownState(server.member_connection_state)
               ? html`<sl-button
                   size="small"
                   @click=${() => {
@@ -501,7 +508,7 @@ export class McpConnectionSetup extends LitElement {
     }
     if (
       server.connection_mode === 'per_member' &&
-      server.member_connection_state == null
+      (!personalServer(server) || !knownState(server.member_connection_state))
     )
       return 'Your connection status is unavailable. Refresh setup status.';
     if (server.connection_mode === 'per_member' && !member?.connected)
@@ -647,7 +654,10 @@ export class McpConnectionSetup extends LitElement {
     const set = sets.find((row) => row.slug === this.slug);
     const member =
       server?.connection_mode === 'per_member'
-        ? memberConnection(server.member_connection_state)
+        ? memberConnection(
+            server.member_connection_state,
+            server.member_sign_in_error
+          )
         : undefined;
     return html`
       <section aria-labelledby="mcp-connection-title">

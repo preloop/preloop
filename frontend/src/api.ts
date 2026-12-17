@@ -8977,8 +8977,13 @@ export async function deleteApprovalWorkflow(
 }
 
 // MCP Servers API
-export async function getMCPServers(): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-servers');
+export async function getMCPServers(
+  options?: Pick<AuthFetchOptions, 'cache' | 'signal' | 'passive'>
+): Promise<any[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/mcp-servers',
+    options
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch MCP servers');
   }

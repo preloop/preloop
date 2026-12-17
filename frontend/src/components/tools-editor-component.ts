@@ -1638,7 +1638,7 @@ export class ToolsEditorComponent extends LitElement {
                     role=${server.auth_type === 'oauth' ? 'status' : nothing}
                     class="card-status ${server.status === 'error' || status === 'Reconnect required' ? 'problem' : ''}"
                     data-testid=${server.status === 'error' ? 'server-error-state' : server.auth_type === 'oauth' ? 'oauth-connection-state' : nothing}
-                    title=${server.last_error || nothing}
+                    title=${incompleteSignIn(server) || server.last_error || nothing}
                     >${status}</span
                   >`
                 : nothing
@@ -1776,7 +1776,7 @@ export class ToolsEditorComponent extends LitElement {
                 ? html`<sl-badge
                     variant="danger"
                     data-testid="server-error-state"
-                    title=${server.last_error || ''}
+                    title=${incompleteSignIn(server) || server.last_error || ''}
                     >${server.connection_mode === 'per_member' ? 'Server · error' : 'Cannot connect'}</sl-badge
                   >`
                 : ''

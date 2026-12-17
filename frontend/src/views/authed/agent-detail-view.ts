@@ -4452,6 +4452,15 @@ export class AgentDetailView extends LitElement {
 
             ${this.activeTab === 'sessions' ? this.renderSessionsTab() : nothing}
             ${
+              this.activeTab === 'tools' &&
+              this.agent?.id &&
+              !this.agent.is_shared
+                ? html`<upstream-connections
+                    .principalId=${this.agent.id}
+                  ></upstream-connections>`
+                : nothing
+            }
+            ${
               (this.activeTab === 'tools' || this.activeTab === 'models') &&
               !this.editorContextReady
                 ? html`<p role="status">
@@ -4672,13 +4681,6 @@ export class AgentDetailView extends LitElement {
                           }
                         </div>
 
-                        ${
-                          this.agent?.id && !this.agent.is_shared
-                            ? html`<upstream-connections
-                                .principalId=${this.agent.id}
-                              ></upstream-connections>`
-                            : nothing
-                        }
                         <tools-editor-component
                           mode="scoped"
                           ?collapseByDefault=${true}
