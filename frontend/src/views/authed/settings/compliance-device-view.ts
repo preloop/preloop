@@ -6,6 +6,9 @@ import {
 import { isNewConsole } from '../../../utils/console-preferences';
 import { keyed } from 'lit/directives/keyed.js';
 import '../../../components/device-evidence';
+import '../device-page';
+import { deviceTab, type DeviceTab } from '../device-routes';
+import { Router } from '../../../router';
 import { consoleHref } from '../../../console-route-aliases';
 import { claimedBadge } from '../../../utils/claimed-identity';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -145,7 +148,10 @@ export function sortDeviceExtensions(
  */
 @customElement('compliance-device-view')
 export class ComplianceDeviceView extends LitElement {
-  @property({ type: Object }) location?: { params?: { fingerprint?: string } };
+  @property({ type: Object }) location?: {
+    params?: { fingerprint?: string };
+    search?: string;
+  };
   @property({ attribute: false }) deps: DeviceDetailDeps =
     DEFAULT_DEVICE_DETAIL_DEPS;
 
@@ -183,26 +189,33 @@ export class ComplianceDeviceView extends LitElement {
     `,
   ];
 
+  /**
+   * The destination's search, from the router. During a same-path visit the
+   * window still shows the previous URL when onBeforeEnter runs.
+   */
+  private routeSearch = '';
+
   onBeforeEnter(location: {
     params?: { fingerprint?: string };
     search?: string;
   }): void {
     const next = location.params?.fingerprint ?? '';
-    // The router calls this before it writes the destination URL, so the
-    // tab comes from the router's search, not from the address bar.
     const search = location.search ?? window.location.search;
-    const unchanged =
-      next === this.fingerprint && this.evidence === this.evidenceRoute(search);
-    this.routeSearch = search;
-    if (unchanged) return;
+    if (next === this.fingerprint && search === this.routeSearch) return;
+    const reload = next !== this.fingerprint || !this.newPage(search);
     this.fingerprint = next;
-    if (this.isConnected) void this.load();
+    this.routeSearch = search;
+    this.tab = deviceTab(search);
+    if (this.isConnected && (reload || !this.redesigned)) void this.load();
   }
 
   connectedCallback(): void {
     super.connectedCallback();
     if (!this.fingerprint)
       this.fingerprint = this.location?.params?.fingerprint ?? '';
+    if (!this.routeSearch)
+      this.routeSearch = this.location?.search ?? window.location.search;
+    this.tab = deviceTab(this.routeSearch);
     void this.load();
   }
 
@@ -211,23 +224,21 @@ export class ComplianceDeviceView extends LitElement {
     super.disconnectedCallback();
   }
 
-  @state() private evidence = false;
-  /** Search of the destination the router last entered, if any. */
-  private routeSearch: string | null = null;
-  private evidenceRoute(
-    search: string = this.routeSearch ?? window.location.search
-  ): boolean {
+  /** The rebuilt page, behind the per-person switch; ?classic=1 keeps today's. */
+  @state() private redesigned = false;
+  @state() private tab: DeviceTab = 'agents';
+  private newPage(search = this.routeSearch): boolean {
     return (
       !!currentConsoleSession()?.enabled &&
       isNewConsole() &&
-      new URLSearchParams(search).get('tab') === 'evidence'
+      new URLSearchParams(search).get('classic') !== '1'
     );
   }
   private async load(): Promise<void> {
     if (consoleSessionResolving()) await consoleSessionReady();
     if (!this.isConnected) return;
-    this.evidence = this.evidenceRoute();
-    if (this.evidence) {
+    this.redesigned = this.newPage();
+    if (this.redesigned) {
       this.generation++;
       return;
     }
@@ -559,15 +570,22 @@ export class ComplianceDeviceView extends LitElement {
   }
 
   render() {
-    if (this.evidence) {
+    if (this.redesigned) {
       const session = currentConsoleSession();
       if (!session?.enabled) return nothing;
       return keyed(
         this.fingerprint,
-        html`<device-evidence
+        html`<device-page
           .session=${session}
           .fingerprint=${this.fingerprint}
-        ></device-evidence>`
+          .tab=${this.tab}
+          .deps=${this.deps}
+          @device-tab=${(e: CustomEvent<DeviceTab>) => {
+            const root =
+              '/console/devices/' + encodeURIComponent(this.fingerprint);
+            Router.go(e.detail === 'agents' ? root : root + '?tab=' + e.detail);
+          }}
+        ></device-page>`
       );
     }
     if (this.status === 'loading')

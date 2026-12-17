@@ -71,6 +71,8 @@ import '../../components/extension-inventory';
 import '../../components/extension-context';
 import { currentConsoleSession } from '../../console-session';
 import { isNewConsole } from '../../utils/console-preferences';
+import { keyed } from 'lit/directives/keyed.js';
+import './device-coverage';
 import '../../components/fleet-map';
 import { getFleetMap, type FleetMapGraph } from '../../fleet-map-api';
 import {
@@ -306,6 +308,21 @@ export class DeviceFleetView extends LitElement {
   private controller?: AbortController;
   private mapController?: AbortController;
   private routeSearch = location.search;
+  /**
+   * The rebuilt Devices list, behind the per-person switch. Roster, coverage
+   * settings, the map, a fleet device and `?classic=1` keep today's page.
+   */
+  private get coverageList(): boolean {
+    const params = new URLSearchParams(this.routeSearch);
+    return Boolean(
+      isNewConsole() &&
+      currentConsoleSession()?.enabled &&
+      this.tab === 'devices' &&
+      !params.get('device') &&
+      params.get('view') !== 'canvas' &&
+      params.get('classic') !== '1'
+    );
+  }
   private restoreList(search: string): void {
     const params = new URLSearchParams(search);
     const choice = (key: string, values: readonly string[]) => {
@@ -847,6 +864,10 @@ export class DeviceFleetView extends LitElement {
       this.userId = access.userId ?? '';
       if (['settings', 'roster'].includes(this.tab) && !access.manage)
         this.tab = 'devices';
+      if (this.coverageList) {
+        this.loading = false;
+        return;
+      }
       const key = new URLSearchParams(this.routeSearch).get('device');
       if (!key && this.tab === 'devices' && this.view === 'canvas') {
         await this.loadMap();
@@ -2294,6 +2315,8 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
       return this.error
         ? html`<div class="content">${this.renderError()}</div>`
         : nothing;
+    if (this.coverageList)
+      return keyed(this.routeSearch, html`<device-coverage></device-coverage>`);
     const device = this.device;
     const onDevice = Boolean(
       new URLSearchParams(this.routeSearch).get('device')

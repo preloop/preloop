@@ -59,9 +59,21 @@ interface AgentRow {
 interface Summary {
   types?: string[];
   definitions?: number;
-  machines?: number;
-  failed?: number;
-  missing?: number;
+  /** Discovered agents plus expected machines with no fresh report. */
+  not_governed?: number;
+  discovered?: number;
+}
+
+/** One count that opens both halves: discovered agents and silent machines. */
+export function notGoverned(s?: Summary): unknown {
+  if (!s?.not_governed) return nothing;
+  const discovered = s.discovered ?? 0;
+  const missing = s.missing ?? 0;
+  return html`<span class="not-governed" data-testid="not-governed"
+    ><strong>${s.not_governed.toLocaleString()} not governed</strong>:
+    ${discovered ? html`<a href="/console/agents?state=discovered">${discovered} discovered agent${discovered === 1 ? '' : 's'}</a>` : nothing}${discovered && missing ? ', ' : nothing}
+    ${missing ? html`<a href="/console/devices?state=missing">${missing} machine${missing === 1 ? '' : 's'} not reporting</a>` : nothing}</span
+  >`;
 }
 interface Options {
   kinds: string[];
@@ -142,7 +154,16 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       return html`<div class="notice placeholder">
         <sl-skeleton effect="none"></sl-skeleton>
       </div>`;
-    if (!s || !(s.types?.length || s.definitions || s.failed || s.missing))
+    if (
+      !s ||
+      !(
+        s.types?.length ||
+        s.definitions ||
+        s.failed ||
+        s.missing ||
+        s.not_governed
+      )
+    )
       return nothing;
     const link = s.types?.length
       ? typeReview(s.types[0])
@@ -162,7 +183,9 @@ export class AgentInventory extends AgentCollection<AgentRow> {
     ];
     return html`<aside class="notice">
       <sl-icon name="exclamation-triangle"></sl-icon
-      ><span>${parts.filter(Boolean).join(' ')}</span><a href=${link}>Review</a>
+      ><span>${parts.filter(Boolean).join(' ')}</span>
+      ${link ? html`<a href=${link}>Review</a>` : nothing} ${deviceGaps(s)}
+      ${notGoverned(s)}
     </aside>`;
   }
   private emit(value: string): void {

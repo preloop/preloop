@@ -109,6 +109,7 @@ export class ConsoleRouteSkeleton extends LitElement {
               <button @click=${this.retry}>Retry</button>
             </div>`
           : html`
+              <slot name="lead"></slot>
               ${
                 !this.empty && (filters || columns || tools)
                   ? html`<div part="toolbar" class="toolbar">

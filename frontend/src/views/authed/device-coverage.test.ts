@@ -1,0 +1,505 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession, type ConsoleSession } from '../../console-session';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
+import {
+  mockApi,
+  signInForTest,
+  type MockApi,
+  type RecordedCall,
+} from '../../test-helpers/capability-api';
+import { CONSOLE_ROUTE_ALIASES } from '../../console-route-aliases';
+import {
+  headerSentence,
+  stripParts,
+  type DeviceCoverage,
+} from './device-coverage';
+import './device-coverage';
+import { notGoverned } from './agent-inventory';
+import {
+  nextAction,
+  windowLabel,
+  type ProgressCounts,
+  type ProgressRow,
+} from '../../discovery-progress-api';
+import { render as litRender } from 'lit';
+
+const fp = (n: number): string => n.toString(16).padStart(64, '0');
+const START = '2026-12-16T00:00:00Z';
+const END = '2026-12-17T00:00:00Z';
+
+/** The issue's example: 30 expected, 29 fresh, 28 current, one locked, one missing. */
+export const COUNTS: ProgressCounts = {
+  total: 31,
+  reporting: 30,
+  expected: 30,
+  matched: 29,
+  missing: 1,
+  missing_device: fp(4),
+  unmatched: 1,
+  current: 28,
+  locked: 1,
+  failed: 1,
+  channels: { organization: 15, cli: 14, managed_settings: 1, unknown: 1 },
+  discovered: 3,
+  governed: 37,
+  agents: 40,
+  not_governed: 4,
+  roster_source: 'roster_import',
+  unlinked: 2,
+  window_start: START,
+  window_end: END,
+  revision: 7,
+  roster_unavailable: false,
+};
+
+export function row(n: number, extra: Partial<ProgressRow> = {}): ProgressRow {
+  return {
+    fingerprint: fp(n),
+    expected: true,
+    state: 'current',
+    channel: n % 2 ? 'cli' : 'organization',
+    label: 'Workstation ' + String(n).padStart(2, '0'),
+    owners: 1,
+    runners: 0,
+    platform: 'darwin',
+    reporter: n % 2 ? 'cli' : 'organization',
+    observed_at: '2026-12-16T23:50:00Z',
+    received_at: '2026-12-16T23:50:00Z',
+    completeness: 'complete',
+    complete_at: '2026-12-16T23:50:00Z',
+    first_report_at: '2026-12-16T08:00:00Z',
+    first_reporter: 'cli',
+    bootstrap_state: null,
+    identity_state: null,
+    claimed_at: null,
+    plugin_report_at: null,
+    discovered: 0,
+    governed: 1,
+    settings: 'current',
+    delivery_platform: 'darwin',
+    delivery_at: '2026-12-16T23:50:00Z',
+    receipt_source: 'runner',
+    delivery_observed_at: null,
+    extensions: { total: 3, needs_decision: 1, not_allowed: 0, changed: 0 },
+    runtime: null,
+    load_evidence: 'unavailable',
+    next_action: null,
+    fleet_key: 'fp:' + fp(n),
+    ...extra,
+  };
+}
+
+const progress = '/api/v1/agents/discovery-progress';
+
+function routes(
+  opts: {
+    counts?: Partial<ProgressCounts>;
+    pages?: ProgressRow[][];
+    summary?: Record<string, unknown>;
+  } = {}
+) {
+  const pages = opts.pages ?? [
+    [
+      row(1, { label: 'Maya laptop' }),
+      row(2),
+      row(3, { settings: 'locked', next_action: 'managed_settings' }),
+      row(4, {
+        state: 'missing',
+        channel: 'unknown',
+        reporter: null,
+        observed_at: null,
+        received_at: null,
+        settings: 'missing',
+        receipt_source: null,
+        governed: 0,
+      }),
+    ],
+  ];
+  return [
+    {
+      path: progress,
+      body: (call: RecordedCall) => {
+        const q = new URLSearchParams(call.search);
+        if (q.get('count') === 'true') return { ...COUNTS, ...opts.counts };
+        const index = Number(q.get('cursor') ?? 0);
+        return {
+          items: pages[index] ?? [],
+          next_cursor: index + 1 < pages.length ? String(index + 1) : null,
+        };
+      },
+    },
+    {
+      path: '/api/v1/agents/discovery-summary',
+      body: opts.summary ?? {
+        agents: 40,
+        machines: 30,
+        definitions: 12,
+        failed: 1,
+        failed_device: fp(3),
+        missing: 1,
+        missing_device: fp(4),
+        not_governed: 4,
+        discovered: 3,
+      },
+    },
+  ];
+}
+
+describe('Devices coverage (new console)', () => {
+  let session: ConsoleSession, api: MockApi | undefined, original: string;
+  beforeEach(() => {
+    signInForTest();
+    original = location.href;
+    history.replaceState(null, '', '/console/devices');
+    setNewConsoleForTest(true);
+    session = {
+      enabled: true,
+      permissions: ['view_agents', 'manage_agents', 'view_device_fleet'],
+      cache: new ConsoleReadCache({
+        person: 'self',
+        effectivePerson: 'self',
+        account: 'account',
+        scope: 'account',
+        accessRevision: '1',
+      }),
+    };
+    setConsoleSession(session);
+  });
+  afterEach(() => {
+    api?.restore();
+    api = undefined;
+    session.cache.dispose();
+    setConsoleSession(null);
+    resetConsolePreferencesForTest();
+    history.replaceState(null, '', original);
+    sinon.restore();
+  });
+
+  async function mount(): Promise<ShadowRoot> {
+    const el = await fixture<DeviceCoverage>(
+      html`<device-coverage></device-coverage>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(
+      () =>
+        root.querySelector('console-windowed-list') ||
+        root.querySelector('.empty') ||
+        root.querySelector('[role=alert]'),
+      'list renders'
+    );
+    return root;
+  }
+  const text = (root: ShadowRoot): string =>
+    (root.textContent ?? '').replace(/\s+/g, ' ');
+  const skeletonText = (root: ShadowRoot): string =>
+    (
+      root.querySelector('console-route-skeleton')?.shadowRoot?.textContent ??
+      ''
+    ).replace(/\s+/g, ' ');
+
+  it('states the strip and header from the numeric example and hides the strip when clear', () => {
+    expect(
+      stripParts({
+        agents: 40,
+        machines: 30,
+        definitions: 12,
+        failed: 1,
+        failed_device: fp(3),
+        missing: 1,
+        missing_device: fp(4),
+      })
+    ).to.deep.equal({
+      text: '40 agents on 30 machines. 12 extensions need a decision. 1 write failed. 1 machine has not reported.',
+      review: '/console/devices/' + fp(3) + '?tab=evidence',
+    });
+    // Review: failed delivery first, then the missing report, then definitions.
+    expect(
+      stripParts({ missing: 1, missing_device: fp(4), definitions: 2 })?.review
+    ).to.equal('/console/devices/' + fp(4) + '?tab=evidence');
+    expect(stripParts({ definitions: 2 })?.review).to.equal(
+      '/console/settings/compliance?tab=needs-decision'
+    );
+    // A hostname is never turned into a device link.
+    expect(
+      stripParts({ missing: 1, missing_device: 'host.example.com' })?.review
+    ).to.equal(undefined);
+    expect(stripParts({ agents: 40, machines: 30 })).to.equal(null);
+    expect(headerSentence(COUNTS)).to.equal(
+      '29 of 30 machines reported · 28 have current settings · Last 24 hours'
+    );
+    expect(
+      headerSentence({
+        ...COUNTS,
+        expected: null,
+        matched: null,
+        missing: null,
+        unmatched: null,
+        reporting: 29,
+      })
+    ).to.equal(
+      '29 machines reported, expected total unknown · 28 have current settings · Last 24 hours'
+    );
+    expect(windowLabel('2026-12-10T00:00:00Z', END)).to.equal('Last 7 days');
+  });
+
+  it('compares 30 expected machines with 29 fresh reports, two unlinked records, one locked and one missing', async () => {
+    api = mockApi({ routes: routes() });
+    const root = await mount();
+    await waitUntil(() => root.querySelector('[data-testid=coverage-compare]'));
+    await waitUntil(() => skeletonText(root).includes('29 of 30'));
+    // The comparison line, then the details that fold on narrow screens.
+    const compare = [...root.querySelectorAll('.compare')]
+      .map((p) => p.textContent)
+      .join(' ')
+      .replace(/\s+/g, ' ');
+    expect(compare).to.contain('30 expected');
+    expect(compare).to.contain('30 reporting');
+    expect(compare).to.contain('1 not on the roster');
+    expect(compare).to.contain('1 missing');
+    expect(compare).to.contain('1 locked');
+    expect(compare).to.contain('2 fleet records without a device fingerprint');
+    expect(compare).to.contain('Expected list from a roster import');
+    expect(skeletonText(root)).to.contain(
+      '29 of 30 machines reported · 28 have current settings · Last 24 hours'
+    );
+    // Rollout channels as counts on one line, each a filter.
+    const channels = root.querySelector('[data-testid=rollout-channels]')!;
+    expect(channels.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'Claude organization 15'
+    );
+    expect(channels.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'Managed settings 1'
+    );
+    // Not governed adds discovered agents and silent expected machines, and opens both.
+    const ng = root.querySelector('[data-testid=not-governed]')!;
+    expect(ng.textContent!.replace(/\s+/g, ' ')).to.contain('4 not governed');
+    expect(
+      [...ng.querySelectorAll('a')].map((a) => a.getAttribute('href'))
+    ).to.deep.equal([
+      '/console/agents?state=discovered',
+      '/console/devices?state=missing',
+    ]);
+    // The strip names the gaps once, with one Review.
+    const strip = root.querySelector('[data-testid=devices-strip]')!;
+    expect(strip.textContent!.replace(/\s+/g, ' ')).to.contain(
+      '40 agents on 30 machines. 12 extensions need a decision. 1 write failed. 1 machine has not reported.'
+    );
+    expect(strip.querySelectorAll('a')).to.have.length(1);
+  });
+
+  it('says the total is unknown without a roster instead of inventing one', async () => {
+    api = mockApi({
+      routes: routes({
+        counts: {
+          expected: null,
+          matched: null,
+          missing: null,
+          unmatched: null,
+          roster_source: null,
+          unlinked: 0,
+          reporting: 29,
+        },
+        summary: { agents: 40 },
+      }),
+    });
+    const root = await mount();
+    await waitUntil(() => root.querySelector('[data-testid=coverage-compare]'));
+    const compare = root.querySelector(
+      '[data-testid=coverage-compare]'
+    )!.textContent!;
+    expect(compare.replace(/\s+/g, ' ')).to.contain(
+      '29 reporting. The expected total is unknown'
+    );
+    expect(compare).not.to.contain('expected list from');
+    expect(root.querySelector('[data-testid=devices-strip]')).to.equal(null);
+  });
+
+  it('separates covered, locked, missing and unverified rows and keeps the locked next step', async () => {
+    api = mockApi({
+      routes: routes({
+        pages: [
+          [
+            row(1),
+            row(3, { settings: 'locked', next_action: 'managed_settings' }),
+            row(4, {
+              state: 'missing',
+              channel: 'unknown',
+              observed_at: null,
+              settings: 'missing',
+            }),
+            row(5, { state: 'stale' }),
+            row(6, { state: 'partial', completeness: 'partial' }),
+            row(7, { state: 'unverified', reporter: null }),
+            row(8, { settings: 'manual', receipt_source: 'manual' }),
+            row(9, { expected: false }),
+          ],
+        ],
+      }),
+    });
+    const root = await mount();
+    const list = root.querySelector('console-windowed-list')!;
+    await waitUntil(() => list.shadowRoot?.querySelectorAll('tr.data').length);
+    const rows = [...list.shadowRoot!.querySelectorAll('tr.data')].map((r) =>
+      r.textContent!.replace(/\s+/g, ' ')
+    );
+    expect(rows[0]).to.contain('Covered').and.contain('Settings current');
+    expect(rows[1]).to.contain('Settings locked');
+    expect(rows[2]).to.contain('Missing').and.contain('No report yet');
+    expect(rows[2]).to.contain('Expected roster');
+    expect(rows[3]).to.contain('Stale');
+    expect(rows[4]).to.contain('Incomplete');
+    expect(rows[5]).to.contain('Unverified');
+    expect(rows[6]).to.contain('Reported manually, not device proof');
+    expect(rows[7]).to.contain('Not on roster');
+    // The locked device shows its manual step beside it when expanded.
+    list
+      .shadowRoot!.querySelectorAll<HTMLButtonElement>('td.action button')[1]
+      .click();
+    await waitUntil(() => list.shadowRoot!.querySelector('td.details'));
+    const details = list.shadowRoot!.querySelector('td.details')!.textContent!;
+    expect(details.replace(/\s+/g, ' ')).to.contain(
+      'The settings file is locked. Deliver settings through managed settings or MDM.'
+    );
+    expect(details).to.contain('Later runtime check · Cannot tell yet');
+    expect(nextAction(row(1))).to.equal(null);
+  });
+
+  it('pages with a cursor under the same filters and keeps totals independent of loaded rows', async () => {
+    history.replaceState(null, '', '/console/devices?state=current&q=work');
+    api = mockApi({
+      routes: routes({
+        pages: [Array.from({ length: 2 }, (_, i) => row(i + 1)), [row(3)]],
+      }),
+    });
+    const root = await mount();
+    await waitUntil(() => skeletonText(root).includes('31 of 31 machines'));
+    const list = root.querySelector('console-windowed-list')!;
+    list.dispatchEvent(new CustomEvent('load-more'));
+    await waitUntil(() =>
+      api!
+        .callsTo(progress)
+        .some((c) => new URLSearchParams(c.search).get('cursor') === '1')
+    );
+    const reads = api!
+      .callsTo(progress)
+      .map((c) => new URLSearchParams(c.search));
+    const pages = reads.filter((q) => q.get('count') !== 'true');
+    const counts = reads.filter((q) => q.get('count') === 'true');
+    for (const q of [...pages, counts.find((c) => c.get('state'))!]) {
+      expect(q.get('state')).to.equal('current');
+      expect(q.get('query')).to.equal('work');
+    }
+    // A filtered count and a separate account count, never derived from rows.
+    expect(counts.filter((q) => q.get('state'))).to.have.length(1);
+    expect(counts.filter((q) => !q.get('state'))).to.have.length(1);
+    expect(pages.map((q) => q.get('cursor'))).to.deep.equal([null, '1']);
+    expect(skeletonText(root)).to.contain('31 of 31 machines');
+  });
+
+  it('writes filters to the address and asks the server again', async () => {
+    api = mockApi({ routes: routes() });
+    const root = await mount();
+    const select = root.querySelector<HTMLSelectElement>(
+      'select[aria-label="Coverage"]'
+    )!;
+    select.value = 'missing';
+    select.dispatchEvent(new Event('change'));
+    await waitUntil(() =>
+      api!
+        .callsTo(progress)
+        .some((c) => new URLSearchParams(c.search).get('state') === 'missing')
+    );
+    expect(new URLSearchParams(location.search).get('state')).to.equal(
+      'missing'
+    );
+    expect(text(root)).to.contain('Clear filters');
+  });
+
+  it('refuses without view_agents and sends no request', async () => {
+    session.permissions = ['view_flows'];
+    api = mockApi({ routes: routes() });
+    const root = await mount();
+    expect(text(root)).to.contain('You cannot see devices here.');
+    expect(api.callsTo(progress)).to.have.length(0);
+  });
+
+  it('asks each owner once from the selected exceptions and confirms from the server', async () => {
+    const put = sinon.spy();
+    api = mockApi({
+      routes: [
+        ...routes(),
+        {
+          path: /\/evidence$/,
+          body: (call: RecordedCall) => ({
+            fingerprint: call.path.split('/')[5],
+            gaps: call.path.includes(fp(3)) ? ['failed'] : ['missing'],
+            token: 'a'.repeat(64),
+            recipients: [
+              { id: 'admin-1', name: 'You', role: 'Account admin' },
+              { id: 'owner-1', name: 'Jane Doe', role: 'Owner' },
+            ],
+            assignments: [],
+          }),
+        },
+        {
+          method: 'PUT',
+          path: /\/follow-up$/,
+          body: (call: RecordedCall) => {
+            put(call.body);
+            return { id: 'x', state: 'waiting' };
+          },
+        },
+      ],
+    });
+    const root = await mount();
+    const el = root.host as DeviceCoverage;
+    await waitUntil(() => root.querySelector('console-windowed-list'));
+    await (el as unknown as { openAsk(): Promise<void> }).openAsk();
+    await waitUntil(() => text(root).includes('Jane Doe · Owner'));
+    const send = [...root.querySelectorAll('dialog sl-button')].find((b) =>
+      b.textContent?.includes('Send requests')
+    ) as HTMLElement;
+    send.click();
+    await waitUntil(() => text(root).includes('sent to Inbox'));
+    expect(put.callCount).to.equal(2);
+    expect(put.firstCall.args[0]).to.deep.include({
+      recipient_id: 'owner-1',
+      withdraw: false,
+    });
+    expect(text(root)).to.contain('Gaps close only after a new report.');
+  });
+
+  it('keeps both old links on the same components', () => {
+    const devices = CONSOLE_ROUTE_ALIASES.find((a) => a.path === 'devices')!;
+    const device = CONSOLE_ROUTE_ALIASES.find(
+      (a) => a.path === 'devices/:fingerprint'
+    )!;
+    expect(devices.legacy).to.equal('settings/device-fleet');
+    expect(devices.component).to.equal('device-fleet-view');
+    expect(device.legacy).to.equal('settings/compliance/devices/:fingerprint');
+    expect(device.component).to.equal('compliance-device-view');
+  });
+
+  it('opens both halves of Not governed on Agents', () => {
+    const host = document.createElement('div');
+    litRender(
+      notGoverned({ not_governed: 4, discovered: 3, missing: 1 }),
+      host
+    );
+    expect(host.textContent!.replace(/\s+/g, ' ')).to.contain('4 not governed');
+    expect(
+      [...host.querySelectorAll('a')].map((a) => a.getAttribute('href'))
+    ).to.deep.equal([
+      '/console/agents?state=discovered',
+      '/console/devices?state=missing',
+    ]);
+    const none = document.createElement('div');
+    litRender(notGoverned({ not_governed: 0 }), none);
+    expect(none.textContent?.trim()).to.equal('');
+  });
+});
