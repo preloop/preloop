@@ -2,10 +2,10 @@ import { expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import { invalidateApiCaches } from '../../api';
-import { visibleEvent } from './execution-cost';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import { visibleEvent, visibleExecution } from './execution-cost';
 import './flow-execution-view';
 import './flow-executions-view';
 import type { FlowExecutionView } from './flow-execution-view';
@@ -529,6 +529,29 @@ describe('execution cost access', () => {
     );
   }
 
+  it('protects provider metadata on an older gateway copy', () => {
+    const event = {
+      type: 'model_gateway_call',
+      meta_data: { token_metadata: { tokens: 9 }, estimated_cost: 1 },
+      payload: {
+        meta_data: { usage_details: { tokens: 7 }, premium_requests: 1 },
+        request: { max_tokens: 40 },
+        response: { meta_data: { token_usage: { total_tokens: 10 } } },
+      },
+    };
+    const original = structuredClone(event);
+    expect(visibleEvent(event, false)).to.deep.equal({
+      type: event.type,
+      meta_data: {},
+      payload: {
+        meta_data: {},
+        request: event.payload.request,
+        response: { meta_data: {} },
+      },
+    });
+    expect(visibleEvent(event, true)).to.deep.equal(original);
+  });
+
   it('filters metering on an older status envelope without changing its input', () => {
     const event = {
       type: 'status_update',
@@ -553,6 +576,14 @@ describe('execution cost access', () => {
       session(allowed ? full : ['view_flows']);
       const ordinary = {
         cost: 'label',
+        invoice_usd: 12,
+        budget: { hours: 4 },
+        usage: 'indoor',
+        data: [{ refund_usd: 3 }],
+        choices: [{ invoice_usd: 8 }],
+        request: { max_usd: 5, budget: 4 },
+        spend: { cost_usd: 10, limit_usd: 15, source: 'gateway' },
+        report_markdown: 'Invoice total $12',
         text: 'The cost is an input',
         tool_calls: [{ arguments: { cost: 23 } }],
       };
@@ -605,7 +636,179 @@ describe('execution cost access', () => {
       expect(view['execution']?.result).to.deep.equal(visible);
       expect(event).to.deep.equal(original);
     });
+
+    it(`renders the Delivery Report with current cost access=${allowed}`, async () => {
+      session(allowed ? full : ['view_flows']);
+      const ordinary = {
+        schema: 'preloop.delivery_report/v1',
+        invoice_usd: 12,
+        cost: 'label',
+        usage: { rent_usd: 4 },
+        budget: { hours: 2 },
+        data: [{ refund_usd: 5, usage: 'indoor' }],
+        tool_calls: [{ arguments: { cost_usd: 3, total_tokens: 1 } }],
+        summary: { shipped: 1 },
+      };
+      const spend = {
+        source: 'gateway',
+        skipped_for_budget: ['example/app#2'],
+      };
+      const result = {
+        ...ordinary,
+        premium_requests: 2,
+        lifetime_cost_usd: 1.5,
+        token_metadata: { input_tokens: 5 },
+        spend: { ...spend, total_tokens: 15, cost_usd: 0, limit_usd: 7 },
+        shipped: [{ ref: 'example/app#1', cost_usd: 0.25 }],
+        delta: { previous_report: { shipped: 2, spend_usd: 1.5 } },
+        report_markdown: '## What this run spent\n\n$0.00 of a $7.00 ceiling.',
+        choices: [{ delta: { usage: { total_tokens: 15, cost: '0' } } }],
+        response: { usage: [{ cache_write_tokens: 3, provider_fee_usd: 0 }] },
+        stream_events: [
+          {
+            data: {
+              usage: {
+                total_cost_usd: 0,
+                provider_fee_usd: 0,
+                input_tokens: 10,
+                input_tokens_details: { cached_tokens: 2, cost: '0' },
+              },
+            },
+          },
+        ],
+      };
+      const limited = {
+        ...ordinary,
+        spend,
+        shipped: [{ ref: 'example/app#1' }],
+        delta: { previous_report: { shipped: 2 } },
+        choices: [{ delta: {} }],
+        response: {},
+        stream_events: [{ data: {} }],
+      };
+      const expected = allowed ? result : limited;
+      const event = { type: 'status_update', payload: { result } };
+      expect(visibleEvent(event, allowed).payload.result).to.deep.equal(
+        expected
+      );
+      expect(visibleExecution({ result }, allowed).result).to.deep.equal(
+        expected
+      );
+      expect(
+        visibleExecution({ result, cost_withheld: true }, allowed).result
+      ).to.deep.equal(limited);
+      expect(visibleExecution({ result: limited }, false).result).to.deep.equal(
+        limited
+      );
+      row.result = result;
+      await mount();
+      const tree = element.shadowRoot!.querySelector('.output-panel json-tree');
+      expect(tree).to.have.property('data').that.deep.equals(expected);
+      expect(result.spend.cost_usd).to.equal(0);
+    });
   }
+
+  for (const access of ['viewer', 'refused', 'allowed']) {
+    it(`projects portfolio detail and result-only status for ${access}`, async () => {
+      session(access === 'viewer' ? ['view_flows'] : full);
+      const context = {
+        ceiling_source: 'human',
+        measurement: 'execution_cost',
+        ceiling_hit: true,
+        stopped_after: 'app',
+      };
+      const child = { state: 'SUCCEEDED', label: 'app|docs-currency-review' };
+      const lens = { lens_status: 'ran', counts: { high: 1 } };
+      const skipped = {
+        lens_status: 'not_run',
+        reason: 'run ceiling',
+        child: null,
+      };
+      const ordinary = {
+        schema: 'preloop.review.portfolio/v1',
+        invoice_usd: 12,
+        summary: 'Agency cost for this invoice is $12.',
+        tool_calls: [{ arguments: { cost_usd: 3, max_cost_usd_per_child: 4 } }],
+        data: [{ invoice_usd: 5, usage: 'indoor', budget: { hours: 2 } }],
+      };
+      const result = {
+        ...ordinary,
+        premium_requests: 2,
+        lifetime_cost_usd: 1.5,
+        token_metadata: { input_tokens: 5 },
+        budget: { ...context, max_cost_usd: 1.5, spent_usd: 1.1 },
+        inputs_declared: {
+          depth: 'standard',
+          max_cost_usd: 5,
+          max_cost_usd_per_child: 2,
+        },
+        fan_out: { children_started: 1, max_cost_usd_per_child: 2 },
+        projects: [
+          {
+            path: 'app',
+            cost_usd: 0.412,
+            lenses: [{ ...lens, child: { ...child, cost_usd: 0.412 } }],
+          },
+          { path: 'api', cost_usd: 0, lenses: [skipped] },
+        ],
+        rollup: { children_succeeded: 1, children_cost_usd: 0.412 },
+      };
+      const limited = {
+        ...ordinary,
+        budget: context,
+        inputs_declared: { depth: 'standard' },
+        fan_out: { children_started: 1 },
+        projects: [
+          { path: 'app', lenses: [{ ...lens, child }] },
+          { path: 'api', lenses: [skipped] },
+        ],
+        rollup: { children_succeeded: 1 },
+      };
+      const original = structuredClone(result);
+      const event = {
+        type: 'status_update',
+        execution_id: run.id,
+        timestamp: run.end_time,
+        payload: { result },
+      };
+      row.result = result;
+      row.cost_withheld = access === 'refused';
+      logs = [event];
+      await mount();
+      const view = element as unknown as {
+        logs: unknown[];
+        execution: typeof row;
+        handleWebSocketMessage(event: unknown): void;
+      };
+      await waitUntil(() => view.logs.length === 1);
+      const expected = access === 'allowed' ? original : limited;
+      const payload = { result: expected };
+      expect(view.execution.result).to.deep.equal(expected);
+      expect(view.logs[0]).to.deep.equal({ ...event, payload });
+      view.handleWebSocketMessage({ ...event, seq: 1 });
+      expect(view.logs[1]).to.deep.equal({ ...event, seq: 1, payload });
+      expect(view.execution.result).to.deep.equal(expected);
+      await element.updateComplete;
+      const tree = element.shadowRoot!.querySelector('.output-panel json-tree');
+      expect(tree).to.have.property('data').that.deep.equals(expected);
+      expect(result).to.deep.equal(original);
+    });
+  }
+
+  it('preserves application data resembling a portfolio without the exact schema', () => {
+    const data = {
+      projects: [{ cost_usd: 3, lenses: [{ child: { cost_usd: 3 } }] }],
+      rollup: { children_cost_usd: 3 },
+      fan_out: { max_cost_usd_per_child: 5 },
+      inputs_declared: { max_cost_usd: 10, max_cost_usd_per_child: 5 },
+    };
+    for (const result of [
+      data,
+      { ...data, schema: 'preloop.review.portfolio/v2' },
+    ]) {
+      expect(visibleExecution({ result }, false).result).to.deep.equal(result);
+    }
+  });
 
   it('keeps spend hidden through live updates and a legacy delegated response', async () => {
     session(['view_flows']);

@@ -27,6 +27,7 @@ from preloop.services.execution_event_cost import (
 from preloop.services.execution_visibility import (
     without_event_usage,
     without_live_usage,
+    without_result_usage,
 )
 from preloop.services.websocket_manager import SessionStreamFilter, WebSocketManager
 from preloop.utils import permissions
@@ -207,6 +208,30 @@ async def test_shared_copies_keep_content_and_authorized_usage(
 
 
 @pytest.mark.asyncio
+async def test_portfolio_child_charge_alone_selects_each_recipient_copy(
+    manager: WebSocketManager,
+    test_user: models.User,
+    viewer: models.User,
+    event: dict[str, Any],
+) -> None:
+    """A child price alone must trigger the relay's per-reader access check."""
+    _, restricted = await _connect(manager, viewer)
+    _, allowed = await _connect(manager, test_user)
+    lens = {"child": {"state": "SUCCEEDED", "cost_usd": 0.0}}
+    result = {
+        "schema": "preloop.review.portfolio/v1",
+        "projects": [{"lenses": [{"child": None}, lens]}],
+    }
+    frame = {**event, "type": "status_update", "payload": {"result": result}}
+    original = deepcopy(frame)
+    expected = deepcopy(frame)
+    del expected["payload"]["result"]["projects"][0]["lenses"][1]["child"]["cost_usd"]
+    await manager.broadcast_json(frame, event["account_id"])
+    assert _last(restricted) == expected
+    assert _last(allowed) == frame == original
+
+
+@pytest.mark.asyncio
 async def test_current_role_and_own_work_scope(
     db_session: Session,
     manager: WebSocketManager,
@@ -239,29 +264,42 @@ async def test_current_role_and_own_work_scope(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"response": {"usage": {"total_tokens": 23, "cost": "0.42"}}},
+        {"invoice_usd": 12, "budget": {"hours": 4}},
+    ],
+)
 async def test_nested_status_requires_current_membership(
     db_session: Session,
     manager: WebSocketManager,
     test_user: models.User,
     event: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
+    result: dict[str, Any],
 ) -> None:
     """A result-only update still needs a scoped run and an active reader."""
     monkeypatch.setattr(auth_revocation, "publish_realtime", MagicMock())
     monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     _, sink = await _connect(manager, test_user)
-    usage = {"total_tokens": 23, "cost": "0.42"}
     frame = {
         **event,
         "type": "status_update",
-        "payload": {"result": {"response": {"usage": usage}}},
+        "payload": {"result": result},
     }
+    check = MagicMock(wraps=work_selection.holds_permission)
+    monkeypatch.setattr(work_selection, "holds_permission", check)
     account = event["account_id"]
     for fields in ({"execution_id": None}, {"flow_execution_id": str(uuid4())}):
         await manager.broadcast_json({**frame, **fields}, account)
     sink.send_text.assert_not_awaited()
     await manager.broadcast_json(frame, account)
     assert _last(sink) == frame
+    assert [call.args[2] for call in check.call_args_list] == [
+        "view_flows",
+        "view_cost",
+    ]
     crud.crud_user.deactivate(db_session, user_id=test_user.id)
     await manager.broadcast_json(frame, account)
     sink.send_text.assert_awaited_once()
@@ -677,6 +715,29 @@ def test_status_metering_in_provider_envelopes() -> None:
                 "result": {"choices": [{"message": {"tool_calls": calls}}]},
             },
         }
+
+
+def test_result_metering_keeps_application_currency_and_limits() -> None:
+    """Scope provider-specific prices to metering, including token breakdowns."""
+    data = {"usage": {"hours": 3, "invoice_usd": 4}, "budget": 3}
+    counters = {"input_tokens": 10, "input_tokens_details": {"cached_tokens": 2}}
+    result = {
+        "data": [data, {"usage": [{"cache_write_tokens": 3, "provider_fee_usd": 0}]}],
+        "usage": {
+            **counters,
+            "input_tokens_details": {"cached_tokens": 2, "cost": "0"},
+            "provider_fee_usd": 0.1,
+        },
+        "budget": {"hours": 3, "flow_current_spend_usd": 0, "flow_limit_usd": 1},
+        "execution_limits": {"max_usd": 1, "max_turns": 2},
+        "cost_usd": None,
+        "estimated_cost": 0,
+    }
+    assert without_result_usage(result) == {
+        "data": [data, {}],
+        "budget": {"hours": 3},
+        "execution_limits": {"max_turns": 2},
+    }
 
 
 def test_tree_stop_keeps_outcomes() -> None:

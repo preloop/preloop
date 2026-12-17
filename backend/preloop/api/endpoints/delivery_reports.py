@@ -32,6 +32,7 @@ from preloop.services.delivery_report_actions import (
     ReportActionError,
 )
 from preloop.services.delivery_schedule import ScheduleDraft, permitted, review_schedule
+from preloop.services.execution_visibility import without_result_usage
 from preloop.services.flow_pr_binding import normalize_pr_url
 from preloop.services.member_scope import ensure_execution_visible, own_work_user_id
 from preloop.utils.email import email_is_configured
@@ -433,7 +434,7 @@ def get_delivery_report(
     )
     if not permitted(db, current_user, "view_cost"):
         detail.cost_usd = None
-        detail.report = without_cost(detail.report)
+        detail.report = without_result_usage(detail.report, delivery_report=True)
     return detail
 
 

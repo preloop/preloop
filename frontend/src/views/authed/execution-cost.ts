@@ -25,7 +25,7 @@ export function visibleExecution<T extends PricedRun>(
     token_usage: null,
     resume_totals: null,
   };
-  if (row.result != null) projected.result = withoutUsage(row.result, 'result');
+  if (row.result != null) projected.result = withoutResultCost(row.result);
   if (details && (details._stop_coverage || details._children)) {
     const clean = { ...details };
     if (details._stop_coverage)
@@ -63,6 +63,10 @@ const usageKeys = new Set([
   'cost',
   'cost_details',
   'api_equivalent_cost',
+  'premium_requests',
+  'token_metadata',
+  'lifetime_cost',
+  'lifetime_estimated_cost',
   'budget',
   'budget_used',
   'budget_limit',
@@ -99,30 +103,206 @@ const envelopes = new Set([
   '_stop_coverage',
 ]);
 
-function withoutUsage(value: unknown, source?: 'status' | 'result'): unknown {
-  if (Array.isArray(value)) return value.map((item) => withoutUsage(item));
-  if (!value || typeof value !== 'object') return value;
+// Keep the artifact projection in sync with execution_visibility. An
+// application's invoice and budget are not provider usage.
+const tokenFields = new Set([
+  'tokens',
+  'input_tokens',
+  'output_tokens',
+  'completion_tokens',
+  'prompt_tokens',
+  'total_tokens',
+  'unpriced_tokens',
+  'cache_read_tokens',
+  'cache_creation_tokens',
+  'cache_read_input_tokens',
+  'cache_creation_input_tokens',
+  'cache_miss_input_tokens_reported',
+  'cache_write_tokens',
+  'cache_miss_tokens',
+  'cache_miss_input_tokens',
+  'cached_input_tokens',
+  'cached_prompt_tokens',
+  'uncached_input_tokens',
+  'uncached_prompt_tokens',
+  'prompt_cache_hit_tokens',
+  'prompt_cache_miss_tokens',
+  'audio_tokens',
+  'image_tokens',
+  'vision_tokens',
+  'cached_tokens',
+  'reasoning_tokens',
+  'prompt_tokens_details',
+  'completion_tokens_details',
+  'input_tokens_details',
+  'output_tokens_details',
+  'promptTokenCount',
+  'candidatesTokenCount',
+  'totalTokenCount',
+  'cachedContentTokenCount',
+  'thoughtsTokenCount',
+]);
+const resultMetering = new Set([
+  ...usageKeys,
+  ...tokenFields,
+  'cost_usd',
+  'total_cost_usd',
+  'estimated_cost_usd',
+  'total_estimated_cost_usd',
+  'api_equivalent_cost_usd',
+  'own_cost_usd',
+  'tree_cost_usd',
+  'lifetime_cost_usd',
+  'lifetime_estimated_cost_usd',
+]);
+resultMetering.delete('budget');
+resultMetering.delete('usage');
+const limitFields = new Set([
+  'budget',
+  'execution_limits',
+  'limits',
+  'limit_sources',
+  'limit_status',
+]);
+const budgetAmounts = new Set([
+  'max_usd',
+  'limit_usd',
+  'max_cost_usd',
+  'spent_usd',
+  'estimated_request_cost_usd',
+  'account_current_spend_usd',
+  'account_estimated_total_usd',
+  'account_limit_usd',
+  'account_soft_limit_usd',
+  'flow_current_spend_usd',
+  'flow_estimated_total_usd',
+  'flow_limit_usd',
+  'flow_soft_limit_usd',
+  'trial_hosted_model_limit_usd',
+  'trial_hosted_model_current_spend_usd',
+  'trial_hosted_model_estimated_total_usd',
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function meteredUsage(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(meteredUsage);
+  return (
+    isRecord(value) && Object.keys(value).some((key) => resultMetering.has(key))
+  );
+}
+
+function withoutResultCost(value: unknown, field = ''): unknown {
+  if (Array.isArray(value))
+    return value.map((item) => withoutResultCost(item, field));
+  if (!isRecord(value)) return value;
+  const result = { ...value };
+  for (const [key, item] of Object.entries(value)) {
+    if (
+      !field &&
+      key === 'cost' &&
+      typeof item === 'string' &&
+      Number.isNaN(Number(item))
+    )
+      continue;
+    if (
+      resultMetering.has(key) ||
+      (limitFields.has(field) && budgetAmounts.has(key))
+    ) {
+      delete result[key];
+    } else if (key === 'usage' && meteredUsage(item)) {
+      delete result[key];
+    } else if (envelopes.has(key) || key === 'budget') {
+      result[key] = withoutResultCost(item, key);
+    }
+  }
+  if (!field && result.schema === 'preloop.delivery_report/v1') {
+    removeReportCost(result);
+  } else if (!field && result.schema === 'preloop.review.portfolio/v1') {
+    removePortfolioCost(result);
+  }
+  return result;
+}
+
+function removeReportCost(result: Record<string, unknown>): void {
+  const { spend, delta, shipped } = result;
+  if (!isRecord(spend) || spend.source !== 'gateway') return;
+  const counters = { ...spend };
+  delete counters.total_tokens;
+  delete counters.cost_usd;
+  delete counters.limit_usd;
+  result.spend = counters;
+  delete result.report_markdown;
+  delete result.reviewer_week;
+  if (isRecord(delta) && isRecord(delta.previous_report)) {
+    const previous = { ...delta.previous_report };
+    delete previous.spend_usd;
+    result.delta = { ...delta, previous_report: previous };
+  }
+  if (Array.isArray(shipped)) {
+    result.shipped = shipped.map((change) => {
+      if (!isRecord(change)) return change;
+      const copy = { ...change };
+      delete copy.cost_usd;
+      delete copy.runs;
+      delete copy.unpriced;
+      return copy;
+    });
+  }
+}
+
+function removePortfolioCost(result: Record<string, unknown>): void {
+  for (const [section, amounts] of [
+    ['inputs_declared', ['max_cost_usd', 'max_cost_usd_per_child']],
+    ['fan_out', ['max_cost_usd_per_child']],
+    ['rollup', ['children_cost_usd']],
+  ] as const) {
+    const fields = result[section];
+    if (!isRecord(fields)) continue;
+    const copy = { ...fields };
+    for (const key of amounts) delete copy[key];
+    result[section] = copy;
+  }
+
+  if (!Array.isArray(result.projects)) return;
+  result.projects = result.projects.map((project) => {
+    if (!isRecord(project)) return project;
+    const row = { ...project };
+    delete row.cost_usd;
+    if (Array.isArray(project.lenses)) {
+      row.lenses = project.lenses.map((lens) => {
+        if (!isRecord(lens) || !isRecord(lens.child)) return lens;
+        const child = { ...lens.child };
+        delete child.cost_usd;
+        return { ...lens, child };
+      });
+    }
+    return row;
+  });
+}
+
+function withoutUsage(value: unknown, source?: 'status' | 'gateway'): unknown {
+  if (Array.isArray(value))
+    return value.map((item) => withoutUsage(item, source));
+  if (!isRecord(value)) return value;
   return Object.fromEntries(
     Object.entries(value)
       .filter(
-        ([key, item]) =>
-          (source === 'result' &&
-            key === 'cost' &&
-            typeof item === 'string' &&
-            Number.isNaN(Number(item))) ||
-          (!usageKeys.has(key) &&
-            !key.endsWith('_usd') &&
-            (key.startsWith('max_') ||
-              !/_tokens(_details|_reported)?$/.test(key)))
+        ([key]) =>
+          !usageKeys.has(key) &&
+          !tokenFields.has(key) &&
+          !key.endsWith('_usd') &&
+          (key.startsWith('max_') || !/_tokens(_details|_reported)?$/.test(key))
       )
       .map(([key, item]) => [
         key,
-        envelopes.has(key)
-          ? withoutUsage(
-              item,
-              source === 'status' && key === 'result' ? 'result' : undefined
-            )
-          : item,
+        source === 'status' && key === 'result'
+          ? withoutResultCost(item)
+          : envelopes.has(key) || (source === 'gateway' && key === 'meta_data')
+            ? withoutUsage(item, source === 'gateway' ? source : undefined)
+            : item,
       ])
   );
 }
@@ -150,7 +330,12 @@ export function visibleEvent<T extends { type: string; payload: unknown }>(
     return event;
 
   // Older frames can carry metering beside the payload as well as inside it.
-  const projected = withoutUsage(event) as T;
+  const gateway =
+    event.type.startsWith('model_gateway_') ||
+    event.type === 'budget_health_updated'
+      ? 'gateway'
+      : undefined;
+  const projected = withoutUsage(event, gateway) as T;
   if (usageOnly) return { ...projected, payload: {} };
   const payload = event.payload as Record<string, unknown> | undefined;
   if (event.type === 'milestone' && payload?.milestone === 'tree_stopped') {
@@ -170,7 +355,7 @@ export function visibleEvent<T extends { type: string; payload: unknown }>(
     ...projected,
     payload: withoutUsage(
       event.payload,
-      event.type === 'status_update' ? 'status' : undefined
+      event.type === 'status_update' ? 'status' : gateway
     ),
   };
 }

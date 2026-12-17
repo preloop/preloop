@@ -915,8 +915,10 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert observation_repair.down_revision == set_repair.revision
     sign_in_repair = script.get_revision("20270221_console_sign_in_repair")
     assert sign_in_repair.down_revision == observation_repair.revision
+    flow_index = script.get_revision("20270222_console_flow_index")
+    assert flow_index.down_revision == sign_in_repair.revision
     holds = script.get_revision("agent_holds")
-    assert holds.down_revision == sign_in_repair.revision
+    assert holds.down_revision == flow_index.revision
     sessions = script.get_revision("work_16")
     assert sessions.down_revision == holds.revision
     console_merge = script.get_revision("20270218_console_merge")
@@ -973,6 +975,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "agent_usage_unpriced",
         "price_gap_item_id_width",
         "20270221_console_sign_in_forward",
+        "20270222_flow_index_forward",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

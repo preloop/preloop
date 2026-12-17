@@ -2758,6 +2758,22 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         returns the busiest flows and is appropriate for top-flow lists.
         """
 
+        from .spend_visibility import ordinary_usage as identifiable_usage
+
+        # Restrict candidate sessions to the same customer window. Their
+        # ancestors and conflicting evidence still use unrestricted history.
+        window = [
+            gateway_action_condition(),
+            ApiUsage.account_id == account_id,
+            exclude_customer_overhead_condition(),
+        ]
+        if start_date:
+            window.append(ApiUsage.timestamp >= start_date)
+        if end_date:
+            window.append(ApiUsage.timestamp < end_date)
+        if runtime_principal_id:
+            window.append(ApiUsage.runtime_principal_id == runtime_principal_id)
+
         base_query = (
             db.query(
                 ApiUsage.flow_id,
@@ -2777,20 +2793,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
             .outerjoin(Flow, ApiUsage.flow_id == Flow.id)
             .filter(
-                gateway_action_condition(),
-                ordinary_usage(account_id),
-                ApiUsage.account_id == account_id,
-                exclude_customer_overhead_condition(),
+                *window, identifiable_usage(account_id, and_(*window), lookup_key=True)
             )
         )
-        if start_date:
-            base_query = base_query.filter(ApiUsage.timestamp >= start_date)
-        if end_date:
-            base_query = base_query.filter(ApiUsage.timestamp < end_date)
-        if runtime_principal_id:
-            base_query = base_query.filter(
-                ApiUsage.runtime_principal_id == runtime_principal_id
-            )
 
         rows = (
             base_query.group_by(ApiUsage.flow_id, Flow.name)
