@@ -63,12 +63,64 @@ export function classicSort(sort: string, descending: boolean): string {
  * @returns The address of the classic list, newest signal first.
  */
 export function lastSeenHref(
-  query: Pick<ProgressQuery, 'inventory' | 'findings'>
+  query: Pick<ProgressQuery, 'inventory' | 'findings'> &
+    Partial<Pick<ProgressQuery, 'runner'>>
 ): string {
   const params = new URLSearchParams({ sort: 'last_seen', desc: '1' });
   if (query.inventory) params.set('inventory', query.inventory);
+  const runner = query.runner ?? '';
+  // The classic list filters one runner state, and one attention: open
+  // findings, or any offline runner. Open findings win a clash.
+  if (runner && runner !== 'with_offline') params.set('runner', runner);
   if (query.findings === 'open') params.set('attention', 'open');
+  else if (runner === 'with_offline') params.set('attention', 'offline');
   return '/console/devices?' + params.toString();
+}
+
+/**
+ * A Map, Roster or Coverage settings link that keeps this list's filters, so
+ * the section's back link returns to the same list. Other links are kept.
+ *
+ * @param link - A page menu link.
+ * @param search - This list's address query.
+ * @returns The link, carrying the filters when it opens a Devices section.
+ */
+export function sectionLink<T extends { href: string }>(
+  link: T,
+  search: string
+): T {
+  const target = new URL(link.href, location.origin);
+  const own = target.searchParams;
+  if (
+    target.pathname !== '/console/devices' ||
+    !(own.get('view') === 'canvas' || own.has('tab'))
+  )
+    return link;
+  for (const [key, value] of new URLSearchParams(search))
+    if (!own.has(key) && !['dialog', 'view', 'classic'].includes(key))
+      own.set(key, value);
+  return { ...link, href: target.pathname + target.search };
+}
+
+/**
+ * Filters of this list the classic Last seen list cannot apply, in words.
+ *
+ * @param query - The current filters of this list.
+ * @param window - The report window key; empty for the default.
+ * @returns The names of the filters the link leaves behind.
+ */
+export function lastSeenDropped(query: ProgressQuery, window = ''): string[] {
+  const dropped: string[] = [];
+  if (query.query) dropped.push('search');
+  if (query.scope) dropped.push('expected machines');
+  if (query.state) dropped.push('coverage');
+  if (query.settings) dropped.push('settings receipt');
+  if (query.channel) dropped.push('source');
+  if (query.governance) dropped.push('agents');
+  if (query.runner === 'with_offline' && query.findings === 'open')
+    dropped.push(RUNNER_LABEL.with_offline.toLowerCase());
+  if (window) dropped.push('report window');
+  return dropped;
 }
 import { devicesShape } from './device-routes';
 import {
@@ -300,6 +352,10 @@ export class DeviceCoverage extends LitElement {
       .last-seen {
         margin: var(--sl-spacing-medium) 0 0;
         font-size: var(--console-text-meta);
+      }
+      .last-seen [data-testid='last-seen-dropped'] {
+        display: block;
+        color: var(--console-meta-color);
       }
       @media (max-width: 767px) {
         .last-seen a {
@@ -1475,9 +1531,14 @@ export class DeviceCoverage extends LitElement {
     if (this.session && !this.session.enabled) return nothing;
     void this.tick;
     const permissions = this.session?.permissions ?? null;
+    const base = devicesShape(
+      this.session ? permissions : [],
+      this.manageFleet
+    );
     const shape = {
-      ...devicesShape(this.session ? permissions : [], this.manageFleet),
+      ...base,
       state: headerSentence(this.account),
+      more: base.more?.map((link) => sectionLink(link, location.search)),
     };
     if (this.session && !this.allowed)
       return html`<console-route-skeleton
@@ -1580,7 +1641,16 @@ export class DeviceCoverage extends LitElement {
         <p class="last-seen">
           <a href=${lastSeenHref(this.query)}
             >Sort by last seen, including runner heartbeats</a
-          >
+          >${(() => {
+            const dropped = lastSeenDropped(this.query, this.window);
+            return dropped.length
+              ? html`<span class="meta" data-testid="last-seen-dropped">
+                  That list cannot filter by ${dropped.join(', ')}; it opens
+                  without
+                  ${dropped.length === 1 ? 'that filter' : 'those filters'}.</span
+                >`
+              : nothing;
+          })()}
         </p>
         <details class="limits">
           <summary>What this page can and cannot prove</summary>
