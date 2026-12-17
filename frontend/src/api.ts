@@ -8015,8 +8015,12 @@ export interface ToolSummary {
 }
 
 /** List metadata and policy state; input definitions stay on the full route. */
-export async function getToolsSummary(): Promise<ToolSummary[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/tools/summary');
+export async function getToolsSummary(
+  cache?: RequestCache
+): Promise<ToolSummary[]> {
+  const response = await fetchWithAuth(REST_API_PREFIX + '/tools/summary', {
+    cache,
+  });
   if (!response.ok) {
     throw new ApiError('Failed to fetch tool summaries', response.status);
   }

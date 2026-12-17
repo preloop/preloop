@@ -776,6 +776,11 @@ describe('ToolsView (approvals + conditions)', () => {
   });
 
   it('gives Connections its own sentence, one primary and the rest under More', async () => {
+    fetchStub
+      .withArgs('/api/v1/tool-sets/mine')
+      .callsFake(async () =>
+        Response.json({ can_manage: false, assignments: [] })
+      );
     const previous = location.href;
     history.replaceState({}, '', '/console/agents/connections');
     setNewConsoleForTest(true);
