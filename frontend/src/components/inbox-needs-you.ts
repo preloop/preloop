@@ -248,6 +248,7 @@ export class InboxNeedsYou extends LitElement {
   /** The last visit's measured rows, used only at the same strip width. */
   private sizes?: SavedSizes;
   private fit = false;
+  private announcedSize = false;
   private observer?: ResizeObserver;
   private abort?: AbortController;
   /** The shapes came from the ordered page, not a guess. */
@@ -902,6 +903,28 @@ export class InboxNeedsYou extends LitElement {
     )
       this.dispatchEvent(new Event('inbox-ready'));
     if (changed.has('rows') && this.loaded) this.measure();
+    if (this.sized && !this.announcedSize) {
+      this.announcedSize = true;
+      this.dispatchEvent(new Event('inbox-sized'));
+    }
+  }
+
+  /**
+   * Whether the strip already stands at its real height: rows, nothing, an
+   * error, or a placeholder drawn from this width's measured rows. Only an
+   * estimated placeholder may still move what sits below it.
+   */
+  get sized(): boolean {
+    if (this.loaded || this.failed || this.hidden) return true;
+    const shapes = this.shapes;
+    const saved = this.sizes?.rows;
+    return (
+      !!shapes &&
+      !!saved &&
+      this.fit &&
+      shapes.length === saved.length &&
+      shapes.every((shape, i) => saved[i][0] === shape)
+    );
   }
 
   private body(row: InboxRow): unknown {
