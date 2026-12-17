@@ -18,6 +18,8 @@ import {
   type PreloopAgentActivity,
   type PreloopAgentPanel,
   type AgentAccess,
+  allowanceHint,
+  payerCopy,
   unavailableCopy,
 } from './preloop-agent-panel';
 import './preloop-agent-panel';
@@ -229,6 +231,104 @@ describe('Preloop agent panel', () => {
   function writes(): Call[] {
     return calls.filter((c) => c.method !== 'GET');
   }
+
+  describe('payer on entry', () => {
+    const hostedRoute =
+      (remaining: number, held = 0) =>
+      (call: Call) =>
+        call.url.endsWith('/features')
+          ? json({ features: { hosted_models: true } })
+          : call.url.endsWith('/account/hosted-models')
+            ? json({
+                models: [{ id: 'm1', available: true }],
+                allowance: {
+                  remaining_usd: remaining,
+                  held_usd: held,
+                  coverage: 'known',
+                },
+              })
+            : null;
+    const catalogReads = () =>
+      calls.filter((c) => c.url.endsWith('/account/hosted-models'));
+
+    it('says the built-in model and allowance pay before typing, read once', async () => {
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      route = hostedRoute(0);
+      const el = await opened();
+      await waitUntil(() => catalogReads().length === 1, 'catalog read');
+      await waitUntil(
+        () =>
+          q(el, '[data-testid="agent-payer"]')?.textContent?.includes(
+            'used up'
+          ),
+        'payer line'
+      );
+      const line = q<HTMLElement>(el, '[data-testid="agent-payer"]')!;
+      expect(line.textContent).to.contain('paid from the account allowance');
+      expect(el.shadowRoot!.textContent).to.contain('$4.96 left today');
+      const box = q<HTMLTextAreaElement>(el, 'textarea')!;
+      box.value = 'Summarize review blockers';
+      box.dispatchEvent(new Event('input'));
+      await el.updateComplete;
+      expect(catalogReads()).to.have.length(1);
+      expect(writes()).to.have.length(0);
+    });
+
+    it('tells holds apart from a spent allowance', async () => {
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      route = hostedRoute(0, 2);
+      const el = await opened();
+      await waitUntil(
+        () =>
+          q(el, '[data-testid="agent-payer"]')?.textContent?.includes(
+            'in progress'
+          ),
+        'held line'
+      );
+    });
+
+    it('makes no allowance read for an own model, without model access or while closed', async () => {
+      state = access({ model_source: 'own' });
+      route = hostedRoute(0);
+      const el = await opened();
+      expect(q(el, '[data-testid="agent-payer"]')!.textContent).to.contain(
+        'own model'
+      );
+      state = access({
+        model_source: 'built_in',
+        model_id: 'm1',
+        can_models: false,
+      });
+      const other = await opened();
+      expect(
+        q(other, '[data-testid="agent-payer"]')!.textContent
+      ).not.to.contain('used up');
+      await mount();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(catalogReads()).to.have.length(0);
+    });
+
+    it('keeps the words and hides gateway detail when a send is refused', async () => {
+      state = access({ model_source: 'built_in', model_id: 'm1' });
+      for (const [status, text] of [
+        [402, 'allowance cannot cover this turn'],
+        [429, 'Too many requests'],
+      ] as const) {
+        route = (call) =>
+          call.url.endsWith(`/flows/${FLOW}/conversations`)
+            ? refuse('limit USD 10; spent USD 10; provider openai', status)
+            : null;
+        const el = await opened('Summarize review blockers');
+        await el.send();
+        await el.updateComplete;
+        const notice = el.shadowRoot!.textContent ?? '';
+        expect(notice).to.contain(text);
+        expect(notice).not.to.contain('USD');
+        expect(notice).not.to.contain('openai');
+        expect(el.draft).to.equal('Summarize review blockers');
+      }
+    });
+  });
 
   it('requires both explicit management grants for Dry run and uses the reviewed draft', async () => {
     state = access({ effective_tools: ['preloop_code_mode', 'preloop_call'] });
@@ -1183,29 +1283,62 @@ describe('Find or ask', () => {
   });
 });
 
-describe('unavailable reasons', () => {
+describe('who pays for a turn', () => {
   const access = (over: Partial<AgentAccess>): AgentAccess => ({
     account: 'Example',
-    available: false,
+    available: true,
     reason: 'available',
     enabled: true,
     can_manage: false,
-    can_models: false,
+    can_models: true,
     can_audit: false,
-    daily_usd: null,
-    remaining_usd: null,
+    daily_usd: 5,
+    remaining_usd: 4.96,
     ...over,
   });
+  const catalog = (
+    remaining: number | null,
+    held: number,
+    coverage = 'known'
+  ) => ({
+    models: [{ id: 'm1', available: true }],
+    allowance: { remaining_usd: remaining, held_usd: held, coverage },
+  });
 
-  it('names a spent built-in allowance instead of a generic outage', () => {
-    const copy = unavailableCopy(access({ reason: 'allowance' }));
-    expect(copy.title).to.contain('allowance');
-    expect(copy.title).not.to.contain('unavailable right now');
-    expect(copy.action).to.equal(undefined);
-    const admin = unavailableCopy(
-      access({ reason: 'allowance', can_models: true })
+  it('no longer treats an allowance reason as a known state', () => {
+    const copy = unavailableCopy(
+      access({ available: false, reason: 'allowance' })
     );
-    expect(admin.action?.href).to.equal('/console/models');
+    expect(copy.title).not.to.contain('allowance is used up');
+  });
+
+  it('tells a spent allowance from pending holds and says nothing when unsure', () => {
+    expect(allowanceHint(catalog(2, 0), 'm1')).to.equal('open');
+    expect(allowanceHint(catalog(0, 0), 'm1')).to.equal('spent');
+    expect(allowanceHint(catalog(0, 1.5), 'm1')).to.equal('held');
+    expect(allowanceHint(catalog(null, 0), 'm1')).to.equal('unknown');
+    expect(allowanceHint(catalog(0, 0, 'unknown'), 'm1')).to.equal('unknown');
+    expect(allowanceHint(catalog(0, 0), 'other')).to.equal('unknown');
+    const unpriced = catalog(0, 0);
+    unpriced.models[0].available = false;
+    expect(allowanceHint(unpriced, 'm1')).to.equal('unknown');
+  });
+
+  it('names the payer and the personal cap, never an account balance', () => {
+    const own = payerCopy(access({ model_source: 'own' }), 'unknown')!;
+    expect(own).to.contain('own model');
+    const hosted = payerCopy(access({ model_source: 'built_in' }), 'open')!;
+    expect(hosted).to.contain(
+      'built-in model, paid from the account allowance'
+    );
+    expect(hosted).not.to.match(/remaining|spent|held/i);
+    expect(payerCopy(access({ model_source: 'built_in' }), 'spent')).to.contain(
+      'used up'
+    );
+    expect(payerCopy(access({ model_source: 'built_in' }), 'held')).to.contain(
+      'in progress'
+    );
+    expect(payerCopy(access({ model_source: null }), 'open')).to.equal(null);
   });
 });
 
