@@ -949,7 +949,12 @@ def _activity_evidence(
 
     providers = {str(row.id): f"provider:{row.provider_name}" for row in model_rows}
     rows = fleet_activity.gateway_edges(
-        db, account_id=account_id, since=since, until=until, limit=ACTIVITY_LIMIT + 1
+        db,
+        account_id=account_id,
+        since=since,
+        until=until,
+        limit=ACTIVITY_LIMIT + 1,
+        named_flows=False,
     )
     result.truncated |= len(rows) > ACTIVITY_LIMIT
     for row in rows[:ACTIVITY_LIMIT]:

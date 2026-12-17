@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session, aliased, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from preloop.models import models
+from preloop.models.crud.report_visibility import ordinary_usage
 from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
 from ...services.cache_accounting import uncached_input_tokens
 from ...utils.jsonb_sanitize import sanitize_for_jsonb
@@ -1833,7 +1834,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ),
                 func.max(ApiUsage.timestamp).label("last_rate_limited_at"),
             )
-            .filter(*base_filters)
+            .filter(*base_filters, ordinary_usage(account_id))
             .group_by(ApiUsage.runtime_session_id)
             .order_by(func.count(ApiUsage.id).desc())
             .limit(breakdown_limit)
@@ -2441,6 +2442,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         # Resolve attribution once per stored identity/session combination.
         # Keep names in the grouping so the final max name is unchanged.
         stored_identity = (
+            ordinary_usage(account_id).label("identifiable"),
             ApiUsage.account_id,
             ApiUsage.runtime_session_id,
             ApiUsage.runtime_principal_type,
@@ -2494,7 +2496,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             .correlate(RuntimeSession)
             .scalar_subquery()
         )
-        managed_id = func.coalesce(direct.id, session_agent.id)
+        managed_id = case(
+            (usage.c.identifiable, func.coalesce(direct.id, session_agent.id))
+        )
         usage_named = and_(
             func.nullif(func.trim(usage.c.runtime_principal_type), "").isnot(None),
             func.nullif(func.trim(usage.c.runtime_principal_id), "").isnot(None),
@@ -2521,7 +2525,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             (usage_named, usage.c.runtime_principal_name),
             else_=RuntimeSession.runtime_principal_name,
         )
-        named = or_(usage_named, session_named)
+        named = and_(usage.c.identifiable, or_(usage_named, session_named))
         identity = case(
             (managed_id.isnot(None), func.concat("managed:", cast(managed_id, String))),
             (
@@ -2617,6 +2621,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         """
         identity = [
             ApiUsage.flow_id,
+            ordinary_usage(account_id).label("identifiable"),
             *[
                 case((ApiUsage.flow_id.is_(None), col)).label(col.key)
                 for col in (
@@ -2684,7 +2689,12 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         for row in rows:
             agent_id = None
             flow_id = str(row.flow_id) if row.flow_id else None
-            if flow_id:
+            if not row.identifiable:
+                # The account still paid for these requests. Fold only their
+                # attribution into the existing group without a resource link.
+                flow_id = None
+                key, name = "other", "Other"
+            elif flow_id:
                 key, name = f"flow:{flow_id}", row.flow_name or flow_id
             else:
                 agent = bound.get(row.runtime_session_id)
@@ -2758,6 +2768,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             .outerjoin(Flow, ApiUsage.flow_id == Flow.id)
             .filter(
                 gateway_action_condition(),
+                ordinary_usage(account_id),
                 ApiUsage.account_id == account_id,
                 exclude_customer_overhead_condition(),
             )
@@ -2823,6 +2834,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ApiUsage.action_type == "model_gateway",
                 ApiUsage.account_id == account_id,
                 exclude_customer_overhead_condition(),
+                ordinary_usage(account_id),
                 ApiUsage.flow_id == flow_id,
                 ApiUsage.timestamp >= start_date,
                 ApiUsage.timestamp < end_date,
@@ -2860,6 +2872,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
     ) -> list[Any]:
         """Row filter shared by the session aggregate and its key scan."""
         conditions = [
+            ordinary_usage(account_id),
             gateway_action_condition(),
             ApiUsage.account_id == account_id,
             exclude_customer_overhead_condition(),
@@ -3252,7 +3265,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 RuntimeSession, aggregated.c.runtime_session_id == RuntimeSession.id
             )
             .outerjoin(
-                ManagedAgent, ManagedAgent.runtime_session_id == RuntimeSession.id
+                ManagedAgent,
+                and_(
+                    ManagedAgent.runtime_session_id == RuntimeSession.id,
+                    ManagedAgent.account_id == account_id,
+                ),
             )
             .group_by(
                 aggregated.c.ai_model_id,
@@ -5003,6 +5020,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ApiUsage.action_type == "model_gateway",
                 ApiUsage.account_id == account_id,
                 ApiUsage.runtime_session_id.isnot(None),
+                ordinary_usage(account_id),
                 ApiUsage.cache_creation_tokens > 0,
                 exclude_customer_overhead_condition(),
                 ApiUsage.timestamp >= start,
@@ -5841,6 +5859,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         ).filter(
             ApiUsage.action_type == self.IMPORTED_USAGE_ACTION_TYPE,
             ApiUsage.account_id == account_id,
+            ordinary_usage(account_id),
             ApiUsage.conversation_id.isnot(None),
             ApiUsage.timestamp >= start_date,
             ApiUsage.timestamp < end_date,

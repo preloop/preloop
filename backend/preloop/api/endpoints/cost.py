@@ -407,6 +407,7 @@ def _cached_cost_summary(
         session_limit,
         session_offset,
         projection,
+        "ordinary-links-v1",
     )
     ttl = summary_cache_ttl(end)
     now = time.monotonic()

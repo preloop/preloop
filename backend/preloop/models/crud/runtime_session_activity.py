@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud import flow_visibility
 from preloop.schemas.browser_step import BrowserStepIn
 from preloop.utils.redaction import redact_dict
 from ...utils.jsonb_sanitize import sanitize_for_jsonb
@@ -2247,6 +2248,8 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .join(RuntimeSession, self.model.runtime_session_id == RuntimeSession.id)
             .filter(
                 self.model.account_id == account_id,
+                RuntimeSession.account_id == account_id,
+                flow_visibility.ordinary_session_id(RuntimeSession.id, account_id),
                 self.model.activity_type == "tool_call",
                 self.model.tool_name.isnot(None),
             )
