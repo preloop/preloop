@@ -1,3 +1,4 @@
+import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import './discovery-rule-form';
 import {
   directoryColumns,
@@ -32,7 +33,14 @@ import { formatRelativeTime } from '../utils/date';
 import { pageTitle } from '../utils/page-title';
 import { statusBadge } from '../utils/status-badge';
 import { confirmDialog } from './confirm-dialog';
-import { Directory, tabs, filter, request, focusTitle } from './tool-directory';
+import {
+  Directory,
+  DirectoryError,
+  tabs,
+  filter,
+  request,
+  focusTitle,
+} from './tool-directory';
 import {
   NATIVE_ADAPTERS,
   nativeAdapterGroupName,
@@ -69,6 +77,7 @@ interface Entry extends Tool, Destination {
   workflow_id?: string;
   workflow_source?: 'rule' | 'tool' | 'account' | 'missing' | 'unavailable';
   requires_replacement?: boolean;
+  can_remove?: boolean;
   config_id?: string;
   case?: { id: string; time: string };
   mode: string;
@@ -164,6 +173,7 @@ export class RuleDirectory extends LitElement {
     ReturnType<typeof getAccountGovernanceDefaults>
   >;
   @state() private plan?: Plan;
+  @state() private presetDenied = false;
   @state() private mode = 'enforce';
   @state() private workflow = '';
   @state() private busy = false;
@@ -190,13 +200,22 @@ export class RuleDirectory extends LitElement {
   private can(permission: string): boolean {
     return hasPermission(this.session.permissions, permission);
   }
+  private get canWriteRule(): boolean {
+    return canReviewToolRule(this.session.permissions);
+  }
   private get manage(): boolean {
-    return this.can(
-      this.workflows
-        ? 'manage_approval_workflows'
-        : this.native
-          ? 'manage_policies'
-          : 'manage_tools'
+    if (this.workflows) return this.can('manage_approval_workflows');
+    if (this.native) return this.can('manage_policies');
+    return this.canWriteRule;
+  }
+  private canRemove(row: Entry): boolean {
+    if (!this.manage || !this.can('view_approvals') || row.can_remove === false)
+      return false;
+    if (!(row.requires_replacement ?? (row.used || row.default))) return true;
+    // A default without explicit bindings needs no tool rule change.
+    return (
+      this.canWriteRule ||
+      !!(row.default && row.can_remove && this.can('manage_tools'))
     );
   }
   private get allowed(): boolean {
@@ -245,6 +264,7 @@ export class RuleDirectory extends LitElement {
     this.policy = null;
     this.secret = '';
     this.mode = 'enforce';
+    this.presetDenied = false;
     this.workflow = '';
     this.plan = undefined;
     this.defaults = undefined;
@@ -528,6 +548,7 @@ export class RuleDirectory extends LitElement {
     const signal = this.controller!.signal;
     if (
       this.busy ||
+      !this.canRemove(row) ||
       !(await confirmDialog({
         title: 'Delete this approval workflow?',
         message:
@@ -535,7 +556,8 @@ export class RuleDirectory extends LitElement {
         confirmLabel: 'Delete workflow',
         variant: 'danger',
       })) ||
-      signal.aborted
+      signal.aborted ||
+      !this.canRemove(row)
     )
       return;
     this.busy = true;
@@ -584,7 +606,11 @@ export class RuleDirectory extends LitElement {
       if (!signal.aborted) this.error = (e as Error).message;
     }
   }
+  private get canApplyPreset(): boolean {
+    return this.canWriteRule && !this.presetDenied;
+  }
   private openNative(preset: boolean): void {
+    if (preset && !this.canApplyPreset) return;
     this.mode = preset
       ? 'preset'
       : this.defaults?.defaults.native_tool_approvals === 'off'
@@ -597,7 +623,11 @@ export class RuleDirectory extends LitElement {
     void focusTitle(this);
   }
   private async updateNative(): Promise<void> {
-    if (this.busy) return;
+    if (
+      this.busy ||
+      (this.mode === 'preset' ? !this.canApplyPreset : !this.manage)
+    )
+      return;
     this.busy = true;
     this.error = '';
     const signal = this.controller!.signal;
@@ -628,6 +658,14 @@ export class RuleDirectory extends LitElement {
       } else this.plan = result;
     } catch (e) {
       if (!signal.aborted) {
+        if (
+          this.mode === 'preset' &&
+          e instanceof DirectoryError &&
+          e.status === 403
+        ) {
+          this.presetDenied = true;
+          this.close();
+        }
         this.error = (e as Error).message;
         this.plan = undefined;
       }
@@ -671,17 +709,21 @@ export class RuleDirectory extends LitElement {
                   Edit workflow
                 </button>
                 ${row.webhook ? html`<button @click=${() => this.rotate(row)}>Rotate secret</button>` : nothing}
-                <sl-button
-                  size="small"
-                  variant="danger"
-                  outline
-                  class="danger"
-                  @click=${() => {
-                    this.selected = row;
-                    this.dialog = 'remove';
-                  }}
-                  >Delete</sl-button
-                >`
+                ${
+                  this.canRemove(row)
+                    ? html`<sl-button
+                        size="small"
+                        variant="danger"
+                        outline
+                        class="danger"
+                        @click=${() => {
+                          this.selected = row;
+                          this.dialog = 'remove';
+                        }}
+                        >Delete</sl-button
+                      >`
+                    : nothing
+                }`
             : nothing
         }
       </section>`,
@@ -692,7 +734,7 @@ export class RuleDirectory extends LitElement {
     toggle: HTMLInputElement
   ): Promise<void> {
     toggle.checked = !row.enabled;
-    if (this.changing || !this.can('manage_tools')) return;
+    if (this.changing || !canConfigureTool(this.session.permissions)) return;
     const signal = this.controller!.signal;
     const verb = row.enabled ? 'Block' : 'Unblock';
     this.changing = row.id;
@@ -710,7 +752,7 @@ export class RuleDirectory extends LitElement {
           variant: row.enabled ? 'danger' : 'primary',
         })) ||
         signal.aborted ||
-        !this.can('manage_tools')
+        !canConfigureTool(this.session.permissions)
       )
         return;
       if (row.config_id)
@@ -755,7 +797,7 @@ export class RuleDirectory extends LitElement {
     return {
       id: row.id,
       name: row.name,
-      href: this.can('manage_tools')
+      href: this.canWriteRule
         ? href
         : '/console/rules?tool=' + encodeURIComponent(row.name),
       facts: [
@@ -767,7 +809,7 @@ export class RuleDirectory extends LitElement {
       ],
       actions: html`<section>
         ${
-          this.can('manage_tools')
+          canConfigureTool(this.session.permissions)
             ? html`<sl-switch
                 aria-label=${'Block ' + row.name}
                 ?checked=${!row.enabled}
@@ -781,7 +823,7 @@ export class RuleDirectory extends LitElement {
           No device evidence. A native call can be held only when the agent
           reports it through an installed approval check.
         </p>
-        ${this.can('manage_tools') ? html`<a href=${href}>Write a rule</a>${row.rule_id ? html`<a href=${href + '&rule=' + row.rule_id}>Edit rule</a>` : nothing}` : nothing}
+        ${this.canWriteRule ? html`<a href=${href}>Write a rule</a>${row.rule_id ? html`<a href=${href + '&rule=' + row.rule_id}>Edit rule</a>` : nothing}` : nothing}
         <a href=${'/console/rules?tool=' + encodeURIComponent(row.name)}
           >All rules</a
         ><a href="/console/agents">Agents</a>
@@ -824,20 +866,19 @@ export class RuleDirectory extends LitElement {
       href: this.manage
         ? href
         : '/console/rules?tool=' + encodeURIComponent(row.id),
-      warm:
-        this.manage && this.can('view_approvals')
-          ? () => {
-              const filters = { rule_id: row.id };
-              const saved = this.session.cache.read<Detail>(
-                { resource: root + '/detail', filters },
-                (signal) =>
-                  request(root + '/detail?' + new URLSearchParams(filters), {
-                    signal,
-                  })
-              );
-              void saved.refresh.catch(() => {});
-            }
-          : undefined,
+      warm: this.manage
+        ? () => {
+            const filters = { rule_id: row.id };
+            const saved = this.session.cache.read<Detail>(
+              { resource: root + '/detail', filters },
+              (signal) =>
+                request(root + '/detail?' + new URLSearchParams(filters), {
+                  signal,
+                })
+            );
+            void saved.refresh.catch(() => {});
+          }
+        : undefined,
       facts: [
         statusBadge(
           row.is_enabled ? 'On' : 'Off',
@@ -886,7 +927,11 @@ export class RuleDirectory extends LitElement {
           const path = e.detail.item.value;
           if (this.native && ['import', 'export'].includes(path)) {
             if (this.session.cache.disposed) return;
-            if (path === 'import' && !this.can('manage_tools')) return;
+            if (
+              path === 'import' &&
+              !canConfigureTool(this.session.permissions)
+            )
+              return;
             this.dispatchEvent(
               new CustomEvent('tools-action', { detail: path })
             );
@@ -899,11 +944,11 @@ export class RuleDirectory extends LitElement {
         <sl-menu-item value="/console/tools?setup=mcp"
           >Connection setup</sl-menu-item
         >
-        ${this.can('manage_tools') ? html`<sl-menu-item value="import">Import configuration</sl-menu-item>` : nothing}
+        ${canConfigureTool(this.session.permissions) ? html`<sl-menu-item value="import">Import configuration</sl-menu-item>` : nothing}
         <sl-menu-item value="export" ?disabled=${this.exporting}
           >Export configuration</sl-menu-item
         >
-        ${this.can('manage_tools') ? html`<sl-menu-item @click=${() => this.openNative(true)}>Apply shell preset</sl-menu-item>` : nothing}
+        ${this.canApplyPreset ? html`<sl-menu-item @click=${() => this.openNative(true)}>Apply shell preset</sl-menu-item>` : nothing}
         <sl-menu-item value=${this.advancedNativeUrl()}
           >Usage and tool settings</sl-menu-item
         >
@@ -932,12 +977,14 @@ export class RuleDirectory extends LitElement {
   private dialogs(): unknown {
     if (!this.dialog) return nothing;
     if (this.dialog === 'write')
-      return html`<write-rule
-        overlay
-        .session=${this.session}
-        @close=${() => this.close()}
-        @rule-saved=${() => this.changed()}
-      ></write-rule>`;
+      return this.canWriteRule
+        ? html`<write-rule
+            overlay
+            .session=${this.session}
+            @close=${() => this.close()}
+            @rule-saved=${() => this.changed()}
+          ></write-rule>`
+        : nothing;
     if (this.dialog === 'workflow')
       return html`<approval-workflow-dialog
         open
@@ -952,6 +999,11 @@ export class RuleDirectory extends LitElement {
     const row = this.selected;
     const removing = this.dialog === 'remove';
     const preset = this.mode === 'preset';
+    if (
+      (preset && !this.canApplyPreset) ||
+      (removing && (!row || !this.canRemove(row)))
+    )
+      return nothing;
     return html`<sl-dialog
       open
       label=${this.secret ? 'Webhook signing secret' : removing ? 'Delete workflow' : this.dialog}
@@ -1347,7 +1399,9 @@ export class RuleDirectory extends LitElement {
                         its native tools.`
                     : this.workflows
                       ? 'Create a workflow to send held calls to the right people.'
-                      : 'Write a rule to decide when a call needs approval.'
+                      : this.manage
+                        ? 'Write a rule to decide when a call needs approval.'
+                        : 'No rules yet.'
               )
             )
           : nothing

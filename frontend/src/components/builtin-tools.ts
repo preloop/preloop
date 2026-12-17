@@ -1,3 +1,4 @@
+import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import { html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { createToolConfiguration, updateToolConfiguration } from '../api';
@@ -197,6 +198,9 @@ export class BuiltinTools extends LitElement {
   }
 
   private async toggle(t: BuiltinTool): Promise<void> {
+    const session = this.session;
+    if (!canConfigureTool(session.permissions) || session.cache.disposed)
+      return;
     const on = !t.is_enabled;
     const verb = on ? 'Enable' : 'Disable';
     if (
@@ -209,7 +213,9 @@ export class BuiltinTools extends LitElement {
         variant: on ? 'primary' : 'danger',
       })) ||
       !this.isConnected ||
-      this.session.cache.disposed
+      this.session !== session ||
+      !canConfigureTool(session.permissions) ||
+      session.cache.disposed
     )
       return;
     this.pending = t.name;
@@ -243,7 +249,7 @@ export class BuiltinTools extends LitElement {
     const write =
       '/console/rules/edit?' +
       new URLSearchParams({ tool: t.name, source: 'builtin' });
-    const manage = this.can('manage_tools');
+    const manage = canConfigureTool(this.session.permissions);
     return {
       id: t.name,
       name: t.name,
@@ -259,7 +265,7 @@ export class BuiltinTools extends LitElement {
       actions: html`<section>
         <p>${t.description}</p>
         ${!t.is_supported && t.unsupported_reason ? html`<p class="note">${t.unsupported_reason}</p>` : nothing}
-        ${manage ? html`<a href=${write}>Write a rule</a>` : nothing}
+        ${canReviewToolRule(this.session.permissions) ? html`<a href=${write}>Write a rule</a>` : nothing}
         ${manage && t.is_supported ? html`<sl-button size="small" ?loading=${this.pending === t.name} @click=${() => this.toggle(t)}>${t.is_enabled ? 'Disable' : 'Enable'}</sl-button>` : nothing}
         <a href=${advanced}>Open in the advanced editor</a>
       </section>`,

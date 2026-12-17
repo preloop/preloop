@@ -1,3 +1,4 @@
+import { canReviewToolRule } from '../../utils/rule-authority';
 import { pinControl } from '../../components/pin-view';
 import '../../components/rule-directory';
 import '../../components/governance-policy-panel';
@@ -603,7 +604,7 @@ export class RulePanels extends LitElement {
         ${row.mcp_server_id && this.can('view_tools') && this.can('view_mcp_servers') ? html`<a @focus=${warm} @pointerenter=${warm} href=${'/console/tools?server=' + row.mcp_server_id}>Server</a>` : nothing}
         ${row.first_seen_agent_id && this.can('view_agents') ? html`<a href=${'/console/agents/' + row.first_seen_agent_id}>Agent</a>` : nothing}
         ${row.approval_request_id && this.can('view_approvals') ? html`<a href=${'/console/approvals/' + row.approval_request_id}>Request</a>` : nothing}
-        ${this.can('manage_tools') ? html`<a href=${'/console/rules/edit?' + params}>Create a rule from this call</a>` : nothing}
+        ${canReviewToolRule(this.session.permissions) ? html`<a href=${'/console/rules/edit?' + params}>Create a rule from this call</a>` : row.approval_request_id && this.can('view_approvals') && this.can('decide_approvals') ? html`<a href=${'/console/rules/edit?from_approval=' + encodeURIComponent(row.approval_request_id)}>Propose a rule from this call</a>` : nothing}
         ${this.manage ? decision('denied') : nothing}
       </section>`,
     };

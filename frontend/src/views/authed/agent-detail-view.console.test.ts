@@ -1140,6 +1140,32 @@ describe('AgentDetailView in the new console', () => {
     expect(link(), 'switch off').to.equal(null);
   });
 
+  it('requires both grants for a direct agent rule link', async () => {
+    const permissions = currentConsoleSession()!.permissions!;
+    permissions.push('manage_own_agents', 'manage_tools');
+    fetchStub.callsFake(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/account/governance-defaults'))
+          return json({ defaults: { native_tool_approvals: 'off' } });
+        if (
+          /\/(tools|approval-workflows|ai-models|mcp-servers)$/.test(
+            String(input)
+          )
+        )
+          return json([]);
+        return route(input, init);
+      }
+    );
+    const el = await mount('?tab=rules');
+    const link = () => $(el, 'a[href*="rules/edit?agent_id="]');
+    await waitUntil(() => $(el, 'a[href="/console/tools/native"]'));
+    expect(link()).not.to.exist;
+    permissions.push('manage_policies');
+    el.requestUpdate();
+    await el.updateComplete;
+    expect(link()).to.exist;
+  });
+
   it('keeps Cursor guidance in Rules and More', async () => {
     world.agent = agent({
       agent_kind: 'cursor',

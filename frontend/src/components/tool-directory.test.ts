@@ -12,6 +12,7 @@ import type { ConnectionsView } from '../views/authed/connections-view';
 import type { ToolsView } from '../views/authed/tools-view';
 import type { ToolDirectoryList } from './tool-directory';
 import './tool-set-directory';
+import { answerConfirmDialog } from '../utils/test-confirm-dialog';
 
 const server = {
   id: 's0',
@@ -92,6 +93,8 @@ describe('Console server inventory', () => {
         'view_mcp_servers',
         'view_tools',
         'manage_tools',
+        'manage_policies',
+        'view_approvals',
         'create_mcp_servers',
         'manage_mcp_servers',
       ],
@@ -365,6 +368,67 @@ describe('Console server inventory', () => {
         .filter((r) => r.searchParams.has('tools'))
         .every((r) => r.searchParams.get('server_id') === 's0')
     ).to.equal(true);
+  });
+
+  it('checks current rule grants after the server tool confirmation', async () => {
+    await start('?server=s0');
+    await waitUntil(() => !!list(host())?.rows.length);
+    const inventory = view.shadowRoot!.querySelector('server-inventory')!;
+    inventory.dispatchEvent(
+      new CustomEvent('toggle-enabled', {
+        detail: {
+          tool: { ...tools[0], config_id: 'config' },
+          isEnabled: false,
+        },
+      })
+    );
+    await waitUntil(() => !!document.querySelector('confirm-dialog'));
+    session.permissions = ['view_tools', 'manage_tools', 'view_approvals'];
+    await answerConfirmDialog(true);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(writes).to.be.empty;
+  });
+
+  it('keeps tool settings available without linking to an unavailable review', async () => {
+    session.permissions = session.permissions!.filter(
+      (p) => p !== 'view_approvals'
+    );
+    await start('?server=s0');
+    await waitUntil(() => !!list(host())?.rows.length);
+    const root = list(host()).shadowRoot!;
+    click(root, '.action button');
+    const inspect = () => root.querySelector('inspect-tool')?.shadowRoot;
+    const item = () => inspect()?.querySelector('tool-list-item');
+    await waitUntil(
+      () => !!item()?.shadowRoot?.querySelector('tool-rule-ladder')
+    );
+    expect(item()!.readOnly).to.equal(false);
+    expect(
+      item()!.shadowRoot!.querySelector('tool-rule-ladder')!.readOnly
+    ).to.equal(true);
+    expect(inspect()!.querySelector('[href*="rules/edit"]')).not.to.exist;
+    expect(writes).to.be.empty;
+  });
+
+  it('keeps inspection without configuration actions for a tools-only manager', async () => {
+    session.permissions = session.permissions!.filter(
+      (p) => p !== 'manage_policies'
+    );
+    await start('?server=s0');
+    await waitUntil(() => !!list(host())?.rows.length);
+    expect(
+      host().querySelector(
+        'header a[href*="rules/edit"], header sl-button[href*="rules/edit"]'
+      )
+    ).not.to.exist;
+    expect(!!host().querySelector('sl-menu-item[value=import]')).to.be.false;
+    const root = list(host()).shadowRoot!;
+    click(root, '.action button');
+    const inspect = () => root.querySelector('inspect-tool')?.shadowRoot;
+    await waitUntil(() => !!inspect()?.querySelector('tool-list-item'));
+    expect(inspect()!.querySelector('tool-list-item')!.readOnly).to.equal(true);
+    expect(inspect()!.querySelector('[href*="rules/edit"]')).not.to.exist;
+    expect(writes).to.be.empty;
   });
 
   it('reloads a confirmed tool override and reads inheritance after clearing it', async () => {

@@ -1,3 +1,4 @@
+import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import {
   serviceQuery,
   anyOf,
@@ -255,7 +256,7 @@ export class InspectTool extends LitElement {
           @click=${() => this.renderRoot.querySelector('sl-dialog')?.hide()}
           >Close</sl-button
         >
-        ${!this.readonly ? html`<sl-button size="small" variant="primary" href=${ruleHref(this.tool.source_id, this.tool.name)}>Write a rule</sl-button>` : nothing}
+        ${!this.readonly && canReviewToolRule(this.session.permissions) ? html`<sl-button size="small" variant="primary" href=${ruleHref(this.tool.source_id, this.tool.name)}>Write a rule</sl-button>` : nothing}
       </footer>
     </sl-dialog>`;
   }
@@ -267,8 +268,7 @@ function toolRow(
   version: number,
   cases?: CaseLink[]
 ): ConsoleRow {
-  const write =
-    hasPermission(session.permissions, 'manage_tools') && !tool.shared;
+  const write = canConfigureTool(session.permissions) && !tool.shared;
   const href =
     serverHref(tool.source_id) + '&mcp_q=' + encodeURIComponent(tool.name);
   return {
@@ -1005,7 +1005,7 @@ export class ServerInventory extends LitElement {
       ${this.discoveryNotice(row)}
       <a href=${href}>Open server</a
       ><a href=${href + '&section=connections'}>Connections</a>
-      ${!row.shared && this.can('manage_tools') ? html`<a href=${ruleHref(row.id)}>Write a rule</a>` : nothing}
+      ${!row.shared && canReviewToolRule(this.session.permissions) ? html`<a href=${ruleHref(row.id)}>Write a rule</a>` : nothing}
       ${this.canScan(row) ? html`<sl-button size="small" ?loading=${this.pending === row.id} @click=${() => this.act(row, 'scan')}>Scan tools</sl-button>` : nothing}
       ${this.canChange(row, 'edit_mcp_servers') ? html`<sl-button size="small" @click=${() => this.edit(row)}>Edit server</sl-button>` : nothing}
       ${
@@ -1155,7 +1155,7 @@ export class ServerInventory extends LitElement {
         <sl-menu-item value="agent">Connect an agent</sl-menu-item>
         <sl-menu-item value="setup">Connection setup</sl-menu-item>
         <sl-menu-item value="advanced">Bulk actions and usage</sl-menu-item>
-        ${this.can('manage_tools') ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
+        ${canConfigureTool(this.session.permissions) ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
         <sl-menu-item value="export">Export</sl-menu-item>
         ${row && this.canChange(row, 'delete_mcp_servers') ? html`<sl-menu-item class="danger" value="delete">Delete server</sl-menu-item>` : nothing}
       </sl-menu></sl-dropdown
@@ -1427,7 +1427,7 @@ export class ServerInventory extends LitElement {
         .refresh.catch(() => undefined);
   };
   private connectDialog(): unknown {
-    const canWrite = this.can('manage_tools');
+    const canWrite = canReviewToolRule(this.session.permissions);
     return this.form
       ? keyed(
           this.editing?.id || this.resume || 'new',
@@ -1478,7 +1478,7 @@ export class ServerInventory extends LitElement {
     const missing = this.source?.pager.ready && !row;
     const issue = row && signInIssue(row);
     const waitingForSignIn = issue && this.tools?.totals?.total === 0;
-    const canWrite = this.can('manage_tools');
+    const canWrite = canReviewToolRule(this.session.permissions);
     return keyed(
       this.server || all,
       html`<div class="page" @member-connections-changed=${this.refresh}>

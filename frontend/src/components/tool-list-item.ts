@@ -1,3 +1,4 @@
+import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import './tool-description';
 import './tool-rule-ladder';
 import { formatUsd, formatUsdExact } from '../utils/money';
@@ -574,13 +575,28 @@ export class ToolListItem extends LitElement {
     )?.focus();
   }
 
+  private get ruleReadOnly(): boolean {
+    const session = currentConsoleSession();
+    return (
+      this.readOnly ||
+      !!(
+        this.detailView &&
+        session?.enabled &&
+        !canReviewToolRule(session.permissions)
+      )
+    );
+  }
+
   private get _canSetJustification(): boolean {
+    const session = currentConsoleSession();
     return (
       !this.readOnly &&
       !this.sharedServer &&
       this.mode === 'global' &&
       !this._isNativeTool() &&
-      hasPermission(currentConsoleSession()?.permissions, 'manage_tools')
+      (session?.enabled
+        ? canConfigureTool(session.permissions)
+        : hasPermission(session?.permissions, 'manage_tools'))
     );
   }
 
@@ -763,7 +779,7 @@ export class ToolListItem extends LitElement {
             ? html`<tool-rule-ladder
                 .tool=${{ ...this.tool, access_rules: this.accessRules }}
                 .workflows=${this.policies}
-                .readOnly=${this.readOnly}
+                .readOnly=${this.ruleReadOnly}
                 .sharedServer=${this.sharedServer}
                 .mcpDefault=${this.mcpDefault}
                 .nativeDefault=${this.accountAsksByDefault}
