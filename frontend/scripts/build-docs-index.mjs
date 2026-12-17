@@ -7,6 +7,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseFragment } from 'parse5';
 import * as prettier from 'prettier';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -43,13 +44,30 @@ export function pageUrl(path) {
   return SITE + page;
 }
 
+/**
+ * Collect prose from a parsed fragment for Find's Lit text bindings.
+ *
+ * @param {import('parse5').Node} node
+ * @returns {string}
+ */
+function visibleText(node) {
+  if (!('childNodes' in node)) return node.nodeName === '#text' ? node.value : '';
+  if (['script', 'style', 'template', 'br'].includes(node.nodeName)) return ' ';
+  return node.childNodes.map(visibleText).join('');
+}
+
+/**
+ * @param {string} text Heading or paragraph from the Markdown source.
+ * @returns {string} Plain text for the local search index.
+ */
 function plain(text) {
-  return text
+  return visibleText(parseFragment(text))
     .replace(/!\[[^\]]*\]\([^)]*\)/gu, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
     .replace(/[`*_]+/gu, '')
-    .replace(/<[^>]+>/gu, '')
     .replace(/\{[#.][^}]*\}/gu, '')
+    // Keep literal comparisons while separating a stray '<' from the next word.
+    .replaceAll('<', ' < ')
     .replace(/\s+/gu, ' ')
     .trim();
 }
@@ -68,6 +86,7 @@ export function readPage(markdown) {
   let fence = false;
   let block = [];
   const flush = () => {
+    if (!block.length) return;
     const text = plain(block.join(' '));
     block = [];
     if (text && !/^Editions:/u.test(text)) paragraphs.push(text);
@@ -82,7 +101,8 @@ export function readPage(markdown) {
     const heading = /^#{2,3}\s+(.+)$/u.exec(line);
     if (heading) {
       flush();
-      headings.push(plain(heading[1]));
+      const title = plain(heading[1]);
+      if (title) headings.push(title);
     } else if (/^\s*$/u.test(line) || /^\s*([|>!-]|\d+\.|#)/u.test(line)) {
       flush();
     } else block.push(line);
