@@ -1,6 +1,8 @@
 import {
   setConsoleFramesAvailable,
   resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+  loadNavigation,
 } from '../../utils/console-preferences';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
@@ -621,6 +623,154 @@ describe('Home in the new frame', () => {
     // Only permitted, personal operator rows follow the member plan.
     expect(view.shadowRoot!.querySelector('briefing-sections')).to.exist;
     expect(go.called).to.be.false;
+  });
+
+  describe('work activity map for a member', () => {
+    const personal = (): ConsolePlan => ({
+      ...railPlan,
+      can_edit: false,
+      kind: 'personal',
+      rails: [],
+      personal: { steps: [], progress: { verified: 0, skipped: 0, total: 0 } },
+    });
+    let mask: Record<string, string[]>;
+    let fleet: sinon.SinonStub;
+    const original = { width: innerWidth, height: innerHeight };
+
+    // Synthetic replies only: a test identity, a mask and a pending map.
+    const memberHome = async (
+      permissions: string[] | null,
+      invited = false
+    ): Promise<BriefingView> => {
+      setNewConsoleForTest(true);
+      setConsoleSession({
+        enabled: true,
+        permissions,
+        cache: new ConsoleReadCache({
+          person: 'member-1',
+          effectivePerson: 'member-1',
+          account: 'account',
+          scope: 'account',
+          accessRevision: '1',
+        }),
+      });
+      await loadNavigation();
+      read = outcomes({ landing: 'member', can_edit: false });
+      plan = personal();
+      if (invited)
+        plan.personal!.steps = [
+          {
+            key: 'connect',
+            state: 'todo',
+            evidence: '',
+            href: null,
+            facts: {},
+          },
+        ];
+      return mount();
+    };
+
+    beforeEach(() => {
+      mask = { home: ['briefing', 'map'], agents: ['agents'] };
+      fleet = sinon.stub().returns(new Promise<Response>(() => undefined));
+      const stub = window.fetch as sinon.SinonStub;
+      stub.withArgs(sinon.match(/console\/navigation$/)).callsFake(async () =>
+        json({
+          scope: 'test',
+          permission_revision: 'p1',
+          children: mask,
+          exists: {},
+          sections: [],
+        })
+      );
+      stub
+        .withArgs(sinon.match(/auth\/users\/me$/))
+        .callsFake(async () =>
+          json({ id: 'member-1', is_superuser: false, permissions: [] })
+        );
+      stub.withArgs(sinon.match(/fleet\/map/)).callsFake(fleet);
+    });
+
+    afterEach(async () => {
+      await setViewport(original);
+    });
+
+    const launcher = (view: BriefingView) =>
+      view.shadowRoot!.querySelector('fleet-map-launcher');
+
+    for (const invited of [false, true]) {
+      it(`offers the scoped launcher on ${invited ? 'invited' : 'member'} Home`, async () => {
+        await setViewport({ width: 1280, height: 900 });
+        const view = await memberHome(['view_agents'], invited);
+        await waitUntil(() => view.shadowRoot!.querySelector('member-home'));
+        await waitUntil(() => launcher(view));
+        expect(launcher(view)!.hasAttribute('activity')).to.be.true;
+        // Never the operator dashboard.
+        expect(view.shadowRoot!.querySelector('dashboard-view')).to.equal(null);
+      });
+    }
+
+    it('opens by keyboard, dismisses with Escape and returns focus', async () => {
+      await setViewport({ width: 1280, height: 900 });
+      const view = await memberHome(['view_agents']);
+      await waitUntil(() => launcher(view));
+      const host = launcher(view)! as HTMLElement & {
+        updateComplete: Promise<unknown>;
+      };
+      await host.updateComplete;
+      const open = host.shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid="fleet-map-open"]'
+      )!;
+      open.click();
+      await waitUntil(() => host.shadowRoot!.querySelector('dialog[open]'));
+      expect(fleet.called).to.be.true;
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+      );
+      await waitUntil(() => !host.shadowRoot!.querySelector('dialog[open]'));
+      await waitUntil(() => host.shadowRoot!.activeElement === open);
+      expect(location.pathname).to.not.contain('map');
+    });
+
+    it('withholds it without a permitted source', async () => {
+      mask = { home: ['briefing'] };
+      const view = await memberHome(['view_agents']);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(launcher(view)).to.equal(null);
+    });
+
+    it('withholds it when the mask allows but the person does not', async () => {
+      const view = await memberHome(['view_flows']);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(launcher(view)).to.equal(null);
+    });
+
+    it('removes it when access is revoked or the scope ends', async () => {
+      const view = await memberHome(['view_agents']);
+      await waitUntil(() => launcher(view));
+      mask = { home: ['briefing'] };
+      await loadNavigation();
+      await waitUntil(() => !launcher(view));
+      mask = { home: ['briefing', 'map'], agents: ['agents'] };
+      await loadNavigation();
+      await waitUntil(() => launcher(view));
+      setConsoleSession(null);
+      await waitUntil(() => !launcher(view));
+    });
+
+    it('hides the button on a phone, as Classic does', async () => {
+      await setViewport({ width: 390, height: 844 });
+      const view = await memberHome(['view_agents']);
+      await waitUntil(() => launcher(view));
+      const host = launcher(view)! as HTMLElement & {
+        updateComplete: Promise<unknown>;
+      };
+      await host.updateComplete;
+      const open = host.shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid="fleet-map-open"]'
+      )!;
+      expect(getComputedStyle(open).display).to.equal('none');
+    });
   });
 
   for (const enabled of [true, false]) {

@@ -1,7 +1,7 @@
 import { readPins, type PinnedView } from '../../console-pins';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { getAccountDetails } from '../../api';
+import { getAccountDetails, getUserProfile } from '../../api';
 import '../../components/briefing-sections';
 import type { BriefingUpdate } from '../../components/briefing-sections';
 import '../../components/fleet-map-launcher';
@@ -38,8 +38,45 @@ import {
 import { Router, router, type RouterLocation } from '../../router';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
+import {
+  getConsolePreferences,
+  getNavigation,
+  subscribeConsolePreferences,
+  type ConsoleNavigation,
+} from '../../utils/console-preferences';
 import type { BriefingHeaderDetail } from './dashboard-control-plane-view';
 import './member-home';
+
+/**
+ * Each fleet source the work activity map draws, as the navigation entry
+ * and child the server grants for it and the permission it needs.
+ */
+const ACTIVITY_SOURCES: readonly [string, string, string][] = [
+  ['agents', 'agents', 'view_agents'],
+  ['models', 'models', 'view_ai_models'],
+  ['flows', 'flows', 'view_flows'],
+  ['people', 'members', 'view_users'],
+  ['devices', 'devices', 'view_device_fleet'],
+];
+
+/**
+ * Whether a member's Home may offer the work activity map, as Classic's
+ * Overview does for anyone allowed one of its sources. Both the live
+ * navigation mask and the session's permissions must allow a source; a
+ * missing mask never counts as access. The server still scopes every row.
+ */
+export function memberMayOpenActivity(
+  navigation: ConsoleNavigation | null,
+  permissions: readonly string[] | null | undefined
+): boolean {
+  if (!navigation) return false;
+  const children = navigation.children as Record<string, string[] | undefined>;
+  return ACTIVITY_SOURCES.some(
+    ([entry, child, permission]) =>
+      !!children[entry]?.includes(child) &&
+      (!Array.isArray(permissions) || permissions.includes(permission))
+  );
+}
 
 /**
  * The narrowest lower area that takes Pinned views beside the sections.
@@ -123,6 +160,12 @@ export class BriefingView extends LitElement {
   @state() private connecting = false;
   private setup?: AbortController;
   @state() private scopeLost = false;
+  /** The member's own map identity; read only once Home is personal. */
+  @state() private memberIdentity: {
+    userId: string;
+    instanceAdmin: boolean;
+  } | null = null;
+  private memberIdentityRead = false;
   @state() private beside = false;
   private abort = new AbortController();
   private cleanup: (() => void)[] = [];
@@ -342,11 +385,14 @@ export class BriefingView extends LitElement {
           this.setup?.abort();
           this.connecting = false;
           this.scopeLost = true;
+          this.memberIdentity = null;
           this.plan = undefined;
           this.outcomes = undefined;
           this.account = '';
         })
       );
+    // A narrowed navigation mask removes the activity launcher at once.
+    this.cleanup.push(subscribeConsolePreferences(() => this.requestUpdate()));
     const changed = (): void => void this.readPlan();
     window.addEventListener('focus', changed);
     this.cleanup.push(() => window.removeEventListener('focus', changed));
@@ -531,6 +577,37 @@ export class BriefingView extends LitElement {
     return this.outcomes?.landing === 'member' || !!this.plan?.personal;
   }
 
+  /** Read the member's own identity once, for the map's saved positions. */
+  private readMemberIdentity(): void {
+    if (this.memberIdentityRead || !this.member || this.scopeLost) return;
+    this.memberIdentityRead = true;
+    const signal = this.abort.signal;
+    getUserProfile()
+      .then((user) => {
+        if (signal.aborted || this.scopeLost || !user?.id) return;
+        this.memberIdentity = {
+          userId: String(user.id),
+          instanceAdmin: user.is_superuser === true,
+        };
+      })
+      // Without a profile there is no launcher: never infer access.
+      .catch(() => undefined);
+  }
+
+  /** The member's launcher, rechecked against the live mask every render. */
+  private memberFleetMap(): BriefingHeaderDetail['fleetMap'] {
+    if (!this.member || this.scopeLost) return null;
+    this.readMemberIdentity();
+    const session = currentConsoleSession();
+    if (
+      !this.memberIdentity ||
+      !session ||
+      !memberMayOpenActivity(getNavigation(), session.permissions)
+    )
+      return null;
+    return { timeRange: '', ...this.memberIdentity };
+  }
+
   private get scope(): string {
     return currentConsoleSession()?.cache.scope.scope ?? '';
   }
@@ -648,7 +725,8 @@ export class BriefingView extends LitElement {
     );
     const mapTab = !!getNavigation()?.children.home?.includes('map');
     // The overlay still owns work activity and usage alongside the Map tab.
-    const fleetMap = this.member ? null : this.header.fleetMap;
+    // Members get their own scoped launcher, as on Classic's Overview.
+    const fleetMap = this.member ? this.memberFleetMap() : this.header.fleetMap;
     const empty =
       this.briefing.settled &&
       this.briefing.shown === 0 &&
