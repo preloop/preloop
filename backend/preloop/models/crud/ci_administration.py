@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.models.crud.audit_log import CRUDAuditLog
 from preloop.models.crud.ci_principal import (
     CiAuthorizationContext,
@@ -905,6 +906,7 @@ class CRUDCiAdministration:
             .populate_existing()
             .filter(
                 models.Flow.id == flow_id,
+                ordinary_flow(),
                 models.Flow.account_id == actor.account_id,
             )
         )

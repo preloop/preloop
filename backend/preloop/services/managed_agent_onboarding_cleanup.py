@@ -388,7 +388,9 @@ def _remove_created_model(
         db, account_id=account_id, ai_model_id=model_id, agent_id=agent_id
     ):
         return False
-    if crud_flow.list_configured_for_model(
+    if crud_flow.has_unsupported_dependency(
+        db, account_id=account_id, model_ids={model_id}
+    ) or crud_flow.list_configured_for_model(
         db, account_id=account_id, model_id=model_id, limit=1
     ):
         return False
@@ -600,7 +602,12 @@ def cleanup_onboarding_resources(
             db, account_id=agent.account_id, agent_id=agent.id
         )
     ]
-    if not result.retained_subscription_models:
+    if (
+        not result.retained_subscription_models
+        and not crud_flow.has_unsupported_dependency(
+            db, account_id=account_key, agent_id=agent.id
+        )
+    ):
         result.agent = _settle_agent(
             db,
             agent=agent,

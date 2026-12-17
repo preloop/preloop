@@ -2116,7 +2116,16 @@ class OpenAIGatewayService:
         context = api_key.context_data or {}
         pinned = context.get("runtime_session_id")
         if pinned:
-            return str(pinned)
+            try:
+                session_id = uuid.UUID(str(pinned))
+            except ValueError:
+                return None
+            row = crud_runtime_session.get_account_session(
+                self.db,
+                account_id=str(self.auth_context.account_id),
+                runtime_session_id=str(session_id),
+            )
+            return str(row.id) if row is not None else None
         principal = context.get("runtime_principal") or {}
         if principal:
             source_type = principal.get("type")
@@ -2156,6 +2165,10 @@ class OpenAIGatewayService:
         if found is not None or not create:
             return found, False
         if not self._client_session_id_is_explicit:
+            return None, False
+        key = self.auth_context.api_key
+        if key is not None and (key.context_data or {}).get("runtime_session_id"):
+            # A pinned identity cannot fall back to creation.
             return None, False
         created_id = self._resolve_runtime_session()
         return created_id, created_id is not None

@@ -234,13 +234,13 @@ def list_conversations(
     result = []
     for row in rows:
         try:
-            visible_flow(db, current_user, row.flow_id)
+            flow = visible_flow(db, current_user, row.flow_id)
         except HTTPException:
             continue
         reconcile(db, row)
         item = ConversationResponse.model_validate(row)
         item.can_write = row.owner_user_id == current_user.id
-        item.flow_name = visible_flow(db, current_user, row.flow_id).name
+        item.flow_name = str(flow.name)
         result.append(item)
     return result
 
