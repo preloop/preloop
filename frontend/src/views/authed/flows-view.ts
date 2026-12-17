@@ -3734,11 +3734,13 @@ export class FlowsView extends LitElement {
   }
 
   /**
-   * The whole row is clickable for convenience, but the name is a real anchor
-   * so cmd-click and middle-click open a tab. Let the browser handle those and
-   * any click that started inside a link, a button or the kebab.
+   * Only the row or card background needs explicit navigation. Links must
+   * bubble to the document router, including the anchor inside an Edit button.
    */
-  private handleRowClick(event: MouseEvent | KeyboardEvent, row: FlowListRow) {
+  private handleRowClick(
+    event: MouseEvent | KeyboardEvent,
+    row: FlowListRow
+  ): void {
     if (event.defaultPrevented) return;
     if (
       event.metaKey ||
@@ -3750,7 +3752,7 @@ export class FlowsView extends LitElement {
     }
     for (const node of event.composedPath()) {
       if (!(node instanceof HTMLElement)) continue;
-      if (node.tagName === 'TR') break;
+      if (node === event.currentTarget) break;
       const tag = node.tagName.toLowerCase();
       if (
         tag === 'a' ||
@@ -3792,13 +3794,24 @@ export class FlowsView extends LitElement {
 
   renderFlowCard(row: FlowListRow) {
     const running = Number(row.source.execution_stats?.running_execs || 0);
+    // The overflow menu assigns href to window.location. Its items are
+    // commands, so route Open and Edit like the paged list's menu.
+    const menuActions = this.getRowActions(row).map((action) => {
+      const { href } = action;
+      return href
+        ? { ...action, href: undefined, onClick: () => Router.go(href) }
+        : action;
+    });
     // A card carries no aria-selected: there is no container role for a grid
     // of cards that would make it honest. The checkbox states the selection.
     return html`
       <sl-card
         class="flow-card"
         data-selection-id=${row.id}
-        @click=${() => Router.go(row.detailUrl)}
+        @click=${(event: MouseEvent) => {
+          if (event.altKey || window.getSelection()?.toString()) return;
+          this.handleRowClick(event, row);
+        }}
       >
         <div slot="header" class="flow-header">
           <div class="flow-title">
@@ -3806,11 +3819,7 @@ export class FlowsView extends LitElement {
               ${this.renderSelectCheckbox(row)}
             </span>
             <sl-icon name=${row.icon}></sl-icon>
-            <a
-              href=${row.detailUrl}
-              @click=${(event: Event) => event.stopPropagation()}
-              >${row.name}</a
-            >
+            <a href=${row.detailUrl}>${row.name}</a>
           </div>
           <div
             class="card-actions"
@@ -3818,7 +3827,7 @@ export class FlowsView extends LitElement {
             @keydown=${(event: Event) => event.stopPropagation()}
           >
             <resource-actions
-              .actions=${this.getRowActions(row)}
+              .actions=${menuActions}
               menu-only
             ></resource-actions>
           </div>
@@ -3872,11 +3881,7 @@ export class FlowsView extends LitElement {
         <div slot="footer" class="flow-footer">
           ${this.renderCardLastRun(row)}
           <div class="flow-footer-actions">
-            <sl-button
-              size="small"
-              href=${`${row.detailUrl}?edit=true`}
-              @click=${(e: Event) => e.stopPropagation()}
-            >
+            <sl-button size="small" href=${`${row.detailUrl}?edit=true`}>
               <sl-icon slot="prefix" name="pencil"></sl-icon>
               Edit
             </sl-button>
@@ -3890,7 +3895,7 @@ export class FlowsView extends LitElement {
               ?loading=${this.triggeringFlowId === row.id}
               @click=${(e: Event) => {
                 e.stopPropagation();
-                void this.triggerRun(row);
+                if (!e.defaultPrevented) void this.triggerRun(row);
               }}
             >
               <sl-icon slot="prefix" name="play-fill"></sl-icon>
@@ -3923,7 +3928,6 @@ export class FlowsView extends LitElement {
         class="card-last-run"
         href=${consoleHref(`/console/flows/executions/${run.id}`)}
         title=${formatLocalDateTime(run.start_time)}
-        @click=${(event: Event) => event.stopPropagation()}
       >
         ${this.renderRunStatusChip(run.status)} ${renderExecutionSubject(run)}
         <span class="meta">${formatRelativeTime(run.start_time)}</span>
