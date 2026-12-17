@@ -202,7 +202,8 @@ session summaries and retry counts. It excludes prompts, code, replay
 validation and governance analysis. Missing historical fields stay unknown.
 An upstream retry count does not identify intermediate serving providers.
 
-For strict reviews, match each receipt’s `gateway_request_id` to gateway
+The console omits the transport fields. For strict reviews, use the API
+above to match each receipt’s `gateway_request_id` to gateway
 log entries marked `strict_review_dispatch` for the execution. Check for
 exactly one entry per attempt numbered 1 through `transport_attempts`,
 including retries. Each entry contains only the execution ID, gateway
