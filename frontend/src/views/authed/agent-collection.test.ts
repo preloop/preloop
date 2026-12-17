@@ -884,6 +884,51 @@ describe('Agents and connections directories', () => {
     expect(root.querySelector('[role=alert]')).to.equal(null);
     expect(session.cache.disposed).to.equal(false);
   });
+  it('drops a refused summary so a delayed refresh never reveals it', async () => {
+    session.permissions = ['view_agents', 'manage_agents', 'manage_own_agents'];
+    const route = {
+      path: summary,
+      status: 200,
+      body: { types: [], definitions: 2 } as unknown,
+    };
+    api = mockApi({ routes: [page(agents, rows.slice(0, 3), 3), route] });
+    const el = await fixture<HTMLElement & { refresh(): void }>(
+      html`<agent-inventory
+        .session=${session}
+        .actions=${() => []}
+      ></agent-inventory>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!list(root)?.querySelector('.name a'));
+    await waitUntil(() =>
+      root.querySelector('.notice')?.textContent?.includes('2 extensions')
+    );
+    route.status = 403;
+    route.body = { detail: 'Refused.' };
+    el.refresh();
+    await waitUntil(() => api.callsTo(summary).length === 2);
+    await waitUntil(() => !root.querySelector('.notice'));
+    // The next refresh is held: nothing from before the refusal shows.
+    let release!: () => void;
+    api.stub
+      .withArgs(sinon.match((u: unknown) => String(u).includes(summary)))
+      .callsFake(async () => {
+        await new Promise<void>((r) => (release = r));
+        return Response.json({ types: [], definitions: 0 });
+      });
+    el.refresh();
+    await waitUntil(() => !!release);
+    await el.updateComplete;
+    expect(root.textContent).not.to.contain('2 extensions');
+    expect(list(root).querySelectorAll('.name a').length).to.equal(3);
+    const items = [...root.querySelectorAll('sl-menu-item')].map((m) =>
+      m.getAttribute('value')
+    );
+    expect(items).to.include.members(['onboard', 'deploy', 'select']);
+    release();
+    await waitUntil(() => !root.querySelector('.notice'));
+    expect(root.textContent).not.to.contain('2 extensions');
+  });
   it('keeps waiting work independent of filters and windows forty grouped agents', async () => {
     api = mockApi({
       routes: [

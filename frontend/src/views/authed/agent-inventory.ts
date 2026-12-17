@@ -147,8 +147,11 @@ export class AgentInventory extends AgentCollection<AgentRow> {
     } catch (error) {
       if (!this.live || ticket !== this.summaryTicket) return;
       // Refused waiting work leaves the list and its permitted actions.
-      if (error instanceof SectionRefused) this.summaryRefused = true;
-      else this.summaryFailed = true;
+      // Drop the earlier summary too, so a later pending read cannot show it.
+      if (error instanceof SectionRefused) {
+        this.summaryRefused = true;
+        this.summary = undefined;
+      } else this.summaryFailed = true;
     }
   }
   private review(): unknown {

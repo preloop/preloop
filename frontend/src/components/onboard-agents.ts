@@ -48,6 +48,13 @@ import { path as directoryPath, type Selection } from './extension-evidence';
 import { DirectoryError, request, toolsStyles } from './tool-directory';
 import './extension-bulk-review';
 
+/** The address keys one decision receipt is bound to. */
+function receiptBinding(q: URLSearchParams): string {
+  return ['installation', 'decision', 'since']
+    .map((k) => q.get(k) || '')
+    .join('\n');
+}
+
 export const STEPS = ['Source', 'Coverage', 'Review', 'Verify'] as const;
 export const RAIL = [
   'Discover agents and devices',
@@ -282,6 +289,8 @@ export class OnboardAgents extends LitElement {
   /** In memory only. Cleared on close, cancel, replace and disconnect. */
   private token = '';
   private read?: AbortController;
+  /** The one receipt read in flight, bound to the address that asked. */
+  private receiptRead?: AbortController;
 
   private get params(): URLSearchParams {
     return new URL(this.address || location.href, location.origin).searchParams;
@@ -317,6 +326,7 @@ export class OnboardAgents extends LitElement {
   }
   disconnectedCallback(): void {
     this.read?.abort();
+    this.receiptRead?.abort();
     this.token = '';
     super.disconnectedCallback();
   }
@@ -324,7 +334,21 @@ export class OnboardAgents extends LitElement {
     const before = changed.get('address') as string | undefined;
     if (before === undefined || !this.isConnected || this.denied) return;
     const was = new URL(before || location.href, location.origin).searchParams;
-    const keys = ['source', 'step', 'since', 'connection', 'agent'];
+    // A receipt belongs to one installation, decision and window. Drop it
+    // before the next render whenever any of them moves.
+    if (receiptBinding(was) !== receiptBinding(this.params)) {
+      this.receiptRead?.abort();
+      this.receipt = undefined;
+    }
+    const keys = [
+      'source',
+      'step',
+      'since',
+      'connection',
+      'agent',
+      'installation',
+      'decision',
+    ];
     if (keys.some((k) => was.get(k) !== this.params.get(k)))
       void this.refresh();
   }
@@ -471,6 +495,14 @@ export class OnboardAgents extends LitElement {
     await this.readReceipt(signal);
   }
   private async readReceipt(signal?: AbortSignal): Promise<void> {
+    // One read at a time: a newer read, Check again or address change
+    // supersedes an older one, and only a reply for this address lands.
+    this.receiptRead?.abort();
+    const own = (this.receiptRead = new AbortController());
+    signal?.addEventListener('abort', () => own.abort(), { once: true });
+    const binding = receiptBinding(this.params);
+    const current = (): boolean =>
+      !own.signal.aborted && binding === receiptBinding(this.params);
     const installation = this.params.get('installation');
     const key = this.params.get('decision');
     if (!installation || !key) {
@@ -478,13 +510,17 @@ export class OnboardAgents extends LitElement {
       return;
     }
     try {
-      this.receipt = await readDecisionReceipt(
+      const receipt = await readDecisionReceipt(
         installation,
         key,
         this.since,
-        signal
+        own.signal
       );
+      if (current()) this.receipt = receipt;
     } catch (e) {
+      if (!current()) return;
+      // A refused or failed read never leaves an earlier receipt behind.
+      this.receipt = undefined;
       if (e instanceof DirectoryError && e.status === 404) {
         this.receipt = null;
         this.error =
@@ -1004,7 +1040,13 @@ export class OnboardAgents extends LitElement {
                 'Waiting for its receipt.',
                 html`<sl-button
                   size="small"
-                  @click=${() => this.readReceipt().catch(() => (this.error = 'Could not read the receipt.'))}
+                  @click=${() => {
+                    const binding = receiptBinding(this.params);
+                    this.readReceipt().catch(() => {
+                      if (binding === receiptBinding(this.params))
+                        this.error = 'Could not read the receipt.';
+                    });
+                  }}
                   >Check again</sl-button
                 >`
               )
