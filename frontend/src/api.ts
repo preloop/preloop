@@ -11685,14 +11685,19 @@ export interface SavedSuggestedRule {
 export async function saveSuggestedRules(
   serverId: string,
   rules: DraftRule[],
-  expectedRules?: Record<string, { id: string; action: string } | null>
+  expectedRules?: Record<string, { id: string; action: string } | null>,
+  readOnlyPreset?: boolean
 ): Promise<SavedSuggestedRule[]> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rules, expected_rules: expectedRules }),
+      body: JSON.stringify({
+        rules,
+        expected_rules: expectedRules,
+        read_only_preset: readOnlyPreset,
+      }),
     }
   );
   if (!response.ok) {

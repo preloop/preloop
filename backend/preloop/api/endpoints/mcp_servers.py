@@ -565,6 +565,10 @@ class SaveSuggestedRulesRequest(BaseModel):
     """The suggested rules the user kept ticked."""
 
     rules: List[DraftRule] = Field(..., min_length=1, max_length=5000)
+    read_only_preset: bool = Field(
+        False,
+        description="Verify the reviewed actions against current read-only hints.",
+    )
     expected_rules: dict[str, ExpectedRule | None] | None = Field(
         None,
         description="For a bulk edit, the reviewed every-call rule per tool, or null if none.",
@@ -725,6 +729,7 @@ def save_mcp_server_suggested_rules(
             server_row=server,
             rules=request.rules,
             expected_rules=request.expected_rules,
+            read_only_preset=request.read_only_preset,
             approval_workflow_id=str(request.approval_workflow_id)
             if request.approval_workflow_id
             else None,
