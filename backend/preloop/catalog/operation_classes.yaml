@@ -650,6 +650,8 @@
   refresh_token_api_v1_auth_refresh_post
 - P POST /api/v1/auth/register
   register_api_v1_auth_register_post
+- P GET /api/v1/auth/register/challenge
+  registration_challenge_api_v1_auth_register_challenge_get
 - P POST /api/v1/auth/resend-verification
   resend_verification_api_v1_auth_resend_verification_post
 - P POST /api/v1/auth/reset-password
