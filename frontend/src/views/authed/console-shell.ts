@@ -246,6 +246,8 @@ export class ConsoleShell extends LitElement {
 
   @state()
   private _permissionsLoaded = false;
+  /** Preferences were reset in place, so the profile was dropped. */
+  private _scopeReset = false;
 
   /** True when the profile request failed, so permissions are unknown. */
   @state()
@@ -911,6 +913,7 @@ export class ConsoleShell extends LitElement {
     document.title = pageTitle('Console');
     this._identityVersion++;
     this._cancelPermissionCheck();
+    this._scopeReset = false;
     this._accessRevision = '';
     this._findTarget = undefined;
     this._planChoice = 'settled';
@@ -1704,6 +1707,9 @@ export class ConsoleShell extends LitElement {
     // a request to switch frames or pin a Sessions URL.
     if (!preferences.scope) {
       this._cancelPermissionCheck();
+      // Another tab can change the scope without an identity change. The
+      // reset lands first; the next valid scope reloads access from scratch.
+      this._scopeReset = true;
       this._profile = null;
       setConsoleSession(null);
       this._permissions = [];
@@ -1712,6 +1718,13 @@ export class ConsoleShell extends LitElement {
       this._scope = this._accountName = '';
       this._memberships = null;
       return;
+    }
+    if (this._scopeReset) {
+      this._scopeReset = false;
+      if (localStorage.getItem('accessToken') && !this._profileDenied) {
+        this._retryProfile();
+        return;
+      }
     }
     const revision = getNavigation()?.permission_revision;
     if (revision && revision !== this._accessRevision) {
