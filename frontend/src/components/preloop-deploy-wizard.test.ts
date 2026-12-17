@@ -8,7 +8,7 @@ import {
 import sinon from 'sinon';
 
 import './preloop-deploy-wizard';
-import { invalidateUserProfileCache } from '../api';
+import { getUserProfile, invalidateUserProfileCache } from '../api';
 import { Router } from '../router';
 import type { PreloopDeployWizard } from './preloop-deploy-wizard';
 
@@ -226,6 +226,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     const el = (await fixture(
       html`<preloop-deploy-wizard></preloop-deploy-wizard>`
     )) as PreloopDeployWizard;
+    await getUserProfile();
     await el.updateComplete;
     return el;
   }
@@ -468,6 +469,11 @@ describe('PreloopDeployWizard custom agent path', () => {
     (await findCustomCard(el))!.click();
     await el.updateComplete;
 
+    el.isAdmin = true;
+    await waitUntil(
+      () => !(el as any).customChoicesLoading && (el as any).choicesReady
+    );
+    (el as any).customOwners = [{ id: 'member-1', name: 'Team member' }];
     (el as any).customOwner = 'member-1';
     (el as any).customTools = [{ name: 'list_projects', source: 'builtin' }];
     (el as any).customSets = [
@@ -479,7 +485,7 @@ describe('PreloopDeployWizard custom agent path', () => {
         members: [],
       },
     ];
-    (el as any).customSet = 'set-1';
+    (el as any).selectCustomSet('set-1');
     (el as any).customDisplayName = 'Support agent';
     await (el as any).handleCustomRegister();
     await el.updateComplete;
@@ -1514,6 +1520,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     const el = host.querySelector(
       'preloop-deploy-wizard'
     ) as PreloopDeployWizard;
+    await getUserProfile();
     await el.updateComplete;
     return el;
   }

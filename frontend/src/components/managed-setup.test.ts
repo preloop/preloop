@@ -812,6 +812,190 @@ describe('Managed setup across console entry points', () => {
     }
   });
 
+  // Capture the serialized request at fetch and stop before creating anything.
+  function registrationBodies(): unknown[] {
+    const bodies: unknown[] = [];
+    api.stub.withArgs('/api/v1/agents').callsFake(async (_, init) => {
+      bodies.push(JSON.parse(init.body));
+      return Response.json({ detail: 'Stopped for review' }, { status: 400 });
+    });
+    return bodies;
+  }
+
+  for (const enabled of [false, true]) {
+    describe(
+      enabled ? 'New scoped registration' : 'Classic scoped registration',
+      () => {
+        beforeEach(() => {
+          session.enabled = enabled;
+          setNewConsoleForTest(enabled);
+        });
+
+        for (const reason of ['missing', 'disabled', 'self only', 'denied']) {
+          it('withholds the scoped action when ' + reason, async () => {
+            if (reason === 'missing') available = false;
+            if (reason === 'disabled') docs.enabled = false;
+            if (reason === 'self only') permissions.splice(1, 1);
+            if (reason === 'denied') permissions.splice(0, 1);
+            const root = await custom(await dialog('docs'));
+            await waitUntil(() =>
+              root.querySelector('[role=alert], [name=usage]')
+            );
+            expect(root.querySelector(registration)).to.be.null;
+            expect(root.querySelector('[role=alert]')).to.exist;
+            expect(root.querySelector('[data-empty-set]')).to.be.null;
+          });
+        }
+
+        it('does not silently drop a cleared set or reuse a changed link on submit', async () => {
+          const bodies = registrationBodies();
+          const link = await dialog('docs');
+          const root = await custom(link);
+          await waitUntil(
+            () =>
+              root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+          );
+          edit(root, '[name=display_name]', 'Reader');
+          edit(root, selected, '');
+          await (root.host as LitElement).updateComplete;
+          expect(root.querySelector(registration)).to.have.property(
+            'disabled',
+            true
+          );
+          expect(root.textContent).not.to.include('No direct tool set');
+          edit(root, selected, docs.id);
+          await waitUntil(
+            () => !root.querySelector<HTMLButtonElement>(registration)?.disabled
+          );
+          const submit = root.querySelector<HTMLElement>(registration)!;
+          Object.assign(link.host, { setSlug: '' });
+          await (link.host as LitElement).updateComplete;
+          submit.click();
+          await (root.host as LitElement).updateComplete;
+          expect(bodies).to.be.empty;
+          expect(root.querySelector('[role=alert]')).to.exist;
+        });
+
+        it('rechecks the selected set at the model step before making a request', async () => {
+          const bodies = registrationBodies();
+          const root = await custom(await dialog('docs'));
+          await waitUntil(
+            () =>
+              root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+          );
+          edit(root, '[name=display_name]', 'Reader');
+          edit(root, '[name=usage]', 'both');
+          await (root.host as LitElement).updateComplete;
+          root.querySelector<HTMLElement>(registration)!.click();
+          await waitUntil(() => root.querySelector('.wizard-summary'));
+          Object.assign(root.host, {
+            customSets: [{ ...docs, slug: 'changed' }],
+          });
+          root.querySelector<HTMLElement>(registration)!.click();
+          await (root.host as LitElement).updateComplete;
+          expect(bodies).to.be.empty;
+          expect(root.querySelector('[role=alert]')).to.exist;
+        });
+
+        it('drops the acknowledged count on owner change and blocks revoked access', async () => {
+          const bodies = registrationBodies();
+          api.stub
+            .withArgs('/api/v1/tools/summary')
+            .callsFake(async () => Response.json({}, { status: 403 }));
+          const root = await custom(await dialog('docs'));
+          await waitUntil(() => root.querySelector('[data-empty-set]'));
+          edit(root, '[name=display_name]', 'Reader');
+          const ack = root.querySelector<HTMLInputElement>('[data-empty-set]')!;
+          const submit = root.querySelector<HTMLButtonElement>(registration)!;
+          ack.checked = true;
+          ack.dispatchEvent(new Event('sl-change'));
+          await waitUntil(() => !submit.disabled);
+          edit(root, '[label=Owner]', 'owner');
+          await (root.host as LitElement).updateComplete;
+          expect(ack.checked).to.be.false;
+          expect(submit.disabled).to.be.true;
+          expect(root.querySelector('section.notice')?.textContent)
+            .to.include('Team member')
+            .and.include(scoped);
+          ack.checked = true;
+          ack.dispatchEvent(new Event('sl-change'));
+          await waitUntil(() => !submit.disabled);
+          session.cache.dispose();
+          submit.click();
+          await (root.host as LitElement).updateComplete;
+          expect(root.querySelector(registration)).to.be.null;
+          expect(bodies).to.be.empty;
+          expect(api.callsTo('/api/v1/mcp-servers')).to.be.empty;
+        });
+      }
+    );
+  }
+
+  it('keeps ordinary Classic registration independent of the optional catalogue', async () => {
+    setConsoleSession(null);
+    setNewConsoleForTest(false);
+    permissions.splice(1, 1);
+    const bodies = registrationBodies();
+    const root = await custom(await dialog());
+    edit(root, '[name=display_name]', 'Reader');
+    const submit = root.querySelector<HTMLButtonElement>(registration)!;
+    await waitUntil(() => !submit.disabled);
+    expect(root.querySelector('section.notice, [label=Owner]')).to.be.null;
+    submit.click();
+    await waitUntil(() => bodies.length === 1);
+    expect(bodies).to.deep.equal([{ display_name: 'Reader' }]);
+    expect(api.callsTo(/tool-sets|mcp-servers|tools\/summary/)).to.be.empty;
+  });
+
+  for (const usage of ['mcp', 'models', 'both']) {
+    it('matches the Classic review and request for ' + usage, async () => {
+      session.enabled = false;
+      setNewConsoleForTest(false);
+      const bodies = registrationBodies();
+      if (usage === 'mcp')
+        api.stub
+          .withArgs('/api/v1/tools/summary')
+          .callsFake(async () => Response.json({}, { status: 403 }));
+      const root = await custom(await dialog('docs'));
+      await waitUntil(
+        () => root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+      );
+      edit(root, '[name=display_name]', 'Reader');
+      edit(root, '[label=Owner]', 'owner');
+      edit(root, '[name=usage]', usage);
+      await (root.host as LitElement).updateComplete;
+      if (usage === 'mcp') {
+        await waitUntil(() => root.querySelector('[data-empty-set]'));
+        const ack = root.querySelector<HTMLInputElement>('[data-empty-set]')!;
+        expect(ack.textContent).to.include('unavailable');
+        ack.checked = true;
+        ack.dispatchEvent(new Event('sl-change'));
+        await (root.host as LitElement).updateComplete;
+      } else {
+        root.querySelector<HTMLElement>(registration)!.click();
+        await waitUntil(() => root.querySelector('.wizard-summary'));
+      }
+      const review = root.querySelector('section.notice')?.textContent ?? '';
+      expect(review).to.include('Team member');
+      if (usage === 'models') {
+        expect(review)
+          .to.include('No direct tool set')
+          .and.not.include('/mcp/');
+      } else {
+        expect(review).to.include('Documents').and.include(scoped);
+      }
+      root.querySelector<HTMLElement>(registration)!.click();
+      await waitUntil(() => root.textContent?.includes('Stopped for review'));
+      expect(bodies).to.deep.equal([
+        {
+          display_name: 'Reader',
+          owner_user_id: 'owner',
+          ...(usage === 'models' ? {} : { tool_set_id: docs.id }),
+        },
+      ]);
+    });
+  }
+
   it('keeps Classic custom setup and Back separate from personal client commands', async () => {
     session.enabled = false;
     setNewConsoleForTest(false);
@@ -825,7 +1009,7 @@ describe('Managed setup across console entry points', () => {
       'mcp'
     );
     expect(wizard.textContent).to.include('Step 1 of 2');
-    expect(wizard.textContent).not.to.include('What this allows');
+    expect(wizard.textContent).to.include('What this allows');
     wizard.querySelector<HTMLElement>('.wizard-back')!.click();
     await waitUntil(() => !root.querySelector('preloop-deploy-wizard'));
     expect(root.querySelector('pre')!.textContent).to.include(
