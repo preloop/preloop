@@ -427,6 +427,12 @@ tool list.
 2. Choose **Connect an agent** and turn on **Discovery mode**.
 3. Copy the URL or use the updated setup command for your client.
 
+You can also turn on **Discovery mode** beside the MCP URL on a saved tool
+set or after registering a custom agent. To give an application its own
+credential, choose **Custom agent or any MCP client** in **Connect an agent**.
+Select **MCP tools only** to skip model configuration. Choose a tool set or
+create one in the dialog, then copy the credential before the first call.
+
 The setting travels with the URL. Use `https://example.com/mcp/v1/discovery`
 for the account or `https://example.com/mcp/v1/sets/support/discovery` for
 a set. Remove `/discovery` to return to the full visible list. Existing
@@ -434,8 +440,9 @@ connections stay as configured.
 
 For example, to find meeting notes across several servers, the agent can
 call `search_tools` with `{"query": "meeting notes"}`. Preloop matches words
-in tool names, descriptions and server names across the caller's visible
-tools. Add `"server": "Archive"` to limit the search to that server. An empty
+in tool names, parameter names, descriptions and server names. It recognizes
+common word forms such as `meeting` and `meetings`. If no words match, it
+suggests tools with similar spelling from the same visible list. Add `"server": "Archive"` to limit the search to that server. An empty
 query browses all visible tools. Each page contains up to ten matches with
 their names, servers, descriptions and input schemas. Pass `next_offset` as
 `offset` with the same query to continue until `next_offset` is null.

@@ -4,6 +4,7 @@ import {
   type ToolSet,
 } from '../services/tool-sets';
 import { scopeDecisions } from '../services/grant-access';
+import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
 import './tool-sets-panel';
 import './upstream-connections';
 import { REST_API_PREFIX } from '../api-path';
@@ -94,6 +95,7 @@ export class PreloopDeployWizard extends LitElement {
 
   @property({ attribute: 'initial-usage' }) initialUsage: AgentUsage = 'both';
   @property({ attribute: false }) initialSetSlug = '';
+  @property({ type: Boolean }) discovery = false;
 
   @property({ type: Boolean, attribute: 'hide-back' })
   hideBack = false;
@@ -1642,10 +1644,7 @@ export class PreloopDeployWizard extends LitElement {
     const token = this.customCredentialToken || '';
     const assigned = this.assignedSet;
     const mcpOnly = this.customUsage === 'mcp';
-    const mcpUrl =
-      window.location.origin +
-      '/mcp/v1' +
-      (assigned ? '/sets/' + encodeURIComponent(assigned.slug) : '');
+    const mcpUrl = mcpEndpoint(assigned?.slug ?? '', this.discovery);
     const guidance = {
       mcp: 'Connect your MCP client below.',
       models: 'Send a model request.',
@@ -1677,6 +1676,7 @@ export class PreloopDeployWizard extends LitElement {
               </div>
               <div class="command-steps">
                 ${this.renderCommandStep('MCP URL', mcpUrl)}
+                ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
                 <div class="command-step">
                   <div class="command-label">Authorization header</div>
                   <div class="command-row">
@@ -1703,8 +1703,8 @@ export class PreloopDeployWizard extends LitElement {
                   mcpOnly
                     ? html`<p class="wizard-copy">
                         <strong>Test a call</strong> · Add the MCP URL and
-                        authorization header to your client, then call a tool in
-                        its tool list.
+                        authorization header to your client, then
+                        ${this.discovery ? html`use <code>search_tools</code> to find a tool and <code>call_tool</code> to run it.` : 'call a tool in its tool list.'}
                       </p>`
                     : html` ${this.renderCommandStep('Gateway base URL', baseUrl)}
                         <p class="wizard-copy">

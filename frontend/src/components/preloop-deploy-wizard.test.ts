@@ -911,6 +911,26 @@ describe('PreloopDeployWizard custom agent path', () => {
     register.click();
     await waitUntil(() => !!root.querySelector('[data-key]'));
     expect(root.textContent).to.include('/mcp/v1/sets/new-projects');
+    const toggle = root.querySelector<HTMLInputElement>('sl-switch')!;
+    expect(toggle).to.exist;
+    const calls = fetchStub.callCount;
+    for (const enabled of [true, false]) {
+      toggle.checked = enabled;
+      toggle.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+      const endpoint =
+        location.origin +
+        '/mcp/v1/sets/new-projects' +
+        (enabled ? '/discovery' : '');
+      expect(root.textContent).to.include(endpoint);
+      expect(
+        Array.from(
+          root.querySelectorAll<HTMLInputElement>('sl-copy-button')
+        ).some((b) => b.value === endpoint)
+      ).to.be.true;
+      expect(root.querySelector('[data-key]')).to.exist;
+    }
+    expect(fetchStub.callCount).to.equal(calls);
     const post = fetchStub
       .getCalls()
       .find((c) => String(c.args[0]).endsWith('/agents'))!;

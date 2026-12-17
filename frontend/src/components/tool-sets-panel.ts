@@ -19,7 +19,9 @@ import { ruleActionLabel } from '../utils/rule-actions';
 import type { ToolSummary } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { confirmDialog } from './confirm-dialog';
+import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
 import './grant-access-wizard';
+import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -60,6 +62,7 @@ export class ToolSetsPanel extends LitElement {
   @state() private page = 0;
   @state() private busy = false;
   @state() private error = '';
+  @state() private discovery = false;
   @state() private selected: ToolSet | null = null;
   @state() private creating = false;
   @state() private showIntroduction = false;
@@ -76,6 +79,7 @@ export class ToolSetsPanel extends LitElement {
         display: block;
         font-size: var(--console-text-body, 0.875rem);
       }
+      .endpoint,
       header,
       footer,
       .actions,
@@ -87,6 +91,13 @@ export class ToolSetsPanel extends LitElement {
       header,
       .pager {
         justify-content: space-between;
+      }
+      .endpoint {
+        flex-wrap: wrap;
+        margin-block: var(--sl-spacing-medium);
+      }
+      .endpoint code {
+        overflow-wrap: anywhere;
       }
       h2 {
         font-size: 1.05rem;
@@ -260,6 +271,7 @@ export class ToolSetsPanel extends LitElement {
     }
   }
   private selectToolSet(toolSet: ToolSet | null) {
+    if (this.selected?.id !== toolSet?.id) this.discovery = false;
     this.selected = toolSet;
     this.creating = false;
     if (toolSet) this.edit(toolSet);
@@ -800,6 +812,7 @@ export class ToolSetsPanel extends LitElement {
   render() {
     if (this.createOnly) return this.editor();
     const selected = this.selected;
+    const url = mcpEndpoint(selected?.slug ?? '', this.discovery);
     return html`<header>
         <label
           >Tool set:
@@ -871,7 +884,16 @@ export class ToolSetsPanel extends LitElement {
               <p>
                 Saved · ${this.toolCount(selected)} enabled tools ·
                 ${selected.enabled ? 'Enabled' : 'Disabled'}
-              </p>`
+              </p>
+              <div class="endpoint">
+                <strong>MCP URL</strong>
+                <code>${url}</code>
+                <sl-copy-button
+                  .value=${url}
+                  copy-label="Copy MCP URL"
+                ></sl-copy-button>
+                ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
+              </div>`
           : nothing
       }
       ${this.editor()}${this.assignmentDialog()}${this.grantDialog()}`;

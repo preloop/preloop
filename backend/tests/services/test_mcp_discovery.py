@@ -1,6 +1,7 @@
 """Discovery must use the authenticated catalogue and the real approval path."""
 
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
@@ -19,7 +20,60 @@ from preloop.services.approval_service import ApprovalService
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.initialize_mcp import initialize_mcp_with_tools
 from preloop.services.mcp_client_pool import UpstreamToolContent
+from preloop.services.mcp_discovery import SearchTools, search_tools
 from tests.services.test_proxied_tool_error_audit import _setup
+
+
+def _catalogue(*sources: str) -> tuple[list[Tool], dict[str, str]]:
+    """Load synthetic snapshots of tool names, descriptions and parameter names."""
+    path = Path(__file__).parent / "fixtures" / "mcp_discovery_catalogues.json"
+    records = json.loads(path.read_text())
+    tools = []
+    servers = {}
+    for source in sources:
+        for name, description, parameters in records[source]:
+            schema = {
+                "type": "object",
+                "properties": {key: {"type": "string"} for key in parameters},
+            }
+            tools.append(Tool(name=name, description=description, parameters=schema))
+            servers[name] = source
+    return tools, servers
+
+
+def test_hosting_catalogue_search() -> None:
+    """Rank identifiers, inflections and misspellings in a large hosting API."""
+    tools, servers = _catalogue("Hosting")
+    assert len(tools) == 300
+    for query, expected in (
+        ("list_deployments", "list_deployments"),
+        ("deploying", "get_deployment"),
+        ("domains", "verify_domain"),
+        ("git branch", "get_project"),
+        ("rollback target", "get_deployment"),
+        ("deploymnts", "list_deployments"),
+    ):
+        result = search_tools(SearchTools(query=query), tools, servers, "Built-in")
+        page = json.loads(result.content[0].text)
+        assert expected in [t["name"] for t in page["tools"]], query
+        assert len(page["tools"]) <= 10
+
+
+def test_meeting_catalogue_search() -> None:
+    """Find recordings across servers, keeping fallback within the visible subset."""
+    tools, servers = _catalogue("Conference", "Notebook", "Calendar")
+    page = search_tools(SearchTools(query="meeting notes"), tools, servers, "Built-in")
+    names = {t["name"] for t in json.loads(page.content[0].text)["tools"]}
+    assert {"get_transcript", "list_calls", "search_notes", "list_meetings"} <= names
+    allowed = [t for t in tools if t.name != "get_transcript"]
+    query = SearchTools(query="transcrpt", server="Conference")
+    result = search_tools(query, allowed, servers, "Built-in")
+    matches = json.loads(result.content[0].text)["tools"]
+    assert matches and all(t["server"] == "Conference" for t in matches)
+    assert all(t["name"] != "get_transcript" for t in matches)
+    assert not json.loads(search_tools(query, [], servers, "Built-in").content[0].text)[
+        "tools"
+    ]
 
 
 @pytest.mark.asyncio

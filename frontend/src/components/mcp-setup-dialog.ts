@@ -7,7 +7,7 @@ import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import './preloop-deploy-wizard';
-import '@shoelace-style/shoelace/dist/components/switch/switch.js';
+import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
 import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
@@ -192,6 +192,7 @@ export class MCPSetupDialog extends LitElement {
           ? html`<preloop-deploy-wizard
               initial-path="custom"
               initial-usage="mcp"
+              .discovery=${this.discovery}
               .initialSetSlug=${this.setSlug}
               @deploy-cancel=${() => (this.custom = false)}
               @deploy-wizard-done=${() => this.dispatchEvent(new CustomEvent('close'))}
@@ -204,11 +205,7 @@ export class MCPSetupDialog extends LitElement {
   private renderClientSetup() {
     const origin = window.location.origin;
     const client = MCP_SETUP_CLIENTS[this.client];
-    const url =
-      origin +
-      '/mcp/v1' +
-      (this.setSlug ? '/sets/' + encodeURIComponent(this.setSlug) : '') +
-      (this.discovery ? '/discovery' : '');
+    const url = mcpEndpoint(this.setSlug, this.discovery);
     const signIn = mcpSignInSetup(client, origin, this.scope, url);
     const connector = client === 'Claude Desktop / Claude web';
     const agentName =
@@ -247,14 +244,7 @@ export class MCPSetupDialog extends LitElement {
         )}
         <sl-option value="custom">Custom agent or any MCP client</sl-option>
       </sl-select>
-      <sl-switch
-        .checked=${this.discovery}
-        help-text="Let the agent search for tools as needed. The same access and approval rules apply."
-        @sl-change=${(event: Event) => {
-          this.discovery = (event.target as HTMLInputElement).checked;
-        }}
-        >Discovery mode</sl-switch
-      >
+      ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
       ${
         this.discovery && !connector
           ? this.renderCommand(url, 'Copy discovery URL')
