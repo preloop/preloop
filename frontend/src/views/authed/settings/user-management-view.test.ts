@@ -584,7 +584,10 @@ describe('UserManagementView', () => {
   });
 
   it('disables member sign-out when manage_users is denied', async () => {
-    fetchStub = createFetchStub({ users: [sampleUser], permissions: [] });
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      permissions: ['view_users'],
+    });
     const element = await mountWithUser();
     const action = element.shadowRoot!.querySelector(
       '[data-action="revoke-sessions"]'

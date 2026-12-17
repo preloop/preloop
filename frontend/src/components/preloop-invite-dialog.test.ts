@@ -377,7 +377,7 @@ describe('PreloopInviteDialog', () => {
         JSON.stringify({ ...draft, account_id: account })
       );
       return fixture<PreloopInviteDialog>(
-        html`<preloop-invite-dialog></preloop-invite-dialog>`
+        html`<preloop-invite-dialog resume="users"></preloop-invite-dialog>`
       );
     };
     try {
@@ -396,6 +396,128 @@ describe('PreloopInviteDialog', () => {
     }
   });
 
+  it('rejects invalid, expired, future and foreign drafts without opening or sending', async () => {
+    fetchStub = createFetchStub();
+    const original = location.href;
+    const valid = {
+      id: 'owner',
+      account_id: 'one',
+      created: Date.now(),
+      emails: 'member@example.com',
+      roleIds: [],
+      teamIds: [],
+    };
+    try {
+      for (const raw of [
+        '{',
+        'null',
+        JSON.stringify({ ...valid, id: 'other' }),
+        JSON.stringify({ ...valid, created: Date.now() - 3_600_000 }),
+        JSON.stringify({ ...valid, created: Date.now() + 60_000 }),
+        JSON.stringify({ ...valid, roleIds: [null] }),
+        JSON.stringify({ ...valid, teamIds: [''] }),
+      ]) {
+        history.replaceState(
+          null,
+          '',
+          '/console/settings/users?invite=resume#list'
+        );
+        sessionStorage.setItem('invitationCheckout', raw);
+        expect(await takeInviteDraft()).to.equal(null);
+        expect(sessionStorage.getItem('invitationCheckout')).to.equal(null);
+        expect(location.search + location.hash).to.equal('#list');
+      }
+      expect(posts()).to.deep.equal([]);
+    } finally {
+      history.replaceState(null, '', original);
+      sessionStorage.removeItem('invitationCheckout');
+    }
+  });
+
+  it('leaves the draft for the active host and never takes a replacement', async () => {
+    fetchStub = createFetchStub();
+    const original = location.href;
+    const draft = JSON.stringify({
+      id: 'owner',
+      account_id: 'one',
+      created: Date.now(),
+      emails: 'member@example.com',
+      roleIds: [],
+      teamIds: [],
+    });
+    try {
+      history.replaceState(null, '', '/console/settings/users?invite=resume');
+      sessionStorage.setItem('invitationCheckout', draft);
+      await fixture<PreloopInviteDialog>(
+        html`<preloop-invite-dialog></preloop-invite-dialog>`
+      );
+      expect(await takeInviteDraft('invitations')).to.equal(null);
+      expect(sessionStorage.getItem('invitationCheckout')).to.equal(draft);
+      const old = takeInviteDraft();
+      sessionStorage.setItem('invitationCheckout', 'replacement');
+      expect(await old).to.equal(null);
+      expect(sessionStorage.getItem('invitationCheckout')).to.equal(
+        'replacement'
+      );
+      expect(location.search).to.equal('?invite=resume');
+    } finally {
+      history.replaceState(null, '', original);
+      sessionStorage.removeItem('invitationCheckout');
+    }
+  });
+
+  it('withholds sending when restored access choices are no longer available', async () => {
+    fetchStub = createFetchStub();
+    const original = location.href;
+    try {
+      history.replaceState(null, '', '/console/settings/users?invite=resume');
+      sessionStorage.setItem(
+        'invitationCheckout',
+        JSON.stringify({
+          id: 'owner',
+          account_id: 'one',
+          created: Date.now(),
+          emails: 'member@example.com',
+          roleIds: ['missing'],
+          teamIds: ['missing'],
+        })
+      );
+      const element = await fixture<PreloopInviteDialog>(
+        html`<preloop-invite-dialog resume="users"></preloop-invite-dialog>`
+      );
+      await waitUntil(() => element.open && !element['isLoading']);
+      await element.handleSendInvitations();
+      expect(posts()).to.deep.equal([]);
+      expect(element.shadowRoot!.textContent).to.contain('Review');
+    } finally {
+      history.replaceState(null, '', original);
+      sessionStorage.removeItem('invitationCheckout');
+    }
+  });
+
+  it('ignores a late refusal after the editor has been reopened', async () => {
+    fetchStub = createFetchStub();
+    const element = await mount();
+    element['emailsText'] = 'member@example.com';
+    element['selectedRoleIds'] = ['role-1'];
+    let finish!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/invitations')
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const sent = element.handleSendInvitations();
+    await waitUntil(() => posts().length === 1);
+    element.open = false;
+    await element.updateComplete;
+    element.open = true;
+    element['emailsText'] = 'another@example.com';
+    await element.updateComplete;
+    finish(json({ detail: { required_plan: 'team' } }, 402));
+    await sent;
+    await element.updateComplete;
+    expect(element['emailsText']).to.equal('another@example.com');
+    expect(!!element.shadowRoot!.querySelector('.error-alert')).to.equal(false);
+  });
+
   it('keeps an ordinary refusal visible without a checkout action', async () => {
     fetchStub = createFetchStub({ failFor: ['member@example.com'] });
     const element = await mount();
@@ -406,7 +528,7 @@ describe('PreloopInviteDialog', () => {
     const alert = element.shadowRoot!.querySelector('.error-alert')!;
     await waitUntil(() => alert.getBoundingClientRect().height > 0);
     expect(alert.textContent).to.contain('User is already a member');
-    expect(alert.querySelector('sl-button')).to.equal(null);
+    expect(alert.querySelector('sl-button')).not.to.exist;
     expect(element.open).to.equal(true);
     expect(element['emailsText']).to.equal('member@example.com');
   });

@@ -1847,6 +1847,8 @@ export class DashboardView extends AuthedElement {
     this.loadDismissedState();
     this.snapshotScope = getConsoleSnapshotScope();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
+      this.ownerEmail = '';
+      ++this.ownerRequest;
       this.snapshots = {};
       const previous = this.snapshotScope;
       // The API first finishes dropping its coalesced profile. A token refresh
@@ -1865,14 +1867,19 @@ export class DashboardView extends AuthedElement {
     this.connectRealtime();
   }
 
+  private ownerRequest = 0;
+
   private async fetchAdminStatus() {
+    const request = ++this.ownerRequest;
     try {
       const user = await getUserProfile();
       this.isAdmin = user?.is_superuser || false;
       this.profileUserId = String(user?.id ?? '');
-      this.ownerEmail = user?.is_account_owner ? user.email : '';
+      if (request === this.ownerRequest)
+        this.ownerEmail = user?.is_account_owner ? user.email || '' : '';
       this.permissions = user?.permissions ?? null;
     } catch (error) {
+      if (request === this.ownerRequest) this.ownerEmail = '';
       console.error('Failed to fetch user profile:', error);
       this.isAdmin = false;
       this.permissions = null;
@@ -1938,6 +1945,8 @@ export class DashboardView extends AuthedElement {
     this.rangeHeadline = null;
     this.snapshots = {};
     this.snapshotScope = Promise.resolve(null);
+    ++this.ownerRequest;
+    this.ownerEmail = '';
     this.unsubscribeSnapshotReset?.();
     this.unsubscribeSnapshotReset = null;
     this.answeredSnapshots.clear();

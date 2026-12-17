@@ -190,6 +190,9 @@ describe('InvitationManagementView', () => {
     await element.updateComplete;
     await dialog.updateComplete;
     expect((element as any).isCreateModalOpen).to.equal(true);
+    expect(
+      element.shadowRoot!.querySelector('preloop-invite-dialog') === dialog
+    ).to.equal(true);
     expect(dialog.open).to.equal(true);
     expect(dialog.shadowRoot!.textContent).to.contain('invitee@example.com');
     expect(dialog.shadowRoot!.textContent).to.contain('SMTP_HOST');
