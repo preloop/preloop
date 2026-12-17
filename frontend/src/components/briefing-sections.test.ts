@@ -11,7 +11,6 @@ import {
 } from '../utils/console-preferences';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import {
-  canManageDelivery,
   initialUnit,
   rowShown,
   type BriefingSections,
@@ -412,15 +411,38 @@ describe('Home Briefing sections', () => {
         true
       )
     ).to.equal(true);
-    expect(canManageDelivery(['view_flows'], ['delivery'])).to.equal(false);
-    expect(
-      canManageDelivery(['view_flows', 'edit_flows'], ['delivery'])
-    ).to.equal(true);
-    expect(canManageDelivery(null, ['delivery'])).to.equal(true);
-    expect(canManageDelivery(null, [])).to.equal(false);
     session(['view_flows']);
     const el = await mount();
     expect(rows(el)).not.to.include('delivery');
+  });
+
+  it('opens the account definition independently of report scheduling', async () => {
+    answers.delivery = () =>
+      json(
+        section('delivery', {
+          visible: false,
+          headline: 0,
+          details: { can_manage: true, revision: 0 },
+        })
+      );
+    const el = await mount();
+    const link = el.shadowRoot!.querySelector('a[href="/console/delivery"]');
+    el.style.width = '358px';
+    const sentence = el.shadowRoot!.querySelector('.manage .sentence')!;
+    expect(sentence.textContent).to.contain('No merges or closed issues');
+    expect(sentence.getBoundingClientRect().right).to.be.lessThan(
+      link!.getBoundingClientRect().left
+    );
+    expect(link?.textContent?.trim()).to.equal('Manage delivery');
+    expect(
+      fetch
+        .getCalls()
+        .some(
+          (call) =>
+            String(call.args[0]).includes('/delivery?') &&
+            String(call.args[0]).includes('measure=definition')
+        )
+    ).to.be.true;
   });
 
   it('reports the last read time and hides itself when nothing is shown', async () => {

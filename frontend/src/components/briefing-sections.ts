@@ -24,7 +24,6 @@ import {
 import { readStatus } from '../console-read-cache';
 import { briefingVisit, type BriefingVisit } from '../utils/briefing-visit';
 import { currentConsoleSession } from '../console-session';
-import { hasPermission } from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import {
@@ -40,7 +39,6 @@ import {
 } from '../utils/briefing-format';
 import {
   getConsolePreferences,
-  getNavigation,
   subscribeConsolePreferences,
   updateConsolePreferences,
 } from '../utils/console-preferences';
@@ -103,18 +101,6 @@ export function initialUnit(saved: UsageUnit | null | undefined): UsageUnit {
     /* No browser choice. */
   }
   return 'dollars';
-}
-
-/** Manage delivery needs the report route and schedule editing. */
-export function canManageDelivery(
-  permissions: string[] | null | undefined,
-  reports: readonly string[] | undefined
-): boolean {
-  return (
-    !!reports?.includes('delivery') &&
-    hasPermission(permissions ?? undefined, 'view_flows') &&
-    hasPermission(permissions ?? undefined, 'edit_flows')
-  );
 }
 
 /** Whether a read leaves a row on Home. */
@@ -183,7 +169,6 @@ export class BriefingSections extends LitElement {
   private timer = 0;
   private visit?: BriefingVisit;
   private toggleRevision = new Map<BriefingSectionId, number>();
-  @state() private navigation = getNavigation();
   private readonly phone = window.matchMedia('(max-width:767px)');
   private resize = (): void => this.requestUpdate();
 
@@ -404,6 +389,21 @@ export class BriefingSections extends LitElement {
       }
       /* Narrow: name, number and trend above the sentence. */
       @container (max-width: 30rem) {
+        .manage {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto;
+          row-gap: var(--sl-spacing-2x-small);
+        }
+        .manage sl-icon {
+          display: none;
+        }
+        .manage .sentence {
+          grid-column: 1;
+        }
+        .manage a {
+          grid-column: 2;
+          grid-row: 1 / 3;
+        }
         button.head {
           grid-template-columns: max-content minmax(0, 1fr) 4.5rem 1rem;
           column-gap: var(--sl-spacing-x-small);
@@ -470,7 +470,6 @@ export class BriefingSections extends LitElement {
     this.cleanup.push(
       subscribeConsolePreferences(() => {
         if (this.abort.signal.aborted) return;
-        this.navigation = getNavigation();
         this.requestUpdate();
         const saved = getConsolePreferences().usage_unit;
         if (
@@ -526,12 +525,7 @@ export class BriefingSections extends LitElement {
         this.focusSection = undefined;
       }
     }
-    if (
-      changed.has('reads') ||
-      changed.has('status') ||
-      changed.has('navigation')
-    )
-      this.announce();
+    if (changed.has('reads') || changed.has('status')) this.announce();
   }
 
   // Navigation hints describe earlier activity. Only the independent
@@ -541,10 +535,8 @@ export class BriefingSections extends LitElement {
   }
 
   private get manageDelivery(): boolean {
-    return canManageDelivery(
-      currentConsoleSession()?.permissions,
-      this.navigation?.children.reports
-    );
+    const details = this.reads.delivery?.details as DeliveryDetails | undefined;
+    return details?.can_manage === true;
   }
 
   private loadAll(): void {
@@ -752,7 +744,7 @@ export class BriefingSections extends LitElement {
           @feed-denied=${() => this.recheck('delivery')}
           .data=${read}
           .range=${this.range}
-          .manageHref=${this.manageDelivery ? '/console/reports/delivery' : null}
+          .manageHref=${this.manageDelivery ? '/console/delivery' : null}
         ></briefing-delivery>`;
       case 'compliance':
         return html`<briefing-compliance
@@ -829,7 +821,7 @@ export class BriefingSections extends LitElement {
           <sl-icon name="send" aria-hidden="true"></sl-icon>
           <span class="name">Delivery</span>
           <span class="sentence">${text.sentence}</span>
-          <a href="/console/reports/delivery">Manage delivery</a>
+          <a href="/console/delivery">Manage delivery</a>
         </div>
       </li>`;
     return html`<li

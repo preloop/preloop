@@ -16,6 +16,7 @@ from preloop.api.endpoints.console_inbox import Range, inbox_access
 from preloop.api.endpoints.console_navigation import operator_id, permitted_children
 from preloop.api.endpoints.console_preferences import UsageUnit, view_scope
 from preloop.api.endpoints.tools import BUILTIN_TOOLS
+from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
 from preloop.models.crud import (
     briefing_activity,
@@ -24,6 +25,8 @@ from preloop.models.crud import (
     briefing_inventory,
     briefing_traffic,
     console_preference,
+    delivery_definition as definitions,
+    delivery_results,
 )
 from preloop.models.crud.console_briefing import Read, Result, StalePageError
 from preloop.models.crud.overview_pulse import aware
@@ -76,9 +79,18 @@ class ActivityQuery(PageQuery):
 class DeliveryQuery(PageQuery):
     """Filter by built-in output kind or an enabled outcome definition."""
 
+    measure: Literal["recorded", "definition"] = "recorded"
     kind: (
         Literal[
-            "pull_request", "merge_request", "review", "artifact", "issue", "outcome"
+            "pull_request",
+            "merge_request",
+            "review",
+            "artifact",
+            "issue",
+            "outcome",
+            "session",
+            "tool",
+            "approval",
         ]
         | None
     ) = None
@@ -140,6 +152,7 @@ class Context:
     scope: str
     unit: UsageUnit
     owner: UUID | None
+    delegated: bool = False
 
     def request(self, section: str, query: BriefingQuery) -> Read:
         """Resolve source permissions independently from navigation visibility."""
@@ -175,6 +188,18 @@ class Context:
             )
             if child in allowed.get(group, [])
         }
+        if section in ("delivery", "definition"):
+            if can("view_projects"):
+                rights.add("projects")
+            if can("view_issues"):
+                rights.add("issues")
+            if (
+                not self.owner
+                and not self.delegated
+                and not is_managed_execution_credential(self.user)
+                and can("manage_account")
+            ):
+                rights.add("manage_delivery")
         if access.view_policies:
             rights.add("policies")
         if "tools" in allowed and can("view_tools"):
@@ -206,7 +231,8 @@ class Context:
                     **query.model_dump(exclude={"cursor", "scope", "limit"}),
                 },
                 tools=DEFAULT_TOOLS
-                if section == "inventory" and "tools" in rights
+                if section in ("inventory", "delivery", "definition")
+                and "tools" in rights
                 else (),
                 cursor=query.cursor if isinstance(query, PageQuery) else None,
             )
@@ -225,7 +251,7 @@ def _context(
     owner = own_work_user_id(db, user)
     scoped = state.views(view_scope(state.scope, owner))
     unit: UsageUnit = "tokens" if scoped.get("usage_unit") == "tokens" else "dollars"
-    return Context(db, user, state.scope, unit, owner)
+    return Context(db, user, state.scope, unit, owner, operator is not None)
 
 
 def _labels(row: dict[str, Any]) -> None:
@@ -353,6 +379,17 @@ def briefing_delivery_page(
         raise HTTPException(422, "Choose an outcome or output kind.")
     read = ctx.request("delivery", query)
     try:
+        if query.measure == "definition":
+            if query.outcome_id or query.kind in ("outcome", "review"):
+                raise HTTPException(422, "Choose Recorded outputs for this filter.")
+            result = delivery_results.results(
+                read, definitions.current(read), query.kind
+            )
+            # Keep the recorded-output view reachable even when none of those
+            # records qualifies under the account definition.
+            if not result.visible:
+                result.visible = briefing_delivery.has_recorded_outputs(read)
+            return _response(read, result)
         return _response(
             read, briefing_delivery.delivery(read, query.kind, query.outcome_id)
         )
@@ -385,3 +422,135 @@ def briefing_inventory_page(
         raise HTTPException(403, "This tab is unavailable.") from exc
     except ValueError as exc:
         raise HTTPException(422, "Unavailable sort.") from exc
+
+
+class DeliveryRule(BaseModel):
+    """A typed source and its opaque, server-validated selector."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: definitions.Kind
+    target: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class DeliveryDraft(BriefingQuery):
+    """Bind edits to the exact membership and last seen revision."""
+
+    scope: str = Field(min_length=64, max_length=64)
+    revision: int = Field(ge=0)
+    rules: list[DeliveryRule] = Field(min_length=1, max_length=24)
+
+
+class DeliverySave(DeliveryDraft):
+    """Only an explicit confirmation replaces the account definition."""
+
+    confirm: Literal[True]
+
+
+class DeliveryOptions(BriefingQuery):
+    """Search one authorized source without fetching all its rows."""
+
+    kind: definitions.Kind
+    search: str = Field(default="", max_length=100)
+    offset: int = Field(default=0, ge=0, le=2_147_483_647)
+
+
+def _definition_response(
+    read: Read,
+    state: definitions.Definition,
+    saved: definitions.Definition | None = None,
+) -> dict[str, Any]:
+    """Never include private selector values in a projected definition."""
+    if "flows" not in read.rights and "manage_delivery" not in read.rights:
+        raise HTTPException(403, "Ask an account manager for access.")
+    result = delivery_results.results(read, state)
+    for rule in state.rules:
+        if rule.get("label"):
+            label = {"name": rule["label"]}
+            _labels(label)
+            rule["label"] = label["name"] or "Restricted name"
+    return {
+        **vars(state),
+        "scope": read.scope,
+        "result": _response(read, result),
+        "saved_total": delivery_results.results(read, saved).headline
+        if saved
+        else result.headline,
+    }
+
+
+@router.get("/delivery/definition")
+def delivery_definition(
+    query: Annotated[BriefingQuery, Query()], ctx: Context = Depends(_context)
+) -> dict[str, Any]:
+    """Read account rules and a scoped sample without running a report."""
+    read = ctx.request("definition", query)
+    return _definition_response(read, definitions.current(read))
+
+
+def _delivery_review(ctx: Context, draft: DeliveryDraft, save: bool) -> dict[str, Any]:
+    read = ctx.request(
+        "definition", BriefingQuery(scope=draft.scope, range=draft.range)
+    )
+    try:
+        original, state = definitions.review(
+            read, draft.revision, [rule.model_dump() for rule in draft.rules], save=save
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, "An account manager can edit delivery.") from exc
+    except StalePageError as exc:
+        raise HTTPException(
+            409, "Delivery changed. Reload the current definition."
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Choose distinct, available sources.") from exc
+    return _definition_response(read, state, None if save else original)
+
+
+@router.post("/delivery/preview")
+def preview_delivery(
+    draft: DeliveryDraft, ctx: Context = Depends(_context)
+) -> dict[str, Any]:
+    """Compare saved and proposed rules in the same time window."""
+    return _delivery_review(ctx, draft, False)
+
+
+@router.put("/delivery/definition")
+def save_delivery(
+    draft: DeliverySave, ctx: Context = Depends(_context)
+) -> dict[str, Any]:
+    """Change Home for this account without scheduling or sending a report."""
+    return _delivery_review(ctx, draft, True)
+
+
+def _options(ctx: Context, query: DeliveryOptions, count: bool) -> Any:
+    read = ctx.request("definition", query)
+    try:
+        return definitions.options(
+            read, query.kind, query.search.strip(), query.offset, count=count
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, "This source is unavailable.") from exc
+
+
+@router.get("/delivery/options")
+def delivery_options(
+    query: Annotated[DeliveryOptions, Query()], ctx: Context = Depends(_context)
+) -> dict[str, Any]:
+    """Read one bounded page of authorized labels."""
+    rows = _options(ctx, query, False)
+    items = []
+    for row in rows:
+        label = {"name": row["label"]}
+        _labels(label)
+        items.append(
+            {"target": row["target"], "label": label["name"] or "Restricted name"}
+        )
+    return {"scope": ctx.scope, "items": items}
+
+
+@router.get("/delivery/options/count")
+def count_delivery_options(
+    query: Annotated[DeliveryOptions, Query()], ctx: Context = Depends(_context)
+) -> dict[str, Any]:
+    """Count the same authorized choices independently."""
+    return {"scope": ctx.scope, "total": _options(ctx, query, True)}

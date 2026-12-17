@@ -1095,6 +1095,8 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
         )}
         ${receipts.map((r) => html`<p>${r.recipient === data?.self ? 'You' : (data?.members.find((m) => m.id === r.recipient)?.name ?? 'Member')} · ${day(r.at)} · ${r.status === 'delivered' ? html`<a href=${'/console/reports/delivery/' + r.execution_id}>Delivered to Inbox</a>` : r.status === 'access_lost' ? 'Skipped after access changed' : 'Delivery failed'} ${r.email === 'failed' ? '· Email failed' : ''}</p>`)}
         <p>Only people with current project access receive the report.</p>
+        <p>Weekly reports cover repository changes and closed issues.</p>
+        <a href="/console/delivery">What counts as delivery on Home?</a>
         ${this.can('view_cost') ? html`<a href="/console/spend">Spend</a>` : nothing}
         <details>
           <summary>More</summary>

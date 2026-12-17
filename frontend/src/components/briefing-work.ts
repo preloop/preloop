@@ -896,19 +896,24 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
     return 'delivery' as const;
   }
   protected get filters(): SectionFilters {
-    if (!this.kind) return {};
+    if (!this.kind && !this.recorded) return {};
+    const measure = this.recorded ? 'recorded' : 'definition';
+    if (!this.kind) return { measure };
     return this.kind.startsWith('outcome:')
-      ? { outcome_id: this.kind.slice(8) }
-      : { kind: this.kind };
+      ? { measure, outcome_id: this.kind.slice(8) }
+      : { measure, kind: this.kind };
   }
   connectedCallback(): void {
     super.connectedCallback();
     if (this.selection) {
-      const { kind, outcome_id } = this.selection;
+      const { kind, outcome_id, measure } = this.selection;
+      // Pins created before account definitions always describe recorded outputs.
+      this.recorded = measure !== 'definition';
       this.kind = outcome_id ? 'outcome:' + outcome_id : (kind ?? '');
     }
   }
-  /** Manage delivery: only for people who may edit the schedule. */
+  @state() private recorded = false;
+  /** Only account managers can replace a definition. */
   @property({ type: String }) manageHref: string | null = null;
   @state() private kind = '';
   static styles = [
@@ -929,9 +934,9 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
     const base = this.data;
     if (!base) return nothing;
     const read = this.current ?? base;
-    const d = base.details;
+    const d = this.recorded ? read.details : base.details;
     const counts = Object.entries(d.counts ?? {}).filter(([, n]) => n > 0);
-    const dropped = !!(base.coverage.floor || base.coverage.prior_floor);
+    const dropped = !!(read.coverage.floor || read.coverage.prior_floor);
     const outcomes = Object.entries(d.outcomes ?? {});
     const waiting = !this.current;
     const delta =
@@ -945,6 +950,26 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
       ? []
       : read.items.slice(this.offset, this.offset + this.cap);
     return html`<div class="bar">
+        ${
+          base.details.revision != null
+            ? html`<select
+                aria-label="Delivery measure"
+                @change=${(event: Event) => {
+                  this.recorded =
+                    (event.target as HTMLSelectElement).value === 'recorded';
+                  this.kind = '';
+                  void this.reread();
+                }}
+              >
+                <option value="definition" ?selected=${!this.recorded}>
+                  Account definition
+                </option>
+                <option value="recorded" ?selected=${this.recorded}>
+                  Recorded outputs
+                </option>
+              </select>`
+            : nothing
+        }
         ${
           this.kind || counts.length > 1 || outcomes.length
             ? html`<select
@@ -990,10 +1015,26 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
           ${
             this.manageHref
               ? html`<a href=${this.manageHref}>Manage delivery</a>`
-              : nothing
+              : base.details.can_view_definition
+                ? html`<a href="/console/delivery">View definition</a>`
+                : nothing
           }
         </span>
       </div>
+      ${
+        this.recorded
+          ? html`<p class="note">
+              Recorded outputs include opened requests, reviews, published files
+              and outcomes, regardless of the account definition.
+            </p>`
+          : read.coverage.unavailable
+            ? html`<p class="note">
+                Only available sources are included. Ask an account manager to
+                check access.
+              </p>`
+            : nothing
+      }
+      ${read.coverage.estimated_dates ? html`<p class="note">Some issue dates are estimated from the first known update while closed.</p>` : nothing}
       ${
         !waiting && read.series?.some((v) => (v ?? 0) > 0)
           ? html`<pulse-histogram
@@ -1042,7 +1083,7 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
           : nothing
       }
       ${
-        attributed !== undefined
+        attributed !== undefined && total > 0
           ? html`<p class="note">
               ${
                 per != null
@@ -1082,7 +1123,10 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
                               ? html`<a href=${href}>${subject}</a>`
                               : subject
                           }
-                          <span class="meta">${words} ${item.action}</span>
+                          <span class="meta"
+                            >${read.details.revision == null ? words : nothing}
+                            ${item.action}</span
+                          >
                           ${item.flow_id && item.execution_id ? html`<a href=${'/console/flows/' + encodeURIComponent(item.flow_id)}>Flow</a>` : nothing}
                           ${item.session_id ? sessionWindow(item.session_id) : nothing}</span
                         >
@@ -1101,7 +1145,7 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
                   })}
                 </ul>`
               : html`<p class="note">
-                  No outputs in ${RANGE_LABEL[read.range]}.
+                  ${read.coverage.unavailable ? 'Check source access.' : this.kind || this.recorded ? `No matching outputs in ${RANGE_LABEL[read.range]}.` : 'Choose Recorded outputs to see other work in this period.'}
                 </p>`
         }
       </div>

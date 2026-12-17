@@ -24061,6 +24061,16 @@ paths:
           minimum: 1
           default: 6
           title: Limit
+      - name: measure
+        in: query
+        required: false
+        schema:
+          enum:
+          - recorded
+          - definition
+          type: string
+          default: recorded
+          title: Measure
       - name: kind
         in: query
         required: false
@@ -24073,6 +24083,9 @@ paths:
             - artifact
             - issue
             - outcome
+            - session
+            - tool
+            - approval
             type: string
           - type: 'null'
           title: Kind
@@ -24260,6 +24273,306 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BriefingSection'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/briefing/delivery/definition:
+    get:
+      tags:
+      - Console
+      summary: Delivery Definition
+      description: Read account rules and a scoped sample without running a report.
+      operationId: delivery_definition_api_v1_console_briefing_delivery_definition_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Range
+      - name: scope
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 64
+            maxLength: 64
+          - type: 'null'
+          title: Scope
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Delivery Definition Api V1 Console Briefing Delivery
+                  Definition Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Console
+      summary: Save Delivery
+      description: Change Home for this account without scheduling or sending a report.
+      operationId: save_delivery_api_v1_console_briefing_delivery_definition_put
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliverySave'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Save Delivery Api V1 Console Briefing Delivery Definition
+                  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/briefing/delivery/preview:
+    post:
+      tags:
+      - Console
+      summary: Preview Delivery
+      description: Compare saved and proposed rules in the same time window.
+      operationId: preview_delivery_api_v1_console_briefing_delivery_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryDraft'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Preview Delivery Api V1 Console Briefing Delivery
+                  Preview Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/briefing/delivery/options:
+    get:
+      tags:
+      - Console
+      summary: Delivery Options
+      description: Read one bounded page of authorized labels.
+      operationId: delivery_options_api_v1_console_briefing_delivery_options_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Range
+      - name: scope
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 64
+            maxLength: 64
+          - type: 'null'
+          title: Scope
+      - name: kind
+        in: query
+        required: true
+        schema:
+          enum:
+          - merge
+          - issue
+          - tool
+          - session
+          - artifact
+          - approval
+          type: string
+          title: Kind
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 100
+          default: ''
+          title: Search
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Delivery Options Api V1 Console Briefing Delivery
+                  Options Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/briefing/delivery/options/count:
+    get:
+      tags:
+      - Console
+      summary: Count Delivery Options
+      description: Count the same authorized choices independently.
+      operationId: count_delivery_options_api_v1_console_briefing_delivery_options_count_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Range
+      - name: scope
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 64
+            maxLength: 64
+          - type: 'null'
+          title: Scope
+      - name: kind
+        in: query
+        required: true
+        schema:
+          enum:
+          - merge
+          - issue
+          - tool
+          - session
+          - artifact
+          - approval
+          type: string
+          title: Kind
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 100
+          default: ''
+          title: Search
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Count Delivery Options Api V1 Console Briefing Delivery
+                  Options Count Get
         '422':
           description: Validation Error
           content:
@@ -71504,6 +71817,41 @@ components:
       - state
       title: Delivery
       description: Legacy signed signal. Payload claims never establish delivery facts.
+    DeliveryDraft:
+      properties:
+        range:
+          type: string
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          title: Range
+          default: 30d
+        scope:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Scope
+        revision:
+          type: integer
+          minimum: 0.0
+          title: Revision
+        rules:
+          items:
+            $ref: '#/components/schemas/DeliveryRule'
+          type: array
+          maxItems: 24
+          minItems: 1
+          title: Rules
+      additionalProperties: false
+      type: object
+      required:
+      - scope
+      - revision
+      - rules
+      title: DeliveryDraft
+      description: Bind edits to the exact membership and last seen revision.
     DeliveryPreview:
       properties:
         state:
@@ -72181,6 +72529,71 @@ components:
       type: object
       title: DeliveryReportWindow
       description: The period a run covered, as the run recorded it.
+    DeliveryRule:
+      properties:
+        kind:
+          type: string
+          enum:
+          - merge
+          - issue
+          - tool
+          - session
+          - artifact
+          - approval
+          title: Kind
+        target:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Target
+      additionalProperties: false
+      type: object
+      required:
+      - kind
+      title: DeliveryRule
+      description: A typed source and its opaque, server-validated selector.
+    DeliverySave:
+      properties:
+        range:
+          type: string
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          title: Range
+          default: 30d
+        scope:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Scope
+        revision:
+          type: integer
+          minimum: 0.0
+          title: Revision
+        rules:
+          items:
+            $ref: '#/components/schemas/DeliveryRule'
+          type: array
+          maxItems: 24
+          minItems: 1
+          title: Rules
+        confirm:
+          type: boolean
+          const: true
+          title: Confirm
+      additionalProperties: false
+      type: object
+      required:
+      - scope
+      - revision
+      - rules
+      - confirm
+      title: DeliverySave
+      description: Only an explicit confirmation replaces the account definition.
     DeliverySubmission:
       properties:
         workstation_fingerprint:
