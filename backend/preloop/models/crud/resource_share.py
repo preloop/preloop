@@ -12,6 +12,7 @@ from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_session_id
 from preloop.models.models.hierarchy import descendants
 from preloop.schemas.access_rule import AccessRuleDefinition
 from preloop.schemas.resource_share import ResourceShareDefinition, SharedResourceRead
@@ -516,6 +517,7 @@ class CRUDResourceShare:
                 == models.RuntimeSession.id,
             )
             .where(
+                ordinary_session_id(models.RuntimeSession.id, None, agent_id=agent.id),
                 models.AgentControlCommand.account_id == _id(owner_account_id),
                 models.AgentControlCommand.managed_agent_id == agent.id,
                 models.AgentControlCommand.consuming_account_id.is_not(None),

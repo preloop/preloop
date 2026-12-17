@@ -4324,19 +4324,19 @@ async def send_execution_command(
             return {"status": "stopped"}
         return {"status": "not_running", "execution_status": outcome.status}
 
-    # Get NATS client for sending commands
-    try:
-        nats_client = await get_nats_client()
-    except Exception as e:
-        logger.error(f"Failed to get NATS client: {type(e).__name__}")
-        nats_client = None
-
     # Verify execution exists and user has access
     execution = crud_flow_execution.get(
         db=db, id=execution_id, account_id=current_user.account_id
     )
     if not execution:
         raise HTTPException(status_code=404, detail="Flow execution not found")
+
+    # Get NATS client for sending commands
+    try:
+        nats_client = await get_nats_client()
+    except Exception as e:
+        logger.error(f"Failed to get NATS client: {type(e).__name__}")
+        nats_client = None
 
     if command_data.command == "stop":
         # A stop sent with an API token is automation more often than a

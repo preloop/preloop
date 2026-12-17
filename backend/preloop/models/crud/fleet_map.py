@@ -8,7 +8,9 @@ from sqlalchemy import Row, and_, false, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud import flow_visibility
 from preloop.models.crud.fleet_work import ASSIGNED_LINKS
+from preloop.models.crud.report_visibility import ordinary_flow_ids
 
 Source = Literal["agents", "models", "runners", "users"]
 Resource = models.ManagedAgent | models.AIModel | models.FlowRunner | models.User
@@ -176,6 +178,7 @@ def list_code_tool_calls(
                 a.timestamp >= since,
                 *([a.timestamp <= until] if until is not None else []),
                 s.account_id == account_id,
+                flow_visibility.ordinary_session_id(s.id, account_id),
                 *_principal_filter(s, a, principals),
             )
             .order_by(a.timestamp.desc(), a.id)
@@ -269,6 +272,7 @@ def flows_for_executions(
         db.execute(
             select(e.id, f.id, f.name, f.ai_model_id)
             .join(f, f.id == e.flow_id)
+            .where(flow_visibility.ordinary_flow())
             .where(e.id.in_(sorted(execution_ids, key=str)), f.account_id == account_id)
         ).all()
     )
@@ -282,7 +286,9 @@ def flows_by_id(db: Session, *, account_id: str, flow_ids: set[Any]) -> list[Row
     return list(
         db.execute(
             select(f.id, f.name, f.ai_model_id).where(
-                f.id.in_(sorted(flow_ids, key=str)), f.account_id == account_id
+                flow_visibility.ordinary_flow(),
+                f.id.in_(sorted(flow_ids, key=str)),
+                f.account_id == account_id,
             )
         ).all()
     )
@@ -320,6 +326,7 @@ def list_merged_pull_requests(
             .outerjoin(
                 x,
                 (x.account_id == account_id)
+                & x.flow_id.in_(ordinary_flow_ids(account_id))
                 & (x.pr_key == merged.c.pr_key)
                 & x.link.in_(ASSIGNED_LINKS)
                 & merged.c.ambiguous.is_(False),

@@ -21,7 +21,6 @@ import logging
 from typing import Any, List, Optional, Union
 from uuid import UUID
 
-from sqlalchemy import String, cast, func
 from sqlalchemy.orm import Session
 
 from preloop.flow_presets import PRESET_SLUGS
@@ -44,15 +43,7 @@ def _flow_by_name_case_insensitive(
     Write-path only: func.lower and cast skip indexes. Call-time
     enforcement must not reuse this helper.
     """
-    return (
-        db.query(Flow)
-        .filter(
-            func.lower(Flow.name) == name.lower(),
-            cast(Flow.account_id, String) == str(account_id),
-        )
-        .order_by(Flow.created_at.asc())
-        .first()
-    )
+    return crud_flow.get_by_name_case_insensitive(db, name=name, account_id=account_id)
 
 
 def resolve_callable_flow(

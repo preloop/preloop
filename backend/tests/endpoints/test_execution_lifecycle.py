@@ -38,7 +38,8 @@ def bus() -> MagicMock:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "event_type,seq", [("status_update", 5), ("model_gateway_call", 3)]
+    "event_type,seq",
+    [("status_update", 5), ("model_gateway_call", 3), ("agent_log_line", 6)],
 )
 async def test_execution_socket_sends_snapshot_after_subscribe(
     event_type: str, seq: int
@@ -50,6 +51,7 @@ async def test_execution_socket_sends_snapshot_after_subscribe(
     snapshot = {
         "type": "snapshot",
         "execution_id": str(execution_id),
+        "flow_id": str(uuid4()),
         "seq": 4,
         "status": "STOPPED",
         "agent_session_reference": "run-1",
@@ -68,6 +70,8 @@ async def test_execution_socket_sends_snapshot_after_subscribe(
                     data=json.dumps(
                         {
                             "type": event_type,
+                            "account_id": str(client.scope["state"]["user"].account_id),
+                            "flow_id": snapshot["flow_id"],
                             "execution_id": str(execution_id),
                             "seq": seq,
                             "payload": {"status": "STOPPED"},
@@ -88,6 +92,12 @@ async def test_execution_socket_sends_snapshot_after_subscribe(
 
     async def receive() -> None:
         await callback_task
+        if event_type == "agent_log_line":
+            relay = event_bus.nc.subscribe.await_args.kwargs["cb"]
+            event = client.send_json.await_args.args[0]
+            for field in ("execution_id", "flow_id", "account_id"):
+                frame = {**event, field: str(uuid4())}
+                await relay(SimpleNamespace(data=json.dumps(frame).encode()))
         raise WebSocketDisconnect()
 
     event_bus.nc.subscribe.side_effect = subscribe
@@ -224,6 +234,10 @@ async def test_runner_and_gateway_publishers_preserve_shared_cursor() -> None:
         "payload": {},
     }
     with (
+        patch(
+            "preloop.services.realtime_visibility.execution_scope",
+            AsyncMock(return_value=(str(uuid4()), str(uuid4()))),
+        ),
         patch(
             "preloop.sync.services.event_bus.get_nats_client",
             AsyncMock(return_value=nc),

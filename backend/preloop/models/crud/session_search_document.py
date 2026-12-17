@@ -47,7 +47,10 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from preloop.services.artifact_access import audited_search, search_document_conditions
+from preloop.services.artifact_access import (
+    audited_search,
+    search_document_conditions as artifact_conditions,
+)
 
 from preloop.config import settings
 
@@ -67,6 +70,7 @@ from ..models.session_search_document import (
     SessionSearchDocument,
 )
 from .base import CRUDBase
+from preloop.models.crud.flow_visibility import ordinary_session_id
 
 #: Text search configuration. This has to be the configuration the corpus is
 #: indexed with (``session_search_document.search_vector`` is generated as
@@ -195,6 +199,14 @@ MATCH_REASONS = (MATCH_REASON_KEYWORD, MATCH_REASON_SEMANTIC, MATCH_REASON_BOTH)
 #: ``preloop.services.session_search_fusion``, and the similarity constants
 #: (``SIMILAR_*``, ``MIN_SIMILAR_SIMILARITY``) are unvalidated in exactly the
 #: same way; ``docs/architecture/similar-sessions.md`` records what they mean.
+
+
+def search_document_conditions(db: Session, account_id: Any) -> list[Any]:
+    """Apply the runtime boundary to every search and similarity projection."""
+    return [
+        ordinary_session_id(SessionSearchDocument.runtime_session_id, account_id),
+        *artifact_conditions(db, account_id),
+    ]
 
 
 def _held_session_exists() -> Any:
@@ -1577,6 +1589,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
                 RuntimeSession.last_activity_at,
             ).where(
                 RuntimeSession.account_id == account_id,
+                ordinary_session_id(RuntimeSession.id, account_id),
                 RuntimeSession.id.in_(wanted),
             )
         ).all()
@@ -2086,6 +2099,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         )
         filters = [
             SessionSearchDocument.account_id == account_id,
+            ordinary_session_id(SessionSearchDocument.runtime_session_id, account_id),
             claimable_state,
             SessionSearchDocument.redaction_state == REDACTION_STATE_CLEAR,
             SessionSearchDocument.embedding.is_(None),
