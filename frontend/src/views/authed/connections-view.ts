@@ -380,7 +380,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
   private stateCount(): unknown {
     const states = this.states;
     if (!states || !Object.keys(states).length)
-      return this.count('connections');
+      return this.count('connections', 'connection');
     const order = [
       'active',
       'expired',

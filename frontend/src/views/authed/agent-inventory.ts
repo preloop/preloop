@@ -520,7 +520,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
           >${f.group ? 'Ungroup' : 'Group by kind'}</sl-button
         >
         ${pinControl('agents', { ...f, query: undefined, kind: undefined, kinds: f.kind })}
-        ${this.count('agents')}
+        ${this.count('agents', 'agent')}
         ${
           this.filtersOpen
             ? html`<div class="extra">
