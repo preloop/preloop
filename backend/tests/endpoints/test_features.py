@@ -27,6 +27,34 @@ def _clear_users_exist_cache():
 class TestGetFeatures:
     """Test get_features endpoint."""
 
+    @pytest.mark.parametrize(
+        "registration, pending, expected",
+        [(True, False, True), (True, True, False), (False, False, False)],
+    )
+    def test_registration_altcha_only_for_open_public_signup(
+        self,
+        registration: bool,
+        pending: bool,
+        expected: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from preloop.api.endpoints.features import get_features
+        from preloop.config import settings
+
+        monkeypatch.setattr(settings, "registration_enabled", registration)
+        monkeypatch.setattr(settings, "registration_altcha_enabled", True)
+        monkeypatch.setattr(settings, "bootstrap_token", "setup" if pending else "")
+        with (
+            patch("preloop.api.auth.bootstrap.users_exist", return_value=not pending),
+            patch("preloop.api.endpoints.features.get_plugin_manager") as manager,
+        ):
+            manager.return_value.get_enabled_features.return_value = {
+                "plugins": [],
+                "features": {},
+            }
+            result = get_features(db=MagicMock())
+        assert result["features"]["registration_altcha"] is expected
+
     @patch("preloop.api.auth.bootstrap.crud_user")
     @patch("preloop.api.endpoints.features.get_plugin_manager")
     def test_get_features_success(self, mock_get_plugin_manager, mock_crud_user):
@@ -55,6 +83,7 @@ class TestGetFeatures:
                 "registration": True,
                 "first_account_pending": False,
                 "registration_bootstrap_pending": False,
+                "registration_altcha": False,
                 "session_optimization": True,
                 "policy_simulation": True,
                 "chat_connections": True,
@@ -101,6 +130,7 @@ class TestGetFeatures:
                 "registration": True,
                 "first_account_pending": False,
                 "registration_bootstrap_pending": False,
+                "registration_altcha": False,
                 "session_optimization": True,
                 "policy_simulation": True,
                 "chat_connections": True,

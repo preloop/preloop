@@ -18,15 +18,18 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import Session
 
+from preloop.api.auth import registration_altcha
 from preloop.services.rate_limit import (
     AUTH_LOGIN_IP,
     AUTH_LOGIN_USER,
     AUTH_REFRESH,
     AUTH_REGISTER,
+    AUTH_REGISTER_CHALLENGE,
     AUTH_RESET_PASSWORD,
     check_without_counting,
     client_ip_for_rate_limit,
@@ -663,6 +666,18 @@ INVALID_ONBOARDING_CLAIM_MESSAGE = (
 )
 
 
+@router.get(
+    "/register/challenge",
+    dependencies=[Depends(limit_by_ip(AUTH_REGISTER_CHALLENGE))],
+)
+def registration_challenge(response: Response) -> dict[str, Any]:
+    """Issue a single-use proof-of-work challenge for standard signup."""
+    if not settings.registration_altcha_enabled or not settings.registration_enabled:
+        raise HTTPException(status_code=404, detail="Registration challenge disabled.")
+    response.headers["Cache-Control"] = "no-store"
+    return registration_altcha.issue()
+
+
 @router.post(
     "/register",
     response_model=AuthUserResponse,
@@ -690,6 +705,18 @@ async def register(
             registration is disabled, or if the instance is unclaimed and the
             bootstrap token is missing or invalid.
     """
+    # Spend the proof on the request session before taking the first-user
+    # transaction lock. A separate checkout here can starve the pool when
+    # concurrent requests already hold connections for bootstrap reads.
+    proof_consumed = False
+    if (
+        settings.registration_altcha_enabled
+        and settings.registration_enabled
+        and not bootstrap.bootstrap_pending(db)
+    ):
+        await run_in_threadpool(registration_altcha.require_proof, db, user_data.altcha)
+        proof_consumed = True
+
     # Computed bootstrap-registration rule. While the instance has zero
     # users, first-signup handling is serialized with a Postgres advisory
     # transaction lock so two concurrent signups cannot both pass the
@@ -721,6 +748,13 @@ async def register(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Registration is disabled. Please contact an administrator for an invitation.",
         )
+
+    # A concurrent setup may have claimed the instance while this request
+    # waited for the lock. Only the actual claim may omit verification.
+    if settings.registration_altcha_enabled and not (
+        decision.claims_instance or proof_consumed
+    ):
+        raise HTTPException(403, registration_altcha.INVALID_PROOF)
 
     logger.info(f"[REGISTER] Starting registration for username: {user_data.username}")
 

@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Public password registration can require a locally verified ALTCHA
+  proof of work. Enable it with `api.registrationAltcha.enabled` in Helm
+  or `REGISTRATION_ALTCHA_ENABLED=true` on the API.
+
 - Account owners can preview and permanently remove stored content from
   one finished flow execution with `preloop flow executions cleanup`.
   Confirmation preserves published reviews and returns an audit receipt.

@@ -220,6 +220,7 @@
   "GET /api/v1/auth/api-keys/{key_id}/governance": "deny",
   "GET /api/v1/auth/api-usage": "deny",
   "GET /api/v1/auth/mfa/status": "deny",
+  "GET /api/v1/auth/register/challenge": "deny",
   "GET /api/v1/auth/sessions/cli": "deny",
   "GET /api/v1/auth/users/me": "deny",
   "GET /api/v1/auth/webauthn/credentials": "deny",

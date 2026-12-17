@@ -113,6 +113,7 @@ AUTH_LOGIN_USER = Rule("auth.login.user", 5, 60)
 AUTH_REFRESH = Rule("auth.refresh", 60, 60)
 AUTH_RESET_PASSWORD = Rule("auth.reset_password", 10, 600)
 AUTH_REGISTER = Rule("auth.register", 10, 3600)
+AUTH_REGISTER_CHALLENGE = Rule("auth.register_challenge", 30, 600)
 OAUTH_TOKEN = Rule("oauth.token", 30, 60)
 OAUTH_REGISTER = Rule("oauth.register", 10, 3600)
 OAUTH_AUTHORIZE = Rule("oauth.authorize", 60, 60)
@@ -390,6 +391,11 @@ class PostgresStore:
 _memory_store = MemoryStore()
 _fallback_store = MemoryStore()
 _postgres_store = PostgresStore()
+
+
+def maybe_purge_postgres(db: Any) -> None:
+    """Share the store's cleanup cadence with caller-owned transactions."""
+    _postgres_store._maybe_purge(db, _clock())
 
 
 def reset_memory_store() -> None:
@@ -760,6 +766,7 @@ __all__ = [
     "AUTH_PASSKEY_CHALLENGE",
     "AUTH_REFRESH",
     "AUTH_REGISTER",
+    "AUTH_REGISTER_CHALLENGE",
     "AUTH_RESET_PASSWORD",
     "MemoryStore",
     "NOTIFICATIONS_TEST_PUSH",

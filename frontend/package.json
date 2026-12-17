@@ -61,6 +61,7 @@
     "@sentry/browser": "^11.25.0",
     "@shoelace-style/shoelace": "^2.20.1",
     "@tanstack/table-core": "^9.3.1",
+    "altcha": "3.9.0",
     "ansi_up": "^6.0.2",
     "dompurify": "^3.5.1",
     "highlight.js": "^11.13.0",

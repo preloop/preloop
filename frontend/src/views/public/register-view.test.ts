@@ -65,6 +65,62 @@ describe('RegisterView', () => {
     expect(registerButton).to.exist;
   });
 
+  it('solves a local challenge only when required and resets after a rejected signup', async () => {
+    expect(element.shadowRoot!.querySelector('altcha-widget')).to.be.null;
+    // Small deterministic ALTCHA v2 challenge from the Python SDK.
+    const challenge = {
+      parameters: {
+        algorithm: 'PBKDF2/SHA-256',
+        cost: 20,
+        keyLength: 32,
+        keyPrefix: 'e4f4174b1a8013f1dde3fc596a987c64',
+        nonce: '076101cea59b9a626776c2e40efbcd25',
+        salt: '2209a9aa6bc79871f88c650ea5753aaa',
+        keySignature:
+          'ee4359d4055ab3640d88e994a3bf34d16892a1d54e74c406456aca1e615e35f7',
+      },
+      signature:
+        '39b7fa0bb61b8221842ff39a020f03095d6830a22939f8fb4472050cabb79eb3',
+    };
+    let submitted: string | undefined;
+    fetchStub.callsFake(async (input: string, init?: RequestInit) => {
+      if (String(input).endsWith('/auth/register/challenge')) {
+        return Response.json(challenge);
+      }
+      if (String(input).endsWith('/auth/register')) {
+        submitted = JSON.parse(String(init?.body)).altcha;
+        return Response.json(
+          { detail: 'Username already registered' },
+          { status: 400 }
+        );
+      }
+      return Response.json({ features: { registration_altcha: true } });
+    });
+    invalidateApiCaches();
+    const el = await fixture<RegisterView>(
+      html`<register-view></register-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(
+      () => root.querySelector('altcha-widget')?.getState?.() === 'unverified'
+    );
+    const widget = root.querySelector('altcha-widget')!;
+    await widget.verify();
+    expect(widget.getState()).to.equal('verified');
+    root.querySelector<any>('#username').value = 'jane123';
+    root.querySelector<any>('#email').value = 'jane@example.com';
+    root.querySelector<any>('#password').value = 'password123';
+    root
+      .querySelector('form')!
+      .dispatchEvent(
+        new SubmitEvent('submit', { bubbles: true, cancelable: true })
+      );
+    await waitUntil(() => !!submitted && widget.getState() === 'unverified');
+    const proof = JSON.parse(atob(submitted!));
+    expect(proof.challenge).to.deep.equal(challenge);
+    expect(proof.solution.counter).to.equal(2);
+  });
+
   it('explains the username rule and refuses a hyphen before contacting the server', async () => {
     const username = element.shadowRoot!.querySelector<any>('#username');
     expect(username.helpText).to.contain('3–50 letters or numbers');

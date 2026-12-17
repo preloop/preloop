@@ -85,6 +85,7 @@ dependencies = [
     "python-dotenv>=1.2.1",
     # Dependencies from preloop-models
     "alembic>=1.10.0",
+    "altcha==2.6.0",
     "numpy>=1.24.0",
     "openai>=1.75.0",
     "asyncpg>=0.29.0",
