@@ -1456,7 +1456,7 @@ def test_write_verb_beats_read_token_and_warns_even_when_hinted_read(verb: str) 
         assert annotated.warning and verb in annotated.warning
     assert classify_tool("get_settings").warning is None
     assert classify_tool("get_case", {"readOnlyHint": False}).kind == "write"
-    assert classify_tool("sync", {"destructiveHint": False}).kind == "unknown"
+    assert classify_tool("opaque", {"destructiveHint": False}).kind == "unknown"
 
 
 def test_preview_evaluates_name_predicate_and_flags_only_matching_allows() -> None:
@@ -1514,3 +1514,88 @@ tools:
         PolicyGenerationService.tool_matches(
             draft, inventory, None, "Allow read-only tools"
         )
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Allow reads but not writes",
+        "Write rules to allow reads",
+        "Write the policies to allow reads",
+        "Allow reads without writes",
+        "Allow reads but never allow writes",
+        "No writes, allow reads",
+        "Allow everything except writes",
+        "Writes should never be allowed",
+    ],
+)
+def test_read_requests_reject_write_grants(prompt: str) -> None:
+    """Negation and an imperative to write rules must not authorize writes."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    assert intent_problem(prompt, "allow", "write")
+    assert intent_problem(prompt, "allow", "unknown")
+    assert not intent_problem(prompt, "allow", "read")
+
+
+@pytest.mark.parametrize("action", ["deny", "require_approval"])
+def test_mixed_request_keeps_stricter_write_decisions(action: str) -> None:
+    """A read grant can coexist with a narrower protection on another tool."""
+    from preloop.services.tool_access_intent import intent_problem
+
+    prompt = "Allow reads and require approval for refunds"
+    assert not intent_problem(prompt, action, "write")
+    assert not intent_problem(prompt, action, "unknown")
+    assert intent_problem(prompt, "allow", "write")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "list_and_purge",
+        "getAndRefresh",
+        "get_and_frobnicate",
+        "lookup_then_frobnicate",
+        "frobnicate_saved_search",
+        "sync",
+        "readAndOverwrite",
+        "list_and_rotate",
+    ],
+)
+def test_compound_operations_do_not_infer_read_access(name: str) -> None:
+    """Unknown second operations need review even with a known read token."""
+    from preloop.services.tool_access_intent import classify_tool
+
+    access = classify_tool(name)
+    if "frobnicate" in name:
+        assert access.kind == "unknown"
+    else:
+        assert access.kind == "write"
+        assert access.warning
+
+
+@pytest.mark.parametrize("include", [False, True])
+def test_inventory_draft_honors_context_option(include: bool) -> None:
+    """Standalone class drafts must not inherit unrelated tools or workflows."""
+    from preloop.services.policy_generation import PromptPlan
+
+    current = PolicyDocument.model_validate(yaml.safe_load(VALID_POLICY_YAML))
+    plan = PromptPlan(
+        model=MagicMock(),
+        prompt="Allow reads and require approval for writes",
+        system_prompt="",
+        user_message="",
+        current=current,
+        inventory=_inventory({"records": {"list_cases": {}, "create_case": {}}}),
+        include_current_config=include,
+    )
+    service = PolicyGenerationService(MagicMock(), "example")
+    result = service.finish_prompt(plan, service.run_prompt(plan))
+    draft = yaml.safe_load(result["yaml"])
+    assert ("bash" in {t["name"] for t in draft["tools"]}) is include
+    assert bool(draft.get("approval_workflows")) is include
+    assert result["unchanged_elsewhere"] is include
+    assert {m["tool"]: m["action"] for m in result["tool_matches"]} == {
+        "list_cases": "allow",
+        "create_case": "require_approval",
+    }

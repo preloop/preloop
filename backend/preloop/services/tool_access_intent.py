@@ -13,7 +13,11 @@ _WRITE = frozenset(
     "create update delete cancel archive send pay refund invite deploy set add "
     "remove write edit insert upsert patch put post publish push start stop "
     "revoke grant assign submit approve reject destroy drop duplicate modify "
-    "rename merge close reopen restore execute transfer charge".split()
+    "rename merge close reopen restore execute transfer charge purge clear "
+    "reset truncate wipe overwrite upload rotate sync refresh import save "
+    "replace move copy clone link unlink enable disable unassign "
+    "install uninstall run trigger launch schedule apply accept "
+    "commit rollback retry resend mark lock unlock activate deactivate".split()
 )
 _READ = frozenset(
     "get list read search retrieve fetch find query lookup describe show "
@@ -50,7 +54,17 @@ def classify_tool(name: str, annotations: dict[str, Any] | None = None) -> ToolA
     if verb:
         kind: Access = "read" if hints.get("readOnlyHint") is True else "write"
         return ToolAccess(kind, f"Write verb “{verb}”")
-    if hints.get("readOnlyHint") is True or _READ.intersection(tokens):
+    if hints.get("readOnlyHint") is True:
+        return ToolAccess("read")
+    # A compound operation needs evidence for the entire call. Don't infer
+    # read-only access from just one side of "get_and_<operation>".
+    if {"and", "then", "plus", "with"}.intersection(tokens):
+        return ToolAccess("unknown")
+    # Accept a leading read operation, optionally after a provider or API
+    # namespace. A read noun buried in an arbitrary name is insufficient.
+    if _READ.intersection(tokens[:2]) or (
+        len(tokens) > 2 and tokens[1] == "api" and tokens[2] in _READ
+    ):
         return ToolAccess("read")
     return ToolAccess("unknown")
 
@@ -65,6 +79,12 @@ _WRITE_WORDS = (
 def _normalize(prompt: str) -> str:
     """Normalize common ways of asking for tools that do not modify data."""
     text = " ".join(prompt.lower().split()).strip(".! ")
+    text = re.sub(
+        r"^(?:please )?write (?:me )?(?:(?:a|an|the|some) )?"
+        r"(?:rules?|polic(?:y|ies)) (?:to |that )?",
+        "",
+        text,
+    )
     return re.sub(
         r"\b(?:tools? (?:that |which )?)?(?:don't|do not|does not|doesn't|never) "
         r"(?:change|modify|mutate) (?:data|anything)\b",
@@ -131,26 +151,37 @@ def class_action(actions: dict[str, Action], kind: Access) -> Action | None:
 
 def intent_problem(prompt: str, action: str, kind: Access) -> bool:
     """Check model choices for read/write requests with additional qualifiers."""
-    text = re.sub(
-        r"\bwrite (?:me )?(?:a |an |the )?(?:rule|policy)\b", "", _normalize(prompt)
-    )
+    text = _normalize(prompt)
     reads = re.search(rf"\b(?:{_READ_WORDS})\b", text)
     writes = re.search(rf"(?<!non )(?<!non-)\b(?:{_WRITE_WORDS})\b", text)
     if not reads and not writes:
         return False
-    if reads and writes:
-        # Distinguish an explicit grant of writes from a read exception.
-        if re.search(r"\b(?:allow|permit) (?:all |only )?writes?\b", text):
-            return kind != "write" if action == "allow" else kind == "write"
-        if re.search(r"\b(?:approval|deny|block|only|restrict|ask)\b", text):
-            return kind != "read" if action == "allow" else kind == "read"
-        return False
-    if reads:
-        if action == "allow":
-            return kind != "read"
-        return kind != "read" and not re.search(
-            r"\b(?:except|other|everything else)\b", text
-        )
-    if action == "allow" and re.search(r"\b(?:approval|deny|block)\b", text):
+
+    # A request to allow reads can also ask to gate a particular write.
+    # Only an allow grants access. Don't reject stricter decisions merely
+    # because the prompt also mentions another class.
+    if action != "allow":
+        return bool(writes and not reads and kind == "read")
+    if kind == "unknown":
+        return True
+    if not writes:
         return kind != "read"
-    return kind == "read" or (kind == "unknown" and action == "allow")
+
+    # Mentioning writes (including an exclusion) is not permission. For
+    # mixed requests require an affirmative grant before accepting a write.
+    excluded = re.search(
+        r"\b(?:not|no|never|except|without|exclude|excluding|don't|cannot|"
+        r"deny|block|restrict|forbid|disallow)\b[^.,;]*?\b"
+        rf"(?:{_WRITE_WORDS})\b",
+        text,
+    )
+    if excluded:
+        return kind != "read"
+    grant = re.search(
+        r"\b(?:allow|permit) (?:all |only )?"
+        rf"(?:(?:{_READ_WORDS}) and )?(?:{_WRITE_WORDS})\b",
+        text,
+    )
+    if kind == "write":
+        return not grant
+    return bool(grant and not reads)

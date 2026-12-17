@@ -39,6 +39,7 @@ from preloop.services.policy import export_current_policy
 from preloop.services.policy.loader import invalid_default_settings
 from preloop.services.policy.schema import (
     PolicyDocument,
+    PolicyMetadata,
     SensitiveDataConfig,
     ToolDefinition,
     ToolCondition,
@@ -339,7 +340,14 @@ class PolicyGenerationService:
     @staticmethod
     def _class_edit(plan: PromptPlan) -> dict[str, Any] | None:
         """Expand unconditional class instructions against the scoped inventory."""
-        if plan.current is None or not plan.inventory.servers:
+        if not plan.inventory.servers:
+            return None
+        base = (
+            plan.current
+            if plan.include_current_config
+            else PolicyDocument(metadata=PolicyMetadata(name="Generated Policy"))
+        )
+        if base is None:
             return None
         server = plan.scope.server if plan.scope else None
         if plan.scope_mcp_server_name and not server:
@@ -351,7 +359,7 @@ class PolicyGenerationService:
             return None
         scope = EditScope(server=server)
         rules = []
-        current = {tool_key(t): t for t in plan.current.tools or []}
+        current = {tool_key(t): t for t in base.tools or []}
         entries = [server] if server else plan.inventory.servers.values()
         for entry in entries:
             for tool in entry.tools.values():
@@ -383,7 +391,7 @@ class PolicyGenerationService:
         if not rules:
             raise PolicyGenerationError("No tools match the requested access class.")
         try:
-            result = assemble(plan.current, scope, Proposal(rules, {}))
+            result = assemble(base, scope, Proposal(rules, {}))
         except RuleEditError as exc:
             raise PolicyGenerationError(str(exc)) from exc
         return {
@@ -393,8 +401,8 @@ class PolicyGenerationService:
             ),
             "changes": describe_edit(result, plan.inventory),
             "warnings": result.repairs,
-            "unchanged_elsewhere": True,
-            "already": describe_concerned(plan.current, scope, plan.inventory)
+            "unchanged_elsewhere": plan.include_current_config,
+            "already": describe_concerned(base, scope, plan.inventory)
             if result.unchanged
             else None,
         }
@@ -404,7 +412,10 @@ class PolicyGenerationService:
         if plan.scope is None and "changes" not in result:
             result = self._finish_document(plan, result)
         result["tool_matches"] = self.tool_matches(
-            result["yaml"], plan.inventory, plan.current, plan.prompt
+            result["yaml"],
+            plan.inventory,
+            plan.current if plan.include_current_config else None,
+            plan.prompt,
         )
         return result
 

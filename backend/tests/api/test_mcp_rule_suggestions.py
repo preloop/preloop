@@ -1096,7 +1096,7 @@ def test_read_write_generation_matches_inventory(
         "rewards_get_campaign": {},
         "support_list_issues": {"readOnlyHint": True},
         "support_lookup": {"destructiveHint": True},
-        "support_sync": {},
+        "support_operation": {},
     }
     server = _server(
         db_session,
@@ -1131,7 +1131,7 @@ def test_read_write_generation_matches_inventory(
     assert {rule["tool"]: rule["action"] for rule in suggestions["rules"]} == expected
     coverage = _suggest(client, server, instruction="Require approval for all writes")
     assert set(coverage["excluded_tools"]) == reads
-    assert coverage["uncertain_tools"] == ["support_sync"]
+    assert coverage["uncertain_tools"] == ["support_operation"]
 
 
 def test_revision_checks_model_selection_and_explicit_allows(
