@@ -531,6 +531,14 @@ async def prepare_read_only_review(
         '"$PRELOOP_REVIEW_HEAD_SHA"` and the changed files. '
         "Return an evidence-based review with actionable findings, or a clear "
         "no-issues conclusion. If the change cannot be read, report failure.\n"
+        "For changed binaries, inspect the available static evidence. A source "
+        "review alone does not require firmware signature verification or "
+        "functional testing. Follow all controller and flow requirements. "
+        "If any required check is incomplete, report failure with the gap and "
+        "provisional findings. Otherwise, report unverified release checks as "
+        "limitations and return the normal review verdict based on findings. "
+        "Report observed discrepancies even for optional checks. Never claim "
+        "assurance beyond the evidence.\n"
         + REVIEW_DEADLINE_PLACEHOLDER
         + "\n"
         + context.get("prompt", "")
