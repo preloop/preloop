@@ -373,7 +373,7 @@ describe('Home Activity and Delivery bodies', () => {
     const el = await fixture<BriefingDelivery>(
       html`<briefing-delivery
         .data=${delivery()}
-        .manageHref=${'/console/reports/delivery'}
+        .manageHref=${'/console/delivery'}
       ></briefing-delivery>`
     );
     const root = el.shadowRoot!;
@@ -390,7 +390,38 @@ describe('Home Activity and Delivery bodies', () => {
       [...root.querySelectorAll('a[href="/console/reports/delivery"]')].map(
         (a) => a.textContent
       )
-    ).to.deep.equal(['Delivery report', 'Manage delivery']);
+    ).to.deep.equal(['Delivery report']);
+    expect(
+      root.querySelector('a[href="/console/delivery"]')?.textContent
+    ).to.equal('Manage delivery');
+  });
+
+  it('gives readers a definition link and keeps recorded outputs separate', async () => {
+    fetch.callsFake(async () => json(delivery()));
+    const data = delivery({
+      headline: 0,
+      items: [],
+      details: { counts: {}, can_view_definition: true, revision: 0 },
+    });
+    const el = await fixture<BriefingDelivery>(
+      html`<briefing-delivery .data=${data}></briefing-delivery>`
+    );
+    const root = el.shadowRoot!;
+    expect(
+      root.querySelector('a[href="/console/delivery"]')?.textContent
+    ).to.equal('View definition');
+    expect(root.textContent).not.to.contain('Manage delivery');
+    const select = root.querySelector<HTMLSelectElement>(
+      '[aria-label="Delivery measure"]'
+    )!;
+    select.value = 'recorded';
+    select.dispatchEvent(new Event('change'));
+    await waitUntil(() => root.querySelector('a[href="/console/runs/r1"]'));
+    expect(String(fetch.firstCall.args[0])).to.include('measure=recorded');
+    select.value = 'definition';
+    select.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(root.querySelector('a[href="/console/runs/r1"]')).to.be.null;
   });
 
   it('filters outputs by kind', async () => {

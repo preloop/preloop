@@ -223,6 +223,7 @@ from .provider_subscription import (
 )
 from .subscription_quota import SubscriptionQuota
 from .session_embedding_setting import SessionEmbeddingSetting
+from .delivery_definition import DeliveryDefinition
 from .delivery_report_policy import DeliveryReportPolicySetting
 from .session_search_backfill_state import SessionSearchBackfillState
 from .session_saved_search import SessionSavedSearch
@@ -581,6 +582,7 @@ __all__ = [
     "ReadinessPolicyRecord",
     "ReadinessSeries",
     "TicketCreationRecord",
+    "DeliveryDefinition",
     "DeliveryReportPolicySetting",
     "EntitlementEnforcementSetting",
     "DiscoveredExtension",
