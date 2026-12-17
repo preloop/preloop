@@ -27,6 +27,7 @@ from preloop.models import models
 from preloop.models.crud.api_usage import (
     exclude_customer_overhead_condition,
     gateway_action_condition,
+    unpriced_execution_condition,
 )
 
 #: Why a gap has no price. Exactly one cause per gap, most specific first.
@@ -128,8 +129,9 @@ def read_gaps(
 ) -> list[PriceGap]:
     """Read every alias with unpriced past requests, most requests first.
 
-    A measured zero has a rate and is not a gap. Requests without tokens are
-    not metered and are not gaps either.
+    Uses the canonical unpriced condition: a measured zero has a rate,
+    requests without tokens are not metered and subscription-covered
+    requests are paid for, so none of them is a gap.
 
     Args:
         db: Database session.
@@ -159,8 +161,7 @@ def read_gaps(
         gateway_action_condition(),
         usage.account_id == account_id,
         exclude_customer_overhead_condition(),
-        usage.estimated_cost.is_(None),
-        usage.total_tokens > 0,
+        unpriced_execution_condition(),
     )
     if end is not None:
         query = query.filter(usage.timestamp < _naive(end))
