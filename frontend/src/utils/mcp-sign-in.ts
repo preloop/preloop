@@ -45,7 +45,7 @@ export function memberConnection(
     };
   }
   return {
-    label: labels[state ?? 'disconnected'],
+    label: state == null ? 'Unavailable' : labels[state],
     connected: state === 'connected',
     action: !state || state === 'disconnected' ? 'Sign in' : 'Reconnect',
   };

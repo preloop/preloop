@@ -14,6 +14,7 @@ import sinon from 'sinon';
 
 import './tools-view';
 import type { ToolsView } from './tools-view';
+import type { MCPSetupDialog } from '../../components/mcp-setup-dialog';
 import { invalidateApiCaches } from '../../api';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 
@@ -242,59 +243,178 @@ describe('ToolsView (approvals + conditions)', () => {
     );
   });
 
-  it('updates the directory and Your connections when an open sign-in expires', async () => {
+  it('clears personal status from the open setup dialog after inventory refusal', async () => {
+    const inventory = fetchStub.withArgs('/api/v1/mcp-servers');
+    inventory.onFirstCall().resolves(
+      Response.json([
+        {
+          id: 'calendar',
+          name: 'Calendar',
+          auth_type: 'oauth',
+          status: 'active',
+          connection_mode: 'per_member',
+          connection_state: 'connected',
+          member_connection_state: 'connected',
+        },
+      ])
+    );
+    inventory.onSecondCall().resolves(new Response(null, { status: 403 }));
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const root = el.shadowRoot!;
+    const dialog = root.querySelector<MCPSetupDialog>('mcp-setup-dialog')!;
+    await waitUntil(() => dialog.servers.length === 1);
+    dialog.open = true;
+    await dialog.updateComplete;
+    const summary = () =>
+      dialog.shadowRoot!.querySelector('upstream-connections');
+    expect(summary()!.shadowRoot!.textContent).to.contain('Connected');
+    await (el as any).loadData();
+    await el.updateComplete;
+    await dialog.updateComplete;
+    expect(summary()).to.be.null;
+    expect(root.querySelector('upstream-connections')).to.be.null;
+  });
+
+  it('uses the personal read only for a prior server response missing member state', async () => {
+    history.replaceState(
+      {},
+      '',
+      '/console/tools?setup=mcp&setup_service=calendar'
+    );
     const server = {
       id: 'calendar',
       name: 'Calendar',
       auth_type: 'oauth',
       status: 'active',
       connection_mode: 'per_member',
-      member_connection_state: 'connecting',
-      member_sign_in_error: null as string | null,
+      connection_state: 'connected',
     };
-    const servers = fetchStub
-      .withArgs('/api/v1/mcp-servers')
-      .callsFake(async () => Response.json([server]));
-    fetchStub.withArgs('/api/v1/upstream-connections').callsFake(async () =>
-      Response.json([
-        {
-          server_id: server.id,
-          name: server.name,
-          auth_type: 'oauth',
-          state: server.member_connection_state,
-          sign_in_error: server.member_sign_in_error,
-        },
-      ])
+    const inventory = fetchStub.withArgs('/api/v1/mcp-servers');
+    inventory.onFirstCall().resolves(Response.json([server]));
+    inventory
+      .onSecondCall()
+      .resolves(
+        Response.json([{ ...server, member_connection_state: 'disconnected' }])
+      );
+    inventory
+      .onThirdCall()
+      .resolves(Response.json([{ ...server, member_connection_state: null }]));
+    const personal = fetchStub.withArgs('/api/v1/upstream-connections');
+    personal.callsFake(async () =>
+      Response.json([{ server_id: 'calendar', state: 'connected' }])
     );
-    const clock = sinon.useFakeTimers({
-      toFake: ['setTimeout', 'clearTimeout'],
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const guide = () =>
+      el.shadowRoot!.querySelector('mcp-connection-setup')?.shadowRoot
+        ?.textContent;
+    await waitUntil(() => !!guide()?.includes('Your connection'));
+    expect(guide()).to.contain('Your connection · Connected');
+    for (const status of ['Not connected', 'Unavailable']) {
+      await (el as any).loadData();
+      await el.updateComplete;
+      expect(guide()).to.contain('Your connection · ' + status);
+    }
+    expect(personal.calledOnce).to.be.true;
+  });
+
+  for (const modern of [false, true]) {
+    it(`separates personal and discovery authority in the Tools host (new frame: ${modern})`, async () => {
+      const previous = location.href;
+      history.replaceState({}, '', '/console/tools');
+      setNewConsoleForTest(modern);
+      let manager = true;
+      let denied = false;
+      fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+        denied
+          ? new Response(null, { status: 403 })
+          : Response.json({
+              id: 'viewer',
+              account_id: 'workspace',
+              permissions: null,
+            })
+      );
+      fetchStub
+        .withArgs('/api/v1/tool-sets/mine')
+        .callsFake(async () =>
+          Response.json({ can_manage: manager, assignments: [] })
+        );
+      fetchStub.withArgs('/api/v1/mcp-servers').callsFake(async () =>
+        Response.json([
+          {
+            id: 'calendar',
+            name: 'Calendar',
+            status: 'active',
+            auth_type: 'oauth',
+            connection_mode: 'per_member',
+            connection_state: 'connected',
+            member_connection_state: 'disconnected',
+          },
+        ])
+      );
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        const root = el.shadowRoot!;
+        const editor = () =>
+          root.querySelector('tools-editor-component')?.shadowRoot;
+        const personal = () => editor()?.querySelector('upstream-connections');
+        const discovery = () =>
+          editor()?.querySelector('[data-testid=discovery-connect]');
+        await waitUntil(() => !!discovery());
+        manager = false;
+        await (el as any).loadData();
+        await el.updateComplete;
+        expect(discovery()).to.be.null;
+        expect(personal()?.shadowRoot!.textContent).to.contain('Sign in');
+        denied = true;
+        invalidateApiCaches();
+        await (el as any).loadData();
+        await el.updateComplete;
+        expect(personal()?.shadowRoot!.querySelector('sl-button')).not.to.exist;
+        expect(root.querySelector('upstream-connections')).to.be.null;
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', previous);
+      }
     });
-    try {
+  }
+
+  for (const result of ['missing', 'denied']) {
+    it(`invalidates a grant on a ${result} personal reread`, async () => {
+      const server = {
+        id: 'calendar',
+        name: 'Calendar',
+        auth_type: 'oauth',
+        status: 'active',
+        connection_mode: 'per_member',
+        connection_state: 'connected',
+        member_connection_state: 'connected',
+      };
+      fetchStub
+        .withArgs('/api/v1/mcp-servers')
+        .resolves(Response.json([server]));
+      const personal = fetchStub.withArgs('/api/v1/upstream-connections');
+      personal.callsFake(async () =>
+        result === 'denied'
+          ? new Response(null, { status: 403 })
+          : Response.json([])
+      );
       const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-      await clock.tickAsync(100);
       const root = el.shadowRoot!;
       const summary = () =>
         root
           .querySelector('tools-editor-component')
-          ?.shadowRoot?.querySelector('upstream-connections')?.shadowRoot;
-      expect(summary()?.textContent).to.contain('Sign-in in progress');
-      server.member_connection_state = 'reconnect_required';
-      server.member_sign_in_error = 'expired';
-      await clock.tickAsync(30100);
-      for (const row of [
-        summary(),
-        root.querySelector('upstream-connections')?.shadowRoot,
-      ]) {
-        expect(row?.textContent).to.contain('Request expired');
-        expect(row?.textContent).to.contain('Retry');
-      }
-      const requests = servers.callCount;
-      await clock.tickAsync(60000);
-      expect(servers.callCount).to.equal(requests);
-    } finally {
-      clock.restore();
-    }
-  });
+          ?.shadowRoot?.querySelector('upstream-connections');
+      await waitUntil(
+        () => !!summary()?.shadowRoot!.textContent!.includes('Connected')
+      );
+      // Simulate only the follow-up read, without changing a connection.
+      await (summary() as any).act(async () => undefined);
+      await waitUntil(
+        () => !!summary()?.shadowRoot!.textContent!.includes('Unavailable')
+      );
+      expect(summary()!.shadowRoot!.querySelector('sl-button')).to.be.null;
+    });
+  }
 
   it('keeps the directory and Your connections in sync after token changes', async () => {
     const server = {
@@ -873,6 +993,9 @@ describe('ToolsView (approvals + conditions)', () => {
     const alert = el.shadowRoot!.querySelector('sl-alert[variant="danger"]')!;
     expect(alert.textContent).to.contain(
       'The provider rejected the callback address'
+    );
+    await waitUntil(
+      () => !!alert.querySelector('sl-button[variant="primary"]')
     );
     (
       alert.querySelector('sl-button[variant="primary"]') as HTMLElement
@@ -2372,6 +2495,7 @@ describe('ToolsView – tabs and toolbar', () => {
     try {
       const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
       const root = el.shadowRoot!;
+      await waitUntil(() => root.textContent!.includes('Edit connection'));
       [...root.querySelectorAll('sl-button')]
         .find((button) => button.textContent?.trim() === 'Edit connection')!
         .click();

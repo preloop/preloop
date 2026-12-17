@@ -204,32 +204,19 @@ describe('MCPServerForm catalog', () => {
     expect(root.querySelector('sl-input[name="url"]')).to.exist;
   });
 
-  it('shows and saves the agent key header only for per-member OAuth', async () => {
+  it('does not offer per-member discovery to a server creator without account management', async () => {
     const el = await form();
-    pick(el, 'stripe');
+    el.canManageConnections = false;
+    pick(el, 'custom');
     await el.updateComplete;
-    const header = () =>
-      el.shadowRoot!.querySelector('sl-input[name="agent_key_header"]');
-    expect(header()).not.to.exist;
-    const mode = el.shadowRoot!.querySelector(
-      'sl-select[name="connection_mode"]'
-    )!;
-    mode.value = 'per_member';
-    mode.dispatchEvent(new Event('sl-change'));
-    await el.updateComplete;
-    expect(header()!.value).to.equal('Authorization');
-    header()!.value = 'X-API-Key';
-    header()!.dispatchEvent(new Event('sl-input'));
-    await el.handleSave();
-    expect(
-      requests.find(
-        (r) => r.method === 'POST' && r.url.endsWith('/mcp-servers')
-      )?.body.agent_key_header
-    ).to.equal('X-API-Key');
+    expect(el.shadowRoot!.querySelector('sl-option[value="per_member"]')).to.be
+      .null;
+    expect(el.shadowRoot!.querySelector('sl-option[value="shared"]')).to.exist;
   });
 
   it('saves the selected tool layout and member connection mode together', async () => {
     const el = await form();
+    el.canManageConnections = true;
     (el as any).existingServers = [
       { name: TOKEN_SERVER.name, url: TOKEN_SERVER.url },
     ];

@@ -1,6 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateUserProfileCache } from '../../api';
+import { toolSetRequest } from '../../services/tool-sets';
 import type { PreloopDeployWizard } from '../../components/preloop-deploy-wizard';
 import type { MCPSetupDialog } from '../../components/mcp-setup-dialog';
 import type { ToolsView } from './tools-view';
@@ -23,6 +24,7 @@ describe('Classic Tools → Connect an agent', () => {
     permissions: ['manage_own_agents', 'manage_account'],
   };
   let sets: (typeof documents)[];
+  let callerReads: number;
   let callers: (typeof owner)[];
   let user: typeof profile;
   let identity: () => Promise<Response>;
@@ -35,6 +37,7 @@ describe('Classic Tools → Connect an agent', () => {
     sets = [documents];
     user = profile;
     identity = async () => Response.json(user);
+    callerReads = 0;
     callers = [owner];
     catalogue = true;
     choices = async () => Response.json(sets);
@@ -48,7 +51,10 @@ describe('Classic Tools → Connect an agent', () => {
       if (url.endsWith('/auth/users/me')) return identity();
       if (url.endsWith('/tool-sets/mine'))
         return Response.json({ can_manage: true, assignments: [] });
-      if (url.endsWith('/tool-sets/callers')) return Response.json(callers);
+      if (url.endsWith('/tool-sets/callers')) {
+        callerReads++;
+        return Response.json(callers);
+      }
       if (url.endsWith('/tool-sets')) return choices();
       if (url.endsWith('/tools/summary'))
         return catalogue
@@ -210,6 +216,28 @@ describe('Classic Tools → Connect an agent', () => {
       'value',
       owner.id
     );
+    expect(primary(root).disabled).to.be.true;
+  });
+
+  it('does not join an older in-flight tool set read at submit', async () => {
+    const wizard = await custom(await selectDocuments());
+    const root = wizard.shadowRoot!;
+    await chooseOwner(wizard);
+    await waitUntil(() => !primary(root).disabled);
+    let release!: (response: Response) => void;
+    choices = () => new Promise((resolve) => (release = resolve));
+    const previous = toolSetRequest();
+    await waitUntil(() => !!release);
+    choices = async () => Response.json([{ ...documents, id: 'replacement' }]);
+    const reads = callerReads;
+    primary(root).click();
+    await waitUntil(() => callerReads > reads);
+    release(Response.json([documents]));
+    await previous;
+    await waitUntil(
+      () => !!requests.length || !!root.querySelector('[role=alert]')
+    );
+    expect(requests).to.be.empty;
     expect(primary(root).disabled).to.be.true;
   });
 

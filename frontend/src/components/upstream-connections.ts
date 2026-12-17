@@ -137,209 +137,40 @@ export class UpstreamConnections extends LitElement {
     );
   }
 
-  static styles = [
-    unsafeCSS(consoleStyles),
-    css`
-      :host {
-        display: block;
-      }
-      .summary {
-        display: inline-flex;
-        flex-wrap: wrap;
-        gap: var(--sl-spacing-x-small);
-        align-items: center;
-      }
-      section {
-        border: 1px solid var(--console-hairline);
-        border-radius: 8px;
-        padding: 1rem;
-        margin: 1rem 0;
-      }
-      h2 {
-        margin: 0 0 0.75rem;
-        font-size: 1.1rem;
-      }
-      .row {
-        display: flex;
-        align-items: center;
-        gap: 0.75rem;
-        flex-wrap: wrap;
-        padding: 0.55rem 0;
-      }
-      .title {
-        flex: 1;
-        min-width: 9rem;
-      }
-      small {
-        display: block;
-        color: var(--console-meta-color);
-      }
-      label {
-        display: grid;
-        gap: 0.25rem;
-      }
-      input,
-      select {
-        font: inherit;
-        color: inherit;
-        background: var(--sl-input-background-color);
-        border: 1px solid var(--console-hairline);
-        border-radius: 4px;
-        padding: 0.4rem;
-      }
-      .methods {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.75rem 1.5rem;
-        width: 100%;
-        border: 0;
-        margin: 0;
-        padding: 0;
-      }
-      .methods label {
-        display: flex;
-        align-items: center;
-        cursor: pointer;
-      }
-      .methods input {
-        margin: 0 0.25rem 0 0;
-        accent-color: var(--sl-color-primary-600);
-      }
-      form small {
-        width: 100%;
-      }
-      .machine {
-        border-top: 1px solid var(--console-hairline);
-        padding: 0.8rem 0;
-        overflow-wrap: anywhere;
-      }
-      a {
-        color: var(--sl-color-primary-600);
-      }
-      .actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.45rem;
-      }
-      .last {
-        min-width: 8rem;
-      }
-      @media (min-width: 965px) {
-        .machine {
-          display: grid;
-          grid-template-columns: minmax(9rem, 1fr) 9rem 10rem minmax(0, 22rem);
-        }
-        .machine.roster {
-          grid-template-columns: minmax(9rem, 1fr) 9rem 10rem;
-        }
-        .actions {
-          justify-content: flex-end;
-        }
-      }
-      .machine:focus-visible {
-        outline: 2px solid var(--sl-color-primary-600);
-      }
-      @media (max-width: 640px) {
-        .machine .title,
-        .actions {
-          flex-basis: 100%;
-        }
-        table,
-        tbody,
-        tr,
-        td {
-          display: block;
-        }
-        tr {
-          border-top: 1px solid var(--console-hairline);
-        }
-        thead {
-          display: none;
-        }
-      }
-      table {
-        width: 100%;
-        text-align: left;
-        font-size: 0.9rem;
-      }
-      th,
-      td {
-        padding: 0.4rem;
-      }
-      [role='alert'] {
-        color: var(--sl-color-danger-600);
-      }
-    `,
-  ];
-
-  private readonly refreshTarget = (): void => {
-    const target = new URLSearchParams(location.search).get('assign');
-    if (
-      this.principalId &&
-      target &&
-      !this.busy &&
-      !this.loading &&
-      !this.editing &&
-      !this.rows.some((row) => row.server_id === target)
-    )
-      void this.load();
-  };
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    window.addEventListener('focus', this.refreshTarget);
-  }
-
-  disconnectedCallback(): void {
-    window.removeEventListener('focus', this.refreshTarget);
-    super.disconnectedCallback();
-  }
-
   protected willUpdate(changed: PropertyValues<this>): void {
-    if (this.summary) {
-      if (
-        changed.has('summary') &&
-        changed.get('summary')?.id !== this.summary.id
-      ) {
-        this.editing = '';
-        this.error = '';
-      }
-      return;
-    }
+    // A detail render can wrap the same server in a new array. A fresh
+    // server record, even with unchanged status, must recheck the identity.
+    const previous = changed.get('inventory');
+    const refreshed =
+      changed.has('inventory') &&
+      (previous?.length !== this.inventory?.length ||
+        this.inventory?.some((server, i) => server !== previous?.[i]));
     if (
-      changed.has('serverId') ||
-      changed.has('principalId') ||
-      changed.has('kind') ||
-      (changed.has('inventory') && this.inventoryChanged())
-    ) {
-      this.editing = '';
-      this.rows = [];
-      this.admin = false;
-      void this.load();
-    }
+      !changed.has('summary') &&
+      !changed.has('serverId') &&
+      !changed.has('principalId') &&
+      !changed.has('kind') &&
+      !refreshed
+    )
+      return;
+
+    ++this.generation;
+    this.clearRows();
+    this.error = '';
+    this.busy = false;
+    if (!this.summary) void this.load();
   }
 
-  /** Refresh open panels after a mode switch or a sign-in on another card. */
-  private inventoryChanged(): boolean {
-    const servers = this.inventory?.filter(
-      (s) => s.connection_mode === 'per_member' && s.status !== 'disabled'
-    );
-    if (!servers) return false;
-    const rows = new Map(this.rows.map((row) => [row.server_id, row]));
-    return (
-      servers.length !== rows.size ||
-      servers.some((server) => {
-        const row = rows.get(server.id);
-        return (
-          !row ||
-          row.state !== server.member_connection_state ||
-          (row.sign_in_error ?? null) !==
-            (server.member_sign_in_error ?? null) ||
-          row.name !== server.name ||
-          row.auth_type !== server.auth_type
-        );
-      })
-    );
+  private clearRows(): void {
+    this.rows = [];
+    this.members = {};
+    this.assigned = {};
+    this.editing = '';
+    this.choice = '';
+  }
+
+  private current(generation: number): boolean {
+    return this.isConnected && generation === this.generation;
   }
 
   private path(row: SignInTarget): string {
@@ -348,12 +179,11 @@ export class UpstreamConnections extends LitElement {
     );
   }
 
-  private async load(scroll = true): Promise<void> {
-    const generation = ++this.generation;
-    this.loading = true;
-    this.error = '';
+  private async load(): Promise<void> {
+    const generation = this.generation;
     try {
       const all: Connection[] = await request('');
+      if (!this.current(generation)) return;
       const rows = all.filter(
         (r) =>
           (!this.serverId || r.server_id === this.serverId) &&
@@ -371,11 +201,11 @@ export class UpstreamConnections extends LitElement {
             members[row.server_id] = await request(
               '/' + row.server_id + '/members'
             );
-          if (this.principalId)
+          if (this.principalId && this.current(generation))
             assigned[row.server_id] = await request(this.path(row));
         })
       );
-      if (generation !== this.generation) return;
+      if (!this.current(generation)) return;
       this.error = '';
       this.rows = rows;
       this.machines = machines;
@@ -390,11 +220,10 @@ export class UpstreamConnections extends LitElement {
         const id = params.get('assign');
         if (id && rows.some((row) => row.server_id === id)) {
           await this.updateComplete;
-          const element = this.renderRoot.querySelector<HTMLElement>(
-            `[data-server="${CSS.escape(id)}"]`
-          );
-          element?.focus({ preventScroll: true });
-          element?.scrollIntoView({ block: 'center' });
+          if (!this.current(generation)) return;
+          this.renderRoot
+            .querySelector(`[data-server="${CSS.escape(id)}"]`)
+            ?.scrollIntoView({ block: 'center' });
         }
       }
       if (
@@ -403,51 +232,62 @@ export class UpstreamConnections extends LitElement {
         rows.some((r) => r.server_id === target)
       ) {
         await this.updateComplete;
+        if (!this.current(generation)) return;
         this.scrollIntoView({ block: 'center' });
       }
     } catch (e) {
-      if (generation === this.generation) {
-        this.loading = false;
-        this.error = (e as Error).message;
-      }
+      if (!this.current(generation)) return;
+      this.clearRows();
+      this.error = (e as Error).message;
     }
   }
 
   private async act(work: () => Promise<unknown>): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || !this.isConnected) return;
+    const generation = this.generation;
+    const previous = this.summary
+      ? [this.summary.id]
+      : this.rows.map((row) => row.server_id);
     this.busy = true;
     this.error = '';
     try {
       await work();
+      if (!this.current(generation)) return;
       this.editing = '';
       if (this.principalId)
         showToast('Connection settings updated.', 'success');
       await this.load();
-      if (!this.principalId && !this.error) {
+      if (this.current(generation) && !this.principalId) {
+        // A removed row or refused refresh cannot leave a previous grant
+        // on the card. Only invalidate servers this panel represented.
+        const states = new Map(
+          this.rows.map((row) => [row.server_id, row.state])
+        );
         this.dispatchEvent(
           new CustomEvent('member-connections-changed', {
             bubbles: true,
             composed: true,
-            detail: this.rows.map(({ server_id, state, sign_in_error }) => ({
+            detail: previous.map((server_id) => ({
               server_id,
-              state,
-              sign_in_error,
+              state: states.get(server_id) ?? null,
             })),
           })
         );
       }
     } catch (e) {
-      this.error = (e as Error).message;
+      if (this.current(generation)) this.error = (e as Error).message;
     } finally {
-      this.busy = false;
+      if (this.current(generation)) this.busy = false;
     }
   }
 
   private async oauth(row: SignInTarget, scope: string): Promise<void> {
+    const generation = this.generation;
     const { authorize_token } = await request(
       scope + '/authorize-token',
       'POST'
     );
+    if (!this.current(generation)) return;
     location.assign(
       REST_API_PREFIX +
         '/mcp-servers/' +
@@ -458,19 +298,33 @@ export class UpstreamConnections extends LitElement {
   }
 
   private save(row: SignInTarget, form: HTMLFormElement): Promise<void> {
+    if (
+      !form.isConnected ||
+      this.editing !== row.server_id ||
+      !form.checkValidity()
+    )
+      return Promise.resolve();
     const data = new FormData(form);
     const token = data.get('token');
     const signIn = data.get('method') === 'oauth';
     const secret = form.querySelector<HTMLInputElement>('input[name="token"]');
     if (secret) secret.value = '';
     if (this.principalId) {
+      const generation = this.generation;
+      const path = this.path(row);
+      const mode = this.choice;
       return this.act(async () => {
-        await request(this.path(row), 'PUT', {
-          mode: this.choice,
+        await request(path, 'PUT', {
+          mode,
           user_id: data.get('user_id'),
           token,
         });
-        if (signIn) await this.oauth(row, this.path(row));
+        if (
+          this.current(generation) &&
+          mode === 'service' &&
+          row.auth_type === 'oauth'
+        )
+          await this.oauth(row, path);
       });
     }
     return this.act(() =>
@@ -538,8 +392,8 @@ export class UpstreamConnections extends LitElement {
         this.principalId && this.choice === 'member'
           ? html`<label
               >Member<select name="user_id" required>
-                <option value="">Choose a member</option>
-                ${this.members[row.server_id]?.map((m) => html`<option value=${m.user_id}>${m.username}</option>`)}
+                <option value="" disabled selected>Choose a member</option>
+                ${this.members[row.server_id]?.map((m) => html`<option value=${m.user_id} .selected=${m.user_id === this.assigned[row.server_id]?.user_id}>${m.username}</option>`)}
               </select></label
             >`
           : nothing
@@ -745,12 +599,13 @@ export class UpstreamConnections extends LitElement {
   }
 
   private renderSummary(server: MCPServer): TemplateResult {
+    if (server.member_connection_state == null || server.is_shared)
+      return html`<span role="status">Unavailable</span>`;
     const row: SignInTarget = {
       server_id: server.id,
       name: server.name,
       auth_type: server.auth_type,
-      state: server.member_connection_state ?? 'disconnected',
-      sign_in_error: server.member_sign_in_error,
+      state: server.member_connection_state,
     };
     const member = memberConnection(row.state, row.sign_in_error);
     return html`<span

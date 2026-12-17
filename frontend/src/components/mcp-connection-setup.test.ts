@@ -240,6 +240,25 @@ describe('MCP connection setup', () => {
     expect(copy(el)).to.be.null;
   });
 
+  for (const change of ['server', 'member', 'inventory']) {
+    it(`closes the old personal panel on a change of ${change}`, async () => {
+      const el = await mount(user, {
+        ...server,
+        connection_mode: 'per_member',
+        member_connection_state: 'connected',
+      });
+      button(el, 'Manage my provider sign-in')!.click();
+      await el.updateComplete;
+      const panel = () => el.shadowRoot!.querySelector('upstream-connections');
+      expect(panel()).to.exist;
+      if (change === 'server') el.serverId = 'other';
+      if (change === 'member') el.user = { ...user, id: 'other' };
+      if (change === 'inventory') el.inventoryReady = false;
+      await el.updateComplete;
+      expect(panel()).to.be.null;
+    });
+  }
+
   it('can retry without waiting for the abandoned callback to expire', async () => {
     const el = await mount(
       user,
