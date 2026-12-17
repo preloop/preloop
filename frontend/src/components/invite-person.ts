@@ -54,7 +54,7 @@ function inviteRole(roles: Role[], choice: RoleChoice): Role | undefined {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const STEPS = ['Person', 'Tools', 'Review', 'Verify'] as const;
 export const NO_TOOLS = 'none';
 
@@ -120,6 +120,11 @@ export class InvitePerson extends LitElement {
   @property({ attribute: false }) initialEmail?: string;
   @property({ attribute: false }) handoffPermission?: string;
   @property({ attribute: false }) handoffStep?: string;
+  /**
+   * One person of a prepared list. Like a handoff, an unclear send result
+   * stops here (`invite-person-uncertain`) and is never retried.
+   */
+  @property({ type: Boolean }) queued = false;
   @state() private uncertain = false;
   @state() private roleChosen = false;
   @state() private step = 0;
@@ -447,14 +452,12 @@ export class InvitePerson extends LitElement {
       });
       const body = await response.json().catch(() => ({}));
       if (
-        this.handoffStep &&
+        (this.handoffStep || this.queued) &&
         (response.status >= 500 ||
           (response.ok &&
             (!body.id || !body.email || body.status !== 'pending')))
       ) {
-        this.uncertain = true;
-        this.sendError =
-          'Could not confirm the invitation. Check People before sending another.';
+        this.markUncertain();
         return;
       }
       if (!response.ok) {
@@ -474,12 +477,26 @@ export class InvitePerson extends LitElement {
         })
       );
     } catch {
-      this.uncertain = !!this.handoffStep;
-      this.sendError =
-        'Could not confirm the invitation. Check People before sending another.';
+      if (this.handoffStep || this.queued) this.markUncertain();
+      else
+        this.sendError =
+          'Could not confirm the invitation. Check People before sending another.';
     } finally {
       this.sending = false;
     }
+  }
+
+  private markUncertain(): void {
+    this.uncertain = true;
+    this.sendError =
+      'Could not confirm the invitation. Check People before sending another.';
+    this.dispatchEvent(
+      new CustomEvent('invite-person-uncertain', {
+        detail: { email: this.email },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   private async resend(): Promise<void> {

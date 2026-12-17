@@ -1,0 +1,299 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import type { InvitePerson } from './invite-person';
+import { InviteSeveral, MAX_ADDRESSES, parseAddresses } from './invite-several';
+import './invite-several';
+
+const roles = [
+  {
+    id: 'r-exec',
+    name: 'executor',
+    description: null,
+    is_system_role: true,
+    permissions: ['view_tools'],
+  },
+];
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status });
+}
+
+/** Offline replies only. `send` decides each POST /invitations reply. */
+function stubApi(
+  send: (body: { email: string }) => Promise<Response> | Response = (b) =>
+    json(
+      { id: 'inv', email: b.email, status: 'pending', email_sent: true },
+      201
+    )
+) {
+  const posts: { email: string; role_ids?: string[]; team_ids?: string[] }[] =
+    [];
+  sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+    const url = String(input);
+    if (init?.method === 'POST' && url.endsWith('/invitations')) {
+      const body = JSON.parse(init.body as string);
+      posts.push(body);
+      return send(body);
+    }
+    if (url.includes('/effective-access/preview'))
+      return json({
+        scope: 'proposed',
+        outcome: 'blocked',
+        controlling: null,
+        credential: null,
+        signin: [],
+        if_signed_in: null,
+        assignments: [],
+        stages: [],
+        unknowns: [],
+        approval_route: null,
+      });
+    if (url.includes('/effective-access/choices'))
+      return json({ subjects: [], tools: [] });
+    if (url.includes('/effective-access/schema'))
+      return json({ fields: [], revision: 's', additional: false });
+    if (url.includes('/effective-access/samples')) return json({ samples: [] });
+    if (url.includes('/features')) return json({ features: { rbac: true } });
+    if (url.includes('/roles')) return json({ roles, total: 1 });
+    if (url.includes('/teams'))
+      return json({ teams: [{ id: 't-1', name: 'Support' }], total: 1 });
+    if (url.includes('/tool-sets')) return json([]);
+    if (url.includes('/approval-workflows')) return json([]);
+    return json({});
+  });
+  return posts;
+}
+
+const root = (el: InviteSeveral) => el.shadowRoot!;
+const person = (el: InviteSeveral) =>
+  root(el).querySelector<InvitePerson>('invite-person')!;
+const p = (el: InviteSeveral) => person(el).shadowRoot!;
+const primaryOf = (r: ShadowRoot) =>
+  r.querySelector<HTMLElement>('sl-button[variant="primary"]')!;
+const text = (r: ShadowRoot) => r.textContent!.replace(/\s+/g, ' ');
+
+async function enter(el: InviteSeveral, value: string): Promise<void> {
+  const area = root(el).querySelector('textarea')!;
+  area.value = value;
+  area.dispatchEvent(new Event('input'));
+  primaryOf(root(el)).click();
+  await el.updateComplete;
+}
+
+async function startReview(el: InviteSeveral): Promise<void> {
+  primaryOf(root(el)).click();
+  await el.updateComplete;
+  await waitUntil(() => person(el).open);
+  await waitUntil(() => text(p(el)).includes('More options'));
+}
+
+/** Drive one person through Person, Tools, Review and Send invite. */
+async function sendOne(el: InviteSeveral): Promise<void> {
+  const pr = p(el);
+  // Nothing is carried from the last person: the role must be chosen.
+  primaryOf(pr).click();
+  await person(el).updateComplete;
+  expect(text(pr)).to.contain('Choose a role.');
+  [...pr.querySelectorAll<HTMLLabelElement>('label.choice')]
+    .find((l) => l.textContent!.trim().startsWith('Member'))!
+    .querySelector('input')!
+    .click();
+  await person(el).updateComplete;
+  primaryOf(pr).click();
+  await person(el).updateComplete;
+  expect(
+    pr.querySelector<HTMLInputElement>('input[name="set"]:checked')
+  ).to.equal(null);
+  pr.querySelector<HTMLInputElement>('input[name="set"]')!.click();
+  await person(el).updateComplete;
+  primaryOf(pr).click();
+  await person(el).updateComplete;
+  await waitUntil(() => !primaryOf(pr).hasAttribute('disabled'));
+  primaryOf(pr).click();
+}
+
+describe('invite-several', () => {
+  afterEach(() => {
+    sinon.restore();
+    localStorage.removeItem('accessToken');
+  });
+
+  it('separates valid, invalid and repeated addresses', () => {
+    const parsed = parseAddresses(
+      'a@example.com, not-an-address\nB@example.com;a@EXAMPLE.com'
+    );
+    expect(parsed.valid).to.deep.equal(['a@example.com', 'B@example.com']);
+    expect(parsed.invalid).to.deep.equal(['not-an-address']);
+    expect(parsed.duplicate).to.deep.equal(['a@EXAMPLE.com']);
+    const many = Array.from(
+      { length: MAX_ADDRESSES + 1 },
+      (_, i) => `p${i}@example.com`
+    ).join(' ');
+    expect(parseAddresses(many).tooMany).to.equal(true);
+  });
+
+  it('confirms each person on their own and sends one request each', async () => {
+    localStorage.setItem('accessToken', 'local');
+    const posts = stubApi();
+    const sent = sinon.spy();
+    const el = await fixture<InviteSeveral>(
+      html`<invite-several @invite-person-sent=${sent}></invite-several>`
+    );
+    el.open = true;
+    await waitUntil(
+      () => root(el).activeElement?.tagName === 'TEXTAREA',
+      'the address field takes focus on open'
+    );
+    await enter(el, 'not-valid');
+    expect(text(root(el))).to.contain('Enter at least one valid address.');
+    await enter(el, 'one@example.com\nbad\ntwo@example.com\nONE@example.com');
+    expect(text(root(el))).to.contain('2 to review · 0 sent');
+    expect(text(root(el))).to.contain('Not valid, left out: bad');
+    expect(text(root(el))).to.contain(
+      'Listed twice, left out: ONE@example.com'
+    );
+    expect(posts).to.have.length(0);
+
+    await startReview(el);
+    expect(
+      p(el).querySelector<HTMLInputElement>('input[type="email"]')!.value
+    ).to.equal('one@example.com');
+    expect(posts).to.have.length(0);
+    await sendOne(el);
+    await waitUntil(() => text(p(el)).includes('Step 4 of 4'));
+    primaryOf(p(el)).click();
+    await waitUntil(() => !person(el).open);
+    await el.updateComplete;
+    expect(text(root(el))).to.contain('1 to review · 1 sent');
+    expect(sent.callCount).to.equal(1);
+
+    await startReview(el);
+    expect(
+      p(el).querySelector<HTMLInputElement>('input[type="email"]')!.value
+    ).to.equal('two@example.com');
+    await sendOne(el);
+    await waitUntil(() => text(p(el)).includes('Step 4 of 4'));
+    expect(posts.map((b) => b.email)).to.deep.equal([
+      'one@example.com',
+      'two@example.com',
+    ]);
+    primaryOf(p(el)).click();
+    await waitUntil(() => !person(el).open);
+    await el.updateComplete;
+    expect(text(root(el))).to.contain('0 to review · 2 sent');
+    expect(primaryOf(root(el)).textContent!.trim()).to.equal('Done');
+  });
+
+  it('stops on an unclear result and never sends that person again', async () => {
+    localStorage.setItem('accessToken', 'local');
+    const posts = stubApi(() => json({ detail: 'upstream' }, 502));
+    const el = await fixture<InviteSeveral>(
+      html`<invite-several open></invite-several>`
+    );
+    await enter(el, 'one@example.com two@example.com');
+    await startReview(el);
+    await sendOne(el);
+    await waitUntil(() =>
+      text(p(el)).includes('Could not confirm the invitation')
+    );
+    expect(primaryOf(p(el)).hasAttribute('disabled')).to.equal(true);
+    await person(el).send();
+    expect(posts).to.have.length(1);
+    // Close the person dialog the way a person would.
+    p(el).querySelector('sl-dialog')!.hide();
+    await waitUntil(() => !person(el).open);
+    await el.updateComplete;
+    expect(text(root(el))).to.contain('1 to review · 0 sent · 1 not confirmed');
+    expect(text(root(el))).to.contain('Check People before continuing.');
+    expect(primaryOf(root(el)).hasAttribute('disabled')).to.equal(true);
+    await waitUntil(
+      () => root(el).activeElement?.classList.contains('reconcile') ?? false
+    );
+    root(el).querySelector<HTMLElement>('.reconcile')!.click();
+    await el.updateComplete;
+    expect(primaryOf(root(el)).hasAttribute('disabled')).to.equal(false);
+    expect(posts).to.have.length(1);
+  });
+
+  it('keeps a refused person as a draft that can be removed', async () => {
+    localStorage.setItem('accessToken', 'local');
+    stubApi(() => json({ detail: 'Could not send the invitation.' }, 400));
+    const el = await fixture<InviteSeveral>(
+      html`<invite-several open></invite-several>`
+    );
+    await enter(el, 'one@example.com two@example.com');
+    await startReview(el);
+    await sendOne(el);
+    await waitUntil(() => text(p(el)).includes('Could not send'));
+    p(el).querySelector('sl-dialog')!.hide();
+    await waitUntil(() => !person(el).open);
+    await el.updateComplete;
+    expect(text(root(el))).to.contain('Not sent');
+    expect(text(root(el))).to.contain('2 to review · 0 sent');
+    const drop = [...root(el).querySelectorAll<HTMLElement>('sl-button')].find(
+      (b) => b.textContent!.trim() === 'Remove'
+    )!;
+    drop.click();
+    await el.updateComplete;
+    expect(text(root(el))).to.contain('1 to review');
+    expect(text(root(el))).to.not.contain('one@example.com');
+  });
+
+  it('carries only the remaining drafts into Edit and forgets all on close', async () => {
+    localStorage.setItem('accessToken', 'local');
+    stubApi();
+    const el = await fixture<InviteSeveral>(
+      html`<invite-several open></invite-several>`
+    );
+    await enter(el, 'one@example.com two@example.com bad');
+    [...root(el).querySelectorAll<HTMLElement>('sl-button')]
+      .find((b) => b.textContent!.trim() === 'Edit addresses')!
+      .click();
+    await el.updateComplete;
+    expect(root(el).querySelector('textarea')!.value).to.equal(
+      'one@example.com\ntwo@example.com'
+    );
+    el.open = false;
+    await el.updateComplete;
+    el.open = true;
+    await el.updateComplete;
+    expect(root(el).querySelector('textarea')!.value).to.equal('');
+  });
+
+  it('ignores a send that resolves after the list was closed', async () => {
+    localStorage.setItem('accessToken', 'local');
+    let release!: (r: Response) => void;
+    stubApi(
+      (b) =>
+        new Promise<Response>((resolve) => {
+          release = () =>
+            resolve(
+              json(
+                {
+                  id: 'i',
+                  email: b.email,
+                  status: 'pending',
+                  email_sent: true,
+                },
+                201
+              )
+            );
+        })
+    );
+    const el = await fixture<InviteSeveral>(
+      html`<invite-several open></invite-several>`
+    );
+    await enter(el, 'one@example.com');
+    await startReview(el);
+    await sendOne(el);
+    await waitUntil(() => release !== undefined);
+    el.open = false;
+    await el.updateComplete;
+    release(new Response());
+    await new Promise((r) => setTimeout(r, 50));
+    el.open = true;
+    await el.updateComplete;
+    expect(root(el).querySelector('textarea')).to.exist;
+    expect(root(el).querySelector('ul.drafts')).to.equal(null);
+  });
+});

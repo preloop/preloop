@@ -22,6 +22,14 @@ export function peopleShape(
       ? { label: 'Invite a person', href: '/console/people?dialog=invite' }
       : undefined,
     more: [
+      ...(hasPermission(permissions, 'invite_users')
+        ? [
+            {
+              label: 'Invite several people',
+              href: '/console/people?dialog=invite-several',
+            },
+          ]
+        : []),
       ...(hasPermission(permissions, 'manage_users')
         ? [
             {
