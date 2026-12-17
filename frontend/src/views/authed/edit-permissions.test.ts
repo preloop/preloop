@@ -20,6 +20,15 @@ const model = {
   model_kind: 'llm',
   is_default: false,
 };
+// A truthful price read for the model above. The detail view only offers a
+// price editor when the read is bound to the same model.
+const pricing = {
+  ai_model_id: model.id,
+  source: 'none',
+  price: {},
+  currency: 'USD',
+  fetch_supported: false,
+};
 const surfaces = [
   ['budget-policy-editor', 'Add limit'],
   ['team-budgets-panel', 'Add team budget'],
@@ -112,6 +121,8 @@ describe('Edit controls permission states', () => {
           error: null,
           models: [model],
           model,
+          modelId: model.id,
+          pricing,
           policies: [
             {
               id: 'policy-example',
@@ -342,7 +353,9 @@ describe('Endpoint permission regression guards', () => {
         c = cost as any,
         u = users as any;
       d.priceOverridesEnabled = true;
-      d.modelId = 'model-example';
+      d.modelId = model.id;
+      d.model = model;
+      d.pricing = pricing;
       expect(d.canEditPrice).to.equal(permissions.includes('edit_ai_models'));
       c.summary = {
         price_catalog: {
