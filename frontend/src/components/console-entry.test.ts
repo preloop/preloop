@@ -14,6 +14,7 @@ import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
 import { resetConsolePreferencesForTest } from '../utils/console-preferences';
 import { beginOverviewShell } from '../utils/overview-bootstrap';
 import { AppHeader } from './app-header';
+import { consoleRouteLoaders } from './console-route-loaders';
 import './lit-app';
 
 const profile = (account = 'one'): Response =>
@@ -91,6 +92,8 @@ describe('console entry with the prerendered landing page', () => {
 
   afterEach(() => {
     fixtureCleanup();
+    router.setOutlet(null);
+    router.unsubscribe();
     sinon.restore();
     resetConsolePreferencesForTest();
     invalidateApiCaches();
@@ -99,9 +102,13 @@ describe('console entry with the prerendered landing page', () => {
     history.replaceState(null, '', start);
   });
 
-  async function enter(url = '/console?range=7d#home'): Promise<void> {
+  /** Mount without waiting for a profile or refresh deliberately held by a test. */
+  async function beginEntry(
+    url = '/console?range=7d#home'
+  ): Promise<{ rendered: Promise<void> }> {
     history.replaceState(null, '', url);
     const check = sinon.spy(AppHeader.prototype, 'checkAuth');
+    const install = sinon.spy(router, 'setRoutes');
     // The slotted landing view upgrades before lit-app in the built document.
     const landing = await fixture(
       html`<landing-view><div slot="hero-title">Example</div></landing-view>`
@@ -111,6 +118,22 @@ describe('console entry with the prerendered landing page', () => {
     );
     expect(check.called).to.be.true;
     expect(check.firstCall.thisValue.isConnected).to.be.false;
+    // fixture() waits for LitApp's update, not the initial lazy navigation.
+    expect(install.calledOnce).to.be.true;
+    return { rendered: install.firstCall.returnValue };
+  }
+
+  async function enter(url?: string): Promise<void> {
+    const { rendered } = await beginEntry(url);
+    await rendered;
+  }
+
+  /** Keep the real keyboard navigation and wait for its imports before checking focus. */
+  async function pressEnter(): Promise<void> {
+    const render = sinon.spy(router, 'render');
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => render.called, 'Enter starts navigation');
+    await render.firstCall.returnValue;
   }
 
   function expectSignOuts(posts: number, resets: number): void {
@@ -125,7 +148,7 @@ describe('console entry with the prerendered landing page', () => {
     );
     await sendKeys({ press: 'Tab' });
     expect(panel()!.shadowRoot!.activeElement?.localName).to.equal('sl-button');
-    await sendKeys({ press: 'Enter' });
+    await pressEnter();
     await waitUntil(
       () =>
         shell()?.querySelector('briefing-view')?.shadowRoot?.activeElement
@@ -186,6 +209,37 @@ describe('console entry with the prerendered landing page', () => {
     expect(read.callCount).to.equal(1);
   });
 
+  it('keeps a late Home import out of a replacement app', async () => {
+    await consoleRouteLoaders['console-shell']();
+    const delivery = Promise.withResolvers<void>();
+    const load = consoleRouteLoaders['briefing-view'];
+    const delayed = sinon
+      .stub(consoleRouteLoaders, 'briefing-view')
+      .callsFake(async () => {
+        await delivery.promise;
+        return load();
+      });
+    const { rendered } = await beginEntry();
+    const outgoing = app;
+    try {
+      await waitUntil(() => delayed.called, 'Home requested its module');
+      expect(!!shell()?.querySelector('briefing-view')).to.be.false;
+      outgoing.remove();
+      history.replaceState(null, '', '/login');
+      app = await fixture<HTMLElement>(html`<lit-app></lit-app>`);
+      await waitUntil(() => app.shadowRoot?.querySelector('main > login-view'));
+    } finally {
+      delivery.resolve();
+      await rendered;
+    }
+    expect(location.pathname).to.equal('/login');
+    expect(
+      app.shadowRoot!.querySelector('main')!.firstElementChild?.localName
+    ).to.equal('login-view');
+    expect(!!outgoing.shadowRoot!.querySelector('briefing-view')).to.be.false;
+    expect(currentConsoleSession() === null).to.be.true;
+  });
+
   for (const [reason, reply] of [
     ['unavailable', () => new Response(null, { status: 503 })],
     [
@@ -240,6 +294,103 @@ describe('console entry with the prerendered landing page', () => {
   }
 
   for (const enabled of [true, false]) {
+    const leaf = enabled ? 'briefing-view' : 'dashboard-view';
+
+    async function enterVerifiedHome(): Promise<void> {
+      modern = enabled;
+      await enter();
+      // The shell's banner reads usage after the overview manifest. On an
+      // empty classic account the welcome wizard also reads the cached profile.
+      // Let both start under the original identity before replacing it.
+      await waitUntil(
+        () =>
+          attempts('GET /api/v1/billing/nudges') > 0 &&
+          shell()
+            ?.querySelector(leaf)
+            ?.shadowRoot?.querySelector(
+              enabled ? 'h1' : 'preloop-deploy-wizard'
+            ),
+        `${leaf} rendered for the original account`
+      );
+      expect(read.callCount).to.equal(1);
+    }
+
+    it(`disconnects Home while verifying another account, switch ${enabled}`, async () => {
+      await enterVerifiedHome();
+      const previous = shell()!.firstElementChild!;
+      const cache = currentConsoleSession()!.cache;
+      const pending = Promise.withResolvers<Response>();
+      read.onSecondCall().returns(pending.promise);
+      requests.length = 0;
+      localStorage.setItem('accessToken', 'replacement');
+      window.dispatchEvent(new Event('auth-change'));
+      await waitUntil(() => read.callCount === 2);
+      expect(cache.disposed).to.be.true;
+      expect(previous.isConnected).to.be.false;
+      expect(currentConsoleSession() === null).to.be.true;
+      expect(privateReads()).to.eql([]);
+      pending.resolve(profile('two'));
+      await waitUntil(() => shell()?.querySelector(leaf));
+      expect(currentConsoleSession()?.cache.scope.account).to.equal('two');
+      expectSignOuts(0, 0);
+    });
+
+    it(`defers private reads on a cold protected route, switch ${enabled}`, async () => {
+      modern = enabled;
+      const target = '/console/settings/profile?from=home#account';
+      const pending = Promise.withResolvers<Response>();
+      read.onFirstCall().returns(pending.promise);
+      const { rendered } = await beginEntry(target);
+      await waitUntil(() => read.called);
+      expect(!!shell()?.firstElementChild).to.be.false;
+      pending.resolve(new Response(null, { status: 503 }));
+      await rendered;
+      await waitUntil(panel);
+      expect(privateReads()).to.eql([]);
+      expect(!!shell()?.firstElementChild).to.be.false;
+      expect(currentConsoleSession() === null).to.be.true;
+      expectSignOuts(0, 0);
+      await sendKeys({ press: 'Tab' });
+      await pressEnter();
+      await waitUntil(() => shell()?.querySelector('profile-view'));
+      expect(currentConsoleSession()?.enabled).to.equal(enabled);
+      expect(location.pathname + location.search + location.hash).to.equal(
+        target
+      );
+      expect(read.callCount).to.equal(2);
+      expectSignOuts(0, 0);
+    });
+
+    it(`retains a verified Home through a 503 and one recheck, switch ${enabled}`, async () => {
+      await enterVerifiedHome();
+      const page = shell()!.firstElementChild;
+      const cache = currentConsoleSession()!.cache;
+      read.onSecondCall().resolves(new Response(null, { status: 503 }));
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+        shouldClearNativeTimers: true,
+      });
+      try {
+        window.dispatchEvent(
+          new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+        );
+        await getUserProfile().catch(() => null);
+        await clock.tickAsync(999);
+        expect(read.callCount).to.equal(2);
+        expect(currentConsoleSession()?.cache === cache).to.be.true;
+        await clock.tickAsync(1);
+        expect(read.callCount).to.equal(3);
+        await clock.tickAsync(1000);
+        expect(read.callCount).to.equal(3);
+        expect(currentConsoleSession()?.cache === cache).to.be.true;
+        expect(shell()!.firstElementChild === page).to.be.true;
+        expect(panel()).not.to.exist;
+        expectSignOuts(0, 0);
+      } finally {
+        clock.restore();
+      }
+    });
+
     it(
       'recovers once into the saved frame and keeps it warm, switch ' + enabled,
       async () => {
@@ -250,7 +401,6 @@ describe('console entry with the prerendered landing page', () => {
         const button = panel()!.shadowRoot!.querySelector('sl-button')!;
         button.click();
         button.click();
-        const leaf = modern ? 'briefing-view' : 'dashboard-view';
         await waitUntil(() => shell()?.querySelector(leaf), leaf, {
           timeout: 5000,
         });
@@ -353,7 +503,7 @@ describe('console entry with the prerendered landing page', () => {
             refresh.returns(delayed);
           } else read.onFirstCall().returns(delayed);
           read.callsFake(() => profile('two'));
-          await enter();
+          const { rendered } = await beginEntry();
           await waitUntil(() =>
             phase === 'refresh' ? refresh.called : read.called
           );
@@ -382,6 +532,7 @@ describe('console entry with the prerendered landing page', () => {
               Response.json({ access_token: 'old', refresh_token: 'old' })
             );
           await old;
+          await rendered;
           await waitUntil(() =>
             logout
               ? location.pathname === '/login'
@@ -429,13 +580,14 @@ describe('console entry with the prerendered landing page', () => {
       async () => {
         let finish!: (response: Response) => void;
         read.returns(new Promise<Response>((resolve) => (finish = resolve)));
-        await enter(path);
+        const { rendered } = await beginEntry(path);
         const button = document.createElement('button');
         app.parentElement!.appendChild(button);
         button.focus();
         finish(
           path === '/console' ? new Response(null, { status: 503 }) : profile()
         );
+        await rendered;
         await waitUntil(() => panel());
         await new Promise(requestAnimationFrame);
         expect(document.activeElement === button).to.be.true;

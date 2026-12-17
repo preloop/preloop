@@ -485,7 +485,7 @@ describe('console route transitions', () => {
       ).to.equal(1);
     }
     expect(
-      view.firstElementChild,
+      view.firstElementChild?.localName ?? null,
       `${how}: ${entry.tag} must not host another routed view`
     ).to.equal(null);
     if (!entry.atOutlet && !how.startsWith('first load')) {
@@ -520,7 +520,7 @@ describe('console route transitions', () => {
       );
     }
     if (entry.undefinedElement) {
-      expect(customElements.get(entry.tag)).to.equal(undefined);
+      expect(!!customElements.get(entry.tag)).to.be.false;
     } else {
       expect(view.matches(':defined'), `${how}: ${entry.tag} upgraded`).to.be
         .true;
@@ -601,7 +601,7 @@ describe('console route transitions', () => {
       'initial heading'
     );
     const initialHeader = deepest()!.shadowRoot!.querySelector('view-header')!;
-    expect(initialHeader.shadowRoot!.activeElement).to.equal(null);
+    expect(initialHeader.shadowRoot!.activeElement === null).to.be.true;
     expect(
       shell()
         ?.shadowRoot?.querySelector('.route-announcement')
@@ -612,10 +612,9 @@ describe('console route transitions', () => {
     // for every first import in series can exhaust the whole file's deadline.
     // Use only the installed routes for these destinations, including redirects.
     const loaders = new Set(
-      MATRIX.map(({ path, url }) => {
-        const chain = router.match(url ?? path)?.chain;
-        return chain?.[chain.length - 1]?.load;
-      })
+      MATRIX.map(
+        ({ path, url }) => router.match(url ?? path)?.chain.at(-1)?.load
+      )
     );
     await Promise.all([...loaders].map((load) => load?.()));
   });
@@ -711,7 +710,7 @@ describe('console route transitions', () => {
         'filtered list mounted directly',
         { timeout: 10000 }
       );
-      expect(shell()?.querySelector(normalTag)).to.equal(null);
+      expect(shell()!.querySelector(normalTag) === null).to.be.true;
       const requests = fetchStub
         .getCalls()
         .slice(before)
