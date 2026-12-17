@@ -26,7 +26,11 @@ from tests.services.test_mcp_outbound_protocol import Peer, install_peer
 def rpc(client: TestClient, path: str, bearer: str, label: str) -> dict[str, Any]:
     """Exercise tool exec or the MCP HTTP/set entry point with the same caller."""
     headers = {"Authorization": "Bearer " + bearer}
-    args = {"region": label}
+    args: dict[str, Any] = {"region": label}
+    name = "echo"
+    if path.endswith("/discovery"):
+        args = {"name": name, "arguments": args}
+        name = "call_tool"
     if path.startswith("/api"):
         response = client.post(path, headers=headers, json=args)
     else:
@@ -37,14 +41,14 @@ def rpc(client: TestClient, path: str, bearer: str, label: str) -> dict[str, Any
                 "Accept": "application/json, text/event-stream",
                 "MCP-Protocol-Version": LATEST_MODERN_VERSION,
                 "Mcp-Method": "tools/call",
-                "Mcp-Name": "echo",
+                "Mcp-Name": name,
             },
             json={
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
                 "params": {
-                    "name": "echo",
+                    "name": name,
                     "arguments": args,
                     "_meta": {
                         "io.modelcontextprotocol/protocolVersion": LATEST_MODERN_VERSION,
@@ -184,6 +188,7 @@ def test_authenticated_routes_never_use_discovery(
             for endpoint, token in [
                 ("/mcp", personal),
                 ("/mcp/v1/sets/example", personal),
+                ("/mcp/v1/sets/example/discovery", personal),
             ]:
                 result = rpc(client, endpoint, token, "missing")
                 assert (
@@ -209,6 +214,7 @@ def test_authenticated_routes_never_use_discovery(
                         ("/mcp/sets/example", personal, "B"),
                         ("/api/v1/tools/echo/exec", browser_b, "B"),
                         ("/mcp/v1", browser_a, "A"),
+                        ("/mcp/v1/sets/example/discovery", personal, "B"),
                     ]
                 ]
                 for future in futures:
@@ -221,6 +227,7 @@ def test_authenticated_routes_never_use_discovery(
             assert sorted(requests) == [
                 ("A", "Bearer A"),
                 ("A", "Bearer A"),
+                ("B", "Bearer B"),
                 ("B", "Bearer B"),
                 ("B", "Bearer B"),
             ]
@@ -242,7 +249,7 @@ def test_authenticated_routes_never_use_discovery(
                     f"/console/settings/api-keys/{key_id}?assign={server_id}"
                 )
                 assert "connect_url" not in details
-            assert len([r for r in peer.calls if r[0] == "tools/call"]) == 4
+            assert len([r for r in peer.calls if r[0] == "tools/call"]) == 5
             # Rotating discovery credentials leaves personal authority intact.
             assert (
                 client.put(

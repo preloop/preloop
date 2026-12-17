@@ -20,6 +20,7 @@ import { type MCPServer } from './mcp-server-card';
 import { DirectoryError, request, tabs, toolsStyles } from './tool-directory';
 import { setupState } from './tools-route';
 import './mcp-connection-setup';
+import './preloop-deploy-wizard';
 
 /** The key the old page used to come back to setup after provider sign-in. */
 export const SETUP_RESUME = 'preloop.tools.mcpSetup';
@@ -67,6 +68,16 @@ export class ConnectionSetupPage extends LitElement {
   @state() private denied = false;
   @state() private message = '';
   private controller?: AbortController;
+  private release?: () => void;
+
+  private watchSession(): void {
+    this.release?.();
+    this.release = this.session.cache.onDispose(() => {
+      this.controller?.abort();
+      this.user = this.access = null;
+      this.denied = true;
+    });
+  }
 
   private get params(): URLSearchParams {
     return new URL(this.address || location.href, location.href).searchParams;
@@ -77,7 +88,13 @@ export class ConnectionSetupPage extends LitElement {
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {
-    if (changed.has('session')) void this.read();
+    if (changed.has('session')) {
+      this.user = null;
+      this.access = null;
+      this.denied = false;
+      this.watchSession();
+      void this.read();
+    }
   }
 
   connectedCallback(): void {
@@ -96,10 +113,14 @@ export class ConnectionSetupPage extends LitElement {
         location.pathname + location.search
       );
     }
-    if (this.hasUpdated) void this.read();
+    if (this.hasUpdated) {
+      this.watchSession();
+      void this.read();
+    }
   }
 
   disconnectedCallback(): void {
+    this.release?.();
     this.controller?.abort();
     super.disconnectedCallback();
   }
@@ -148,7 +169,11 @@ export class ConnectionSetupPage extends LitElement {
           ...row,
           last_error: safeSetupError(row.last_error),
         }));
-      this.user = user;
+      const { account, effectivePerson } = this.session.cache.scope;
+      this.user =
+        user?.id === effectivePerson && user.account_id === account
+          ? user
+          : null;
       this.access = mine;
     } catch (error) {
       if (signal.aborted) return;
@@ -257,6 +282,8 @@ export class ConnectionSetupPage extends LitElement {
                   .servers=${this.servers}
                   .tools=${this.tools}
                   .serverId=${service}
+                  .canRegister=${this.session.enabled && this.can('manage_own_agents')}
+                  .memberAccess=${this.session.enabled ? this.access : undefined}
                   .inventoryReady=${this.ready}
                   .loading=${this.loading}
                   @setup-close=${this.close}

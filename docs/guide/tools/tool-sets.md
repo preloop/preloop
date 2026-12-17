@@ -7,7 +7,12 @@ A tool set groups tools from selected servers and can add its own rules. A suppo
 In the New UI, open **Tools → Tool sets**. Choose **Create tool set** or
 open a saved selection by name. Use **Who uses this tool set** to review
 an assignment. **Open Tool sets** in Connection setup leads to this directory.
-Use Back to return to the same service.
+Use Back to return to the same service. Expand an enabled set to copy its
+endpoint or choose **Connect an agent**. Turn on
+[Discovery mode](external-mcp.md#discovery-mode-for-agents) to use the
+same limit with on-demand tool search. In either interface, selecting
+**Custom agent or any MCP client** starts [managed registration](framework-agent.md)
+with the chosen set. An account administrator must confirm the assignment.
 
 In the Classic UI, use the tool set switcher.
 

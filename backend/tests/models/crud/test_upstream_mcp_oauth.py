@@ -1033,3 +1033,28 @@ def test_raw_shared_switch_preserves_oauth_grants(
         assert store.prepare(db, server_id).config["access_token"] == "discovery"
         current = store.prepare(db, server_id, connection_id=member.connection_id)
         assert current.config["access_token"] == "personal"
+
+
+def test_member_cannot_change_shared_transport(storage: tuple) -> None:
+    """Only account discovery can bind a corrected transport to the server."""
+    factory, (account_id, user_id, server_id) = storage
+    store = CRUDUpstreamMCPOAuth()
+    with factory() as db:
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(
+            db,
+            db_obj=server,
+            obj_in={"connection_mode": "per_member", "url": RESOURCE + "/"},
+        )
+        snapshot = store.member_setup(db, server_id, account_id, user_id)
+        with pytest.raises(OAuthContextError, match="administrator"):
+            store.begin(
+                db,
+                snapshot,
+                user_id=user_id,
+                state="state",
+                browser_nonce="nonce",
+                verifier="verifier",
+                config=CONFIG,
+                server_url=RESOURCE,
+            )

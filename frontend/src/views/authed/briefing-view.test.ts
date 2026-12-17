@@ -954,7 +954,7 @@ describe('Home in the new frame', () => {
           .withArgs(sinon.match(/agents\/connections\/setup/))
           .callsFake(async () =>
             json({
-              member: 'self',
+              member: cache.scope.effectivePerson,
               sets: [],
               bound: null,
               slug: null,
@@ -989,6 +989,13 @@ describe('Home in the new frame', () => {
         expect(
           dialog()!.shadowRoot!.querySelector('option[value=key]')
         ).to.equal(null);
+        const discovery =
+          dialog()!.shadowRoot!.querySelector<HTMLInputElement>('sl-switch')!;
+        expect(discovery.checked).to.be.false;
+        discovery.checked = true;
+        discovery.dispatchEvent(new Event('sl-change'));
+        expect(dialog()!.shadowRoot!.querySelector('[data-managed]')).to.be
+          .null;
         const reads = fetch
           .getCalls()
           .filter((c) => String(c.args[0]).includes('/agents/'));
@@ -1007,7 +1014,10 @@ describe('Home in the new frame', () => {
         view.onAfterEnter({
           searchParams: new URLSearchParams('dialog=connect'),
         });
-        await waitUntil(() => dialog());
+        await waitUntil(() => dialog()?.shadowRoot?.querySelector('sl-switch'));
+        expect(
+          dialog()!.shadowRoot!.querySelector('sl-switch')
+        ).to.have.property('checked', false);
         cache.dispose();
         await view.updateComplete;
         expect(dialog()).to.equal(null);

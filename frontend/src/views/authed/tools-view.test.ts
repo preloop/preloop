@@ -292,7 +292,7 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(root.textContent).to.include('Investigation');
     expect(root.textContent).to.include('Support');
     expect(root.querySelector('mcp-setup-dialog')).to.have.property(
-      'setSlug',
+      'inheritedSlug',
       'investigate'
     );
     expect(root.querySelector('tool-sets-panel')).to.be.null;
@@ -2289,7 +2289,96 @@ describe('ToolsView – tabs and toolbar', () => {
     }
   });
 
+  it('keeps guided Classic discovery and managed setup on the verified selection', async () => {
+    const reply = (path: string, value: unknown): void => {
+      fetchStub
+        .withArgs('/api/v1/' + path)
+        .callsFake(async () => Response.json(value));
+    };
+    reply('auth/users/me', {
+      id: 'member',
+      account_id: 'account',
+      permissions: ['view_tools', 'manage_own_agents', 'manage_account'],
+    });
+    reply('tool-sets/mine', { can_manage: true, assignments: [] });
+    reply('mcp-servers', [
+      { id: 'service', name: 'Service', status: 'active' },
+    ]);
+    reply('tools/summary', [
+      {
+        source: 'mcp',
+        source_id: 'service',
+        name: 'list_items',
+        is_enabled: true,
+      },
+    ]);
+    reply('tool-sets', [
+      {
+        id: 'selection',
+        name: 'Documents',
+        slug: 'docs',
+        enabled: true,
+        members: [{ mcp_server_id: 'service', tool_name: 'list_items' }],
+      },
+    ]);
+    reply('tool-sets/callers', []);
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !el['toolsContextLoading']);
+    el.shadowRoot!.querySelector<HTMLElement>('[data-mcp-setup]')!.click();
+    await el.updateComplete;
+    const root = el.shadowRoot!.querySelector(
+      'mcp-connection-setup'
+    )!.shadowRoot!;
+    const pick = async (value: string): Promise<void> => {
+      const selector = 'select:has(option[value="' + value + '"])';
+      await waitUntil(() => root.querySelector(selector));
+      const select = root.querySelector<HTMLSelectElement>(selector)!;
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    };
+    await pick('service');
+    await pick('docs');
+    await waitUntil(() => root.querySelector('sl-copy-button'));
+    const toggle = root.querySelector<HTMLInputElement>('sl-switch')!;
+    expect(toggle).to.exist;
+    expect(toggle.checked).to.be.false;
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('sl-change'));
+    const url = location.origin + '/mcp/v1/sets/docs/discovery';
+    await waitUntil(
+      () =>
+        root.querySelector<HTMLInputElement>('sl-copy-button')?.value === url
+    );
+    root.querySelector<HTMLElement>('[data-managed]')!.click();
+    await waitUntil(() =>
+      root
+        .querySelector('preloop-deploy-wizard')
+        ?.shadowRoot?.querySelector('section.notice')
+        ?.textContent?.includes(url)
+    );
+    expect(
+      fetchStub.getCalls().filter((c) => (c.args[1]?.method ?? 'GET') !== 'GET')
+    ).to.be.empty;
+  });
+
+  it('withholds Classic commands when assigned access cannot be verified', async () => {
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !el['toolsContextLoading']);
+    el['showSetupDialog'] = true;
+    await el.updateComplete;
+    const root = el.shadowRoot!.querySelector('mcp-setup-dialog')!.shadowRoot!;
+    expect(root.querySelector('[role=alert]')?.textContent).to.include(
+      'Could not verify'
+    );
+    expect(root.querySelector('sl-switch,sl-copy-button,sl-select')).to.be.null;
+  });
+
   it('connect an agent opens the setup dialog', async () => {
+    fetchStub
+      .withArgs('/api/v1/tool-sets/mine')
+      .callsFake(async () =>
+        Response.json({ can_manage: false, assignments: [] })
+      );
     const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
     await waitUntil(() => !(el as any).loading, 'Still loading');
     await el.updateComplete;
@@ -2306,6 +2395,7 @@ describe('ToolsView – tabs and toolbar', () => {
     const dialog = el.shadowRoot?.querySelector('mcp-setup-dialog');
     expect(dialog).to.exist;
     expect((dialog as any).open).to.equal(true);
+    await waitUntil(() => dialog?.shadowRoot?.querySelector('sl-switch'));
   });
 
   it('add MCP server opens the server form', async () => {
