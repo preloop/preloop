@@ -158,6 +158,16 @@ describe('inbox-needs-you on Home', () => {
       const el = await fixture<InboxNeedsYou>(
         html`<inbox-needs-you style=${`width: ${width}px`}></inbox-needs-you>`
       );
+      expect(el.hasAttribute('data-estimating')).to.equal(true);
+      expect(
+        el.shadowRoot!.querySelectorAll('[data-skeleton-row]')
+      ).to.have.length(3);
+      count.resolve();
+      await waitUntil(
+        () =>
+          el.shadowRoot!.querySelectorAll('article.decision[data-skeleton-row]')
+            .length === 3
+      );
       const before = el.offsetHeight;
       finish();
       await el.load();
