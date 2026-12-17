@@ -154,6 +154,15 @@ def test_authenticated_routes_never_use_discovery(
 
         personal_row, personal = issue("Personal", {"interactive_member_id": str(b.id)})
         machine, key = issue("Worker", {})
+        _, inventory_key = crud.crud_api_key.issue(
+            db,
+            obj_in={
+                "account_id": account_id,
+                "user_id": b.id,
+                "name": "Inventory",
+                "scopes": ["view_mcp_servers"],
+            },
+        )
         flow_row, flow = issue(
             "Flow", {"flow_execution_id": str(uuid4()), "allowed_mcp_tools": ["echo"]}
         )
@@ -178,7 +187,9 @@ def test_authenticated_routes_never_use_discovery(
             server_path = "/api/v1/mcp-servers/" + str(server_id)
             switch = {"connection_mode": "per_member"}
             assert client.put(server_path, headers=bh, json=switch).status_code == 403
-            assert client.put(server_path, headers=ah, json=switch).status_code == 200
+            switched = client.put(server_path, headers=ah, json=switch)
+            assert switched.status_code == 200
+            assert switched.json()["member_connection_state"] == "disconnected"
             assert (
                 client.put(
                     path + "/token", headers=kh, json={"token": "unwanted"}
@@ -202,10 +213,28 @@ def test_authenticated_routes_never_use_discovery(
                 client.put(path + "/token", headers=ah, json={"token": "A"}).status_code
                 == 204
             )
+            for headers, expected in [(ah, "connected"), (bh, "disconnected")]:
+                listed = client.get("/api/v1/mcp-servers", headers=headers).json()
+                detail = client.get(server_path, headers=headers).json()
+                for row in [
+                    next(s for s in listed if s["id"] == str(server_id)),
+                    detail,
+                ]:
+                    assert row["member_connection_state"] == expected
+                    assert row["connection_state"] is None
             assert (
                 client.put(path + "/token", headers=bh, json={"token": "B"}).status_code
                 == 204
             )
+            # The key owner is connected, but the key needs its own assignment.
+            inventory_headers = {"Authorization": "Bearer " + inventory_key}
+            for endpoint in ["/api/v1/mcp-servers", server_path]:
+                response = client.get(endpoint, headers=inventory_headers)
+                assert response.status_code == 200
+                data = response.json()
+                row = data[0] if isinstance(data, list) else data
+                assert row["id"] == str(server_id)
+                assert row["member_connection_state"] is None
             with ThreadPoolExecutor(4) as executor:
                 futures = [
                     executor.submit(rpc, client, endpoint, token, label)
@@ -268,6 +297,10 @@ def test_authenticated_routes_never_use_discovery(
                 == "upstream_reconnect_required"
             )
             assert not rpc(client, "/mcp", browser_a, "A")["isError"]
+            assert (
+                client.get(server_path, headers=bh).json()["member_connection_state"]
+                == "reconnect_required"
+            )
             assert (
                 client.put(path + "/token", headers=bh, json={"token": "B"}).status_code
                 == 204

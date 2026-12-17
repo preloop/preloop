@@ -4,6 +4,7 @@ import {
   fetchWithAuth,
   getMCPServers,
   getUserProfile,
+  invalidateUserProfileCache,
   scanMCPServer,
   type UserProfile,
 } from '../api';
@@ -14,14 +15,21 @@ import { Router } from '../router';
 import { assignmentBlocker, type MemberAccess } from '../services/tool-sets';
 import type { ToolWithRules } from './tools-editor-component';
 import { pageTitle } from '../utils/page-title';
-import { safeSetupError } from '../utils/mcp-sign-in';
+import { safeSetupError, signInFailure } from '../utils/mcp-sign-in';
 import {
   clearRuleSuggestions,
   pendingRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
 import type { McpConnectionSetup } from './mcp-connection-setup';
 import { type MCPServer } from './mcp-server-card';
-import { DirectoryError, request, tabs, toolsStyles } from './tool-directory';
+import {
+  DirectoryError,
+  invalidateTools,
+  request,
+  tabs,
+  toolsStyles,
+  withMemberStates,
+} from './tool-directory';
 import {
   serviceQuery,
   setupHref,
@@ -42,7 +50,10 @@ function go(path: string): void {
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-function remember(value: string | null, session?: ConsoleSession): void {
+export function rememberSetup(
+  value: string | null,
+  session?: ConsoleSession
+): void {
   try {
     // Keep the Classic kind:id prefix. New also checks the initiating scope.
     if (value && session)
@@ -83,6 +94,7 @@ export class ConnectionSetupPage extends LitElement {
   @state() private message = '';
   private controller?: AbortController;
   private release?: () => void;
+  private consumedAddress = '';
 
   private watchSession(): void {
     this.release?.();
@@ -112,20 +124,27 @@ export class ConnectionSetupPage extends LitElement {
       this.ready = false;
       this.watchSession();
     }
+    const address = new URL(this.address || location.href, location.href);
+    if (!changed.has('session') && address.href === this.consumedAddress)
+      return;
+    this.consumedAddress = '';
     this.message = '';
-    const result = new URLSearchParams(location.hash.slice(1)).get('setup_mcp');
+    const hash = new URLSearchParams(location.hash.slice(1));
+    const result = hash.get('setup_mcp');
     if (result) {
       this.message =
         result === 'discovery'
           ? 'Discovery sign-in completed. Check your own provider sign-in separately.'
           : result === 'success'
             ? 'Provider sign-in completed. Check the last scan before making a call.'
-            : 'Provider sign-in did not finish. Choose the service and try again.';
-      history.replaceState(
-        history.state,
-        '',
-        location.pathname + location.search
-      );
+            : 'Provider sign-in did not finish. ' + signInFailure(hash);
+      for (const key of ['setup_mcp', 'server', 'api_key', 'stage', 'reason'])
+        hash.delete(key);
+      const url = new URL(location.href);
+      url.hash = hash.toString();
+      this.consumedAddress = url.href;
+      history.replaceState(history.state, '', url);
+      invalidateTools(this.session.cache);
     }
     if (changed.has('session') || result) void this.read();
   }
@@ -156,7 +175,9 @@ export class ConnectionSetupPage extends LitElement {
       this.loading = false;
       return;
     }
+    if (this.user) invalidateUserProfileCache();
     this.failed = false;
+    this.ready = false;
     this.loading = true;
     const cached = this.session.cache.read(
       { resource: summary },
@@ -191,16 +212,23 @@ export class ConnectionSetupPage extends LitElement {
         this.servers = [];
         return;
       }
+      const resolved =
+        user && !user.enroll_only && user.account_id === account && servers
+          ? await withMemberStates(servers, signal)
+          : [];
+      if (signal.aborted || this.session.cache.disposed) return;
       this.tools = tools;
       this.ready = servers !== null;
-      this.servers = (servers ?? [])
+      this.servers = resolved
         .filter((row: MCPServer) => !!row.status)
         .map((row: MCPServer) => ({
           ...row,
           last_error: safeSetupError(row.last_error),
         }));
       this.user =
-        user?.id === effectivePerson && user.account_id === account
+        user?.id === effectivePerson &&
+        !user.enroll_only &&
+        user.account_id === account
           ? user
           : null;
       this.access =
@@ -236,17 +264,43 @@ export class ConnectionSetupPage extends LitElement {
   }
 
   private close = (): void => {
-    remember(null);
+    rememberSetup(null);
     go('/console/tools');
   };
+
+  private canChangeDiscovery(id: string, permission: string): boolean {
+    const server = this.servers.find((s) => s.id === id);
+    return !!(
+      this.isConnected &&
+      !this.session.cache.disposed &&
+      this.ready &&
+      !this.loading &&
+      !this.denied &&
+      !this.failed &&
+      this.user &&
+      this.can(permission) &&
+      hasPermission(this.user.permissions, permission) &&
+      this.params.get('setup_service') === id &&
+      server &&
+      !server.is_shared &&
+      !server.read_only &&
+      server.status !== 'disabled' &&
+      (server.connection_mode !== 'per_member' ||
+        this.access?.can_manage === true)
+    );
+  }
 
   private async connect(id: string): Promise<void> {
     const session = this.session;
     const current = (): boolean =>
-      this.isConnected &&
       this.session === session &&
-      !session.cache.disposed &&
-      this.params.get('setup_service') === id;
+      this.canChangeDiscovery(id, 'edit_mcp_servers') &&
+      this.servers.some(
+        (s) =>
+          s.id === id &&
+          s.auth_type === 'oauth' &&
+          s.connection_state !== 'connected'
+      );
     if (!current()) return;
     try {
       const response = await fetchWithAuth(
@@ -256,27 +310,36 @@ export class ConnectionSetupPage extends LitElement {
       if (!response.ok) throw new Error('authorize');
       const { authorize_token: token } = await response.json();
       if (!current()) return;
-      remember('discovery:' + id, session);
+      rememberSetup('discovery:' + id, session);
       window.location.assign(
         `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(id)}/oauth/authorize?code=${encodeURIComponent(token)}`
       );
     } catch {
       if (!current()) return;
-      remember(null);
+      rememberSetup(null);
       this.message =
         'Preloop could not open provider sign-in. Refresh and try again.';
     }
   }
 
   private async scan(id: string): Promise<void> {
+    if (!this.canChangeDiscovery(id, 'manage_mcp_servers')) return;
+    const session = this.session;
     this.message = 'Scanning the server…';
+    let result: string;
     try {
       await scanMCPServer(id);
-      this.message = 'Scan finished.';
+      result = 'Scan finished.';
     } catch {
-      this.message = 'Scan failed. Check the connection and try again.';
+      result = 'Scan failed. Check the connection and try again.';
     }
-    this.session.cache.invalidate(summary);
+    if (
+      session !== this.session ||
+      !this.canChangeDiscovery(id, 'manage_mcp_servers')
+    )
+      return;
+    this.message = result;
+    session.cache.invalidate(summary);
     await this.read();
   }
 
@@ -298,6 +361,7 @@ export class ConnectionSetupPage extends LitElement {
         </div>
       </header>
       ${tabs('Servers', undefined, setsHref)}
+      ${id && !service && this.ready && !this.loading ? html`<p role="status">This service is unavailable. Choose a service to continue.</p>` : nothing}
       ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
       ${
         this.denied
@@ -338,7 +402,7 @@ export class ConnectionSetupPage extends LitElement {
                   @setup-select-server=${(e: CustomEvent<string>) =>
                     this.select(e.detail)}
                   @setup-add-server=${() => {
-                    remember('discovery:', this.session);
+                    rememberSetup('discovery:', this.session);
                     go(
                       '/console/tools?dialog=connect&setup_return=mcp' +
                         selected
@@ -354,10 +418,15 @@ export class ConnectionSetupPage extends LitElement {
                     )}
                   @setup-scan-server=${(e: CustomEvent<string>) =>
                     void this.scan(e.detail)}
+                  @member-connections-changed=${() => {
+                    rememberSetup(null);
+                    invalidateTools(this.session.cache);
+                    void this.read();
+                  }}
                   @setup-refresh=${() => void this.read()}
                   @setup-personal-action=${(e: CustomEvent<string>) =>
-                    remember('personal:' + e.detail, this.session)}
-                  @setup-personal-finished=${() => remember(null)}
+                    rememberSetup('personal:' + e.detail, this.session)}
+                  @setup-personal-finished=${() => rememberSetup(null)}
                 ></mcp-connection-setup>`
       }
     </div>`;
@@ -378,7 +447,7 @@ declare global {
 export function returnToSetup(href: string): boolean {
   const url = new URL(href);
   if (!setupReturn(url.searchParams)) return false;
-  remember(null);
+  rememberSetup(null);
   go(setupHref(url.searchParams.get('setup_service')));
   return true;
 }
@@ -397,7 +466,16 @@ export function resumeSetupAddress(href: string): string | null {
   const oauth = new URLSearchParams(url.hash.slice(1));
   const personal = url.searchParams.get('connect');
   const result = oauth.get('setup_mcp');
-  if (!result && !(personal && url.searchParams.has('result'))) return null;
+  if (!result && !(personal && url.searchParams.has('result'))) {
+    // A provider can return via a plain Back to Tools link after refusal.
+    if (!setupReturn(url.searchParams)) {
+      rememberSetup(null);
+      clearRuleSuggestions();
+    }
+    return null;
+  }
+  if (personal || !['discovery', 'success', 'error'].includes(result ?? ''))
+    clearRuleSuggestions();
   let saved: string | null = null;
   try {
     saved = sessionStorage.getItem(SETUP_RESUME);
@@ -411,13 +489,27 @@ export function resumeSetupAddress(href: string): string | null {
     kind === 'discovery' && result ? pendingRuleSuggestions() : null;
   if (
     url.searchParams.has('setup') ||
-    (scope.length &&
-      scope.join(':') !== JSON.stringify(currentConsoleSession()?.cache.scope))
+    !scope.length ||
+    scope.join(':') !== JSON.stringify(currentConsoleSession()?.cache.scope)
   ) {
     if (pending) clearRuleSuggestions();
     return null;
   }
+  const failure = new URLSearchParams({ setup_mcp: 'error' });
+  for (const key of ['stage', 'reason']) {
+    const value = oauth.get(key);
+    if (value && /^[a-z_]{1,32}$/.test(value)) failure.set(key, value);
+  }
   if (kind === 'personal') {
+    clearRuleSuggestions();
+    if (
+      !personal &&
+      result === 'error' &&
+      oauth.get('server') === id &&
+      serviceQuery(id)
+    )
+      return url.origin + setupHref(id) + '#' + failure.toString();
+    if (window.opener) return null;
     const outcome = url.searchParams.get('result');
     return !result &&
       personal === id &&
@@ -427,7 +519,7 @@ export function resumeSetupAddress(href: string): string | null {
       : null;
   }
   const server = oauth.get('server');
-  const service = id || pending || server;
+  const service = id || pending;
   if (
     kind !== 'discovery' ||
     personal ||
@@ -440,13 +532,19 @@ export function resumeSetupAddress(href: string): string | null {
   }
   // The inventory consumes the saved id to verify a newly added server.
   // Closing that receipt continues setup without repeating the scan.
-  if (!id && pending && result === 'success')
+  if (!id && pending && (result === 'success' || result === 'discovery'))
     return (
       url.origin +
       '/console/tools?setup_return=mcp' +
       serviceQuery(pending) +
-      '#setup_mcp=success'
+      '#setup_mcp=' +
+      result
     );
   if (pending) clearRuleSuggestions();
-  return url.origin + setupHref(service) + '#setup_mcp=' + result;
+  return (
+    url.origin +
+    setupHref(service) +
+    '#' +
+    (result === 'error' ? failure.toString() : 'setup_mcp=' + result)
+  );
 }

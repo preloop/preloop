@@ -974,12 +974,37 @@ def setup(
     if surface and not all(s.enabled for s in [surface, *surface.inherited]):
         raise LookupError
     server, tool = models.MCPServer, models.MCPTool
+    # Match the inventory's upstream identity, including legacy prefixed rows.
+    config = models.ToolConfiguration
+    exposed = case(
+        (func.coalesce(server.tool_prefix, "") == "", tool.name),
+        else_=server.tool_prefix + "_" + tool.name,
+    )
+    disabled = (
+        select(config.id)
+        .where(
+            config.account_id == account,
+            config.mcp_server_id == server.id,
+            config.tool_source == "mcp",
+            config.managed_agent_id.is_(None),
+            config.is_enabled.is_(False),
+            or_(
+                config.upstream_name == tool.name,
+                and_(config.upstream_name.is_(None), config.tool_name == exposed),
+            ),
+        )
+        .correlate(server, tool)
+        .exists()
+    )
     eligible = set()
     for server_id, name in db.execute(
         select(tool.mcp_server_id, tool.name)
         .join(server, server.id == tool.mcp_server_id)
         .where(
-            server.account_id == account, server.status != "disabled", ~tool.shadowed
+            server.account_id == account,
+            server.status != "disabled",
+            ~tool.shadowed,
+            ~disabled,
         )
     ):
         if surface is None or surface.allows(server_id, name):

@@ -127,8 +127,9 @@ describe('MCP connection setup', () => {
       ...server,
       auth_type: 'bearer',
       connection_mode: 'per_member' as const,
+      member_connection_state: 'disconnected' as const,
     };
-    let state = 'disconnected';
+    let state: 'disconnected' | 'connected' = 'disconnected';
     const connections = '/api/v1/upstream-connections';
     const filtered = connections + '?server_id=' + server.id;
     fetch
@@ -164,20 +165,24 @@ describe('MCP connection setup', () => {
       permissions: ['view_tools', 'view_mcp_servers'],
     };
     const el = await mount(profile, individual);
-    await waitUntil(() =>
-      content(el).includes('Your own provider sign-in is needed')
-    );
+    el.addEventListener('member-connections-changed', () => {
+      el.servers = [{ ...individual, member_connection_state: state }];
+    });
+    await waitUntil(() => content(el).includes('Not connected'));
     expect(copy(el)).to.be.null;
     expect(button(el, 'Add a service')).to.be.undefined;
     expect(button(el, 'Refresh discovery')).to.be.undefined;
     expect(el.shadowRoot!.querySelector('upstream-connections')).to.be.null;
     expect(fetch.withArgs('/api/v1/upstream-connections').callCount).to.equal(
-      1
+      0
     );
     expect(el.shadowRoot!.querySelector('a[href="#mcp-setup-tool-sets"]')).to.be
       .null;
     const openPersonalDialog = async () => {
-      button(el, 'Manage my provider sign-in')!.click();
+      button(
+        el,
+        state === 'connected' ? 'Manage my provider sign-in' : 'Sign in'
+      )!.click();
       await el.updateComplete;
       const panel = el.shadowRoot!.querySelector('upstream-connections')!;
       await waitUntil(() => !!panel.shadowRoot!.querySelector('sl-button'));
@@ -200,7 +205,7 @@ describe('MCP connection setup', () => {
     await waitUntil(() => connect.textContent!.includes('Reconnect'));
     await closePersonalDialog();
     await waitUntil(() => copy(el) !== null);
-    expect(content(el)).to.contain('Your provider sign-in is authorized');
+    expect(content(el)).to.contain('Your connection · Connected');
     expect(el.shadowRoot!.querySelector('code')?.textContent).to.equal(
       location.origin + '/mcp/v1'
     );
@@ -322,6 +327,27 @@ describe('MCP connection setup', () => {
     expect(content(el)).to.contain('needs no model routing or Preloop CLI');
     expect(fetch.args.some(([url]) => String(url).includes('ai-models'))).to.be
       .false;
+  });
+
+  it('excludes a selection whose only readable tool is explicitly denied', async () => {
+    fetch.withArgs('/api/v1/tool-sets').callsFake(async () =>
+      json([
+        {
+          ...readSet,
+          rules: [
+            {
+              mcp_server_id: server.id,
+              tool_name: readTool.upstream_name,
+              decision: 'deny',
+            },
+          ],
+        },
+      ])
+    );
+    const el = await mount();
+    await waitUntil(() => !content(el).includes('Checking tool set access'));
+    expect(content(el)).to.include('No enabled set with individual tools');
+    expect(copy(el)).to.be.null;
   });
 
   it('recovers from a transient tool-set error on refresh', async () => {

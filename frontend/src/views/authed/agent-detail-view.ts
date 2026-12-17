@@ -6844,6 +6844,7 @@ export class AgentDetailView extends LitElement {
                     }
                   </div>
 
+                  ${this.agent.id && !this.agent.is_shared ? html`<upstream-connections .principalId=${this.agent.id}></upstream-connections>` : nothing}
                   <tools-editor-component
                     mode="scoped"
                     ?collapseByDefault=${true}
@@ -7194,10 +7195,15 @@ export class AgentDetailView extends LitElement {
                   : html`<agent-credentials-card
                         .agentId=${this.agent!.id}
                         .lifecycleState=${this.agent!.lifecycle_state}
-                      ></agent-credentials-card
-                      ><upstream-connections
-                        .principalId=${this.agent!.id}
-                      ></upstream-connections>`
+                      ></agent-credentials-card>
+                      ${
+                        this.activeTab === 'credentials' &&
+                        !(isNewConsole() && this.pageIdentity)
+                          ? html`<upstream-connections
+                              .principalId=${this.agent!.id}
+                            ></upstream-connections>`
+                          : nothing
+                      }`
               }
               ${this.renderManualSetup()}
             </section>`

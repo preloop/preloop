@@ -60,6 +60,33 @@ def mock_tool_scan():
         yield mock_scan
 
 
+def test_oauth_lookup_is_account_scoped(test_user: models.User) -> None:
+    """Reject malformed or unavailable targets before any provider action."""
+    from fastapi import HTTPException
+
+    from preloop.api.endpoints import mcp_servers
+
+    db = MagicMock(spec=Session)
+    target = uuid.uuid4()
+    with patch.object(mcp_servers.crud_mcp_server, "get") as lookup:
+        with pytest.raises(HTTPException) as invalid:
+            mcp_servers._oauth_server(db, "invalid", test_user)
+        assert invalid.value.status_code == 404
+        lookup.assert_not_called()
+        lookup.return_value = None
+        with pytest.raises(HTTPException) as missing:
+            mcp_servers._oauth_server(db, str(target), test_user)
+        assert missing.value.status_code == 404
+        lookup.assert_called_once_with(
+            db, id=target, account_id=str(test_user.account_id)
+        )
+        lookup.return_value = models.MCPServer(id=target)
+        assert (
+            mcp_servers._oauth_server(db, str(target).upper(), test_user)
+            is lookup.return_value
+        )
+
+
 def test_list_mcp_servers_empty(client: TestClient, db_session):
     """Test listing MCP servers when none exist."""
     response = client.get("/api/v1/mcp-servers")
@@ -1255,7 +1282,7 @@ def test_shared_oauth_callback_replaces_member_grants(
     owner = {"user_id": test_user.id}
 
     def authorize(endpoint: str) -> str:
-        ticket = client.post(f"{path}/{endpoint}")
+        ticket = client.post(endpoint)
         assert ticket.status_code == 200
         redirect = client.get(
             f"/api/v1/mcp-servers/{server.id}/oauth/authorize",
@@ -1274,14 +1301,21 @@ def test_shared_oauth_callback_replaces_member_grants(
         assert response.status_code == 302
         return response.headers["location"]
 
-    assert callback(authorize("authorize-token"), "member-code").endswith(
+    discovery = authorize(f"/api/v1/mcp-servers/{server.id}/oauth/authorize-token")
+    assert callback(discovery, "discovery-code").endswith("setup_mcp=discovery")
+    listed = client.get("/api/v1/mcp-servers").json()[0]
+    assert listed["connection_state"] == "connected"
+    assert listed["member_connection_state"] == "disconnected"
+    assert callback(authorize(f"{path}/authorize-token"), "member-code").endswith(
         "result=connected"
     )
+    detail = client.get(f"/api/v1/mcp-servers/{server.id}").json()
+    assert detail["member_connection_state"] == "connected"
     member = upstream_connections.owned(db_session, server, owner)
     assert member is not None
     member_id = member.id
     assert upstream_connections.credentials(member)["access_token"] == "personal-access"
-    state = authorize("shared-authorize-token")
+    state = authorize(f"{path}/shared-authorize-token")
     assert server.connection_mode == "per_member"
     assert upstream_connections.owned(db_session, server, owner) is not None
     assert callback(state, "shared-code").endswith("setup_mcp=success")
@@ -1290,7 +1324,7 @@ def test_shared_oauth_callback_replaces_member_grants(
     grant = crud_upstream_mcp_oauth.prepare(db_session, server.id)
     assert grant.config["access_token"] == "synthetic-access-token"
     assert grant.config["refresh_token"] == "synthetic-refresh-token"
-    assert len([r for r in synthetic_oauth if r.url.path == "/token"]) == 2
+    assert len([r for r in synthetic_oauth if r.url.path == "/token"]) == 3
     assert client.put(f"{path}/token", json={"token": "personal"}).status_code == 404
     with pytest.raises(OAuthContextError):
         crud_upstream_mcp_oauth.prepare(db_session, server.id, connection_id=member_id)

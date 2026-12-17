@@ -85,11 +85,19 @@ export class ConnectionsView extends AgentCollection<Connection> {
   @state() private providerFor = '';
   private generation = 0;
   private get manager(): boolean {
-    return this.directory?.totals?.can_manage === true;
+    return (
+      this.directory?.confirmedCount?.can_manage === true &&
+      !this.directory.pager.pageFailed
+    );
   }
   private get ci(): boolean {
     return (this.directory?.totals as { ci?: boolean })?.ci === true;
   }
+  private providerChanged = (): void => {
+    invalidateTools(this.session.cache);
+    this.providerFor = '';
+    this.refresh();
+  };
   protected resetDraft(): void {
     this.generation++;
     this.connecting = this.providers = this.busy = this.fresh = false;
@@ -354,7 +362,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
                 }
                 ${
                   (r.kind === 'app' && r.own) ||
-                  (r.kind === 'key' && this.manager)
+                  (r.kind === 'key' && r.state === 'active' && this.manager)
                     ? html`<details
                         class="full"
                         @toggle=${(e: Event) => {
@@ -365,7 +373,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
                         }}
                       >
                         <summary>Provider sign-ins</summary>
-                        ${this.providerFor === r.id ? html`<upstream-connections .kind=${r.agent_id ? 'agent' : 'key'} .principalId=${r.kind === 'app' ? '' : r.agent_id || r.id.slice(4)}></upstream-connections>` : nothing}
+                        ${this.providerFor === r.id ? html`<upstream-connections @member-connections-changed=${this.providerChanged} .kind=${r.agent_id ? 'agent' : 'key'} .principalId=${r.kind === 'app' ? '' : r.agent_id || r.id.slice(4)}></upstream-connections>` : nothing}
                       </details>`
                     : nothing
                 }
@@ -466,7 +474,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
         >
         ${this.manager ? html`<small>Check access before a call. Nothing runs or is saved.</small><effective-access-preview collapsed></effective-access-preview>` : nothing}
       </div>
-      ${this.providers ? html`<upstream-connections></upstream-connections>` : nothing}
+      ${this.providers ? html`<upstream-connections @member-connections-changed=${this.providerChanged}></upstream-connections>` : nothing}
       <div class="bar">
         ${this.search(connectionsRoute.filters[0])}
         ${this.filterButton([this.filters.kind, this.filters.seen, this.filters.state !== 'active'].filter(Boolean).length, true)}

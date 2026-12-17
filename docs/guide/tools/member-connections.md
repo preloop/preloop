@@ -1,19 +1,31 @@
 # Connect your own upstream account
 
-In the New UI, open **Agents → Connections → My provider sign-ins**.
-In Classic, open **Tools → Your connections**.
+In the New UI, open **Tools → Servers** and choose a server’s **Connections**
+tab. To review all your sign-ins, open **Agents → Connections → My provider
+sign-ins**. In Classic, open **Tools → Your connections**.
 
 ## Personal provider sign-in
 
-Choose **Connect** beside the server
-you want to use. For provider sign-in, finish authorization in the browser
-where you started. For API key or bearer authentication, enter your own
-provider credential.
+**Discovery** lets Preloop list tools for the account. Even when the server
+is active, check **Your connection** to see whether you can sign in or
+need to reconnect.
 
-Return to your MCP client and repeat the refused call. A connected server
-shows **Connected**, with the provider's account name when available.
-The team shares its tool list and approval rules. Your provider permissions
-determine which operations succeed.
+| Your connection | Next step |
+| --- | --- |
+| Not connected | Choose **Sign in**. |
+| Sign-in in progress | Finish in the original browser or choose **Reconnect** to restart. |
+| Needs sign-in | Choose **Reconnect** after an expired or interrupted sign-in. |
+| Connected | Check the provider account when shown. Tool access and approval rules still apply. |
+| Status unavailable | Refresh or open the server’s connections to check access. |
+
+Finish provider authorization in the browser where you started. For API key
+or bearer authentication, enter your own provider credential. Saving discovery
+or connecting a dedicated service does not sign you in. The catalog’s
+**Connected** filter checks your own sign-in for individual connections.
+A separate scan error can still prevent a tool from being available.
+
+After checking the connection, return to your MCP client and retry the refused
+call yourself. Preloop does not replay it when you return from sign-in.
 
 Use **Reconnect** after revocation or expiry. **Disconnect** removes your
 grant and its machine assignments. If an administrator asks to use your

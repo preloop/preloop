@@ -11,7 +11,7 @@ and audit trail.
 In the New UI, open **Tools → More → Connection setup**. In Classic, choose
 **Tools → Set up MCP**. Both open `/console/tools?setup=mcp`.
 
-1. Choose a service. If it uses individual sign-in, choose **Manage my provider sign-in**. A successful discovery sign-in lets the account list tools. You still need your own provider authorization.
+1. Choose a service. If it uses individual sign-in, choose **Sign in** or **Reconnect**. Choose **Manage my provider sign-in** to review an existing connection. A successful discovery sign-in lets the account list tools. You still need your own provider authorization.
 2. Check **Limit tool access**. Administrators can use **Open Tool sets** to create an enabled set of individual tools from this service. In New, choose **Continue connection setup** to return. In Classic, return to the guide on the same page and choose **Refresh setup status**. Select the saved set for this client.
 3. Choose your client app and copy its configuration. All your direct and team limits still apply. Use the URL shown in setup if it differs from the account URL below.
 4. Sign in from the app and list tools. Choose **Check client activity** to see whether Preloop received an authenticated request. Authorization alone does not verify use. Check the client result and audit log for the outcome of a call.

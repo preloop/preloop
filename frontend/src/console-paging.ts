@@ -45,6 +45,8 @@ export class ConsolePager<Row extends { id: string }> {
   private inflight?: Promise<void>;
   pageFailed = false;
   countFailed = false;
+  /** A cached total may describe the list before current authorization arrives. */
+  countConfirmed = false;
 
   constructor(
     private readonly cache: ConsoleReadCache,
@@ -84,6 +86,7 @@ export class ConsolePager<Row extends { id: string }> {
     this.blocks = [];
     this.rows = [];
     this.count = undefined;
+    this.countConfirmed = false;
     this.loadingKind = undefined;
     this.changed();
   }
@@ -118,10 +121,12 @@ export class ConsolePager<Row extends { id: string }> {
       this.countTime = count.hit.savedAt;
     }
     this.countFailed = false;
+    this.countConfirmed = false;
     return count.refresh.then(
       (value) => {
         if (generation !== this.generation) return;
         this.count = value;
+        this.countConfirmed = true;
         this.countTime = Date.now();
         this.changed();
       },
