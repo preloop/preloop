@@ -515,7 +515,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
           >
         </div>
         ${pinControl('agents', { ...f, query: undefined, kind: undefined, kinds: f.kind })}
-        ${this.count('agents')}
+        ${this.count('agents', 'agent')}
         ${
           this.filtersOpen
             ? html`<div class="extra">

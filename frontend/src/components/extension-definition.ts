@@ -318,7 +318,7 @@ export class ExtensionDefinition extends LitElement {
       </div>
       <header>
         <div>
-          <h1 tabindex="-1">${name}</h1>
+          <h1 tabindex="-1" data-extension-heading>${name}</h1>
           <div class="state">
             ${label(k)} · ${agentKindLabel(k.agent_kind)} ·
             ${r ? html`${decisionLabel(r)} · ${plural(r.devices.length, 'device')}${r.delivered ? ' · ' + plural(r.delivered, 'current settings receipt') : ''}` : html`<sl-skeleton effect="none"></sl-skeleton>`}

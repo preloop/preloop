@@ -525,6 +525,62 @@ describe('Grouped extension decisions', () => {
       '/console/agents/extensions?sort=-devices&source_kind=git&state=legacy&view=decisions'
     );
   });
+  it('agrees definitions and installations with one and several', async () => {
+    const count = async (
+      matched: number,
+      installations: number,
+      rows: number
+    ): Promise<string> => {
+      api?.restore();
+      api = mockApi({
+        routes: [
+          {
+            path: directory,
+            body: ({ search }: RecordedCall) =>
+              new URLSearchParams(search).has('count')
+                ? { matched, total: matched, installations, reported_only: 0 }
+                : {
+                    items: Array.from({ length: rows }, (_, i) => ({
+                      ...key,
+                      id: 'row' + i,
+                      name: 'Lookup ' + i,
+                      decidable: true,
+                      revision: 3,
+                      effective_state: 'unknown',
+                      device_count: 1,
+                      installations: 1,
+                    })),
+                    nextCursor: null,
+                  },
+          },
+        ],
+      });
+      const el = await fixture(
+        html`<extension-directory
+          .session=${session}
+          address=${inventory}
+        ></extension-directory>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(
+        () => root.querySelector('.bar .count small'),
+        `count for ${matched}`
+      );
+      const text = root
+        .querySelector('.bar .count')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+      el.remove();
+      session.cache.dispose();
+      session = {
+        ...session,
+        cache: new ConsoleReadCache(session.cache.scope),
+      };
+      return text;
+    };
+    expect(await count(1, 1, 1)).to.equal('1 of 1 definition 1 installation');
+    expect(await count(3, 4, 3)).to.equal('3 of 3 definitions 4 installations');
+  });
   it('renders only the visible page window, counts independently and drops hidden selections on a filter change', async () => {
     api = mockApi({ routes: [page()] });
     const el = await fixture(
