@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from copy import deepcopy
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -13,12 +15,16 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.permissions import has_permission
-from preloop.api.endpoints import flows
+from preloop.api.endpoints import delivery_reports, flows
+from preloop.cra.evidence_pack import results_bind_content
 from preloop.models import crud, models, schemas
 from preloop.plugins import account_hooks
 from preloop.services import websocket_manager
+from preloop.services.delivery_report import finalize_delivery_report
 from preloop.services.execution_event_cost import ExecutionRecipient
 from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
+from preloop.services.flow_result_schema import validate_result_document
+from preloop.services.review_completion_evidence import result_sha256
 from preloop.utils import permissions
 
 from tests.endpoints.test_flow_execution_totals import _create_flow, _gateway_row
@@ -33,6 +39,7 @@ def _reader(db: Session, user: models.User) -> TestClient:
     """Exercise the real response validators without starting app services."""
     app = FastAPI()
     app.include_router(flows.router)
+    app.include_router(delivery_reports.router)
     app.dependency_overrides[flows.get_db] = lambda: db
     app.dependency_overrides[flows.get_current_actor] = lambda: user
     app.dependency_overrides[flows.get_current_active_user] = lambda: user
@@ -325,6 +332,45 @@ def test_unknown_rollup_is_distinct_from_measured_zero(
                     assert group["rollup"]["total_estimated_cost"] == amount
 
 
+async def _status_reader(
+    db_session: Session,
+    user: models.User,
+    event: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[websocket_manager.WebSocketManager, AsyncMock, str]:
+    """Persist the same frame the inert live recipient will receive."""
+    queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+    monkeypatch.setattr(websocket_manager, "get_log_queue", lambda: queue)
+    assert await websocket_manager.persist_flow_update(event)
+    entry = queue.get_nowait()
+    crud.crud_flow_execution_log.append_logs(db_session, [entry])
+
+    manager = websocket_manager.WebSocketManager()
+    sink = AsyncMock()
+    connection = await manager.connect_with_account(sink, event["account_id"])
+    manager.execution_recipients[connection] = ExecutionRecipient.from_user(user)
+    return manager, sink, str(entry[1]["_persistence_id"])
+
+
+def _set_cost_access(monkeypatch: pytest.MonkeyPatch, access: str) -> bool:
+    """Exercise viewer grants, the independent account veto and OSS access."""
+    monkeypatch.setattr(
+        permissions,
+        "_plugin_require_permission",
+        object() if access == "viewer" else None,
+    )
+    monkeypatch.setattr(
+        account_hooks,
+        "_authorizer",
+        lambda context, action, resource, deny=access == "denied": (
+            account_hooks.Decision(
+                "deny" if action == "view_cost" and deny else "allow"
+            )
+        ),
+    )
+    return access == "oss"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "amount"), [("SUCCEEDED", 0.42), ("FAILED", 0.0), (None, 0.42)]
@@ -364,12 +410,17 @@ async def test_stored_and_live_status_cost(
     ordinary = {
         "text": "The cost is an input",
         "cost": "label",
+        "invoice_usd": 12,
+        "budget": {"hours": 4},
+        "data": [{"refund_usd": 3, "usage": "indoor"}],
+        "request": {"max_usd": 17, "budget": 4},
         "tool_calls": [{"arguments": {"cost": 23, "usage": {"cost": 2}}}],
     }
     usage = {"input_tokens": 10, "output_tokens": 5}
     result = {
         **ordinary,
-        "usage": {**usage, "cost": amount},
+        "usage": {**usage, "cost": str(amount)},
+        "choices": [{"delta": {"usage": {**usage, "total_cost_usd": 0}}}],
         "response": {
             "usage": {**usage, "cost_details": {"fee": amount}},
             "stream_events": [{"data": {"usage": {"cost_usd": amount, **usage}}}],
@@ -378,12 +429,18 @@ async def test_stored_and_live_status_cost(
     public_result = {
         **ordinary,
         "usage": usage,
+        "choices": [{"delta": {"usage": usage}}],
         "response": {"usage": usage, "stream_events": [{"data": {"usage": usage}}]},
     }
     bus = AsyncMock()
     worker = FlowExecutionOrchestrator(db_session, flow.id, {}, bus)
     worker.flow = flow
     monkeypatch.setattr(worker, "execution_log", run)
+    schema = {"type": "object", "required": ["invoice_usd"]}
+    validation = validate_result_document(result, schema)
+    assert validation["valid"]
+    worker._result_schema_validation = validation
+    worker._store_captured_result(result)
     # Park finalization sends the measurements without a status transition.
     await worker._update_execution_log(
         status=status,
@@ -403,43 +460,20 @@ async def test_stored_and_live_status_cost(
     assert payload["estimated_cost"] == amount and payload["result"] == result
     assert payload["total_tokens"] == 15 and payload["tool_calls_count"] == 2
 
-    queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
-    monkeypatch.setattr(websocket_manager, "get_log_queue", lambda: queue)
-    assert await websocket_manager.persist_flow_update(event)
-    entry = queue.get_nowait()
-    crud.crud_flow_execution_log.append_logs(db_session, [entry])
-
-    manager = websocket_manager.WebSocketManager()
-    sink = AsyncMock()
-    connection = await manager.connect_with_account(sink, event["account_id"])
-    manager.execution_recipients[connection] = ExecutionRecipient.from_user(
-        test_viewer_user
+    manager, sink, log_id = await _status_reader(
+        db_session, test_viewer_user, event, monkeypatch
     )
     path = f"/flows/executions/{run.id}"
     with _reader(db_session, test_viewer_user) as client:
         for count, access in enumerate(("viewer", "denied", "oss"), start=1):
-            monkeypatch.setattr(
-                permissions,
-                "_plugin_require_permission",
-                object() if access == "viewer" else None,
-            )
-            monkeypatch.setattr(
-                account_hooks,
-                "_authorizer",
-                lambda context, action, resource, deny=access == "denied": (
-                    account_hooks.Decision(
-                        "deny" if action == "view_cost" and deny else "allow"
-                    )
-                ),
-            )
-            allowed = access == "oss"
+            allowed = _set_cost_access(monkeypatch, access)
             detail = client.get(path).json()
             (stored,) = client.get(f"{path}/logs").json()["logs"]
             await manager.broadcast_json(event, event["account_id"])
             assert sink.send_text.await_count == count
             assert sink.send_text.await_args is not None
             live = json.loads(sink.send_text.await_args.args[0])
-            assert stored["log_id"] == entry[1]["_persistence_id"]
+            assert stored["log_id"] == log_id
             assert stored["type"] == event["type"]
             assert stored["execution_id"] == event["execution_id"]
             assert detail["estimated_cost"] == (amount if allowed else None)
@@ -451,9 +485,204 @@ async def test_stored_and_live_status_cost(
             assert stored["payload"] == {**expected, "message": None}
             assert live == {**event, "payload": expected}
             assert detail["result"] == expected["result"]
+            standalone = client.get(f"{path}/result")
+            if status is None:
+                assert standalone.status_code == 409
+            else:
+                assert standalone.status_code == 200
+                body = standalone.json()
+                assert body["result"] == expected["result"]
+                assert body["schema_validation"] == validation
+                assert body["result_sha256"] == result_sha256(result)
 
         # A dispatch count is independent of whether the run had a price.
         (receipt,) = client.get(f"{path}/routing-receipt").json()["requests"]
         assert receipt["gateway_request_id"] == "b" * 32
         assert receipt["transport_attempts"] == dispatches
         assert "estimated_cost" not in receipt
+
+
+def test_unmetered_application_report(
+    db_session: Session,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ordinary application document must still bind to its packed content."""
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    flow = _create_flow(db_session, test_viewer_user)
+    result = {
+        "invoice_usd": 12,
+        "cost": "123",
+        "usage": {"unit": "hours", "rent_usd": 9},
+        "budget": {"hours": 4, "invoice_usd": 12},
+        "choices": [{"data": [{"refund_usd": 3}]}],
+        "spend": {"cost_usd": 3, "limit_usd": 7, "source": "gateway"},
+        "report_markdown": "Invoice total $12",
+        "delta": {"previous_report": {"spend_usd": 2}},
+        "shipped": [{"cost_usd": 4}],
+        "projects": [{"cost_usd": 3, "lenses": [{"child": {"cost_usd": 3}}]}],
+        "rollup": {"children_cost_usd": 3},
+        "fan_out": {"max_cost_usd_per_child": 5},
+        "inputs_declared": {"max_cost_usd_per_child": 5, "max_cost_usd": 15},
+    }
+    run = crud.crud_flow_execution.create(
+        db_session, _run(flow_id=flow.id, result=result)
+    )
+    path = f"/flows/executions/{run.id}"
+    with _reader(db_session, test_viewer_user) as client:
+        for url in (path, f"{path}/result"):
+            body = client.get(url).json()
+            assert body["result"] == result
+            results_bind_content(body["result"], result)
+
+
+@pytest.mark.asyncio
+async def test_portfolio_result_cost(
+    db_session: Session,
+    test_viewer_user: models.User,
+    realtime_reads: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the original capture and stop context across all Classic readers."""
+    fixtures = Path(__file__).parents[1] / "fixtures/review/portfolio"
+    schema = json.loads((fixtures / "schemas/portfolio-v1.json").read_text())
+    report = json.loads((fixtures / "results/result-ceiling-stopped.json").read_text())
+    report["inputs_declared"].update(max_cost_usd=5, invoice_usd=12)
+    report.update(
+        summary="Agency cost for this invoice is $12.",
+        tool_calls=[{"arguments": {"cost_usd": 3, "max_cost_usd_per_child": 4}}],
+        premium_requests=2,
+    )
+    validation = validate_result_document(report, schema)
+    assert validation["valid"]
+    digest = result_sha256(report)
+    limited = deepcopy(report)
+    for section in ("inputs_declared", "fan_out"):
+        del limited[section]["max_cost_usd_per_child"]
+    del limited["inputs_declared"]["max_cost_usd"]
+    del limited["budget"]["max_cost_usd"], limited["budget"]["spent_usd"]
+    del limited["rollup"]["children_cost_usd"]
+    for project in limited["projects"]:
+        del project["cost_usd"]
+        for lens in project["lenses"]:
+            if lens["child"] is not None:
+                del lens["child"]["cost_usd"]
+
+    user = test_viewer_user
+    flow = _create_flow(db_session, user)
+    run = crud.crud_flow_execution.create(
+        db_session,
+        _run(flow_id=flow.id, result=report, result_schema_validation=validation),
+    )
+    event: dict[str, Any] = {
+        "type": "status_update",
+        "account_id": str(user.account_id),
+        "execution_id": str(run.id),
+        "payload": {"result": deepcopy(report)},
+    }
+    manager, sink, _ = await _status_reader(db_session, user, event, monkeypatch)
+    path = f"/flows/executions/{run.id}"
+    with _reader(db_session, user) as client:
+        for access in ("viewer", "denied", "oss"):
+            allowed = _set_cost_access(monkeypatch, access)
+            expected = report if allowed else limited
+            detail = client.get(path).json()
+            assert detail.get("cost_withheld", False) is not allowed
+            assert detail["result"] == expected
+            standalone = client.get(f"{path}/result").json()
+            assert standalone["result"] == expected
+            assert standalone["result_sha256"] == digest
+            assert standalone["schema_validation"] == validation
+            (stored,) = client.get(f"{path}/logs").json()["logs"]
+            assert stored["payload"]["result"] == expected
+            sink.reset_mock()
+            await manager.broadcast_json(event, event["account_id"])
+            sink.send_text.assert_awaited_once()
+            assert json.loads(sink.send_text.await_args.args[0])["payload"] == {
+                "result": expected
+            }
+    assert run.result == report == event["payload"]["result"]
+    assert result_sha256(report) == digest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount", [0.42, 0.0, None])
+async def test_delivery_report_cost(
+    db_session: Session,
+    test_viewer_user: models.User,
+    realtime_reads: None,
+    monkeypatch: pytest.MonkeyPatch,
+    amount: float | None,
+) -> None:
+    """Read the same finalized report with changing access and no outer charge."""
+    user = test_viewer_user
+    flow = crud.crud_flow.create(
+        db=db_session,
+        flow_in=schemas.FlowCreate(
+            name="Report",
+            prompt_template="Test",
+            trigger_event_source="schedule",
+            trigger_event_types=["schedule"],
+            agent_type="codex",
+            agent_config={"report_kind": "delivery_report", "limits": {"max_usd": 7}},
+            allowed_mcp_servers=[],
+            allowed_mcp_tools=[],
+            account_id=user.account_id,
+        ),
+        account_id=user.account_id,
+    )
+    previous = finalize_delivery_report({}, cost_usd=1.5)
+    crud.crud_flow_execution.create(db_session, _run(flow_id=flow.id, result=previous))
+    run = crud.crud_flow_execution.create(db_session, _run(flow_id=flow.id))
+    _gateway_row(db_session, user, run.id, amount, flow.id)
+    bus = AsyncMock()
+    worker = FlowExecutionOrchestrator(db_session, flow.id, {}, bus)
+    worker.flow = flow
+    monkeypatch.setattr(worker, "execution_log", run)
+    report = worker._finalize_delivery_report(
+        {
+            "invoice_usd": 12,
+            "shipped": [{"ref": "example/app#1", "cost_usd": 0.25}],
+            "spend": {"skipped_for_budget": ["example/app#2"]},
+            "response": {"usage": {"total_tokens": 15, "cost": amount}},
+        }
+    )
+    assert report["spend"]["cost_usd"] == amount
+    assert report["spend"]["limit_usd"] == 7
+    assert report["delta"]["previous_report"]["spend_usd"] == 1.5
+    assert "$7.00" in report["report_markdown"]
+    await worker._update_execution_log(result=report)
+    event = json.loads(bus.publish.await_args.args[1])
+    assert "estimated_cost" not in event["payload"]
+    manager, sink, _ = await _status_reader(db_session, user, event, monkeypatch)
+
+    limited = deepcopy(report)
+    del limited["spend"]["cost_usd"], limited["spend"]["limit_usd"]
+    del limited["report_markdown"], limited["delta"]["previous_report"]["spend_usd"]
+    del limited["shipped"][0]["cost_usd"], limited["response"]["usage"]["cost"]
+    assert limited["spend"]["total_tokens"] == 15
+    path = f"/flows/executions/{run.id}"
+    with _reader(db_session, user) as client:
+        for access in ("viewer", "denied", "oss"):
+            allowed = _set_cost_access(monkeypatch, access)
+            expected = report if allowed else limited
+            price = amount if allowed else None
+            page = client.get(f"/delivery-reports/{run.id}").json()
+            rows = client.get("/delivery-reports").json()["items"]
+            row = next(item for item in rows if item["id"] == str(run.id))
+            assert row["cost_usd"] == page["cost_usd"] == price
+            assert page["report"] == {**expected, "proposal_actions": {}}
+            assert client.get(path).json()["result"] == expected
+            standalone = client.get(f"{path}/result").json()
+            assert standalone["result"] == expected
+            assert standalone["result_sha256"] == result_sha256(report)
+            (stored,) = client.get(f"{path}/logs").json()["logs"]
+            assert stored["payload"]["result"] == expected
+            sink.reset_mock()
+            await manager.broadcast_json(event, event["account_id"])
+            sink.send_text.assert_awaited_once()
+            assert (
+                json.loads(sink.send_text.await_args.args[0])["payload"]["result"]
+                == expected
+            )
+    assert run.result == report == event["payload"]["result"]
