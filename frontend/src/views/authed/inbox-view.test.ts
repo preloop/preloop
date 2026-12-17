@@ -17,7 +17,7 @@ import {
   takeInitialViews,
 } from '../../utils/console-preferences';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
-import type { InboxView } from './inbox-view';
+import { InboxView } from './inbox-view';
 import { readPins } from '../../console-pins';
 import './inbox-view';
 import './attention-view';
@@ -1517,10 +1517,44 @@ describe('Inbox, the routed queue', () => {
       release();
       await waitUntil(() => !view['reviewLoading']);
       await view.updateComplete;
-      expect(said(view)).not.to.contain('No more items');
-      expect(said(view)).not.to.contain('Loading');
+      // The refused read ends the scope: a refusal, never an end claim.
+      expect(root(view).textContent).not.to.contain('No more items');
+      expect(root(view).textContent).not.to.contain('Loading');
       expect(view['reviewEnd']).to.equal(false);
       expect(document.activeElement).to.equal(before);
+    });
+
+    it('after a refused next page shows a refusal, not skeletons, and rechecks only on a press', async () => {
+      pages = async (url) => {
+        if (!url.searchParams.get('cursor'))
+          return json({
+            items: [approval(1), approval(2, { eligible: false })],
+            next_cursor: 'c2',
+          });
+        return json({ detail: 'Not allowed' }, 403);
+      };
+      const view = await mount();
+      await ready(view);
+      primary(view).click();
+      await waitUntil(
+        () => root(view).querySelector('permission-denied'),
+        'a refusal replaces the list'
+      );
+      const denied = root(view).querySelector('permission-denied')!;
+      await view.updateComplete;
+      // Nothing of the earlier rows, no endless placeholders, no end claim.
+      expect(root(view).querySelector('[data-skeleton-row]')).to.equal(null);
+      expect(root(view).querySelector('article[data-id]')).to.equal(null);
+      expect(root(view).textContent).not.to.contain('No more items');
+      expect(denied.getAttribute('title')).to.equal('Inbox is not available');
+      // No automatic retry: the reads stop until the person asks.
+      const before = requests.length;
+      await new Promise((r) => setTimeout(r, 300));
+      expect(requests.length).to.equal(before);
+      const reload = sinon.stub(InboxView, 'reloadPage');
+      await nextFrame();
+      denied.shadowRoot!.querySelector<HTMLElement>('sl-button')!.click();
+      expect(reload.calledOnce).to.equal(true);
     });
 
     it('keeps Open latest in Decided', async () => {

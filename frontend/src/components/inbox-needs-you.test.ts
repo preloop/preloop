@@ -6,6 +6,7 @@ import {
   waitUntil,
 } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
 import {
   INBOX_COUNT_EVENT,
   pendingDecision,
@@ -725,6 +726,8 @@ describe('Needs you after refused access', () => {
 describe('Needs you: hide and dismiss on Home', () => {
   let writes: { method: string; url: string; body: unknown }[];
   let failWrites: boolean;
+  let failStatus: number;
+  let dismissals: { item_id: string; fingerprint: string }[];
   let items: InboxRow[];
   let waiting: number;
 
@@ -745,6 +748,8 @@ describe('Needs you: hide and dismiss on Home', () => {
   beforeEach(() => {
     writes = [];
     failWrites = false;
+    failStatus = 500;
+    dismissals = [];
     waiting = 5;
     items = [1, 2, 3, 4, 5].map(row);
     localStorage.setItem('accessToken', 'test-only');
@@ -759,9 +764,11 @@ describe('Needs you: hide and dismiss on Home', () => {
           url: url.pathname,
           body: JSON.parse(String((init as RequestInit).body ?? 'null')),
         });
-        if (failWrites) return new Response('{}', { status: 500 });
+        if (failWrites) return new Response('{}', { status: failStatus });
         return json({});
       }
+      if (url.pathname.endsWith('/attention/dismissals'))
+        return json({ items: dismissals, total: dismissals.length });
       if (url.pathname.endsWith('/console/inbox/count'))
         return json({
           scope: 'one',
@@ -929,16 +936,141 @@ describe('Needs you: hide and dismiss on Home', () => {
     );
 
     failWrites = true;
+    failStatus = 403;
     dismiss(items[1].id, 'expected');
     await el.updateComplete;
     expect(ids(el)).not.to.include(items[1].id);
     await waitUntil(() => ids(el).includes(items[1].id));
     expect(root(el).querySelector('[role="alert"]')?.textContent).to.contain(
-      'Could not dismiss'
+      'Could not dismiss this notice. Nothing was changed.'
     );
     expect(root(el).activeElement?.getAttribute('data-id')).to.equal(
       items[1].id
     );
+  });
+
+  const notices = () => {
+    session(['manage_agents']);
+    items = [
+      { ...row(1), fingerprint: 'fp-1' },
+      { ...row(2), fingerprint: 'fp-2' },
+      row(3),
+      row(4),
+    ];
+    waiting = 4;
+  };
+  const pick = (el: InboxNeedsYou, id: string, value: string) =>
+    root(el)
+      .querySelector(`article[data-id="${id}"] .dismiss sl-menu`)!
+      .dispatchEvent(
+        new CustomEvent('sl-select', { detail: { item: { value } } })
+      );
+
+  for (const width of [390, 1280]) {
+    it(`says who an account dismissal affects before any choice at ${width} px`, async () => {
+      await setViewport({ width, height: 900 });
+      notices();
+      const el = await fixture<InboxNeedsYou>(
+        html`<div style=${`width:${width}px`}>
+          <inbox-needs-you></inbox-needs-you>
+        </div>`
+      ).then((d) => d.querySelector<InboxNeedsYou>('inbox-needs-you')!);
+      await waitUntil(() => ids(el).length === 3);
+      const article = root(el).querySelector(
+        `article[data-id="${items[0].id}"]`
+      )!;
+      const trigger = article.querySelector<HTMLButtonElement>(
+        '.dismiss button[slot="trigger"]'
+      )!;
+      // No generic "Dismiss": the trigger names both scopes.
+      expect(trigger.getAttribute('aria-label')).to.equal(
+        `Hide or dismiss: ${items[0].title}`
+      );
+      const menu = article.querySelector('sl-menu')!;
+      const labels = [...menu.querySelectorAll('sl-menu-label')].map((l) =>
+        l.textContent?.trim()
+      );
+      expect(labels).to.deep.equal(['Only you', 'Everyone in this account']);
+      const note = menu.querySelector<HTMLElement>('.scope-note')!;
+      expect(note.textContent).to.contain('for every member');
+      expect(getComputedStyle(note).display).not.to.equal('none');
+      // The whole note is readable: it wraps instead of being clipped.
+      trigger.click();
+      await waitUntil(() => note.getBoundingClientRect().width > 0);
+      expect(note.scrollWidth).to.be.at.most(note.clientWidth + 1);
+      expect(menu.getBoundingClientRect().right).to.be.at.most(
+        window.innerWidth
+      );
+      expect(note.getBoundingClientRect().right).to.be.at.most(
+        menu.getBoundingClientRect().right + 0.5
+      );
+      // The personal choice comes first and is offered beside the account one.
+      const values = [...menu.querySelectorAll('sl-menu-item')].map((i) =>
+        i.getAttribute('value')
+      );
+      expect(values).to.deep.equal(['hide', 'expected', 'snoozed', 'fixed']);
+      // The control stays inside the row on phones: one 44 px corner target.
+      const t = trigger.getBoundingClientRect();
+      const a = article.getBoundingClientRect();
+      expect(t.right).to.be.at.most(a.right + 0.5);
+      if (width === 390) expect(Math.round(t.height)).to.equal(44);
+    });
+  }
+
+  it('hides a dismissible notice for this person only, writing nothing', async () => {
+    notices();
+    const el = await ready();
+    pick(el, items[0].id, 'hide');
+    await el.updateComplete;
+    expect(ids(el)).not.to.include(items[0].id);
+    expect(label(el)).to.equal('3 of 4 waiting · 1 hidden from Home');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(writes).to.deep.equal([]);
+    expect(root(el).querySelector('.receipt')?.textContent).to.contain(
+      'Hidden from Home for you'
+    );
+  });
+
+  it('names the account in the dismissal receipt', async () => {
+    notices();
+    const el = await ready();
+    pick(el, items[0].id, 'expected');
+    await waitUntil(() => writes.length === 1);
+    await el.updateComplete;
+    expect(root(el).querySelector('.receipt')?.textContent).to.contain(
+      'for everyone in this account'
+    );
+  });
+
+  it('rechecks the account before writing and skips an already dismissed notice', async () => {
+    notices();
+    const el = await ready();
+    dismissals = [{ item_id: items[0].id, fingerprint: 'fp-1' }];
+    pick(el, items[0].id, 'fixed');
+    await waitUntil(() =>
+      root(el).querySelector('.receipt')?.textContent?.includes('Already')
+    );
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('says the outcome is unknown after a server error and never resends', async () => {
+    notices();
+    const el = await ready();
+    failWrites = true;
+    failStatus = 502;
+    pick(el, items[0].id, 'expected');
+    await waitUntil(() =>
+      root(el)
+        .querySelector('[role="alert"]')
+        ?.textContent?.includes('Could not confirm the dismissal')
+    );
+    expect(
+      root(el).querySelector('[role="alert"]')?.textContent
+    ).not.to.contain('back in the list');
+    // The read answers (the server still lists it), so it shows again.
+    await waitUntil(() => ids(el).includes(items[0].id));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(writes).to.have.length(1);
   });
 
   it('skips the count-only reshape when the rows follow close behind', async () => {
@@ -1018,5 +1150,123 @@ describe('Needs you: hide and dismiss on Home', () => {
     );
     releasePage();
     await waitUntil(() => ids(el).length === 1);
+  });
+});
+
+describe('Needs you: many hidden items beyond the rows read', () => {
+  let reads: string[];
+  let all: InboxRow[];
+  const key = 'preloop.console.home.needs-you:p:a:one:hidden';
+
+  beforeEach(() => {
+    reads = [];
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    // 36 waiting: mixed failures and decisions, ten per page.
+    all = Array.from({ length: 36 }, (_, i) =>
+      i % 3
+        ? row(i + 1)
+        : ({
+            ...row(i + 1),
+            id: `approval:r${i + 1}`,
+            kind: 'approvals',
+          } as InboxRow)
+    );
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      if ((init as RequestInit | undefined)?.method)
+        if ((init as RequestInit).method !== 'GET')
+          throw new Error('no writes expected');
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({
+          scope: 'one',
+          waiting: all.length,
+          decided: 0,
+          mine: 0,
+          by_kind: {},
+        });
+      reads.push(url.search);
+      const at = Number(url.searchParams.get('cursor') ?? 0);
+      const next = at + 10 < all.length ? String(at + 10) : null;
+      return json({
+        scope: 'one',
+        items: all.slice(at, at + 10),
+        next_cursor: next,
+      });
+    });
+  });
+
+  afterEach(() => {
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  it('makes no false all-hidden claim, reads at most three pages and restores every hide in one step', async () => {
+    // The first 33 are hidden by this person; three are past the bounded read.
+    localStorage.setItem(
+      key,
+      JSON.stringify(
+        Object.fromEntries(all.slice(0, 33).map((r) => [r.id, '1']))
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('.count'));
+    expect(reads).to.have.length(3);
+    const text = root.querySelector('.count')!.textContent!.trim();
+    expect(text).to.equal('36 waiting · 30 hidden from Home');
+    expect(text).not.to.contain('all');
+    expect(root.querySelector('.rest')?.textContent).to.contain(
+      'further down the Inbox'
+    );
+    expect(
+      root.querySelector<HTMLAnchorElement>('.rest a')!.getAttribute('href')
+    ).to.equal('/console/inbox');
+
+    reads = [];
+    root.querySelector<HTMLButtonElement>('button.show')!.click();
+    await waitUntil(
+      () => root.querySelectorAll('article[data-id]').length === 3
+    );
+    // Every hide is gone, including those never read here.
+    expect(localStorage.getItem(key)).to.equal(null);
+    expect(root.querySelector('.count')!.textContent!.trim()).to.equal(
+      '3 of 36 waiting'
+    );
+    expect(reads.length).to.be.at.most(1);
+    await waitUntil(
+      () => root.activeElement?.getAttribute('data-id') === all[0].id
+    );
+  });
+
+  it('claims all hidden only when the whole queue was read', async () => {
+    all = all.slice(0, 8);
+    localStorage.setItem(
+      key,
+      JSON.stringify(Object.fromEntries(all.map((r) => [r.id, '1'])))
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.count'));
+    expect(
+      el.shadowRoot!.querySelector('.count')!.textContent!.trim()
+    ).to.equal('8 waiting · all hidden from Home');
+    expect(el.shadowRoot!.querySelector('.rest')).to.equal(null);
   });
 });

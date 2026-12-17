@@ -5,7 +5,14 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
-import { dismissAttentionItem, restoreAttentionItem } from '../api';
+import '@shoelace-style/shoelace/dist/components/menu-label/menu-label.js';
+import '@shoelace-style/shoelace/dist/components/divider/divider.js';
+import {
+  DISMISSALS_UNSUPPORTED,
+  dismissAttentionItem,
+  getAttentionDismissals,
+  restoreAttentionItem,
+} from '../api';
 import {
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
@@ -184,10 +191,19 @@ const PAGE = 10;
 
 type Reason = 'expected' | 'snoozed' | 'fixed';
 const REASON_RECEIPT: Record<Reason, string> = {
-  expected: 'Marked expected',
-  snoozed: 'Snoozed for 7 days',
-  fixed: 'Marked fixed',
+  expected: 'Marked expected for everyone in this account',
+  snoozed: 'Snoozed for 7 days for everyone in this account',
+  fixed: 'Marked fixed for everyone in this account',
 };
+
+/** Said in the menu before anything is chosen, on every width. */
+export const ACCOUNT_SCOPE_NOTE =
+  'Removes it from Home and Inbox for every member until it changes.';
+
+/** The write may or may not have landed: say so, never guess. */
+const UNKNOWN_DISMISS =
+  'Could not confirm the dismissal. It may already be gone for everyone; ' +
+  'the list below is read again. Check Inbox before trying again.';
 
 /** What the last hide or dismissal did, with its Undo. */
 type Receipt =
@@ -314,12 +330,20 @@ export class InboxNeedsYou extends LitElement {
       .count {
         color: var(--console-meta-color);
         font-variant-numeric: tabular-nums;
+        /* Shrinks and wraps before the links do. */
+        min-inline-size: 0;
       }
       header a {
         margin-inline-start: auto;
       }
       header .show {
         margin-inline-start: auto;
+      }
+      /* The links keep one line each; the count wraps instead. */
+      header .show,
+      header a {
+        flex: none;
+        white-space: nowrap;
       }
       header .show + a {
         margin-inline-start: 0;
@@ -398,6 +422,18 @@ export class InboxNeedsYou extends LitElement {
           white-space: nowrap;
         }
       }
+      /* Wide enough for the scope note on two lines, never past a phone. */
+      .dismiss sl-menu {
+        inline-size: min(20rem, calc(100vw - 2rem));
+      }
+      .scope-note {
+        margin: 0 var(--sl-spacing-medium) var(--sl-spacing-x-small);
+        white-space: normal;
+        overflow-wrap: anywhere;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .rest,
       .receipt {
         margin: 6px 0 0;
         padding: 0 var(--sl-spacing-medium);
@@ -788,6 +824,19 @@ export class InboxNeedsYou extends LitElement {
     return rows.filter((row) => !this.isHidden(row) && !this.gone.has(row.id));
   }
 
+  /**
+   * Every waiting item is one this person hid. Only claimed when the whole
+   * queue was read: rows past the bounded read are unknown, not hidden.
+   */
+  private allHidden(): boolean {
+    return (
+      !this.rows.length &&
+      !this.more &&
+      !this.partial &&
+      this.hiddenSeen >= this.total
+    );
+  }
+
   /** Recompute the rows on show from the pool. */
   private refilter(): void {
     this.rows = this.visible(this.pool).slice(0, NEEDS_YOU_LIMIT);
@@ -973,9 +1022,22 @@ export class InboxNeedsYou extends LitElement {
     this.refilter();
   }
 
-  /** Bring back every item hidden here and focus the first of them. */
-  private showHidden(): void {
-    this.unhide(this.pool.filter((row) => this.isHidden(row)).map((r) => r.id));
+  /**
+   * Bring back every item this person hid in this scope, including those
+   * beyond the rows read here, and focus the first row. When some hides lay
+   * past the rows read, read the first page again so they show in order.
+   */
+  private async showHidden(): Promise<void> {
+    const beyond =
+      this.more ||
+      Object.keys(this.hiddenIds).some(
+        (id) => !this.pool.some((row) => row.id === id)
+      );
+    this.unhide(Object.keys(this.hiddenIds));
+    if (beyond && !this.cache?.disposed) {
+      this.cache?.invalidate('console.home.inbox');
+      await this.load();
+    }
     void this.focusAfter(0);
   }
 
@@ -993,6 +1055,47 @@ export class InboxNeedsYou extends LitElement {
     this.refilter();
     void this.focusAfter(index);
     try {
+      // Reconfirm the account's state first: someone else may have dismissed
+      // it already. A failed check writes nothing.
+      let current: Awaited<ReturnType<typeof getAttentionDismissals>>;
+      try {
+        current = await getAttentionDismissals();
+      } catch {
+        if (this.live(cache))
+          this.rollback(
+            row,
+            'Could not check this notice, so nothing was changed. It is back in the list.'
+          );
+        return;
+      }
+      if (!this.live(cache)) return;
+      if (
+        Array.isArray(current) &&
+        current.some(
+          (d) => d.item_id === row.id && d.fingerprint === row.fingerprint
+        )
+      ) {
+        this.receipt = {
+          kind: 'error',
+          row,
+          text: 'Already dismissed for everyone in this account. Nothing was changed.',
+        };
+        cache?.invalidate(
+          'console.inbox',
+          'console.inbox.count',
+          'console.home.inbox'
+        );
+        void refreshInboxCount();
+        this.backfill();
+        return;
+      }
+      if (current === DISMISSALS_UNSUPPORTED) {
+        this.rollback(
+          row,
+          'This server cannot dismiss notices. Nothing was changed.'
+        );
+        return;
+      }
       await dismissAttentionItem(row.id, {
         fingerprint: row.fingerprint,
         reason,
@@ -1006,11 +1109,18 @@ export class InboxNeedsYou extends LitElement {
       );
       void refreshInboxCount();
       this.backfill();
-    } catch {
+    } catch (error) {
       if (!this.live(cache)) return;
+      // A refusal (4xx) wrote nothing. A lost connection or a server error
+      // may have written: say so and let the next read show the truth. The
+      // write is never sent again on its own.
+      const status = (error as { status?: number }).status;
       this.rollback(
         row,
-        'Could not dismiss this notice. It is back in the list.'
+        status !== undefined && status >= 400 && status < 500
+          ? 'Could not dismiss this notice. Nothing was changed. It is back in the list.'
+          : UNKNOWN_DISMISS,
+        status !== undefined && status >= 400 && status < 500
       );
     } finally {
       this.busy.delete(row.id);
@@ -1018,12 +1128,25 @@ export class InboxNeedsYou extends LitElement {
   }
 
   /** Put a row back after a failed write and read the queue afresh. */
-  private rollback(row: InboxRow, text: string): void {
+  private rollback(row: InboxRow, text: string, known = true): void {
     const gone = new Set(this.gone);
-    if (gone.delete(row.id)) this.total += 1;
+    if (gone.delete(row.id) && known) this.total += 1;
     this.gone = gone;
+    // Until the read answers, an unknown outcome shows the row nowhere.
+    if (!known) this.pool = this.pool.filter((r) => r.id !== row.id);
     this.receipt = { kind: 'error', row, text };
     this.refilter();
+    if (!known) {
+      // Do not show the row as waiting until the read says it is.
+      this.cache?.invalidate(
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox'
+      );
+      void refreshInboxCount();
+      this.reload();
+      return;
+    }
     void this.updateComplete.then(() =>
       this.shadowRoot
         ?.querySelector<HTMLElement>(`article[data-id="${CSS.escape(row.id)}"]`)
@@ -1059,13 +1182,27 @@ export class InboxNeedsYou extends LitElement {
       );
       void refreshInboxCount();
       this.reload();
-    } catch {
-      if (this.live(cache))
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      if (this.live(cache)) {
         this.receipt = {
           kind: 'error',
           row,
-          text: 'Could not restore this notice. Try again from Inbox.',
+          text:
+            status !== undefined && status >= 400 && status < 500
+              ? 'Could not restore this notice. It is still dismissed for everyone. Try again from Inbox.'
+              : 'Could not confirm the restore. Check Inbox before trying again.',
         };
+        if (status === undefined || status >= 500) {
+          cache?.invalidate(
+            'console.inbox',
+            'console.inbox.count',
+            'console.home.inbox'
+          );
+          void refreshInboxCount();
+          this.reload();
+        }
+      }
     } finally {
       this.busy.delete(row.id);
     }
@@ -1075,21 +1212,34 @@ export class InboxNeedsYou extends LitElement {
   private own(row: InboxRow): unknown {
     // A price gap carries its own Dismiss for me.
     if (row.evidence.price_gap === true) return nothing;
+    // A notice the person may dismiss for the account offers both scopes in
+    // one menu, each under a heading that says who it affects, so the choice
+    // is clear before anything is picked, on phones too.
     if (this.dismissible(row))
       return html`<sl-dropdown class="dismiss" hoist placement="bottom-end">
         <button
           slot="trigger"
           class="link own"
           type="button"
-          aria-label=${`Dismiss: ${row.title}`}
+          aria-label=${`Hide or dismiss: ${row.title}`}
         >
-          <sl-icon name="bell-slash" aria-hidden="true"></sl-icon
-          ><span class="label">Dismiss</span>
+          <sl-icon name="eye-slash" aria-hidden="true"></sl-icon
+          ><span class="label">Hide or dismiss</span>
         </button>
         <sl-menu
-          @sl-select=${(event: CustomEvent<{ item: { value: Reason } }>) =>
-            void this.dismiss(row, event.detail.item.value)}
+          @sl-select=${(
+            event: CustomEvent<{ item: { value: Reason | 'hide' } }>
+          ) => {
+            const value = event.detail.item.value;
+            if (value === 'hide') this.hide(row);
+            else void this.dismiss(row, value);
+          }}
         >
+          <sl-menu-label>Only you</sl-menu-label>
+          <sl-menu-item value="hide">Hide from Home</sl-menu-item>
+          <sl-divider></sl-divider>
+          <sl-menu-label class="scope">Everyone in this account</sl-menu-label>
+          <p class="scope-note">${ACCOUNT_SCOPE_NOTE}</p>
           <sl-menu-item value="expected">Expected</sl-menu-item>
           <sl-menu-item value="snoozed">Snooze 7 days</sl-menu-item>
           <sl-menu-item value="fixed">Fixed</sl-menu-item>
@@ -1216,7 +1366,7 @@ export class InboxNeedsYou extends LitElement {
         <span class="dot" aria-hidden="true"></span>
         <h2 id="needs-you">Needs you</h2>
         <span class="count"
-          >${this.partial ? 'At least ' + this.total + ' waiting' : this.rows.length ? needsYouLabel(this.rows.length, this.total) : `${this.total} waiting`}${this.hiddenSeen ? html` · ${this.rows.length ? this.hiddenSeen : 'all'} hidden<span class="where"> from Home</span>` : nothing}</span
+          >${this.partial ? 'At least ' + this.total + ' waiting' : this.rows.length ? needsYouLabel(this.rows.length, this.total) : `${this.total} waiting`}${this.hiddenSeen ? html` · ${this.allHidden() ? 'all' : this.hiddenSeen} hidden<span class="where"> from Home</span>` : nothing}</span
         >
         ${
           this.hiddenSeen
@@ -1261,6 +1411,14 @@ export class InboxNeedsYou extends LitElement {
           }
         )}
       </div>
+      ${
+        !this.rows.length && !this.allHidden()
+          ? html`<p class="rest">
+              The others waiting are further down the Inbox.
+              <a href="/console/inbox">Open Inbox</a>
+            </p>`
+          : nothing
+      }
       ${this.renderReceipt()}
     </section>`;
   }
