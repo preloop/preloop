@@ -1,0 +1,368 @@
+import { expect, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+
+import { invalidateApiCaches } from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import './flow-execution-view';
+import './flow-executions-view';
+import type { FlowExecutionView } from './flow-execution-view';
+import type { FlowExecutionsView } from './flow-executions-view';
+
+describe('execution cost access', () => {
+  const full = ['view_flows', 'view_cost'];
+  const run = {
+    id: 'run',
+    flow_id: 'flow',
+    flow_name: 'Example',
+    status: 'STOPPED',
+    start_time: '2026-03-10T10:00:00Z',
+    end_time: '2026-03-10T10:10:00Z',
+    estimated_cost: 0.42,
+    total_tokens: 110,
+    tool_calls_count: 3,
+    resume_of: 'original',
+    resume_totals: { estimated_cost: 0.68, total_tokens: 220 },
+  };
+  let reads: string[];
+  let row: Record<string, unknown>;
+  let logs: unknown[];
+  let metrics: () => Promise<Response>;
+  let profile: () => Promise<Response>;
+  let element: FlowExecutionView | FlowExecutionsView;
+
+  function session(permissions: string[] | null): void {
+    setConsoleSession({
+      enabled: false,
+      permissions,
+      cache: new ConsoleReadCache({
+        account: 'account',
+        person: 'person',
+        effectivePerson: 'member',
+        scope: 'scope',
+        accessRevision: permissions?.join(',') ?? '*',
+      }),
+    });
+  }
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'inert');
+    history.replaceState({}, '', '/console/flows/executions');
+    reads = [];
+    logs = [];
+    invalidateApiCaches();
+    row = { ...run };
+    profile = async () => Response.json({ permissions: full });
+    metrics = async () =>
+      Response.json({
+        tool_calls: 3,
+        estimated_cost: 0.42,
+        has_pricing: true,
+        token_usage: { total_tokens: 110 },
+      });
+    sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const path = new URL(String(input), location.origin).pathname;
+      reads.push(path);
+      if ((init?.method ?? 'GET') !== 'GET')
+        throw new Error('Unexpected write');
+      if (path.endsWith('/users/me')) return profile();
+      if (path.endsWith('/executions')) return Response.json([row]);
+      if (path.endsWith('/executions/run')) return Response.json(row);
+      if (path.endsWith('/flows/flow'))
+        return Response.json({
+          id: 'flow',
+          name: 'Example',
+          agent_config: { limits: { max_usd: 10 } },
+        });
+      if (path.endsWith('/tree'))
+        return Response.json({
+          execution_id: run.id,
+          root_execution_id: run.id,
+          execution: run,
+          executions: [
+            {
+              ...run,
+              id: 'child',
+              parent_execution_id: run.id,
+              flow_name: 'Delegated',
+              estimated_cost: 0.36,
+            },
+          ],
+          rollup: {
+            total: 1,
+            by_status: { STOPPED: 1 },
+            total_tokens: 110,
+            total_estimated_cost: 0.36,
+          },
+        });
+      if (path.endsWith('/metrics')) return metrics();
+      if (path.endsWith('/flows/summary')) return Response.json([]);
+      if (path.endsWith('/logs')) return Response.json({ logs });
+      if (path.endsWith('/gateway-events'))
+        return Response.json({
+          logs: [
+            {
+              id: 'event',
+              timestamp: run.start_time,
+              execution_id: 'run',
+              type: 'model_gateway_call',
+              payload: { estimated_cost: 0.31, total_tokens: 110 },
+            },
+          ],
+        });
+      return Response.json({}, { status: 404 });
+    });
+  });
+
+  afterEach(() => {
+    element?.remove();
+    setConsoleSession(null);
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  const text = (): string => element.shadowRoot!.textContent ?? '';
+  const count = (): number =>
+    reads.filter((path) => path.endsWith('/metrics')).length;
+  async function mount(list = false): Promise<void> {
+    if (list) {
+      element = document.createElement(
+        'flow-executions-view'
+      ) as FlowExecutionsView;
+    } else {
+      element = document.createElement(
+        'flow-execution-view'
+      ) as FlowExecutionView;
+      element.executionId = 'run';
+    }
+    document.body.append(element);
+    await waitUntil(() => text().includes('220'));
+    await element.updateComplete;
+  }
+
+  for (const list of [false, true]) {
+    const name = list ? 'list' : 'detail';
+    for (const withheld of [false, true]) {
+      it(`keeps ${name} tokens and links without spend on ${withheld ? 'server refusal' : 'legacy priced rows'}`, async () => {
+        session(withheld ? full : ['view_flows']);
+        row.cost_withheld = withheld;
+        row.result = { gateway_metered: false };
+        await mount(list);
+        expect(text()).not.to.match(/\$0\.42|\$0\.68|not metered|not priced/i);
+        expect(
+          element.shadowRoot!.querySelector('[data-testid="resume-of-link"]')
+        ).to.exist;
+        expect(count()).to.equal(0);
+        if (!list) {
+          expect(
+            element.shadowRoot!.querySelector('[data-testid="strip-cost"]')
+          ).not.to.exist;
+          const event = element.shadowRoot!.querySelector(
+            'preloop-gateway-event'
+          );
+          expect(event).to.exist;
+          expect(event!.shadowRoot!.textContent).not.to.include('$0.31');
+          const tree = element.shadowRoot!.querySelector(
+            'preloop-execution-tree'
+          )!.shadowRoot!;
+          await waitUntil(
+            () => !!tree.querySelector('[data-testid="execution-tree"]')
+          );
+          expect(tree.textContent).to.include('Delegated');
+          expect(tree.textContent).not.to.match(/\$0\.42|\$0\.36/);
+        }
+      });
+    }
+    it(`keeps authorized OSS ${name} costs`, async () => {
+      session(null);
+      await mount(list);
+      expect(text()).to.include('$0.42');
+      expect(text()).to.include('$0.68');
+      expect(count()).to.equal(list ? 0 : 1);
+    });
+  }
+
+  it('does not turn a failed profile into unrestricted access', async () => {
+    profile = async () => Response.json({}, { status: 403 });
+    await mount();
+    expect(text()).not.to.include('$0.42');
+    expect(count()).to.equal(0);
+  });
+
+  it('retires same-run metrics and clears rendered figures on scope loss', async () => {
+    session(full);
+    let release!: (response: Response) => void;
+    metrics = () => new Promise((resolve) => (release = resolve));
+    await mount();
+    await waitUntil(() => count() === 1);
+    session(['view_flows']);
+    release(
+      Response.json({
+        estimated_cost: 3,
+        has_pricing: true,
+        tool_calls: 4,
+        token_usage: { total_tokens: 125 },
+      })
+    );
+    await element.updateComplete;
+    expect(text()).not.to.match(/\$0\.42|\$0\.68|\$3\.00/);
+    expect(element.shadowRoot!.querySelector('[data-testid="summary-strip"]'))
+      .not.to.exist;
+  });
+
+  it('ignores a late profile after identity invalidation', async () => {
+    let release!: (response: Response) => void;
+    profile = () => new Promise((resolve) => (release = resolve));
+    element = document.createElement(
+      'flow-execution-view'
+    ) as FlowExecutionView;
+    element.executionId = 'run';
+    document.body.append(element);
+    await waitUntil(() => !!release);
+    invalidateApiCaches();
+    release(Response.json({ permissions: full }));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(count()).to.equal(0);
+    expect(text()).not.to.include('$0.42');
+  });
+
+  it('does not request executions or metrics from a denied frame', async () => {
+    session([]);
+    for (const tag of ['flow-execution-view', 'flow-executions-view']) {
+      const host = document.createElement(tag) as FlowExecutionView;
+      host.executionId = 'run';
+      document.body.append(host);
+      await host.updateComplete;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      host.remove();
+    }
+    expect(reads.filter((path) => path.startsWith('/api/'))).to.deep.equal([]);
+  });
+
+  it('does not request metrics for a mismatched detail response', async () => {
+    session(full);
+    row.id = 'another-run';
+    const host = document.createElement(
+      'flow-execution-view'
+    ) as FlowExecutionView;
+    element = host;
+    host.executionId = 'run';
+    document.body.append(host);
+    await waitUntil(() => text().includes('Unexpected execution'));
+    expect(count()).to.equal(0);
+    expect(text()).not.to.include('$0.42');
+  });
+
+  for (const status of [200, 403]) {
+    it(`removes amounts when metrics withdraws access with ${status}`, async () => {
+      session(full);
+      metrics = async () =>
+        Response.json(
+          {
+            tool_calls: 3,
+            token_usage: { total_tokens: 110 },
+            estimated_cost: null,
+            cost_withheld: true,
+          },
+          { status }
+        );
+      await mount();
+      await waitUntil(
+        () =>
+          count() === 1 &&
+          !element.shadowRoot!.querySelector('[data-testid="strip-cost"]')
+      );
+      expect(text()).not.to.include('$0.68');
+      const event = element.shadowRoot!.querySelector('preloop-gateway-event');
+      expect(event!.shadowRoot!.textContent).not.to.include('$0.31');
+    });
+  }
+
+  it('keeps the restricted log search and copy source free of stored spend', async () => {
+    session(['view_flows']);
+    logs = [
+      {
+        execution_id: run.id,
+        timestamp: run.start_time,
+        type: 'token_usage_update',
+        payload: {
+          total_tokens: 110,
+          token_usage: { cost: 0.45 },
+          pricing_available: true,
+        },
+      },
+    ];
+    await mount();
+    const view = element as unknown as { logs: typeof logs };
+    await waitUntil(() => view.logs.length > 0);
+    expect(JSON.stringify(view.logs)).to.include('110');
+    expect(JSON.stringify(view.logs)).not.to.match(/0\.45|pricing_available/);
+  });
+
+  it('keeps spend hidden through live updates and a legacy delegated response', async () => {
+    session(['view_flows']);
+    row.trigger_event_details = {
+      _children: {},
+      _children_prompt: 'Child spend $0.45',
+      _stop_coverage: {
+        tree_cost_usd: 0.45,
+        children: [{ cost_usd: 0.45, status: 'STOPPED' }],
+      },
+      payload: {
+        children: {
+          task: {
+            metadata: { 'preloop.ai/cost': 0.45, 'preloop.ai/tokens': 3 },
+          },
+        },
+      },
+    };
+    row.resolved_input_prompt = 'Check. Child spend $0.45';
+    await mount();
+    const view = element as unknown as {
+      handleWebSocketMessage(event: unknown): void;
+      execution: typeof row;
+      formatMetadataMessage(event: unknown): string;
+    };
+    for (const type of [
+      'model_gateway_call',
+      'token_usage_update',
+      'budget_update',
+    ]) {
+      view.handleWebSocketMessage({
+        type,
+        execution_id: 'run',
+        timestamp: run.start_time,
+        payload: {
+          total_tokens: 110,
+          estimated_cost: 0.45,
+          budget_used: 0.45,
+          response: { usage: { cost: 0.45, total_tokens: 110 } },
+        },
+      });
+    }
+    await element.updateComplete;
+    expect(JSON.stringify(view.execution)).not.to.include('0.45');
+    expect(JSON.stringify(view.execution)).to.include('preloop.ai/tokens');
+    expect(
+      view.formatMetadataMessage({
+        type: 'milestone',
+        payload: {
+          milestone: 'tree_stopped',
+          message: 'One stopped; tree cost $0.45',
+        },
+      })
+    ).to.equal('One stopped');
+    expect(text()).not.to.match(/\$0\.45|\$0\.00/);
+    expect(count()).to.equal(0);
+  });
+
+  it('keeps a legacy OSS profile distinct from an absent profile', async () => {
+    profile = async () =>
+      Response.json({ id: 'member', account_id: 'account' });
+    await mount();
+    expect(count()).to.equal(1);
+    expect(text()).to.include('$0.42');
+  });
+});

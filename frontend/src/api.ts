@@ -6442,6 +6442,7 @@ export async function getFlowExecutions(options?: {
 
 /** One run in a delegation tree, as the server lists it (#634). */
 export interface ExecutionTreeNode {
+  cost_withheld?: boolean;
   id: string;
   flow_id: string;
   flow_name?: string | null;
@@ -6465,7 +6466,7 @@ export interface ExecutionRollup {
   by_status: Record<string, number>;
   completed: number;
   total_tokens: number;
-  total_estimated_cost: number;
+  total_estimated_cost?: number | null;
   total_tool_calls: number;
 }
 
@@ -6496,12 +6497,16 @@ export async function getExecutionTree(
   return response.json();
 }
 
-export async function getFlowExecution(executionId: string): Promise<any> {
+export async function getFlowExecution(
+  executionId: string,
+  signal?: AbortSignal
+): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}`
+    `${REST_API_PREFIX}/flows/executions/${executionId}`,
+    { signal }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch flow execution');
+    throw new ApiError('Failed to fetch flow execution', response.status);
   }
   return response.json();
 }
@@ -6638,7 +6643,10 @@ export async function adoptFlowContinuation(
   );
 }
 
-export async function getFlowExecutionMetrics(executionId: string): Promise<{
+export async function getFlowExecutionMetrics(
+  executionId: string,
+  signal?: AbortSignal
+): Promise<{
   tool_calls: number;
   api_requests: number;
   token_usage: {
@@ -6646,14 +6654,16 @@ export async function getFlowExecutionMetrics(executionId: string): Promise<{
     input_tokens: number;
     output_tokens: number;
   };
-  estimated_cost: number;
-  has_pricing: boolean;
+  estimated_cost: number | null;
+  has_pricing?: boolean;
+  cost_withheld?: boolean;
 }> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/metrics`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/metrics`,
+    { signal, passive: true }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch execution metrics');
+    throw new ApiError('Failed to fetch execution metrics', response.status);
   }
   return response.json();
 }

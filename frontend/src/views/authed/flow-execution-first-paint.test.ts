@@ -1,3 +1,4 @@
+import { usePricedExecutions } from './test-finished-execution';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
@@ -12,6 +13,7 @@ import { INITIAL_GATEWAY_EVENTS_TAIL } from './flow-execution-view';
  * test decides exactly what has arrived.
  */
 describe('FlowExecutionView first paint', () => {
+  usePricedExecutions();
   type Route = 'detail' | 'logs' | 'flow' | 'metrics' | 'gateway';
   let fetchStub: sinon.SinonStub;
   let gates: Record<Route, { promise: Promise<void>; release: () => void }>;
