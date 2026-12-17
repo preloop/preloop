@@ -1130,11 +1130,183 @@ describe('Inbox, the routed queue', () => {
     root(view)
       .querySelector<HTMLElement>('sl-button[variant="primary"]')!
       .click();
-    const decision = root(view).querySelector('inbox-decision')!;
+    // The first row is already open, so Review next moves to the second.
+    await waitUntil(() =>
+      root(view).querySelector(
+        'article[data-id="approval:req-2"] inbox-decision'
+      )
+    );
+    const decision = root(view).querySelector(
+      'article[data-id="approval:req-2"] inbox-decision'
+    )!;
     await waitUntil(
       () =>
         decision.shadowRoot!.activeElement?.textContent?.trim() === 'Approve'
     );
+  });
+
+  describe('Review next', () => {
+    const primary = (view: InboxView) =>
+      root(view).querySelector<HTMLElement>('sl-button[variant="primary"]')!;
+    const press = async (view: InboxView) => {
+      primary(view).click();
+      await waitUntil(() => !view['reviewing'] && view.updateComplete);
+      await view.updateComplete;
+      await nextFrame();
+    };
+    const deepActive = (): Element | null => {
+      let el: Element | null = document.activeElement;
+      while (el?.shadowRoot?.activeElement && !el.tagName.startsWith('SL-'))
+        el = el.shadowRoot.activeElement;
+      return el;
+    };
+    const current = (view: InboxView) =>
+      root(view).querySelector<HTMLElement>('article.current')?.dataset.id;
+
+    it('moves past the row already open, then forward on each press', async () => {
+      const view = await mount();
+      await ready(view);
+      expect(current(view)).to.equal('approval:req-1');
+      await press(view);
+      expect(current(view)).to.equal('approval:req-2');
+      const article = root(view).querySelector(
+        'article[data-id="approval:req-2"]'
+      )!;
+      expect(
+        article.querySelector('.row')!.getAttribute('aria-expanded')
+      ).to.equal('true');
+      await waitUntil(() => deepActive()?.textContent?.trim() === 'Approve');
+      expect(
+        (deepActive()!.getRootNode() as ShadowRoot).host.closest('article')
+      ).to.equal(article);
+      expect(requests.some((u) => u.pathname.includes('/decide'))).to.equal(
+        false
+      );
+      await press(view);
+      expect(current(view)).to.equal(failure.id);
+      const notice = root(view).querySelector('inbox-notice')!;
+      await waitUntil(() => notice.shadowRoot!.activeElement);
+      const link = notice.shadowRoot!.activeElement as HTMLAnchorElement;
+      expect(link.tagName).to.equal('A');
+      expect(
+        fetchStub.getCalls().some((c) => /dismissals/.test(String(c.args[0])))
+      ).to.equal(false);
+      expect(location.pathname).to.not.contain('flows');
+    });
+
+    it('says when it reached the end and then starts again', async () => {
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      await press(view);
+      await press(view);
+      expect(primary(view).textContent).to.contain('Back to first');
+      expect(root(view).querySelector('.review-said')!.textContent).to.contain(
+        'No more items to review'
+      );
+      await press(view);
+      expect(current(view)).to.equal('approval:req-1');
+      expect(primary(view).textContent).to.contain('Review next');
+    });
+
+    it('reaches notice-only queues and focuses the link without following it', async () => {
+      const gap: InboxRow = {
+        ...failure,
+        id: 'price_gap:model-x',
+        kind: 'limits',
+        title: 'Example model has no price',
+        evidence: { price_gap: true, model: 'example-model', requests: 4 },
+        fingerprint: 'price_gap:1',
+      };
+      pages = () => json({ items: [failure, gap], next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      expect(current(view)).to.equal(gap.id);
+      const notice = root(view).querySelectorAll('inbox-notice')[1];
+      await waitUntil(() => notice.shadowRoot!.activeElement);
+      expect(notice.shadowRoot!.activeElement!.tagName).to.equal('A');
+    });
+
+    it('offers no button when nothing can be reviewed', async () => {
+      pages = () =>
+        json({
+          items: [approval(1, { eligible: false })],
+          next_cursor: null,
+        });
+      const view = await mount();
+      await ready(view);
+      expect(root(view).querySelector('sl-button[variant="primary"]')).to.be
+        .null;
+    });
+
+    it('loads the next page when the next reviewable row is beyond it', async () => {
+      pages = (url) =>
+        url.searchParams.get('cursor')
+          ? json({ items: [approval(7)], next_cursor: null })
+          : json({
+              items: [approval(1), approval(2, { eligible: false })],
+              next_cursor: 'c2',
+            });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      await waitUntil(() => current(view) === 'approval:req-7');
+    });
+
+    it('keeps Open latest in Decided', async () => {
+      const view = await mount('/console/inbox', '?state=decided');
+      await ready(view);
+      expect(primary(view).textContent).to.contain('Open latest');
+      await press(view);
+      expect(
+        root(view).querySelector('.row')!.getAttribute('aria-expanded')
+      ).to.equal('true');
+    });
+  });
+
+  it('pads the row hover fill on both sides without moving the text', async () => {
+    const notices = () =>
+      json({ items: [failure, { ...failure, id: 'f2' }], next_cursor: null });
+    for (const [width, items] of [
+      [390, pages],
+      [390, notices],
+      [1280, pages],
+      [1280, notices],
+    ] as const) {
+      await setViewport({ width, height: 900 });
+      pages = items;
+      const view = await mount();
+      await ready(view);
+      const list = root(view).querySelector<HTMLElement>('.list')!;
+      const row = root(view).querySelectorAll<HTMLElement>('.row')[1];
+      const style = getComputedStyle(list);
+      const outer = list.getBoundingClientRect();
+      const left = outer.left + parseFloat(style.paddingLeft);
+      const right = outer.right - parseFloat(style.paddingRight);
+      const box = row.getBoundingClientRect();
+      const first = Array.from(row.children)
+        .map((c) => c.getBoundingClientRect())
+        .filter((r) => r.width > 0);
+      const textLeft = Math.min(...first.map((r) => r.left));
+      const textRight = Math.max(...first.map((r) => r.right));
+      expect(textLeft - box.left, `${width} inner left`).to.be.at.least(8);
+      expect(box.right - textRight, `${width} inner right`).to.be.at.least(8);
+      expect(
+        box.right - right,
+        `${width} reaches past the text`
+      ).to.be.at.least(8);
+      expect(box.left).to.be.at.least(outer.left);
+      expect(box.right).to.be.at.most(outer.right);
+      // Text sits where it did before the fill was padded: on the content
+      // edge, or one gap after the selection box.
+      const pick = row.previousElementSibling?.getBoundingClientRect();
+      const gap = parseFloat(getComputedStyle(row.parentElement!).columnGap);
+      expect(Math.round(textLeft), `${width} text aligned`).to.equal(
+        Math.round(pick ? pick.right + gap : left)
+      );
+    }
+    await setViewport({ width: 1280, height: 900 });
   });
 
   it('collapses an expanded row without moving the rows above', async () => {

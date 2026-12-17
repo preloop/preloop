@@ -186,6 +186,10 @@ export class InboxView extends LitElement {
   @state() private dismissed: DismissedRow[] = [];
   @state() private accessLaunch?: AccessLaunch;
   @state() private windowStart = 0;
+  /** Review next cursor: the row it last showed, and whether it ran out. */
+  @state() private reviewAt?: string;
+  @state() private reviewEnd = false;
+  @state() private reviewSaid = '';
   @state() private notice = '';
   @state() private linkedFinding?: LinkedFinding;
   @state() private findingId?: string;
@@ -493,8 +497,13 @@ export class InboxView extends LitElement {
         grid-template-columns: 20px minmax(0, 1fr) auto 16px;
         gap: var(--sl-spacing-small);
         align-items: center;
-        width: 100%;
-        padding: var(--sl-spacing-small) 0;
+        /* The hover and focus fill reaches past the text on both sides
+           while the text stays aligned with the rest of the list. */
+        --row-inset: var(--sl-spacing-small);
+        width: calc(100% + 2 * var(--row-inset));
+        margin-inline: calc(-1 * var(--row-inset));
+        padding: var(--sl-spacing-small) var(--row-inset);
+        border-radius: var(--sl-border-radius-medium);
         background: none;
         border: 0;
         color: inherit;
@@ -502,12 +511,17 @@ export class InboxView extends LitElement {
         text-align: left;
         cursor: pointer;
       }
-      .row:hover {
+      .row:hover,
+      article.current .row {
         background: var(--console-hover-tint);
       }
       .row:focus-visible {
         outline: 2px solid var(--sl-color-primary-600);
-        outline-offset: 2px;
+        outline-offset: -2px;
+      }
+      .review-said {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
       }
       .title {
         font-size: var(--console-text-body);
@@ -709,6 +723,7 @@ export class InboxView extends LitElement {
         }
         .row {
           grid-template-columns: minmax(0, 1fr) auto 16px;
+          --row-inset: var(--sl-spacing-x-small);
         }
         .row > sl-icon:first-child {
           display: none;
@@ -1102,6 +1117,7 @@ export class InboxView extends LitElement {
     this.selected = new Map();
     this.bulkResult = '';
     this.windowStart = 0;
+    this.resetReview();
     this.heights.clear();
     this.firstVisible = 0;
     this.lastVisible = 18;
@@ -1197,6 +1213,9 @@ export class InboxView extends LitElement {
       }
       if (target) {
         this.expanded = new Set(back?.expanded ?? [target.id]);
+        // The opened row counts as shown: the first Review next moves on.
+        if (target.eligible && this.filters.state === 'waiting')
+          this.reviewAt = target.id;
         if (linked) {
           const index = pager.rows.indexOf(target);
           this.filtersOpen = back?.filtersOpen ?? this.filtersOpen;
@@ -1324,31 +1343,81 @@ export class InboxView extends LitElement {
     this.expanded = next;
   }
 
-  /** Review next: open and focus the first actionable row. */
+  private resetReview(): void {
+    this.reviewAt = undefined;
+    this.reviewEnd = false;
+    this.reviewSaid = '';
+  }
+
+  /**
+   * Review next: move to the next reviewable row after the one last shown,
+   * open it, scroll it into view and focus its first useful control without
+   * triggering it. Past the last row it says so, and the next press starts
+   * again from the first. In Decided it opens the latest row.
+   */
   private async reviewNext(): Promise<void> {
-    const rows = this.pager?.rows ?? [];
-    const target =
-      this.filters.state === 'decided'
-        ? rows[0]
-        : rows.find((row) => row.eligible);
-    if (!target) return;
-    this.windowStart = 0;
-    this.includeRow(rows.indexOf(target));
+    const pager = this.pager;
+    if (!pager) return;
+    if (this.filters.state === 'decided') {
+      const latest = pager.rows[0];
+      if (latest) await this.reveal(latest, 0);
+      return;
+    }
+    const after = (): number => {
+      const from = this.reviewEnd
+        ? -1
+        : pager.rows.findIndex((row) => row.id === this.reviewAt);
+      return pager.rows.findIndex((row, i) => i > from && row.eligible);
+    };
+    let index = after();
+    while (index < 0 && pager.hasMore && !pager.pageFailed) {
+      const before = pager.rows.length;
+      await pager.loadMore();
+      if (this.pager !== pager || pager.rows.length === before) break;
+      index = after();
+    }
+    if (this.pager !== pager) return;
+    const target = pager.rows[index];
+    if (!target) {
+      this.reviewEnd = true;
+      this.reviewSaid =
+        'No more items to review. Press Back to first to start again.';
+      return;
+    }
+    this.reviewAt = target.id;
+    this.reviewEnd = false;
+    this.reviewSaid = `Reviewing ${target.title}`;
+    await this.reveal(target, index);
+  }
+
+  /** Open a row inside the rendered window and focus its useful control. */
+  private async reveal(target: InboxRow, position: number): Promise<void> {
+    if (
+      position < this.windowStart ||
+      position >= this.windowStart + 2 * CONSOLE_PAGE_SIZE
+    )
+      this.windowStart =
+        Math.floor(position / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
+    this.includeRow(position - this.windowStart);
     this.expanded = new Set([...this.expanded, target.id]);
     await this.updateComplete;
     const article = this.renderRoot.querySelector<HTMLElement>(
       `article[data-id="${CSS.escape(target.id)}"]`
     );
-    article?.scrollIntoView({ block: 'nearest' });
-    const body = article?.querySelector<
+    if (!article) return;
+    const body = article.querySelector<
       HTMLElement & {
-        focusDecision?: () => void;
+        focusDecision?: (options?: FocusOptions) => boolean | void;
         updateComplete?: Promise<unknown>;
       }
-    >('inbox-decision, inbox-access, inbox-discovery');
+    >('inbox-decision, inbox-access, inbox-discovery, inbox-notice');
     if (body?.updateComplete) await body.updateComplete;
-    if (body?.focusDecision) body.focusDecision();
-    else article?.querySelector<HTMLElement>('.row')?.focus();
+    article.scrollIntoView({ block: 'nearest' });
+    // A click on Review next leaves no keyboard modality, so ask for the
+    // focus ring explicitly: the person must see where they landed.
+    const options = { preventScroll: true, focusVisible: true } as FocusOptions;
+    if (body?.focusDecision?.(options) === false || !body?.focusDecision)
+      article.querySelector<HTMLElement>('.row')?.focus(options);
   }
 
   private onDecided(): void {
@@ -1638,6 +1707,11 @@ export class InboxView extends LitElement {
       <div>
         <h1 tabindex="-1">Inbox</h1>
         <div class="state" role="status">${this.sentence()}</div>
+        <div class="review-said" role="status" aria-live="polite">
+          ${this.reviewEnd ? this.reviewSaid : nothing}<span class="sr-only"
+            >${this.reviewEnd ? nothing : this.reviewSaid}</span
+          >
+        </div>
       </div>
       <div class="header-actions">
         ${
@@ -1646,7 +1720,13 @@ export class InboxView extends LitElement {
                 variant="primary"
                 size="medium"
                 @click=${() => this.reviewNext()}
-                >${decided ? 'Open latest' : 'Review next'}</sl-button
+                >${
+                  decided
+                    ? 'Open latest'
+                    : this.reviewEnd
+                      ? 'Back to first'
+                      : 'Review next'
+                }</sl-button
               >`
             : nothing
         }
@@ -1929,7 +2009,7 @@ export class InboxView extends LitElement {
       aria-posinset=${this.windowStart + index + 1}
       aria-setsize=${this.pager?.count?.matched ?? -1}
       id=${`item-${row.id}`}
-      class=${picked ? 'picked' : ''}
+      class=${[picked ? 'picked' : '', this.reviewAt === row.id && this.filters.state === 'waiting' ? 'current' : ''].join(' ').trim()}
     >
       <div class="line">
         ${

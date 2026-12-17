@@ -191,8 +191,10 @@ export class InboxDiscovery extends LitElement {
     return this.row?.evidence as unknown as DiscoveryEvidence | undefined;
   }
 
-  focusDecision(): void {
-    this.renderRoot.querySelector<HTMLElement>('a')?.focus();
+  focusDecision(options?: FocusOptions): boolean {
+    const target = this.renderRoot.querySelector<HTMLElement>('a');
+    target?.focus(options);
+    return Boolean(target);
   }
 
   /** Who reported it, from where, in which version and source. */
