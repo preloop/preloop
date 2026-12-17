@@ -1815,6 +1815,83 @@ describe('Preloop agent panel: Ask from Find and Start', () => {
     expect(writes()).to.have.length(0);
   });
 
+  it('keeps five set-aside rows, the field and Send reachable at 390', async () => {
+    const long = (n: number) => `Unbroken${n}${'W'.repeat(240)}`;
+    for (const height of [844, 420]) {
+      await setViewport({ width: 390, height });
+      const el = await mount();
+      askPreloopAgent({ text: long(0), scope: SCOPE });
+      await waitUntil(() => el.access !== null, 'access loads');
+      for (let i = 1; i <= SET_ASIDE_LIMIT; i++) {
+        askPreloopAgent({ text: long(i), fresh: true, scope: SCOPE });
+        await el.updateComplete;
+      }
+      await waitUntil(() => el.layout === 'full');
+      await el.updateComplete;
+      const rows = [
+        ...el.shadowRoot!.querySelectorAll<HTMLElement>(
+          '[data-testid="agent-set-aside"]'
+        ),
+      ];
+      expect(rows).to.have.length(SET_ASIDE_LIMIT);
+      const panel = el
+        .shadowRoot!.querySelector('aside')!
+        .getBoundingClientRect();
+      // The panel fills the phone; its slide-in offset is not layout.
+      expect(panel.width).to.be.at.most(window.innerWidth + 0.5);
+      for (const row of rows) {
+        // Nothing in the row pushes it wider than the panel.
+        expect(row.scrollWidth, `row width at 390x${height}`).to.be.at.most(
+          row.clientWidth
+        );
+        const text = row.querySelector<HTMLElement>('.aside-text')!;
+        // The words wrap inside their own box instead of running under
+        // the buttons or off the panel.
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const painted = range.getBoundingClientRect();
+        const own = text.getBoundingClientRect();
+        expect(painted.right, 'preview overflow').to.be.at.most(own.right + 1);
+        const box = row.getBoundingClientRect();
+        for (const button of row.querySelectorAll('button')) {
+          const rect = button.getBoundingClientRect();
+          expect(rect.width).to.be.greaterThan(0);
+          expect(rect.left).to.be.at.least(box.left - 0.5);
+          expect(rect.right, button.textContent!.trim()).to.be.at.most(
+            box.right + 0.5
+          );
+          expect(rect.right).to.be.at.most(panel.right + 0.5);
+        }
+      }
+      // A short (keyboard open) screen: every control, including Send,
+      // scrolls into view when focused, and nothing is dropped.
+      const controls = [
+        el.shadowRoot!.querySelector<HTMLElement>('textarea')!,
+        ...rows.flatMap((row) => [
+          ...row.querySelectorAll<HTMLButtonElement>('button'),
+        ]),
+        el.shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid="agent-send"]'
+        )!,
+      ];
+      for (const control of controls) {
+        control.focus();
+        await el.updateComplete;
+        expect(el.shadowRoot!.activeElement).to.equal(control);
+        const rect = control.getBoundingClientRect();
+        const name = `${control.textContent!.trim() || control.localName} at 390x${height}`;
+        expect(rect.height, name).to.be.greaterThan(0);
+        expect(rect.top, name).to.be.at.least(-0.5);
+        expect(rect.bottom, name).to.be.at.most(window.innerHeight + 0.5);
+      }
+      expect(el.setAside).to.have.length(SET_ASIDE_LIMIT);
+      expect(writes()).to.have.length(0);
+      el.remove();
+      clearPendingAsk();
+    }
+    await setViewport({ width: 1280, height: 900 });
+  });
+
   it('refuses a new Ask at the limit instead of overwriting', async () => {
     const el = await mount();
     askPreloopAgent({ text: 'Words 0', scope: SCOPE });
