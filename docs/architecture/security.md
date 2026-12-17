@@ -666,3 +666,20 @@ intent commit together. Only the winner emits live account events. This does not
 remove or rewrite historical audit records. Every end request retries idempotent
 runner-stop and managed-agent binding cleanup, including after a native hook
 ended the session or an earlier cleanup attempt failed.
+
+## Optional browser security history
+
+Successful standard registration, email verification with sign-in, onboarding,
+password login, OAuth password consent, passkey sign-in, MFA completion and
+session refresh place the authenticated membership and verified login
+session identifiers in request state. They are available only to server
+middleware. Failed sign-ins and incomplete challenges provide no observation.
+
+Core sets no browser cookie and writes no history on its own. An optional
+operator extension can use `preloop.models.crud.browser_observation` to store
+keyed browser and session digests separately from client analytics. A refresh
+updates the same session row. Membership deletion cascades to its history.
+The extension must restrict cross-account matches to system administrators,
+publish a retention policy and run the bounded prune operation. Shared devices
+and cleared or copied cookies make matches unsuitable for authentication or
+automatic enforcement.

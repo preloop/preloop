@@ -38,6 +38,7 @@ from preloop.services.rate_limit import (
     record as record_rate_limit,
 )
 from preloop.api.auth import bootstrap
+from preloop.api.auth.observation import mark_auth_success
 from preloop.api.auth.identity import (
     login_membership,
     require_active_identity,
@@ -879,6 +880,7 @@ async def register(
         logger.info("[REGISTER] Registration complete, returning response")
         # A brand new user is in no team yet, so team_ids is empty here; the
         # identity fields still ship so the response matches AuthUserResponse.
+        mark_auth_success(request, new_user.id, registration=True)
         return {
             "id": new_user.id,
             "account_id": new_account.id,
@@ -942,6 +944,7 @@ def _person_for_token(session: Session, token: str, token_type: str) -> Any:
 async def verify_email(
     verification_data: EmailVerificationRequest,
     db: Session = Depends(get_db_session),
+    http_request: Request = None,  # type: ignore[assignment]
 ) -> Dict[str, Any]:
     """Verify a user's email address and sign the user in.
 
@@ -1000,6 +1003,7 @@ async def verify_email(
                     "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
                 }
             )
+            mark_auth_success(http_request, user.id, auth_context)
         return response
     except HTTPException:
         # "User not found" from _user_for_token is a real answer, not a
@@ -1388,6 +1392,7 @@ async def login_form(
         auth_context=auth_context,
     )
 
+    mark_auth_success(request, user.id, auth_context)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -1454,6 +1459,7 @@ async def login_json(
         auth_context=auth_context,
     )
 
+    mark_auth_success(http_request, user.id, auth_context)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -1500,6 +1506,7 @@ def _with_session_end_reason(
 )
 def refresh_token(
     request: RefreshRequest,
+    http_request: Request,
     db: Session = Depends(get_db_session),
 ) -> Dict[str, str]:
     """Refresh an access token using a refresh token.
@@ -1602,6 +1609,7 @@ def refresh_token(
             auth_context=auth_context,
         )
 
+        mark_auth_success(http_request, user.id, auth_context)
         return {
             "access_token": access_token,
             "refresh_token": refresh_token,
@@ -2863,6 +2871,7 @@ def _record_successful_login(
 async def complete_onboarding(
     request: OnboardingRequest,
     db: Session = Depends(get_db_session),
+    http_request: Request = None,  # type: ignore[assignment]
 ) -> Dict[str, str]:
     """Claim the account a completed checkout created.
 
@@ -2989,6 +2998,7 @@ async def complete_onboarding(
         auth_context=auth_context,
     )
 
+    mark_auth_success(http_request, user.id, auth_context)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,

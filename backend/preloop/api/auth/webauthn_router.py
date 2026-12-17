@@ -46,6 +46,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
+from preloop.api.auth.observation import mark_auth_success
 from preloop.api.auth.identity import login_membership, require_active_identity
 from preloop.api.auth.email_verification import enforce_verified_email
 from preloop.api.auth.jwt import (
@@ -749,6 +750,7 @@ def _authentication_verify(
         auth_context=auth_context,
     )
 
+    mark_auth_success(request, user.id, auth_context)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,

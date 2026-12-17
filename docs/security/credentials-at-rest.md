@@ -169,6 +169,8 @@ tracked as follow-up work.
 | `approval_request.terminal_token_hash` | One-way hash (SHA-256) of the per-item terminal-answer token | `20270125_human_items` |
 | `audit_chain_checkpoint.signing_key_id` | Not a secret: identifier, dedupe or lookup key | `20260910_audit_chain_signing` |
 | `billing_operation.operation_key` | Not a secret: identifier, dedupe or lookup key | `20260912_billing_ops` |
+| `browser_observation.browser_key` | HMAC-SHA256 pseudonym of a random browser nonce. The cookie and signing secret remain outside the table. | `20270220_browser_observation` |
+| `browser_observation.session_key` | Domain-separated HMAC-SHA256 of the login session ID, empty for a signup without a session. No bearer token is stored. | `20270220_browser_observation` |
 | `callback_key_binding.signing_key_digest` | Not a secret: identifier, dedupe or lookup key | `20261010_callback_receipt` |
 | `claude_org_connection.enrollment_key_sealed` | Fernet | `20270128_claude_org_block` |
 | `claude_org_connection.telemetry_key_sealed` | Fernet | `20270129_extension_load_evidence` |
