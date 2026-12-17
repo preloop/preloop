@@ -180,6 +180,39 @@ describe('Budget periods and delivery', () => {
     expect(el.shadowRoot!.textContent).not.to.contain('Edit budget');
     expect(writes).to.be.empty;
   });
+  it('shows the forecast in cents, with the exact amount on hover', async () => {
+    const now = Date.now();
+    const day = 86_400_000;
+    // Half the period gone: 8.517207 spent forecasts 17.034414.
+    const saved = { ...budget };
+    Object.assign(budget, {
+      current_spend_usd: 8.517207,
+      soft_limit_usd: 100,
+      hard_limit_usd: 200,
+      period_start: new Date(now - 10 * day).toISOString(),
+      period_end: new Date(now + 10 * day).toISOString(),
+    });
+    try {
+      history.replaceState({}, '', '/console/spend/budgets?policy=p1');
+      const el = await mount(true);
+      await waitUntil(() =>
+        el
+          .shadowRoot!.querySelector('details summary')
+          ?.textContent?.includes('Forecast')
+      );
+      const summary = el.shadowRoot!.querySelector('details summary')!;
+      const text = summary.textContent!.replace(/\s+/g, ' ');
+      expect(text).to.contain('Forecast · $17.03 est.');
+      expect(text).not.to.contain('17.034');
+      expect(
+        summary.querySelector('span[title]')!.getAttribute('title')
+      ).to.equal('$17.034414');
+    } finally {
+      for (const key of Object.keys(budget))
+        if (!(key in saved)) delete (budget as Record<string, unknown>)[key];
+      Object.assign(budget, saved);
+    }
+  });
   it('retries the receipt read without repeating a confirmed save', async () => {
     const el = await mount();
     expect(el.shadowRoot!.querySelector('sl-dialog')).not.to.exist;

@@ -2494,6 +2494,11 @@ describe('AgentDetailView', () => {
       fetchStub.callsFake(
         async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = String(input);
+          // The classic page reads spend for a profile with view_cost.
+          if (url === '/api/v1/auth/users/me')
+            return new Response(
+              JSON.stringify({ id: 'user-1', permissions: ['view_cost'] })
+            );
           if (url.includes('include=usage_by_model')) await gate;
           return defaultFetch(input, init);
         }
@@ -3959,6 +3964,16 @@ describe('AgentDetailView', () => {
       ...extra,
     });
     const checked = { unpriced_request_count: 0, zero_priced_request_count: 0 };
+    /**
+     * The classic page's profile: null permissions is a server without roles
+     * (everything allowed); 'fail' answers the profile read with a 500.
+     */
+    let profile: string[] | null | 'fail' = null;
+    beforeEach(() => {
+      profile = null;
+      invalidateApiCaches();
+    });
+    afterEach(() => invalidateApiCaches());
 
     /** Answer the per-model read with these rows and withheld mark. */
     function answerModels(
@@ -3969,6 +3984,17 @@ describe('AgentDetailView', () => {
       fetchStub.callsFake(
         async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = String(input);
+          if (url === '/api/v1/auth/users/me') {
+            if (profile === 'fail') return new Response('{}', { status: 500 });
+            return new Response(
+              JSON.stringify({
+                id: 'user-1',
+                username: 'reader',
+                email: 'reader@example.com',
+                permissions: profile,
+              })
+            );
+          }
           if (!url.includes('include=usage_by_model'))
             return defaultFetch(input, init);
           if (gate) await gate;
@@ -4075,6 +4101,7 @@ describe('AgentDetailView', () => {
 
     it('shows no amount, zero or budget when the server withheld cost', async () => {
       // An older or misbehaving server still sends figures with the mark.
+      profile = ['view_agents'];
       answerModels(
         [
           row('openai/gpt-5', { estimated_cost: 4.2 }),
@@ -4098,6 +4125,99 @@ describe('AgentDetailView', () => {
       expect(text).to.not.contain('No use');
       // The fixture's $25 budget is spend data too.
       expect(spendOf(element, 'openai/gpt-5')).to.not.contain('budget');
+    });
+
+    describe('in the classic console', () => {
+      const priced = (): Row[] => [
+        row('openai/gpt-5', {
+          ...checked,
+          estimated_cost: 4.2,
+          subscription_request_count: 0,
+        }),
+      ];
+
+      it('hides a positive amount from a profile without view_cost, with no withheld mark', async () => {
+        profile = ['view_agents', 'manage_agents'];
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        expect((element as any).usageByModel).to.deep.equal([]);
+        expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$');
+        expect(getDeepText(element)).to.not.contain('$4.20');
+        expect(
+          element.shadowRoot!.querySelector(
+            '[data-testid="model-cost-withheld"]'
+          )
+        ).to.exist;
+      });
+
+      it('shows spend to a profile with view_cost', async () => {
+        profile = ['view_agents', 'view_cost'];
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        expect(spendOf(element, 'openai/gpt-5')).to.contain('$4.20 spent');
+        expect(spendOf(element, 'openai/gpt-5')).to.contain('$25.00 budget');
+      });
+
+      it('keeps showing spend on a server without roles', async () => {
+        profile = null;
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        expect(spendOf(element, 'openai/gpt-5')).to.contain('$4.20 spent');
+      });
+
+      it('shows no spend while the profile cannot be read', async () => {
+        profile = 'fail';
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        expect(getDeepText(element)).to.not.contain('$4.20');
+      });
+
+      it('keeps the budget for a budget manager without view_cost', async () => {
+        profile = ['view_agents', 'manage_budgets'];
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        const text = spendOf(element, 'openai/gpt-5');
+        expect(text).to.contain('$25.00 budget');
+        expect(text).to.not.contain('$4.20');
+        expect(text).to.not.contain('spent');
+      });
+
+      it('drops a stale reply after the profile lost view_cost', async () => {
+        profile = ['view_agents', 'view_cost'];
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        expect(spendOf(element, 'openai/gpt-5')).to.contain('$4.20 spent');
+        // The role changes; the next read still carries an old amount.
+        profile = ['view_agents'];
+        invalidateApiCaches();
+        answerModels(priced());
+        await (element as any).loadUsageByModel(true);
+        await element.updateComplete;
+        expect((element as any).usageByModel).to.deep.equal([]);
+        expect(getDeepText(element)).to.not.contain('$4.20');
+      });
+
+      it('follows a live session in the classic frame over the profile', async () => {
+        profile = ['view_agents', 'view_cost'];
+        setConsoleSession({
+          enabled: false,
+          permissions: ['view_agents'],
+          cache: new ConsoleReadCache({
+            account: 'one',
+            scope: 'own',
+            person: 'one',
+            effectivePerson: 'one',
+            accessRevision: '1',
+          }),
+        });
+        try {
+          answerModels(priced());
+          const element = await openModels(['openai/gpt-5']);
+          expect(getDeepText(element)).to.not.contain('$4.20');
+        } finally {
+          setConsoleSession(null);
+        }
+      });
     });
 
     describe('in the new console', () => {
