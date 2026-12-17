@@ -1339,7 +1339,7 @@ export class TalkComposer extends LitElement {
     } catch (error) {
       if (generation !== this.voiceGeneration) return;
       const detail = error instanceof Error ? `: ${error.message}` : '';
-      this.controlError = `Preloop could not transcribe the recording${detail}. Nothing was kept. Type instead.`;
+      this.controlError = `Preloop could not transcribe the recording${detail}. Type instead.`;
       this.statusMessage = null;
     } finally {
       if (generation === this.voiceGeneration) this.transcribing = false;
@@ -1351,8 +1351,8 @@ export class TalkComposer extends LitElement {
     return html`<div class="voice-offer" data-testid="composer-voice-offer">
       <span
         >Or record once: when you stop, Preloop sends the recording to the
-        account's speech model and puts the words here to edit. Preloop keeps no
-        audio and sends nothing to the agent until you press Send.</span
+        account's speech model and puts the words here to edit. Nothing reaches
+        the agent until you press Send.</span
       >
       <sl-button
         size="small"

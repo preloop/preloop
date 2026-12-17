@@ -238,6 +238,21 @@ describe('agent-dictation server transcription', () => {
     el.cancel();
   });
 
+  it('the record offer says where audio goes without promising retention', async () => {
+    const [el] = await opened(true);
+    click(el, 'dictation-start');
+    FakeRecognition.last!.fail('network');
+    await el.updateComplete;
+    click(el, 'dictation-server');
+    await el.updateComplete;
+    expect(text(el)).to.contain("account's speech model");
+    expect(text(el)).to.contain(
+      'nothing reaches the agent until you press Send'
+    );
+    expect(text(el)).not.to.match(/keeps no audio|nothing was kept/i);
+    el.cancel();
+  });
+
   it('Cancel while recording releases the microphone and sends nothing', async () => {
     const [el, result] = await opened(true);
     click(el, 'dictation-start');
@@ -269,6 +284,8 @@ describe('agent-dictation server transcription', () => {
     await waitUntil(() => q(el, '[data-testid="dictation-record-stop"]'));
     click(el, 'dictation-record-stop');
     await waitUntil(() => text(el).includes('could not transcribe'));
+    // The recording reached the speech model, so no retention promise.
+    expect(text(el)).not.to.match(/nothing was kept|keeps no audio/i);
     click(el, 'dictation-type');
     expect(await result).to.equal(null);
   });
