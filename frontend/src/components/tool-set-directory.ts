@@ -1,3 +1,7 @@
+import { directoryColumns, pendingSetActions, toolsSetup } from './tools-route';
+import { hasInAppHistory } from '../utils/in-app-history';
+import { hasPermission } from '../permissions';
+import './grant-access-wizard';
 import { pinControl } from './pin-view';
 import { html, css, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -5,6 +9,7 @@ import { pageTitle } from '../utils/page-title';
 import { keyed } from 'lit/directives/keyed.js';
 import { type ConsoleSession } from '../console-session';
 import {
+  assignmentBlocker,
   bindingPath,
   type SetInput,
   type SetRule,
@@ -138,6 +143,12 @@ function subject(
 export class ToolSetDirectory extends LitElement {
   @property({ attribute: false }) session!: ConsoleSession;
   @property() address = '';
+  @state() private mine?: MemberAccess;
+  @state() private accessFailed = false;
+  private granting = false;
+  private initialSetId = '';
+  private returnFocus = false;
+  private accessRead?: AbortController;
   @state() private stage?: Stage;
   @state() private selected?: Selection;
   @state() private draft: SetInput = empty();
@@ -205,16 +216,97 @@ export class ToolSetDirectory extends LitElement {
     const params = new URL(this.address || location.href, location.href)
       .searchParams;
     document.title = pageTitle('Tool sets');
+    const returning = this.granting;
+    this.granting = toolsSetup(params) === 'access';
+    this.returnFocus =
+      !this.granting && (returning || history.state?.returnToGiveAccess);
+    this.initialSetId = this.granting ? params.get('set') || '' : '';
+    if (this.granting || changed.has('session')) {
+      ++this.requestId;
+      this.release();
+      this.stage = undefined;
+      this.clientSlug = '';
+    }
+    if (!hasPermission(this.session.permissions, 'view_tools')) {
+      this.mine = undefined;
+      this.requested = '';
+      return;
+    }
+    if (changed.has('session') || this.granting || returning) this.readAccess();
     this.search = params.get('q') || '';
     this.stateFilter = params.get('state') || '';
     this.sort = params.get('sort') || 'name';
     this.load();
     const id = params.get('set');
-    this.requested = id || (params.get('dialog') === 'create' ? 'create' : '');
+    this.requested = this.granting
+      ? ''
+      : id || (params.get('dialog') === 'create' ? 'create' : '');
+  }
+  private readAccess(): void {
+    this.accessRead?.abort();
+    const { signal } = (this.accessRead = new AbortController());
+    const { cache } = this.session;
+    this.accessFailed = false;
+    const read = cache.read(
+      { resource: 'tool.set.mine' },
+      (s) =>
+        request<MemberAccess>('/tool-sets/mine', {
+          signal: s,
+          cache: 'no-store',
+        }),
+      signal
+    );
+    // A cached summary can describe assignments, never authorize a grant.
+    this.mine = this.granting ? undefined : read.hit?.value;
+    void read.refresh.then(
+      (mine) => {
+        if (signal.aborted || cache.disposed) return;
+        if (typeof mine?.can_manage !== 'boolean') this.accessFailed = true;
+        else this.mine = mine;
+      },
+      () => {
+        if (signal.aborted || cache.disposed) return;
+        this.mine = undefined;
+        this.accessFailed = true;
+      }
+    );
+  }
+  private closeGrant(): void {
+    if (!this.isConnected || this.session.cache.disposed || !this.granting)
+      return;
+    if (hasInAppHistory()) {
+      history.back();
+      return;
+    }
+    // A saved link can be the first history entry, including in a new tab.
+    const url = new URL(location.href);
+    url.searchParams.delete('setup');
+    if (url.pathname === '/console/tools' && !url.searchParams.has('tab'))
+      url.pathname = path;
+    history.replaceState(history.state, '', url);
+    window.dispatchEvent(
+      new PopStateEvent('popstate', { state: history.state })
+    );
   }
   protected updated(): void {
+    if (this.returnFocus && !this.requested) {
+      const link = this.renderRoot.querySelector('sl-button[data-give]') as
+        HTMLElementTagNameMap['sl-button'] | null;
+      if (link) {
+        this.returnFocus = false;
+        if (history.state?.returnToGiveAccess) {
+          const state = { ...history.state };
+          delete state.returnToGiveAccess;
+          history.replaceState(state, '', location.href);
+        }
+        void link.updateComplete.then(() => {
+          if (link.isConnected) link.focus({ preventScroll: true });
+        });
+      }
+    }
     if (
       this.requested &&
+      this.mine?.can_manage &&
       this.list?.pager.ready &&
       this.list.totals &&
       this.list.totals.can_manage !== false
@@ -225,6 +317,7 @@ export class ToolSetDirectory extends LitElement {
     }
   }
   disconnectedCallback(): void {
+    this.accessRead?.abort();
     this.lifetime.abort();
     this.requestId++;
     this.list?.pager.disconnect();
@@ -612,7 +705,10 @@ export class ToolSetDirectory extends LitElement {
         <sl-button size="small" @click=${() => this.open(row.id, 'assign')}
           >Who uses this tool set</sl-button
         >
-        <sl-button size="small" @click=${() => (this.clientSlug = row.slug)}
+        <sl-button
+          size="small"
+          ?disabled=${!row.enabled || !!assignmentBlocker(this.mine ?? null)}
+          @click=${() => (this.clientSlug = row.slug)}
           >Connect an agent</sl-button
         >
         <sl-copy-button
@@ -1249,7 +1345,11 @@ export class ToolSetDirectory extends LitElement {
   }
   render(): unknown {
     const count = this.list?.totals;
-    if (count?.can_manage === false)
+    if (
+      count?.can_manage === false ||
+      this.mine?.can_manage === false ||
+      !hasPermission(this.session.permissions, 'view_tools')
+    )
       return html`<div class="page">
         <h1>Tool sets</h1>
         ${tabs('Tool sets')}
@@ -1268,8 +1368,26 @@ export class ToolSetDirectory extends LitElement {
         </div>
         <div class="actions set-actions">
           ${
-            this.list?.pager.ready && count
-              ? html`<sl-button size="small" href="/console/tools?setup=access"
+            this.list?.pager.ready && count && this.mine?.can_manage
+              ? html`<sl-button
+                    data-give
+                    size="small"
+                    href="/console/tools?setup=access"
+                    @click=${(event: MouseEvent) => {
+                      if (
+                        event.button ||
+                        event.metaKey ||
+                        event.ctrlKey ||
+                        event.shiftKey ||
+                        event.altKey
+                      )
+                        return;
+                      history.replaceState(
+                        { ...history.state, returnToGiveAccess: true },
+                        '',
+                        location.href
+                      );
+                    }}
                     >Give access</sl-button
                   >
                   <sl-button
@@ -1283,7 +1401,32 @@ export class ToolSetDirectory extends LitElement {
           }
         </div>
       </header>
-      ${tabs('Tool sets')}
+      ${tabs('Tool sets')} ${this.assignments()}
+      ${
+        this.accessFailed
+          ? html`<p role="alert">
+              Could not check your tool access.
+              <sl-button size="small" @click=${this.readAccess}
+                >Retry</sl-button
+              >
+              ${this.granting ? html`<sl-button size="small" @click=${this.closeGrant}>Cancel</sl-button>` : nothing}
+            </p>`
+          : nothing
+      }
+      ${
+        this.granting && !this.accessFailed
+          ? this.mine?.can_manage
+            ? keyed(
+                this.address,
+                html`<grant-access-wizard
+                  .session=${this.session}
+                  .initialSetId=${this.initialSetId}
+                  @grant-access-closed=${this.closeGrant}
+                ></grant-access-wizard>`
+              )
+            : html`<p role="status">Checking who can give access…</p>`
+          : nothing
+      }
       ${!this.stage && this.message ? html`<div role="status">${this.message}</div>` : nothing}
       ${
         count?.total === 0
@@ -1329,7 +1472,7 @@ export class ToolSetDirectory extends LitElement {
               )}`
       }
       ${this.dialog()}
-      ${this.clientSlug ? html`<mcp-setup-dialog open .setSlug=${this.clientSlug} @close=${() => (this.clientSlug = '')}></mcp-setup-dialog>` : nothing}
+      ${this.clientSlug && this.mine && !assignmentBlocker(this.mine) ? html`<mcp-setup-dialog open .setSlug=${this.clientSlug} .assignedSets=${this.mine.assignments.map((set) => set.name)} @close=${() => (this.clientSlug = '')}></mcp-setup-dialog>` : nothing}
     </div>`;
   }
 }

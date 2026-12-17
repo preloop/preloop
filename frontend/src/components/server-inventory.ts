@@ -1083,6 +1083,7 @@ export class ServerInventory extends LitElement {
     )
       return html`<p role="alert">
           You cannot view servers here. An account admin can review your access.
+          ${!this.session.cache.disposed && this.can('view_tools') ? html`<a href="/console/tools?editor=advanced">What you can call</a>` : nothing}
           <a href="/console">Home</a>
         </p>
         ${this.form && this.can('create_mcp_servers') && !this.session.cache.disposed ? this.connectDialog() : nothing}
@@ -1166,6 +1167,8 @@ export class ServerInventory extends LitElement {
           </div>
         </header>
         ${this.server ? this.detailTabs() : tabs('Servers', this.warmSets)}
+        <slot name="connection-status"></slot>
+        ${!this.server && !all ? html`<div class="links"><a href="/console/tools?editor=advanced">What you can call</a></div>` : nothing}
         ${this.message ? html`<div role="status">${this.message} ${this.recovery ? html`<a href=${serverHref(this.recovery)}>Open server</a>` : nothing}</div>` : nothing}
         ${this.pending ? html`<div role="status">Waiting for the server…</div>` : nothing}
         ${

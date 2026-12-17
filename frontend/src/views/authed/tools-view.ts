@@ -22,7 +22,12 @@ import {
   isNewConsole,
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
-import { toolSetRequest, type MemberAccess } from '../../services/tool-sets';
+import {
+  assignmentBlocker,
+  toolSetRequest,
+  type MemberAccess,
+} from '../../services/tool-sets';
+import { request } from '../../components/tool-directory';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -919,9 +924,49 @@ export class ToolsView extends LitElement {
     `,
   ];
 
-  /** The frame the open tab was resolved for. */
-  private _tabFrame = false;
-  /** True when the open tab came from today's remembered tab. */
+  @state() private directorySession?: ConsoleSession;
+  @state() private directoryAddress = '';
+  @state() private connectionAccess?: MemberAccess;
+  @state() private connectionError = '';
+  @state() private connectionRead?: AbortController;
+
+  private resetConnection(): void {
+    this.connectionRead?.abort();
+    this.connectionRead = undefined;
+    this.connectionError = '';
+    this.connectionAccess = undefined;
+  }
+
+  /** Recheck this membership on each open, even when the directory is warm. */
+  private async connectAgent(): Promise<void> {
+    const session = this.directorySession;
+    if (
+      !session ||
+      session.cache.disposed ||
+      !hasPermission(session.permissions, 'view_tools')
+    )
+      return;
+    this.resetConnection();
+    const { signal } = (this.connectionRead = new AbortController());
+    try {
+      const mine = await request<MemberAccess>('/tool-sets/mine', {
+        signal,
+        cache: 'no-store',
+      });
+      if (signal.aborted || !this.policyScopeCurrent(session)) return;
+      this.connectionError = assignmentBlocker(mine);
+      if (!this.connectionError) this.connectionAccess = mine;
+    } catch {
+      if (!signal.aborted && this.policyScopeCurrent(session))
+        this.connectionError = 'Could not verify your assigned tool sets.';
+    } finally {
+      if (!signal.aborted) this.connectionRead = undefined;
+    }
+  }
+  @state() private resolving = false;
+  private unsubscribeFrame?: () => void;
+  private unsubscribeScope?: () => void;
+  private initialized = false;
   private _tabFromMemory = false;
   private _unsubscribeFrame?: () => void;
 
@@ -960,6 +1005,11 @@ export class ToolsView extends LitElement {
     if (!this.isConnected || consoleSessionResolving()) return;
     this.resolving = false;
     const session = currentConsoleSession();
+    if (
+      this.directoryAddress !== location.href ||
+      this.directorySession?.cache !== session?.cache
+    )
+      this.resetConnection();
     if (session?.enabled && isNewConsole()) {
       // Provider sign-in started from setup comes back to setup.
       const resumed = resumeSetupAddress(location.href);
@@ -983,6 +1033,7 @@ export class ToolsView extends LitElement {
         this.disposed = false;
         this.directorySession = session;
         this.unsubscribeScope = session.cache.onDispose(() => {
+          this.resetConnection();
           this.disposed = true;
           this.directorySession = undefined;
           this.showSetupDialog = false;
@@ -994,6 +1045,11 @@ export class ToolsView extends LitElement {
     }
     if (this.disposed && !session) return;
     this.unsubscribeScope?.();
+    if (this.directorySession) {
+      this.resetConnection();
+      this.fullCatalogue = false;
+      this.toolSetSlug = '';
+    }
     this.directorySession = undefined;
     this.disposed = false;
     if (!this.initialized) {
@@ -1145,6 +1201,7 @@ export class ToolsView extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.resetConnection();
     super.disconnectedCallback();
     this._unsubscribeFrame?.();
     this._unsubscribeFrame = undefined;
@@ -4932,10 +4989,11 @@ export class ToolsView extends LitElement {
 
   render() {
     const search = new URLSearchParams(location.search);
-    // Old setup bookmarks for access open the tool set directory.
+    const setup =
+      this.directorySession && toolsSetup(search, location.pathname);
     const sets =
       consolePanel(location.pathname, search) === 'tool-sets' ||
-      (!!this.directorySession && toolsSetup(search) === 'access');
+      setup === 'access';
     if (this.resolving) return html`<sl-skeleton effect="none"></sl-skeleton>`;
     if (this.disposed)
       return html`<p role="alert">
@@ -4944,6 +5002,7 @@ export class ToolsView extends LitElement {
       </p>`;
     if (
       this.directorySession &&
+      !setup &&
       consolePanel(location.pathname, new URLSearchParams(location.search)) ===
         'clients'
     ) {
@@ -4981,13 +5040,13 @@ export class ToolsView extends LitElement {
     if (this.directorySession) {
       const url = new URL(this.directoryAddress);
       const panel = consolePanel(url.pathname, url.searchParams);
-      if (toolsSetup(url.searchParams) === 'mcp')
+      if (setup === 'mcp')
         return html`<connection-setup-page
             .session=${this.directorySession}
             .address=${this.directoryAddress}
           ></connection-setup-page>
           ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
-      const access = toolsSetup(url.searchParams) === 'access';
+      const access = setup === 'access';
       if (
         !access &&
         (!panel || panel === 'mcp') &&
@@ -5022,7 +5081,7 @@ export class ToolsView extends LitElement {
               .address=${this.directoryAddress}
               .session=${this.directorySession}
               @tools-action=${(e: CustomEvent<string>) => {
-                if (e.detail === 'agent') this.showSetupDialog = true;
+                if (e.detail === 'agent') void this.connectAgent();
                 else if (e.detail === 'import') this._triggerImport();
                 else void this._exportPolicies();
               }}
@@ -5048,9 +5107,30 @@ export class ToolsView extends LitElement {
                 await this.loadData();
               }}
               @tool-updated=${() => this.loadData()}
-            ></server-inventory>`
+            >
+              ${this.connectionRead ? html`<p slot="connection-status" role="status">Checking your tool sets…</p>` : nothing}
+              ${
+                this.connectionError
+                  ? html`<p slot="connection-status" role="alert">
+                      ${this.connectionError}
+                      <sl-button size="small" @click=${this.connectAgent}
+                        >Retry</sl-button
+                      >
+                    </p>`
+                  : nothing
+              }
+            </server-inventory>`
       }
-      ${this.showSetupDialog ? html`<mcp-setup-dialog open @close=${() => (this.showSetupDialog = false)}></mcp-setup-dialog>` : nothing}
+      ${
+        this.connectionAccess
+          ? html`<mcp-setup-dialog
+              open
+              .setSlug=${this.connectionAccess.assignments[0]?.slug ?? ''}
+              .assignedSets=${this.connectionAccess.assignments.map((set) => set.name)}
+              @close=${this.resetConnection}
+            ></mcp-setup-dialog>`
+          : nothing
+      }
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
     const detail = this.detailId
       ? this.visibleServers.find((s) => s.id === this.detailId)

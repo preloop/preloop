@@ -4,6 +4,13 @@ A tool set groups tools from selected servers and can add its own rules. A suppo
 
 ## Choose a tool set
 
+In the New UI, open **Tools → Tool sets**. Choose **Create tool set** or
+open a saved selection by name. Use **Who uses this tool set** to review
+an assignment. **Open Tool sets** in Connection setup leads to this directory.
+Use Back to return to the same service.
+
+In the Classic UI, use the tool set switcher.
+
 1. Open **Tools**. The **Tool set** switcher starts at **All tools**, the account endpoint.
 2. Choose **+ New tool set**. Enter a name, optionally select **Read-only**, and pick individual tools or whole servers. The name supplies an endpoint slug, which you can edit under **Tool set settings**.
 3. Review the count and expand **Excluded tools** to see why a selection is unavailable. Choose **Create tool set**.
@@ -35,14 +42,34 @@ requires access to that tool.
 **What you can call** shows the intersection of direct and team assignments.
 **View full account catalogue** shows the other tools your role can see.
 **Connect an agent** includes the selected endpoint. When several sets apply,
-using any one of their URLs still enforces the intersection. **Connected
-clients** lists the member and team assignments alongside any client binding.
+using any one of their URLs still enforces the intersection. In the New UI,
+open **Agents → Connections** to check member, team and client limits.
+In Classic, open **Connected clients**.
 
 Policy YAML includes the `tool_sets` section. Members and rules refer to
 servers by name and tools by upstream name. Import updates matching slugs
 and preserves their assignments.
 
-## Grant access in one step
+## Give access
+
+In the New UI, choose **Tools → Tool sets → Give access**, search for
+**Give access**, or open `/console/tools?setup=access`. An account administrator
+can choose a person or agent and an existing set or individual tools. For a new
+set, **Create tool set** saves the selection without assigning it. Review the
+proposed changes and **What this allows** for an existing caller or invitee.
+A new agent has no effective-access result until it exists.
+
+**Apply** confirms the reviewed plan. An invitation grants nothing while
+pending. The selected tool set takes effect on acceptance. Each person still
+connects their own account to each upstream server. An agent receives a
+dedicated credential limited to the selected set. Copy it from the result.
+
+After a partial failure, review the current limits again before retrying.
+**Revoke** removes the added role, invitation or credential. The current tool
+limit stays in place. Use **Review previous assignment** to check an earlier
+limit before restoring it.
+
+### Classic UI
 
 On **Tools**, choose **Grant access**, or open `/console/tools?setup=access`. Pick a person or an agent, then an existing tool set or individual tools for a new one. For a new tool set you choose between strict read-only and reads allowed with changes requiring approval, which covers built-in tools too. Whole servers and built-in tools need their own checkbox. Before anything changes, the wizard lists every step and shows which tools are included or excluded, and why.
 

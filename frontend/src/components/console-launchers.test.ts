@@ -358,6 +358,151 @@ describe('Add descriptors', () => {
     ).to.eql(['model.create']);
   });
 
+  it('maps historic vocabulary and tab names only to permitted destinations', () => {
+    const { pages, actions } = launchers(access());
+    for (const [query, href] of Object.entries({
+      users: '/console/people',
+      policies: '/console/rules',
+      overview: '/console',
+      cost: '/console/spend',
+      executions: '/console/runs',
+      budget: '/console/spend/budgets',
+      'tool set': '/console/tools/tool-sets',
+      'approval workflow': '/console/rules/approval-workflows',
+      extension: '/console/agents/extensions',
+      sso: '/console/settings/account?tab=sso',
+      'sign-on': '/console/settings/account?tab=sso',
+      connections: '/console/agents/connections',
+      preview: '/console/agents/connections',
+      presets: '/console/flows/new',
+      'create flow': '/console/flows/new',
+      build: '/console/flows/new',
+    })) {
+      const matches = findGroups(query, pages, actionResults(actions)).flatMap(
+        (g) => g.results
+      );
+      expect(
+        matches.map((row) => row.href),
+        query
+      ).to.include(href);
+    }
+    const reader = launchers(access(['view_runtime_sessions']));
+    for (const query of [
+      'users',
+      'policies',
+      'budget',
+      'connections',
+      'preview',
+      'cost',
+      'presets',
+      'build',
+    ])
+      expect(findGroups(query, reader.pages, []), query).to.eql([]);
+  });
+
+  it('limits preview to its administrator host and access grants to the hierarchy', () => {
+    const member = access(['view_tools', 'view_agents']);
+    const { tree, foot } = launchers(member);
+    for (const phrase of ['give access', 'grant access']) {
+      expect(findGroups(phrase, pageResults(tree, foot, member), [])).to.be
+        .empty;
+      const results = findGroups(
+        phrase,
+        pageResults(tree, foot, member, true),
+        []
+      );
+      expect(
+        results.flatMap((group) => group.results.map((result) => result.href))
+      ).to.deep.equal(['/console/tools?setup=access']);
+    }
+    expect(findGroups('preview', pageResults(tree, foot, member), [])).to.be
+      .empty;
+    expect(
+      findGroups('test a call', pageResults(tree, foot, member, true), [])[0]
+        .results[0].detail
+    ).to.contain('Test a call');
+    const hierarchy = access(['manage_users']);
+    hierarchy.capability = (name) => name === 'account_hierarchy';
+    expect(
+      findGroups('access', launchers(hierarchy).pages, [])[0].results[0].href
+    ).to.equal('/console/people/access');
+  });
+
+  it('never restores masked tabs or an invitation host via the local profile', () => {
+    const a = access();
+    const { tree, foot } = launchers(a);
+    const restricted = tree
+      .filter((entry) => entry.id !== 'tools')
+      .map((entry) => ({
+        ...entry,
+        links: entry.links.filter(
+          (link) => link.href !== '/console/people/invitations'
+        ),
+      }));
+    const pages = pageResults(restricted, foot, a, true);
+    for (const href of [
+      '/console/rules/approval-workflows',
+      '/console/agents/connections',
+    ])
+      expect(pages.map((row) => row.href)).not.to.include(href);
+    expect(
+      addActionsFor(a, restricted, foot).some(
+        (row) => row.id === 'person.invite'
+      )
+    ).to.be.false;
+  });
+
+  it('requires an authorized pause action, an editor and the Flows child', () => {
+    const editor = access(['view_flows', 'edit_flows']);
+    const { tree } = launchers(editor);
+    const catalogue = {
+      actions: [
+        {
+          id: 'flow.pause',
+          title: 'Pause flow',
+          aliases: [],
+          phrases: ['pause flow'],
+        },
+      ],
+    } as import('../services/action-catalogue').ActionCatalogue;
+    expect(findOnlyActions(editor, tree, catalogue).map((a) => a.id)).to.eql([
+      'flow.pause',
+    ]);
+    expect(findOnlyActions(editor, tree)).to.be.empty;
+    expect(findOnlyActions(access(['view_flows']), tree, catalogue)).to.be
+      .empty;
+    expect(findOnlyActions(editor, [], catalogue)).to.be.empty;
+    expect(launchers(access(['view_trackers', 'manage_trackers'])).actions).to
+      .be.empty;
+  });
+
+  it('selects the invitation action on Enter with or without directory access', () => {
+    for (const a of [access(), access(['invite_users'])]) {
+      const { actions, pages } = launchers(a);
+      const groups = findGroups('invite', pages, actionResults(actions));
+      expect(groups[0].results[0].id).to.equal('person.invite');
+      expect(findGroups('invitations', pages, [])[0].results[0].href).to.equal(
+        '/console/people/invitations'
+      );
+    }
+  });
+
+  it('only suggests one valid, anchored address, preserving its spelling', () => {
+    expect(
+      invitationDraft('person.invite', '  INVITE  One+Test@example.com  ')
+    ).to.equal('One+Test@example.com');
+    for (const text of [
+      'invite user',
+      'invite x@example.com admin',
+      'invite a@example.com,b@example.com',
+      'invite <b>@example.com',
+      'please invite x@example.com',
+    ])
+      expect(invitationDraft('person.invite', text)).to.be.undefined;
+    expect(invitationDraft('model.add', 'invite a@example.com')).to.be
+      .undefined;
+  });
+
   it('finds old names and moved tabs without revealing forbidden pages', () => {
     const { pages } = launchers(access([...ALL_PERMISSIONS, 'manage_account']));
     const restricted = launchers(access([])).pages;
