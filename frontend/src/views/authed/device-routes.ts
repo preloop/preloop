@@ -123,8 +123,24 @@ export function devicesSection(search: string): DevicesSection | null {
   if (tab === 'roster' || tab === 'settings') return tab;
   if (tab && tab !== 'devices') return null;
   if (params.get('view') === 'canvas') return 'map';
-  if (params.get('sort') === 'last_seen') return 'last_seen';
+  if (lastSeenList(params)) return 'last_seen';
   return null;
+}
+
+/**
+ * Whether an address names the Last seen list: sorted by last seen, or
+ * sorted by device with ``list=last_seen``. A bare ``sort=device`` is a
+ * classic link and opens the rebuilt list sorted by name.
+ *
+ * @param params - The address query.
+ * @returns True for the Last seen list.
+ */
+export function lastSeenList(params: URLSearchParams): boolean {
+  const sort = params.get('sort');
+  return (
+    sort === 'last_seen' ||
+    (sort === 'device' && params.get('list') === 'last_seen')
+  );
 }
 
 /**

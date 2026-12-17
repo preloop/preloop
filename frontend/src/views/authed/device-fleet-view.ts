@@ -79,6 +79,7 @@ import {
   devicesSection,
   devicesSectionShape,
   findingDeviceHref,
+  lastSeenList,
   type DevicesSection,
 } from './device-routes';
 import '../../components/fleet-map';
@@ -342,7 +343,7 @@ export class DeviceFleetView extends LitElement {
       !params.get('device') &&
       params.get('view') !== 'canvas' &&
       params.get('classic') !== '1' &&
-      params.get('sort') !== 'last_seen'
+      !lastSeenList(params)
     );
   }
   private restoreList(search: string): void {
@@ -384,14 +385,22 @@ export class DeviceFleetView extends LitElement {
     const foreignSort =
       this.sortKey === 'device' &&
       !['', 'device', 'last_seen'].includes(url.searchParams.get('sort') ?? '');
+    // The Last seen list in the frame keeps a device sort as its own, so a
+    // reload, a pin or a device opened from it comes back to the same list.
+    // Classic and the switch turned off keep today's address.
+    const section = this.frameSection;
+    const lastSeen =
+      (section === 'last_seen' || section === 'fleet_device') &&
+      lastSeenList(new URLSearchParams(this.routeSearch));
     const values: Record<string, string> = {
       runner: this.runnerState,
       agents: this.governance,
       roster: this.rosterState,
       inventory: this.extensionFilter,
       attention: this.attention,
-      sort: this.sortKey === 'device' ? '' : this.sortKey,
+      sort: this.sortKey === 'device' && !lastSeen ? '' : this.sortKey,
       desc: this.sortDescending ? '1' : '',
+      list: lastSeen && this.sortKey === 'device' ? 'last_seen' : '',
       // Classic stays Classic while moving between its own sections.
       classic:
         new URLSearchParams(this.routeSearch).get('classic') === '1' ? '1' : '',
@@ -399,6 +408,7 @@ export class DeviceFleetView extends LitElement {
     if (foreignSort) {
       delete values.sort;
       delete values.desc;
+      delete values.list;
     }
     for (const [key, value] of Object.entries(values)) {
       if (value) url.searchParams.set(key, value);
@@ -1721,7 +1731,7 @@ export class DeviceFleetView extends LitElement {
             ${SORT_CHOICES.map(([value, text]) => html`<option value=${value} .selected=${`${this.sortKey}:${this.sortDescending ? 'desc' : 'asc'}` === value}>${text}</option>`)}
           </select>
         </label>
-        ${pinControl('devices', { runner: this.runnerState, agents: this.governance, roster: this.rosterState, inventory: this.extensionFilter, attention: this.attention, sort: this.sortKey, desc: this.sortDescending ? '1' : '', view: this.view })}
+        ${pinControl('devices', { runner: this.runnerState, agents: this.governance, roster: this.rosterState, inventory: this.extensionFilter, attention: this.attention, sort: this.sortKey, desc: this.sortDescending ? '1' : '', list: this.sortKey === 'device' && this.frameSection === 'last_seen' ? 'last_seen' : '', view: this.view })}
         <span class="count" aria-live="polite"
           >${filtered ? `${devices.length} of ${page.total}` : page.total}
           device${page.total === 1 ? '' : 's'}</span
@@ -2715,14 +2725,12 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
     back.hash = '';
     for (const key of ['view', 'tab', 'device', 'extensions', 'finding'])
       back.searchParams.delete(key);
-    if (
-      section !== 'fleet_device' &&
-      back.searchParams.get('sort') === 'last_seen'
-    ) {
+    if (section !== 'fleet_device' && lastSeenList(back.searchParams)) {
       back.searchParams.delete('sort');
       back.searchParams.delete('desc');
+      back.searchParams.delete('list');
     }
-    const fromLastSeen = back.searchParams.get('sort') === 'last_seen';
+    const fromLastSeen = lastSeenList(back.searchParams);
     if (fromLastSeen) back.searchParams.set('view', 'list');
     return [
       back.pathname + back.search,
