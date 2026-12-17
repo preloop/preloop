@@ -48,7 +48,6 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_flow_execution, crud_issue_cost
-from preloop.models.crud.issue_cost import FAILED_EXECUTION_STATUSES
 from preloop.schemas.issue_cost import (
     COVERAGE_COMPLETE,
     COVERAGE_PARTIAL,
@@ -1991,7 +1990,7 @@ def build_report(
     rollup_ids = [rollup.id for rollup in rollups]
 
     per_issue: dict[uuid.UUID, _Totals] = {rid: _Totals() for rid in rollup_ids}
-    per_flow: dict[uuid.UUID, _Totals] = {}
+    per_flow: dict[uuid.UUID | None, _Totals] = {}
     for (
         rid,
         fid,
@@ -2001,9 +2000,9 @@ def build_report(
         failed,
         known_cost_runs,
         unknown_cost_runs,
-    ) in crud_issue_cost.fact_totals_by_rollup_and_flow(db, rollup_ids=rollup_ids):
-        if flow_id is not None and fid != flow_id:
-            continue
+    ) in crud_issue_cost.fact_totals_by_rollup_and_flow(
+        db, account_id=account_id, rollup_ids=rollup_ids, flow_id=flow_id
+    ):
         per_issue[rid].add(
             rid, tokens, cost, runs, failed, known_cost_runs, unknown_cost_runs
         )
@@ -2031,6 +2030,7 @@ def build_report(
     if sort == "tracker":
         tracker_names, _, _ = crud_issue_cost.names(
             db,
+            account_id=account_id,
             tracker_ids=list({rollup.tracker_id for rollup in rollups}),
             project_ids=[],
             flow_ids=[],
@@ -2053,8 +2053,18 @@ def build_report(
     rollup_ids = [rollup.id for rollup in rollups]
 
     execution_ids: dict[uuid.UUID, list[uuid.UUID]] = {}
-    failure_categories: dict[uuid.UUID, dict[str, int]] = {}
-    if include_execution_ids or include_failure_categories:
+    failure_categories = (
+        crud_issue_cost.failure_categories(
+            db,
+            account_id=account_id,
+            rollup_ids=rollup_ids,
+            flow_id=flow_id,
+            limit=limit * 50,
+        )
+        if include_failure_categories
+        else {}
+    )
+    if include_execution_ids:
         for fact, _name in crud_issue_cost.list_facts(
             db,
             account_id=account_id,
@@ -2065,10 +2075,6 @@ def build_report(
             if fact.rollup_id is None:
                 continue
             execution_ids.setdefault(fact.rollup_id, []).append(fact.execution_id)
-            category = getattr(fact, "failure_category", None)
-            if category and fact.status in FAILED_EXECUTION_STATUSES:
-                counts = failure_categories.setdefault(fact.rollup_id, {})
-                counts[category] = counts.get(category, 0) + 1
 
     unassigned_filter: dict[str, Any] = {
         "account_id": account_id,
@@ -2109,9 +2115,10 @@ def build_report(
 
     trackers, projects, flows = crud_issue_cost.names(
         db,
+        account_id=account_id,
         tracker_ids=[rollup.tracker_id for rollup in rollups],
         project_ids=all_project_ids,
-        flow_ids=list(per_flow),
+        flow_ids=[flow_id] if flow_id else [fid for fid in per_flow if fid is not None],
     )
 
     from preloop.config import settings
@@ -2212,7 +2219,10 @@ def build_report(
         key=lambda item: (-item.estimated_cost, item.name),
     )
     by_flow = sorted(
-        (summary(fid, flows.get(fid, ""), totals) for fid, totals in per_flow.items()),
+        (
+            summary(fid, flows.get(fid, "") if fid else "Other", totals)
+            for fid, totals in per_flow.items()
+        ),
         key=lambda item: (-item.estimated_cost, item.name),
     )
 
@@ -2231,7 +2241,7 @@ def build_report(
         start=start,
         end=end,
         project_id=project_id,
-        flow_id=flow_id,
+        flow_id=flow_id if flow_id in flows else None,
         issues=rows,
         total_issues=total_issues,
         offset=offset,
@@ -2338,8 +2348,8 @@ def list_unassigned_executions(
 ) -> list[IssueCostExecutionRow]:
     """Executions in the unassigned bucket of a report filter, oldest first.
 
-    Uses the same filters as the bucket totals in ``build_report``, so the
-    list adds up to the unassigned row (up to ``limit``).
+    The accounting bucket also includes unnamed executions. Only ordinary
+    execution links count toward the drill-down limit.
 
     Args:
         db: Database session.
