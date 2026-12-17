@@ -40,6 +40,12 @@ Latest collection windows remain independent per authenticated reporting source;
 commercial import policy and coverage endpoints are provided by the optional
 fleet service.
 
+The console compares authenticated reports with explicit expected device
+fingerprints. Optional fleet data enriches only authorized matches. An exact
+agent release decision changes inventory verdicts independently of runtime
+credentials. Pending setup serializes key replacement with cancellation and
+returns plaintext only on issuance.
+
 ## Agents page and agent detail
 
 The Agents page shows managed and discovered agents only. Shared fleet lifecycle
@@ -317,6 +323,30 @@ Provider callback adapters can reuse account-owned encrypted secret references a
 
 ## Extension inventory and content
 
+The console groups installations by account, agent kind, extension kind and ID.
+Seat reports remain separate from authenticated agent, device and session links.
+Review reads only metadata. Under the discovery writer lock, a save checks the
+decision revision and observed evidence, then records the chosen hashes, pin
+changes and replay receipt in one transaction.
+
+An opt-in discovery rule routes new identities, changed content and reported
+releases to Inbox. The rule revision, backlog selection, reviews and Inbox
+notices commit together. Both runtime evaluators share the predicate for
+supported refusals. Assigning a repair leaves the gap open until fresh evidence
+matches the device, policy revision and expected settings.
+
+Each distinct settings report appends an account-scoped receipt. A reporter
+can supply an event ID and observation time to deduplicate retries. A runner can report
+only for its own device. An administrator's manual report retains its source.
+The latest snapshot advances by observation time, capped at server receipt
+time. Older observations remain in the paged history. Fetching an overlay
+creates no receipt. Only an authenticated session can link a load to a device.
+Settings receipts stay separate from runtime outcomes.
+
+The audited account setting controls inventory and content ingress for CLI and
+runner collectors. Turning collection off preserves the retention rules for
+existing data.
+
 Reports carry bounded v5 metadata per extension: descriptions from front
 matter, the plugin manifest or its marketplace listing (bodies and READMEs stay
 in the opt-out content pass), invocation, publisher, marketplace, homepage and
@@ -353,3 +383,4 @@ server recomputes the hash from the uploaded manifest and verifies unredacted
 text against its digest. Reads need `manage_agents` and are audited. The account
 setting, the device flag and per-extension exclusions turn it off; see the
 [content contract](../guide/agent-discovery-reporting.md#extension-content).
+[Session identity](gateway.md#runtime-session-identity) covers subagent lineage.
