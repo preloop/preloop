@@ -92,15 +92,19 @@ describe('Tool set membership', () => {
       const pick = () =>
         root
           .querySelector('console-windowed-list')
-          ?.shadowRoot?.querySelector('tr.data sl-button');
+          ?.shadowRoot?.querySelector<HTMLElement>('tr.data sl-button');
       await waitUntil(() => pick());
       pick()!.click();
       await waitUntil(() =>
-        root.querySelector('.actions sl-button:not([href])')
+        root.querySelector<HTMLElement>('.actions sl-button:not([href])')
       );
-      root.querySelector('.actions sl-button:not([href])')!.click();
-      await waitUntil(() => root.querySelector('sl-dialog tbody sl-button'));
-      root.querySelector('sl-dialog tbody sl-button')!.click();
+      root
+        .querySelector<HTMLElement>('.actions sl-button:not([href])')!
+        .click();
+      await waitUntil(() =>
+        root.querySelector<HTMLElement>('sl-dialog tbody sl-button')
+      );
+      root.querySelector<HTMLElement>('sl-dialog tbody sl-button')!.click();
       expect(
         go.calledWith('/console/people/access?give=u&kind=users&set=clear')
       ).to.be.true;
@@ -109,6 +113,58 @@ describe('Tool set membership', () => {
     } finally {
       resetConsolePreferencesForTest();
     }
+  });
+
+  it('copies discovery URLs for saved sets without modifying the draft', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const fetch = sinon.stub(window, 'fetch').callsFake(async () =>
+      Response.json(
+        ['support', 'reports', 'disabled'].map((slug) => ({
+          id: slug,
+          name: slug,
+          slug,
+          enabled: slug !== 'disabled',
+          members: [],
+        }))
+      )
+    );
+    const el = await fixture<ToolSetsPanel>(
+      html`<tool-sets-panel></tool-sets-panel>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('option[value="reports"]'));
+    const select = root.querySelector<HTMLSelectElement>(
+      'select[aria-label="Tool set"]'
+    )!;
+    for (const slug of ['support', 'reports']) {
+      select.value = slug;
+      select.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+      const toggle = root.querySelector<HTMLInputElement>('sl-switch')!;
+      expect(toggle).to.exist;
+      expect(toggle.checked).to.equal(false);
+      const copy = root.querySelector<HTMLInputElement>('sl-copy-button')!;
+      const url = location.origin + '/mcp/v1/sets/' + slug;
+      expect(copy.value).to.equal(url);
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+      expect(copy.value).to.equal(url + '/discovery');
+      expect(
+        root.querySelector<HTMLButtonElement>('sl-button[type=submit]')!
+          .disabled
+      ).to.be.true;
+    }
+    select.value = 'disabled';
+    select.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(root.querySelector('.endpoint, sl-copy-button, sl-switch')).to.be
+      .null;
+    expect(root.textContent).to.include('Enable this tool set');
+    const requests = fetch
+      .getCalls()
+      .filter((c) => String(c.args[0]).endsWith('/tool-sets'));
+    expect(requests.map((c) => c.args[1]?.method)).to.eql(['GET']);
   });
 
   it('searches and saves the upstream identity of the last of 450 tools', async () => {

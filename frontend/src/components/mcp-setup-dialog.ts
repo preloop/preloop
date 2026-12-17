@@ -115,10 +115,14 @@ export class MCPSetupDialog extends LitElement {
       }
     `,
   ];
-  @property({ attribute: false }) servers: MCPServer[] = [];
+  /** The New tool set row can already have an explicit URL choice. */
+  @property({ attribute: false }) initialDiscovery = false;
   @property({ attribute: false }) assignedSets: string[] = [];
-  @property({ attribute: false }) selectedSet: ToolSet | null = null;
+  /** The personal endpoint can inherit a set without directly assigning it. */
+  @property() inheritedSlug = '';
   @property() setSlug = '';
+  @property() setId = '';
+  @property() setupBlocker = '';
   @property({ type: Boolean }) open = false;
   @state() private client: McpSetupClientId = 'claude-code';
   @state() private custom = false;
@@ -128,6 +132,13 @@ export class MCPSetupDialog extends LitElement {
   @state() private pending = false;
   @state() private error = '';
   private generation = 0;
+  private scopeChanged = false;
+
+  private get blocker(): string {
+    return this.scopeChanged
+      ? 'Tool set access changed. Reopen setup to review the endpoint.'
+      : this.setupBlocker;
+  }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
@@ -135,7 +146,13 @@ export class MCPSetupDialog extends LitElement {
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>) {
-    if (changed.has('open') && !this.open) {
+    if (changed.has('open')) this.scopeChanged = false;
+    else if (
+      this.open &&
+      ['setSlug', 'setId', 'inheritedSlug'].some((key) => changed.get(key))
+    )
+      this.scopeChanged = true;
+    if ((changed.has('open') && !this.open) || this.blocker) {
       this.generation++;
       this.custom = false;
       this.discovery = false;
@@ -143,10 +160,12 @@ export class MCPSetupDialog extends LitElement {
       this.error = '';
       this.pending = false;
     }
+    if (changed.has('open') && this.open && !this.blocker)
+      this.discovery = this.initialDiscovery;
   }
 
   private async createKey() {
-    if (this.pending || this.key) return;
+    if (!this.open || this.blocker || this.pending || this.key) return;
     this.pending = true;
     this.error = '';
     const generation = this.generation;
@@ -199,17 +218,19 @@ export class MCPSetupDialog extends LitElement {
       }}
     >
       ${
-        this.custom && this.open
-          ? html`<preloop-deploy-wizard
-              initial-path="custom"
-              initial-usage="mcp"
-              .discovery=${this.discovery}
-              .initialSet=${this.selectedSet}
-              .initialSetSlug=${this.selectedSet?.slug ?? (this.assignedSets.length ? '' : this.setSlug)}
-              @deploy-cancel=${() => (this.custom = false)}
-              @deploy-wizard-done=${() => this.dispatchEvent(new CustomEvent('close'))}
-            ></preloop-deploy-wizard>`
-          : this.renderClientSetup()
+        this.blocker
+          ? html`<p role="alert">${this.blocker}</p>`
+          : this.custom && this.open
+            ? html`<preloop-deploy-wizard
+                initial-path="custom"
+                initial-usage="mcp"
+                .discovery=${this.discovery && (!!this.setSlug || !this.inheritedSlug)}
+                .initialSetSlug=${this.setSlug}
+                .initialSetId=${this.setId}
+                @deploy-cancel=${() => (this.custom = false)}
+                @deploy-wizard-done=${() => this.dispatchEvent(new CustomEvent('close'))}
+              ></preloop-deploy-wizard>`
+            : this.renderClientSetup()
       }
     </sl-dialog>`;
   }
@@ -221,7 +242,7 @@ export class MCPSetupDialog extends LitElement {
     );
     const origin = window.location.origin;
     const client = MCP_SETUP_CLIENTS[this.client];
-    const url = mcpEndpoint(this.setSlug, this.discovery);
+    const url = mcpEndpoint(this.setSlug || this.inheritedSlug, this.discovery);
     const signIn = mcpSignInSetup(client, origin, this.scope, url);
     const connector = client === 'Claude Desktop / Claude web';
     const agentName =

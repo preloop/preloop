@@ -47,6 +47,13 @@ function sameMember(a: SetMember, b: SetMember) {
   return a.mcp_server_id === b.mcp_server_id && a.tool_name === b.tool_name;
 }
 
+/** Keep an unavailable selection distinct from the account endpoint. */
+export function selectedSetBlocker(set: ToolSet | null): string {
+  return set && (!set.enabled || !set.id || !set.slug)
+    ? 'Enable this tool set and save a valid slug before connecting an agent.'
+    : '';
+}
+
 @customElement('tool-sets-panel')
 export class ToolSetsPanel extends LitElement {
   @property({ attribute: false }) session?: ConsoleSession;
@@ -311,7 +318,12 @@ export class ToolSetsPanel extends LitElement {
     }
   }
   private selectToolSet(toolSet: ToolSet | null) {
-    if (this.selected?.id !== toolSet?.id) this.discovery = false;
+    if (
+      this.selected?.id !== toolSet?.id ||
+      this.selected?.slug !== toolSet?.slug ||
+      !toolSet?.enabled
+    )
+      this.discovery = false;
     this.selected = toolSet;
     this.creating = false;
     if (toolSet) this.edit(toolSet);
@@ -873,7 +885,10 @@ export class ToolSetsPanel extends LitElement {
         .address=${this.address}
       ></tool-set-directory>`;
     const selected = this.selected;
-    const url = mcpEndpoint(selected?.slug ?? '', this.discovery);
+    const url =
+      selected && !selectedSetBlocker(selected)
+        ? mcpEndpoint(selected.slug, this.discovery)
+        : '';
     return html`<header>
         ${
           isNewConsole()
@@ -997,9 +1012,8 @@ export class ToolSetsPanel extends LitElement {
                 ${selected.enabled ? 'Enabled' : 'Disabled'}
               </p>
               ${
-                !selected.enabled || this.setupBlocked
-                  ? nothing
-                  : html`<div class="endpoint">
+                url
+                  ? html`<div class="endpoint">
                       <strong>MCP URL</strong>
                       <code>${url}</code>
                       <sl-copy-button
@@ -1008,6 +1022,7 @@ export class ToolSetsPanel extends LitElement {
                       ></sl-copy-button>
                       ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
                     </div>`
+                  : html`<p>${selectedSetBlocker(selected)}</p>`
               }`
           : nothing
       }

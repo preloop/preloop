@@ -387,7 +387,12 @@ const ADD_SPECS: readonly AddSpec[] = [
     place: 'Connections',
     icon: 'plug',
     href: '/console/agents/connections?dialog=connect',
-    phrases: ['connect an agent', 'connect my app', 'tools only'],
+    phrases: [
+      'connect an agent',
+      'connect my app',
+      'tools only',
+      'tool discovery',
+    ],
     entry: 'tools',
     allowed: () => true,
   },
@@ -497,7 +502,10 @@ export function addActionsFor(
     consequence,
     icon,
     href,
-    phrases,
+    phrases:
+      id === 'agent.connect' && access.can(['manage_own_agents'])
+        ? [...phrases, 'set up a managed agent', 'register an agent']
+        : phrases,
   }));
 }
 
@@ -538,7 +546,7 @@ export function catalogueActions(
     actions.push({
       id: personal.id,
       label: personal.title,
-      phrases: personal.phrases,
+      phrases: [...personal.phrases, 'tool discovery'],
       place: 'Home',
       icon: 'plug',
       consequence: 'Check your own sign-in and available tools.',

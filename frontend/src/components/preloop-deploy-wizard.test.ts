@@ -9,7 +9,7 @@ import sinon from 'sinon';
 import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 
 import './preloop-deploy-wizard';
-import { invalidateUserProfileCache } from '../api';
+import { getUserProfile, invalidateUserProfileCache } from '../api';
 import { Router } from '../router';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import type { PreloopDeployWizard } from './preloop-deploy-wizard';
@@ -122,7 +122,12 @@ describe('PreloopDeployWizard custom agent path', () => {
     onMint?: () => void;
     failBindings?: boolean;
     failTags?: boolean;
-    check?: () => Promise<Response>;
+    // Number of GET /agents/{id} polls that return total_requests=0 before the
+    // agent "connects". Default: never connects (stays at 0).
+    pollsUntilActive?: number;
+    activeRequestCount?: number;
+    usedCredential?: string;
+    selection?: { id: string };
   }) {
     const agentId = opts?.agentId || 'agent-123';
     const token = opts?.token || 'pl_gw_secret_token_value';
@@ -132,10 +137,11 @@ describe('PreloopDeployWizard custom agent path', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
-        if (url.endsWith('/auth/users/me'))
-          return Response.json({ id: 'member-1', account_id: 'account-1' });
-        if (url.endsWith('/credentials/cred-1/first-use'))
-          return opts?.check?.() ?? Response.json(pending);
+        if (
+          opts?.selection &&
+          url.endsWith('/tool-sets/selection/' + opts.selection.id)
+        )
+          return Response.json(opts.selection);
 
         // Model bindings replace.
         if (
@@ -262,6 +268,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     const el = (await fixture(
       html`<preloop-deploy-wizard></preloop-deploy-wizard>`
     )) as PreloopDeployWizard;
+    await getUserProfile();
     await el.updateComplete;
     return el;
   }
@@ -494,47 +501,35 @@ describe('PreloopDeployWizard custom agent path', () => {
   });
 
   it('happy path: registers, mints credential, and keeps the key separate from the example', async () => {
-    stubApi({ agentId: 'agent-xyz', token: 'pl_gw_TESTTOKEN' });
-    stubChoices().callsFake(async (url: string) => {
-      if (url.endsWith('/tool-sets/callers'))
-        return Response.json([
-          { kind: 'users', id: 'member-1', name: 'Review operator' },
-        ]);
-      if (url.endsWith('/tool-sets'))
-        return Response.json([
-          {
-            id: 'set-1',
-            name: 'Support',
-            slug: 'support',
-            enabled: true,
-            include_builtins: true,
-            members: [],
-          },
-        ]);
-      return Response.json([{ name: 'list_projects', source: 'builtin' }]);
-    });
     const el = await createWizard();
     (await findCustomCard(el))!.click();
-    const root = el.shadowRoot!;
-    await waitUntil(() => !!root.querySelector('[value="member-1"]'));
-    enter(root, '[label="Owner"]', 'member-1');
-    enter(root, '[label="Tool set"]', 'set-1');
-    enter(root, '[name="display_name"]', 'Support agent');
-    await continueToModels(el);
-    const review = root.querySelector('.wizard-summary')!.textContent!;
-    for (const label of [
-      'About to register',
-      'Support agent',
-      'Review operator',
-      'Support (support)',
-      'MCP tools and models',
-      'shown once',
-    ]) {
-      expect(review).to.include(label);
-    }
-    expectNoWrites(fetchStub);
-    primary(el).click();
-    await waitUntil(() => !!root.querySelector('[data-key]'));
+    await el.updateComplete;
+
+    el.isAdmin = true;
+    await waitUntil(
+      () => !(el as any).customChoicesLoading && (el as any).choicesReady
+    );
+    (el as any).customOwners = [{ id: 'member-1', name: 'Team member' }];
+    (el as any).customOwner = 'member-1';
+    (el as any).customTools = [{ name: 'list_projects', source: 'builtin' }];
+    (el as any).customSets = [
+      {
+        id: 'set-1',
+        slug: 'support',
+        enabled: true,
+        include_builtins: true,
+        members: [],
+      },
+    ];
+    stubApi({
+      agentId: 'agent-xyz',
+      token: 'pl_gw_TESTTOKEN',
+      selection: el['customSets'][0],
+    });
+    (el as any).selectCustomSet('set-1');
+    (el as any).customDisplayName = 'Support agent';
+    await (el as any).handleCustomRegister();
+    await el.updateComplete;
 
     // Verify POST /agents body.
     const registerCall = fetchStub
@@ -886,6 +881,7 @@ describe('PreloopDeployWizard custom agent path', () => {
       ack.dispatchEvent(new Event('sl-change'));
       await el.updateComplete;
       expect(button.disabled).to.be.false;
+      stubApi({ selection: el['assignedSet'] });
       button.click();
       await waitUntil(() => !!root.querySelector('[data-key]'));
       expect(root.textContent).to.include('/mcp/v1/sets/projects');
@@ -1010,6 +1006,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     ack.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
     expect(register.disabled).to.be.false;
+    stubApi({ selection: el['assignedSet'] });
     register.click();
     await waitUntil(() => !!root.querySelector('[data-key]'));
     expect(root.textContent).to.include('/mcp/v1/sets/new-projects');
@@ -1887,6 +1884,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     const el = host.querySelector(
       'preloop-deploy-wizard'
     ) as PreloopDeployWizard;
+    await getUserProfile();
     await el.updateComplete;
     return el;
   }

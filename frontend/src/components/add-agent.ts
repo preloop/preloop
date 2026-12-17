@@ -15,6 +15,7 @@ import { keyed } from 'lit/directives/keyed.js';
 import { ApiError, getTools, getUserProfile } from '../api';
 import type { ConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
+import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
 import { toolSetRequest, type Caller } from '../services/tool-sets';
 import {
   AgentAccessError,
@@ -122,6 +123,7 @@ export class AddAgent extends LitElement {
   /** Shown once. Cleared on close, on first use and on replacement. */
   @state() private token = '';
   @state() private showToken = false;
+  @state() private discovery = false;
   /** Which value was last copied, for the button's own feedback. */
   @state() private copied: '' | 'endpoint' | 'key' = '';
   @state() private checkedAt = '';
@@ -311,6 +313,7 @@ export class AddAgent extends LitElement {
     super.connectedCallback();
     // Signing out or switching account drops every pending secret.
     this.release = this.session?.cache.onDispose(() => {
+      this.discovery = false;
       this.stopPolling();
       this.discardSecrets();
       this.requestUpdate();
@@ -318,12 +321,28 @@ export class AddAgent extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.discovery = false;
     this.release?.();
     this.life.abort();
     this.reviewRead?.abort();
     this.stopPolling();
     this.discardSecrets();
     super.disconnectedCallback();
+  }
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (!this.discovery) return;
+    const previous = changed.get('receipt') as AgentAccessReceipt | undefined;
+    if (
+      changed.has('session') ||
+      changed.has('step') ||
+      (changed.has('receipt') &&
+        (previous?.credential_id !== this.receipt?.credential_id ||
+          previous?.endpoint !== this.receipt?.endpoint ||
+          previous?.operation_id !== this.receipt?.operation_id ||
+          !this.liveReceipt))
+    )
+      this.discovery = false;
   }
 
   protected firstUpdated(): void {
@@ -1146,11 +1165,26 @@ export class AddAgent extends LitElement {
       }`;
   }
 
+  /** Only offer a variant of the exact scoped endpoint in a live receipt. */
+  private get liveReceipt(): boolean {
+    return (
+      this.receipt?.state === 'waiting' || this.receipt?.state === 'verified'
+    );
+  }
+
   private renderVerify(): unknown {
     const receipt = this.receipt;
     if (!receipt) return nothing;
-    const url = endpointUrl(receipt.endpoint);
     const state = receipt.state;
+    const endpoint =
+      !this.session.enabled || this.liveReceipt
+        ? endpointUrl(receipt.endpoint)
+        : '';
+    const slug =
+      this.session.enabled && endpoint
+        ? receipt.endpoint?.match(/^\/mcp\/v1\/sets\/([a-zA-Z0-9_-]+)$/)?.[1]
+        : undefined;
+    const url = slug && this.discovery ? mcpEndpoint(slug, true) : endpoint;
     const first = receipt.first_use;
     return html`<p role="status" data-created>
         ${
@@ -1161,6 +1195,14 @@ export class AddAgent extends LitElement {
               : 'Agent and key created. The key cannot be shown again.'
         }
       </p>
+      ${
+        slug
+          ? discoveryToggle(this.discovery, (enabled) => {
+              this.copied = '';
+              this.discovery = enabled;
+            })
+          : nothing
+      }
       ${
         url
           ? html`<div class="line">

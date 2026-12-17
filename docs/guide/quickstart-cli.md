@@ -15,7 +15,7 @@ The review shows the counts before setup. Skip with `--no-report-extensions`,
 or turn collection off for the account in **Console → Agents → Extensions**.
 See [agent discovery reporting](agent-discovery-reporting.md).
 
-For MCP access without installing Preloop, open **Tools → Connect an agent** in the console, choose your agent, create a tool-scoped key and run its command.
+For MCP access without installing Preloop, open **Tools → More → Connect an agent** in the New UI or **Tools → Connect an agent** in Classic, choose your agent, create a tool-scoped key and run its command.
 
 !!! tip "60 second flow"
     1. Run the install command.
