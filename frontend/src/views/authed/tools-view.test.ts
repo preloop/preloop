@@ -7,7 +7,11 @@ import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
 } from '../../utils/console-preferences';
-import type { ToolWithRules } from '../../components/tools-editor-component';
+import type {
+  ToolsEditorComponent,
+  ToolWithRules,
+} from '../../components/tools-editor-component';
+import { setViewport } from '@web/test-runner-commands';
 import { Router } from '../../router';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import {
@@ -4265,8 +4269,12 @@ describe('ToolsView – suggested rules', () => {
     permissions: ['manage_tools', 'manage_policies'],
   };
 
-  function setMember(account = member.account_id, id = member.id): void {
-    const claims = btoa(JSON.stringify({ sub: id, account_id: account }));
+  function setMember(
+    account = member.account_id,
+    id = member.id,
+    sid?: string
+  ): void {
+    const claims = btoa(JSON.stringify({ sub: id, account_id: account, sid }));
     localStorage.setItem('accessToken', 'fixture.' + claims + '.local');
   }
 
@@ -5590,6 +5598,366 @@ describe('ToolsView – suggested rules', () => {
       expect(suggestionCalls()).to.be.empty;
     }
   });
+
+  function holdRead(path: string): {
+    started: () => boolean;
+    finish: (response: Response) => void;
+  } {
+    const read = fetchStub.withArgs('/api/v1/' + path);
+    const before = read.callCount;
+    let finish!: (response: Response) => void;
+    read
+      .onCall(before)
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    return { started: () => read.callCount > before, finish };
+  }
+
+  for (const stage of [
+    'opening',
+    'check',
+    'member state',
+    'reload',
+    'renewal',
+  ]) {
+    it(`restores the direct action from fresh inventory after cancelling during ${stage}`, async () => {
+      reviewedInventory();
+      if (stage === 'member state') servers[0].connection_mode = 'per_member';
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !!presetItem(el));
+      if (stage !== 'opening') await returnToPreset(el);
+      if (stage === 'reload') {
+        const list = fetchStub.withArgs('/api/v1/mcp-servers');
+        list
+          .onCall(list.callCount)
+          .resolves(new Response(null, { status: 503 }));
+        accessButton(accessDialog(el)!, 'Apply preset').click();
+        await waitUntil(
+          () => !!accessButton(accessDialog(el)!, 'Reload tools')
+        );
+      }
+      const loads = sinon.spy(el as any, 'loadData');
+      const pending = holdRead(
+        stage === 'member state'
+          ? 'upstream-connections?server_id=srv-1'
+          : stage === 'renewal'
+            ? 'auth/users/me'
+            : 'approval-workflows'
+      );
+      if (stage === 'opening') presetItem(el)!.click();
+      else {
+        if (stage === 'renewal')
+          renewMember(memberToken(2, member.id, member.account_id));
+        accessButton(
+          accessDialog(el)!,
+          stage === 'reload' ? 'Reload tools' : 'Apply preset'
+        ).click();
+      }
+      await waitUntil(pending.started);
+      const next = holdRead('tools/summary');
+      accessButton(accessDialog(el)!, 'Cancel').click();
+      await waitUntil(() => !accessDialog(el) && !el['checkingPreset']);
+      expect(next.started()).to.be.true;
+      expect(!!presetItem(el)).to.be.false;
+      for (const path of [
+        'auth/users/me',
+        'tools/summary',
+        'mcp-servers',
+        'approval-workflows',
+      ]) {
+        expect(
+          fetchStub.withArgs('/api/v1/' + path).lastCall.args[1].cache,
+          path
+        ).to.equal('no-store');
+      }
+      tools.push(makeTool('srv-1', 'fresh_record'));
+      next.finish(Response.json(tools));
+      await waitUntil(() => !!presetItem(el));
+      const dialog = await returnToPreset(el);
+      pending.finish(Response.json(stage === 'renewal' ? member : []));
+      await loads.firstCall.returnValue;
+      await el.updateComplete;
+      expect(accessDialog(el) === dialog).to.be.true;
+      expect(dialog.textContent).to.contain('fresh_record');
+      expect(suggestionCalls()).to.be.empty;
+    });
+  }
+
+  const failedReads = [
+    'approval-workflows',
+    'tools/summary',
+    'mcp-servers',
+    'tool-sets/mine',
+  ];
+  for (const change of [
+    'permission',
+    'person',
+    'account',
+    'grant revision',
+    'server',
+    'partial inventory',
+    'missing server',
+    'duplicate server',
+    'no hints',
+    ...failedReads,
+    'profile error',
+    'access revision',
+    'token before notification',
+    'account switch',
+  ]) {
+    it(`withholds the cancelled preset when rechecking fails (${change})`, async () => {
+      reviewedInventory();
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const dialog = await returnToPreset(el);
+      const loads = sinon.spy(el as any, 'loadData');
+      const pending = holdRead('tools/summary');
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(pending.started);
+      const obsolete = Response.json(tools);
+      const profile = { ...member };
+      if (change === 'permission') profile.permissions = ['manage_tools'];
+      if (change === 'person') profile.person_id = 'other';
+      if (change === 'account') profile.account_id = 'other';
+      if (change === 'grant revision') servers[0].grant_revision = 'later';
+      if (change === 'server') servers[0].read_only = true;
+      if (change === 'partial inventory')
+        servers[0].tool_count = tools.length + 1;
+      if (change === 'missing server') servers = [];
+      if (change === 'duplicate server') servers.push({ ...servers[0] });
+      if (change === 'no hints') tools = [makeTool('srv-1')];
+      if (failedReads.includes(change)) {
+        const read = fetchStub.withArgs('/api/v1/' + change);
+        read
+          .onCall(read.callCount)
+          .resolves(new Response(null, { status: 503 }));
+      }
+      const next = holdRead('auth/users/me');
+      accessButton(dialog, 'Cancel').click();
+      await waitUntil(() => !el['checkingPreset']);
+      expect(next.started()).to.be.true;
+      if (change === 'access revision') publishSession('test', 'revised');
+      if (change === 'token before notification') setMember('other');
+      if (change === 'account switch')
+        renewMember(memberToken(2, member.id, 'other'));
+      next.finish(
+        change === 'profile error'
+          ? new Response(null, { status: 403 })
+          : Response.json(profile)
+      );
+      await waitUntil(() => !el['refreshing']);
+      pending.finish(obsolete);
+      await loads.firstCall.returnValue;
+      await el.updateComplete;
+      expect(!!presetItem(el)).to.be.false;
+      expect(!!accessDialog(el)).to.be.false;
+      expect(suggestionCalls()).to.be.empty;
+    });
+  }
+
+  for (const entry of ['choose-access', 'suggest-rules']) {
+    it(`keeps an unrelated preset available when cancelling from ${entry}`, async () => {
+      reviewedInventory();
+      servers.push({ ...servers[0], id: 'srv-2', name: 'Reports' });
+      tools.push({
+        ...makeTool('srv-2', 'list_reports'),
+        read_only_hint: true,
+      });
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !!presetItem(el));
+      const editor = el.shadowRoot!.querySelector<ToolsEditorComponent>(
+        'tools-editor-component'
+      )!;
+      editor.dispatchEvent(new CustomEvent(entry, { detail: 'srv-1' }));
+      await el.updateComplete;
+      const dialog =
+        accessDialog(el) ??
+        el.shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid=suggest-rules-dialog]'
+        )!;
+      const pending = holdRead('approval-workflows');
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(pending.started);
+      servers[0].grant_revision = 'later';
+      dialog.dispatchEvent(new CustomEvent('sl-request-close'));
+      await waitUntil(() => !el['checkingPreset'] && !el['refreshing']);
+      pending.finish(Response.json([]));
+      await editor.updateComplete;
+      expect([...editor.readPresetServers]).to.deep.equal(['srv-2']);
+      expect(
+        suggestionCalls().some((call) => String(call.args[0]).endsWith('/save'))
+      ).to.be.false;
+    });
+  }
+
+  it('keeps a newer inventory in charge when a preset check is cancelled', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const loads = sinon.spy(el as any, 'loadData');
+    const pending = holdRead('approval-workflows');
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(pending.started);
+    const latest = holdRead('mcp-servers');
+    const refresh = el['loadData']();
+    await waitUntil(latest.started);
+    const reads = fetchStub.withArgs('/api/v1/mcp-servers').callCount;
+    accessButton(dialog, 'Cancel').click();
+    await waitUntil(() => !el['checkingPreset']);
+    expect(fetchStub.withArgs('/api/v1/mcp-servers').callCount).to.equal(reads);
+    latest.finish(Response.json([]));
+    await refresh;
+    pending.finish(Response.json([]));
+    await loads.firstCall.returnValue;
+    await el.updateComplete;
+    expect(!!presetItem(el)).to.be.false;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('restores the direct action after closing a receipt reload without another save', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const list = fetchStub.withArgs('/api/v1/mcp-servers');
+    list
+      .onCall(list.callCount + 1)
+      .resolves(new Response(null, { status: 503 }));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(
+      () => !!accessButton(dialog, 'Reload tools') && !el['accessSaving']
+    );
+    const loads = sinon.spy(el as any, 'loadData');
+    const pending = holdRead('mcp-servers');
+    accessButton(dialog, 'Reload tools').click();
+    await waitUntil(pending.started);
+    accessButton(dialog, 'Close').click();
+    await waitUntil(() => !!presetItem(el));
+    pending.finish(Response.json(servers));
+    await loads.firstCall.returnValue;
+    await el.updateComplete;
+    expect(!!accessDialog(el)).to.be.false;
+    expect(suggestionCalls()).to.have.length(1);
+  });
+
+  it('keeps a late preset renewal from replacing a newer inventory', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const loads = sinon.spy(el as any, 'loadData');
+    const check = holdRead('tools/summary');
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(check.started);
+    const recovery = holdRead('approval-workflows');
+    accessButton(dialog, 'Cancel').click();
+    await waitUntil(recovery.started);
+    const renewal = holdRead('mcp-servers');
+    renewMember(memberToken(2, member.id, member.account_id));
+    await waitUntil(renewal.started);
+    await el['loadData']();
+    await waitUntil(() => !!presetItem(el));
+    renewal.finish(Response.json([]));
+    recovery.finish(Response.json([]));
+    check.finish(Response.json(tools));
+    await Promise.all(loads.returnValues);
+    await el.updateComplete;
+    expect(!!presetItem(el)).to.be.true;
+    expect(!!accessDialog(el)).to.be.false;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  for (const permitted of [true, false]) {
+    it(`rechecks the cancelled preset on renewal and ignores late success (permitted ${permitted})`, async () => {
+      reviewedInventory();
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const dialog = await returnToPreset(el);
+      const loads = sinon.spy(el as any, 'loadData');
+      const check = holdRead('approval-workflows');
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(check.started);
+      const recovery = holdRead('tools/summary');
+      accessButton(dialog, 'Cancel').click();
+      await waitUntil(recovery.started);
+      const renewed = holdRead('auth/users/me');
+      renewMember(memberToken(2, member.id, member.account_id));
+      await waitUntil(renewed.started);
+      const next = holdRead('tools/summary');
+      renewed.finish(
+        Response.json(permitted ? member : { ...member, permissions: [] })
+      );
+      if (permitted) {
+        await waitUntil(next.started);
+        expect(!!presetItem(el)).to.be.false;
+        next.finish(Response.json(tools));
+      }
+      await waitUntil(() => !el['review']);
+      recovery.finish(Response.json(tools));
+      check.finish(Response.json([]));
+      await Promise.all(loads.returnValues);
+      await el.updateComplete;
+      expect(next.started()).to.equal(permitted);
+      expect(!!presetItem(el)).to.equal(permitted);
+      expect(!!accessDialog(el)).to.be.false;
+      expect(suggestionCalls()).to.be.empty;
+    });
+  }
+
+  it('waits for fresh preset authority on return from the new Tools directory', async () => {
+    history.replaceState(null, '', '/console/tools');
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const pending = holdRead('tools/summary');
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(pending.started);
+    const session = currentConsoleSession()!;
+    setConsoleSession({ ...session, enabled: true });
+    setNewConsoleForTest(true);
+    await waitUntil(() => !!el.shadowRoot!.querySelector('server-inventory'));
+    const next = holdRead('auth/users/me');
+    setConsoleSession(session);
+    setNewConsoleForTest(false);
+    await waitUntil(next.started);
+    pending.finish(Response.json(tools));
+    await waitUntil(() => !el['checkingPreset']);
+    expect(!!presetItem(el)).to.be.false;
+    next.finish(Response.json(member));
+    await waitUntil(() => !!presetItem(el));
+    expect(!!accessDialog(el)).to.be.false;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  for (const change of ['none', 'permission', 'login']) {
+    it(`rechecks the direct action on same-account return and ignores late initialization (${change})`, async () => {
+      reviewedInventory();
+      const initial = holdRead('mcp-servers');
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(initial.started);
+      const parent = el.parentElement!;
+      el.remove();
+      parent.append(el);
+      const dialog = await returnToPreset(el);
+      const pending = holdRead('tools/summary');
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(pending.started);
+      el.remove();
+      const next = holdRead('auth/users/me');
+      parent.append(el);
+      await waitUntil(next.started);
+      initial.finish(Response.json([]));
+      pending.finish(Response.json(tools));
+      await waitUntil(() => !el['checkingPreset']);
+      expect(!!presetItem(el)).to.be.false;
+      if (change === 'login')
+        setMember(member.account_id, member.id, 'replacement');
+      next.finish(
+        Response.json(
+          change === 'permission' ? { ...member, permissions: [] } : member
+        )
+      );
+      await waitUntil(() => !el['refreshing'] && !el['loading']);
+      expect(!!presetItem(el)).to.equal(change === 'none');
+      expect(!!accessDialog(el)).to.be.false;
+      expect(suggestionCalls()).to.be.empty;
+    });
+  }
 
   it('requires a new review after a failed server load and a missing target', async () => {
     customInventory();
