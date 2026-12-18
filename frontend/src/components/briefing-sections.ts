@@ -42,7 +42,7 @@ import {
   subscribeConsolePreferences,
   updateConsolePreferences,
 } from '../utils/console-preferences';
-import { warmDestination } from './navigation-more';
+import { warmDestination } from '../router';
 import './budget-limits-dialog';
 import './briefing-compliance';
 import './briefing-inventory';
