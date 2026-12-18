@@ -1,39 +1,47 @@
 name: CI follow-up
 
 on:
+  push:
+    branches: [main]
   pull_request_review:
     types: [submitted, dismissed]
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, CI full label, CodeQL]
     types: [completed]
 
 permissions: {}
 
 concurrency:
   # Serialize issue upserts and approval reruns; unrelated work is retained.
-  group: ci-follow-up-${{ (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') && 'nightly' || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+  group: ci-follow-up-${{ github.event_name == 'pull_request_review' && 'CI' || github.event.workflow_run.name || github.event_name }}-${{ (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') && 'nightly' || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
   approved:
     if: >-
       github.event_name == 'pull_request_review' ||
-      github.event.workflow_run.event == 'pull_request'
+      (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.name == 'CI') ||
+      (vars.CI_AUTOMERGE_APP_CLIENT_ID != '' && github.repository == 'preloop/preloop' &&
+       (github.event_name == 'push' || github.event.workflow_run.event == 'pull_request'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
       actions: write
+    env:
+      CI_AUTOMERGE: ${{ vars.CI_AUTOMERGE_APP_CLIENT_ID != '' && github.repository == 'preloop/preloop' && '1' || '0' }}
     steps:
       # Trusted control code only; candidate source/artifacts are never executed.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: &review_event github.event_name == 'pull_request_review' || github.event.workflow_run.name == 'CI'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/main
           persist-credentials: false
           sparse-checkout: scripts/ci_control.py
           sparse-checkout-cone-mode: false
       - name: Check current approval and completed PR coverage
+        if: *review_event
         env:
           GH_TOKEN: ${{ github.token }}
           PRELOOP_DISABLE_TELEMETRY: 'true'
@@ -47,7 +55,7 @@ jobs:
       # Only request the main-only controller. No PR data or credentials
       # are forwarded. The controller checks all eligibility conditions.
       - name: Request merge evaluation for opted-in PRs
-        if: vars.CI_AUTOMERGE == '1' && github.repository == 'preloop/preloop'
+        if: env.CI_AUTOMERGE == '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -61,7 +69,7 @@ jobs:
     # The scheduler dispatches CI. Only receipts marked tier=nightly can
     # open nightly follow-up issues.
     if: >-
-      github.event_name == 'workflow_run' &&
+      github.event_name == 'workflow_run' && github.event.workflow_run.name == 'CI' &&
       (github.event.workflow_run.event == 'schedule' ||
       github.event.workflow_run.event == 'workflow_dispatch')
     runs-on: ubuntu-24.04
