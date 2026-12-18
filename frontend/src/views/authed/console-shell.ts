@@ -121,6 +121,7 @@ import {
   prepareConsoleFrame,
   preparedConsoleFrame,
   readFrameAccount,
+  isNewHomePage,
   subscribeConsolePreferences,
   type PreferenceReset,
 } from '../../utils/console-preferences';
@@ -1502,12 +1503,11 @@ export class ConsoleShell extends LitElement {
     // A bare Sessions address has a different default in each frame.
     // Pin the open list before a switch so reloading keeps the same reader.
     let remountList = false;
-    // Home has a different page in each frame. A cold visit can mount the
-    // old dashboard before the frame choice resolves, so swap it here.
+    // Classic Home must replace even a pending or failed Briefing.
     const home = this.firstElementChild?.localName;
     if (
       /^\/console\/?$/.test(this._currentPath) &&
-      (next ? home === 'dashboard-view' : home === 'briefing-view')
+      (next ? home === 'dashboard-view' : home !== 'dashboard-view')
     )
       remountList = true;
     // A frame-only page (the rollout plan) is not found until then.
@@ -1515,15 +1515,24 @@ export class ConsoleShell extends LitElement {
     // Re-resolve frame-specific leaves with their original query and hash.
     // The parent guard owns classic fallbacks on cold loads and switches alike.
     if (
-      (!next &&
-        (home === 'roles-view' ||
-          home === 'start-view' ||
-          home === 'rollout-plan')) ||
-      home === 'inbox-view' ||
-      (next && (home === 'attention-view' || home === 'approvals-view'))
+      /^\/console\/(?:(?:people|settings)\/roles|inbox(?:\/approvals)?|approvals|attention)\/?$/.test(
+        this._currentPath
+      )
+    ) {
+      const match = router.match(this._currentPath, this._currentSearch);
+      if (match && match.chain[match.chain.length - 1]?.component !== home)
+        remountList = true;
+    }
+    // Re-run the parent guard with the live query and fragment.
+    if (
+      !next &&
+      (home === 'roles-view' ||
+        isNewHomePage(this._currentPath) ||
+        home === 'session-case-view' ||
+        home === 'inbox-view')
     )
       remountList = true;
-    if (this._permissionsLoaded && this._currentPath === '/console/sessions') {
+    if (change !== 'navigation' && this._currentPath === '/console/sessions') {
       const url = new URL(window.location.href);
       const conversations =
         this.firstElementChild?.localName === 'agent-sessions-view';
@@ -1545,8 +1554,11 @@ export class ConsoleShell extends LitElement {
     this._applyFrameAccount();
     this._refreshSession();
     if (next) this._loadNavigation();
-    // Regenerate frame-dependent links without disconnecting the view.
-    if (remountList)
+    // Disconnect New readers immediately, even while the Classic chunk
+    // is in flight. A sibling change inside the route guard already has
+    // a navigation in progress, so never supersede it with the old URL.
+    if (!next && remountList) this.firstElementChild?.remove();
+    if (remountList && change !== 'navigation')
       void router.render(
         window.location.pathname +
           window.location.search +

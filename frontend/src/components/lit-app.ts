@@ -7,6 +7,7 @@ import {
   isNewConsole,
   consoleRouteSuffix,
   prepareConsoleFrame,
+  returningToOverview,
 } from '../utils/console-preferences';
 import {
   classicConsoleTarget,
@@ -70,6 +71,10 @@ export function consoleChildRoutes(): Route[] {
       path: '',
       component: 'briefing-view',
       matchesSearch: () => isNewConsole(),
+      // The switch runs the router's draft guard before saving. Keep that
+      // handoff independent of the New Home module and its private reads.
+      action: (_, commands) =>
+        returningToOverview() ? commands.component('route-loading') : undefined,
     },
     { path: '', component: 'dashboard-view' },
     {
@@ -781,9 +786,20 @@ export class LitApp extends LitElement {
           if (!router.getOutlet()?.querySelector('console-shell')) {
             beginOverviewShell();
             void consoleRouteLoaders['console-shell']().catch(() => undefined);
-            // Warm the already matched module while the reads are in flight.
-            // Sessions is ambiguous until the member's preference is known.
-            if (context.pathname !== '/console/sessions')
+            // Warm only unambiguous destinations during the identity read.
+            const path = context.pathname.replace(/^\/console\/?|\/$/g, '');
+            if (
+              path &&
+              context.route.component !== 'session-case-view' &&
+              ![
+                'sessions',
+                'start',
+                'plan',
+                'people/roles',
+                'settings/roles',
+                ...INBOX_PATHS,
+              ].includes(path)
+            )
               void context.route.load?.().catch(() => undefined);
           }
           const frame = await prepareConsoleFrame();
