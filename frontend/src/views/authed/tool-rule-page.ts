@@ -7,7 +7,6 @@ import { Router, type RouterCommands, type RouterLocation } from '../../router';
 import {
   createAccessRule,
   getFeatures,
-  onApiCachesInvalidated,
   getMcpServerCatalogEntry,
   type CatalogServer,
   createToolConfiguration,
@@ -117,6 +116,7 @@ import {
   uniqueWorkflow,
   writableTools,
 } from '../../utils/rule-editor-review';
+import { EditorSession } from '../../utils/editor-session';
 import { rulePageStyles } from './tool-rule-page.styles';
 
 const titles: Record<Step, string> = {
@@ -173,20 +173,13 @@ export class ToolRulePage extends LitElement {
   @state() private catalog = new Map<string, CatalogServer | null>();
   private scoped = false;
   private identity = '';
-  private token: string | null = null;
-  private unsubscribe?: () => void;
+  private review?: EditorSession;
   @state() private receipt = '';
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    this.unsubscribe = onApiCachesInvalidated(() => {
-      if (!this.scoped) this.retire();
-    });
-  }
 
   private retire(
     message = 'Your session changed. Reopen the rule to review it.'
   ): void {
+    this.review?.dispose();
     this.loadVersion++;
     this.proposalVersion++;
     this.ready = false;
@@ -199,7 +192,7 @@ export class ToolRulePage extends LitElement {
 
   private current(version: number): boolean {
     if (!this.isConnected || version !== this.loadVersion) return false;
-    if (!this.scoped && this.token !== localStorage.getItem('accessToken')) {
+    if (!this.scoped && !this.review?.current) {
       this.retire();
       return false;
     }
@@ -213,6 +206,7 @@ export class ToolRulePage extends LitElement {
     rule?: AccessRule,
     describe = false
   ): void {
+    this.review?.dispose();
     this.scoped = true;
     this.proposing = false;
     const version = ++this.loadVersion;
@@ -393,7 +387,7 @@ export class ToolRulePage extends LitElement {
       }
       if (this.editing) await deleteAccessRule(id, reviewedWrite);
       else await deleteModelIORule(id, reviewedWrite);
-      if (this.current(version)) this.finish('Rule deleted.');
+      if (await this.verified(version)) this.finish('Rule deleted.');
     } catch (error) {
       if (!this.current(version)) return;
       if (error instanceof ReviewChanged) this.retire(error.message);
@@ -429,21 +423,34 @@ export class ToolRulePage extends LitElement {
   }
 
   disconnectedCallback(): void {
-    this.unsubscribe?.();
+    this.review?.dispose();
     this.ready = false;
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.loadVersion++;
     this.proposalVersion++;
-    this.token = null;
     super.disconnectedCallback();
   }
 
-  private async load(): Promise<void> {
+  private async load(renewed = false): Promise<void> {
     const version = ++this.loadVersion;
     this.ready = false;
     this.saving = false;
     this.receipt = '';
-    this.token = localStorage.getItem('accessToken');
+    this.review?.dispose();
+    this.review = new EditorSession(
+      async (review) => {
+        if (!this.ready) {
+          // Supersede an unfinished load before it can expose old controls.
+          void this.load(true);
+          return true;
+        }
+        const profile = await editorProfile();
+        return (
+          review.matches(profile) && editorIdentity(profile) === this.identity
+        );
+      },
+      () => this.retire()
+    );
     this.identity = '';
     this.canWorkflows = false;
     this.createWorkflow = false;
@@ -485,6 +492,10 @@ export class ToolRulePage extends LitElement {
         getFeatures().catch(() => null),
       ]);
       if (!this.current(version)) return;
+      if (renewed && !this.review.matches(profile)) {
+        this.retire();
+        return;
+      }
       if (
         profile.permissions === undefined &&
         (!features || features.features?.rbac === true)
@@ -1289,7 +1300,8 @@ export class ToolRulePage extends LitElement {
         scopeToolName: tool.name,
         includeCurrentConfig: true,
       });
-      if (!this.current(load) || version !== this.proposalVersion) return;
+      if (!(await this.verified(load)) || version !== this.proposalVersion)
+        return;
       const changes =
         result.changes?.flatMap((c) =>
           c.rules
@@ -1361,8 +1373,18 @@ export class ToolRulePage extends LitElement {
   ): Promise<boolean> {
     if (this.scoped) return true;
     if (!this.current(version)) return false;
+    return !!(await this.review?.read((fresh) =>
+      this.checkReview(version, remove, fresh)
+    ));
+  }
+
+  private async checkReview(
+    version: number,
+    remove: boolean,
+    fresh: () => boolean
+  ): Promise<boolean> {
     const profile = await editorProfile();
-    if (!this.current(version)) return false;
+    if (!fresh() || !this.current(version)) return false;
     if (editorIdentity(profile) !== this.identity) {
       this.retire();
       return false;
@@ -1380,12 +1402,20 @@ export class ToolRulePage extends LitElement {
         throw new ReviewChanged(
           'The model rule changed. Reopen the editor to review it.'
         );
-    } else if (!this.model && (this.proposing || this.draft.mode === 'words')) {
+    } else if (
+      !this.model &&
+      (this.proposing || this.draft.mode === 'words' || this.review?.revision)
+    ) {
       await checkTools(this.tools);
     }
-    if (!this.current(version)) return false;
+    if (!fresh() || !this.current(version)) return false;
     if (!remove && this.draft.action === 'require_approval' && this.workflow)
       await checkWorkflow(this.workflow);
+    return this.current(version);
+  }
+
+  private async verified(version: number): Promise<boolean> {
+    if (!this.scoped) await this.review?.verified();
     return this.current(version);
   }
 
@@ -1476,7 +1506,7 @@ export class ToolRulePage extends LitElement {
       );
     }
     const result = await response.json().catch(() => null);
-    if (!this.current(version)) return;
+    if (!(await this.verified(version))) return;
     if (
       response.status !== 201 ||
       result?.status !== 'pending' ||
@@ -1523,7 +1553,7 @@ export class ToolRulePage extends LitElement {
         else await createModelIORule(this.modelRule, reviewedWrite);
       } else if (isToolDecision(d.action)) {
         for (const tool of this.tools) {
-          if (!this.current(version)) return;
+          if (!(await this.verified(version))) return;
           if (!tool.config_id && !this.scoped) {
             const config = await createToolConfiguration(
               {
@@ -1534,7 +1564,7 @@ export class ToolRulePage extends LitElement {
               },
               reviewedWrite
             );
-            if (!this.current(version)) return;
+            if (!(await this.verified(version))) return;
             tool.config_id = config.id;
           }
           const payload = {
@@ -1585,7 +1615,7 @@ export class ToolRulePage extends LitElement {
           completed.add(toolKey(tool));
         }
       }
-      if (!this.current(version)) return;
+      if (!(await this.verified(version))) return;
       this.finish(
         completed.size > 1 ? completed.size + ' rules saved.' : 'Rule saved.'
       );

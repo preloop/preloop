@@ -6,3 +6,13 @@ export function memberToken(
 ): string {
   return 'x.' + btoa(JSON.stringify({ sub, account_id, version })) + '.x';
 }
+
+/** Deliver the same storage notification as a renewal in another tab. */
+export function renewMember(next: string): void {
+  const key = 'accessToken';
+  const oldValue = localStorage.getItem(key);
+  localStorage.setItem(key, next);
+  window.dispatchEvent(
+    new StorageEvent('storage', { key, oldValue, newValue: next })
+  );
+}
