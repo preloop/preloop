@@ -55,6 +55,56 @@ describe('flowExecutionActions', () => {
     }
   });
 
+  it('offers one manual retry for stopped repairs in detail and list rows', () => {
+    const detail = {
+      id: 'repair',
+      status: 'FAILED',
+      trigger_event_details: {
+        type: 'implementation_feedback',
+        _resume: { thread_id: 'thread', resume_root: 'publisher' },
+      },
+      result: { continuation: { stop_reason: 'turn_budget_exhausted' } },
+    };
+    expect(canRetryExecution(detail)).to.be.true;
+    expect(canRetryExecution(detail, true)).to.be.false;
+    expect(canRetryExecution({ ...detail, park_resume_of: 'paused' })).to.be
+      .false;
+    expect(
+      canRetryExecution({
+        ...detail,
+        trigger_event_details: {
+          ...detail.trigger_event_details,
+          type: 'conversation',
+        },
+      })
+    ).to.be.false;
+    expect(canRetryExecution({ ...detail, status: 'TIMEOUT' })).to.be.false;
+    expect(
+      canRetryExecution({
+        ...detail,
+        trigger_event_details: { type: 'implementation_feedback' },
+      })
+    ).to.be.false;
+    expect(canRetryExecution({ ...detail, status: 'SUCCEEDED' })).to.be.false;
+    expect(
+      canRetryExecution({
+        ...detail,
+        result: { continuation: { stop_reason: 'flow_disabled' } },
+      })
+    ).to.be.false;
+    expect(
+      canRetryExecution({
+        id: 'repair',
+        status: 'TIMED_OUT',
+        resume_of: 'publisher',
+        repair_stop_reason: 'repair_runtime_failed',
+      })
+    ).to.be.true;
+    expect(retryConfirmDetail({ manualRepair: true })).to.contain(
+      'automatic turns unchanged'
+    );
+  });
+
   it('points controller-owned continuations to the publishing run', () => {
     const actions = flowExecutionActions(
       {

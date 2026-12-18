@@ -2676,6 +2676,22 @@ class FlowExecutionOrchestrator:
             self._effective_git_clone_config()
         )
 
+        # Existing reviewer clones can still carry an earlier preset prompt.
+        # Apply the tool contract at runtime without editing the saved template.
+        if (
+            self._review_publication_required()
+            and not getattr(self.flow, "prompt_customized", False)
+            and "<!-- preloop-review:flow-id:pr-reviewer -->" in prompt_template
+        ):
+            resolved_prompt += (
+                "\n\nFor the initial eyes reaction, call "
+                'update_pull_request once with just pull_request and add_reaction="eyes". '
+                "Skip progress comments. Continue with get_pull_request even if the reaction fails. "
+                "Omit title, state and unused fields. Never send null placeholders. "
+                "Submit findings with review_action. If a call returns unchanged or fails, "
+                "do not repeat identical arguments. Metadata edits never publish a review."
+            )
+
         feedback_prompt = (self.trigger_event_data or {}).get("_feedback_prompt")
         if isinstance(feedback_prompt, str):
             resolved_prompt += "\n\n" + feedback_prompt

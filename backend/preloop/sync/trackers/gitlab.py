@@ -1989,13 +1989,16 @@ class GitLabTracker(BaseTracker):
             project = await self._make_request(self.gl.projects.get, project_id)
             mr = await self._make_request(project.mergerequests.get, mr_iid)
 
-            # Build update payload
+            # Compare scalar metadata with the MR we already fetched.
             update_data = {}
-            if title is not None:
+            if title is not None and title != mr.title:
                 update_data["title"] = title
-            if description is not None:
+            if description is not None and description != (mr.description or ""):
                 update_data["description"] = description
-            if state_event is not None:
+            if state_event is not None and (state_event, mr.state) not in {
+                ("reopen", "opened"),
+                ("close", "closed"),
+            }:
                 update_data["state_event"] = state_event
             if assignee_ids is not None:
                 update_data["assignee_ids"] = assignee_ids
@@ -2011,10 +2014,12 @@ class GitLabTracker(BaseTracker):
             for key, value in update_data.items():
                 setattr(mr, key, value)
 
-            await self._make_request(mr.save)
+            if update_data:
+                await self._make_request(mr.save)
 
             # Return updated MR data
             return {
+                "metadata_unchanged": not update_data,
                 "id": str(getattr(mr, "id", mr.iid)),
                 "iid": mr.iid,
                 "title": mr.title,

@@ -166,6 +166,7 @@ class FeedbackState:
     # Forge merge time (ISO 8601) when merged; Bitbucket reports none, so its
     # ``closed_on`` or last ``updated_on`` stands in.
     merged_at: str | None = None
+    source_branch: str | None = None
     checks_pending: bool = False
     checks_passed: bool = False
     reviews_passed: bool = False
@@ -883,6 +884,7 @@ class FeedbackProvider:
             raise ValueError("provider repository identity mismatch")
         sha = pr["head"]["sha"]
         state = apply_terminal(FeedbackState(sha), github_terminal(pr))
+        state.source_branch = (pr.get("head") or {}).get("ref")
         if state.closed:
             return state
         checks = await request(
@@ -1067,6 +1069,7 @@ class FeedbackProvider:
             raise ValueError("provider repository identity mismatch")
         sha = mr["sha"]
         state = apply_terminal(FeedbackState(sha), gitlab_terminal(mr))
+        state.source_branch = mr.get("source_branch")
         if state.closed:
             return state
         page = f"per_page={PROVIDER_PAGE_SIZE}"
@@ -1191,6 +1194,7 @@ class FeedbackProvider:
         )
         pr_url = ((pr.get("links") or {}).get("html") or {}).get("href")
         state = apply_terminal(FeedbackState(sha), bitbucket_terminal(pr))
+        state.source_branch = ((pr.get("source") or {}).get("branch") or {}).get("name")
         if state.closed:
             return state
         page = {"pagelen": PROVIDER_PAGE_SIZE}

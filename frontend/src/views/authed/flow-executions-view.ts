@@ -1,3 +1,4 @@
+import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
 import {
   canReadCost,
   executionPermissions,
@@ -23,14 +24,10 @@ import {
   getFlowExecutionsPage,
   getAllFlowSummaries,
   onApiCachesInvalidated,
-  retryFlowExecution,
   sendCommandToExecution,
 } from '../../api';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
-import {
-  confirmStopExecution,
-  confirmRetryExecution,
-} from '../../actions/flow-execution-actions';
+import { confirmStopExecution } from '../../actions/flow-execution-actions';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -133,6 +130,7 @@ interface FlowExecution {
    * Distinct from parent_execution_id (delegation tree).
    */
   resume_of?: string | null;
+  repair_stop_reason?: string | null;
   park_resume_of?: string | null;
   /**
    * Summed tokens and cost for the publishing execution plus every repair
@@ -651,6 +649,8 @@ export class FlowExecutionsView extends AuthedElement {
 
   /** Shared by the catalogue, pool and prompts across ordinary page reads. */
   private access = new AbortController();
+  private retryAllowed = () => false;
+  @state() private retryPending = false;
   private unbindScope?: () => void;
   private unbindApi?: () => void;
   private unbindPreferences?: () => void;
@@ -970,6 +970,7 @@ export class FlowExecutionsView extends AuthedElement {
         return;
       }
       const allowed = canReadCost(resolved);
+      this.retryAllowed = bindRetryAccess(resolved);
       if (this.access.signal.aborted) {
         this.access = new AbortController();
         this.connectWebSocket();
@@ -1526,6 +1527,9 @@ export class FlowExecutionsView extends AuthedElement {
   private getRowActions(execution: FlowExecution): ResourceAction[] {
     return actionsFor('flow-execution', execution, {
       includeOpen: true,
+      canExecute: this.retryAllowed(),
+      missingFlow: !this.flowMap.has(execution.flow_id),
+      busy: this.retryPending,
       readOnlyReview: this.flowMap.get(execution.flow_id)?.ci_only,
       // From the list, the run's own transcript is the conversation, one page
       // closer than the sessions list.
@@ -1564,41 +1568,32 @@ export class FlowExecutionsView extends AuthedElement {
   }
 
   private async retryExecution(execution: FlowExecution): Promise<void> {
-    if (!this.executions.includes(execution)) return;
+    if (this.retryPending) return;
     const { signal } = this.access;
     const flow = this.flowMap.get(execution.flow_id);
-    const confirmed = await confirmRetryExecution(
-      {
-        status: execution.status,
-        flow_name: flow?.name || execution.flow_name,
-        agent_type: flow?.agent_type,
-        model_name: flow?.ai_model_name,
-        failure_category: execution.failure_category,
-      },
-      signal
-    );
-    if (!confirmed || signal.aborted) return;
-
+    const allowed = this.retryAllowed;
+    this.retryPending = true;
     try {
-      const result = await retryFlowExecution(execution.id);
-      if (signal.aborted) return;
-      if (result?.id) {
-        window.location.href = router.urlForPath(
-          consoleHref(`/console/flows/executions/${result.id}`)
-        );
-        return;
-      }
-      // The retry was accepted but named no run, so there is nowhere to go:
-      // say so rather than leaving the click looking ignored.
-      this.showToast(
-        'The retry did not return a new run. Check the executions list.'
+      await retryDisplayedRun(
+        execution,
+        flow,
+        signal,
+        () =>
+          this.isConnected &&
+          this.executions.includes(execution) &&
+          this.flowMap.get(execution.flow_id) === flow &&
+          allowed(),
+        () => !!flow?.ci_only,
+        (id) => {
+          window.location.href = router.urlForPath(
+            consoleHref(`/console/flows/executions/${id}`)
+          );
+        },
+        (message) => this.showToast(message),
+        () => void this.loadExecutions()
       );
-      await this.loadExecutions();
-    } catch (error) {
-      if (signal.aborted) return;
-      this.showToast(
-        error instanceof Error ? error.message : 'Could not retry the run'
-      );
+    } finally {
+      this.retryPending = false;
     }
   }
 

@@ -2187,11 +2187,14 @@ export class DashboardView extends AuthedElement {
   private get nextStepsInputsResolved(): boolean {
     return (
       this.onboardingResolved &&
-      !this.fetchingBudget &&
+      // Live budget events and range changes refresh the policies. A failed
+      // refresh keeps the last policies, so the painted checklist can keep
+      // using them without unmounting and losing its expanded state.
+      (this.nextStepsPainted ||
+        (!this.fetchingBudget && !this.unansweredInputs.has('budget'))) &&
       !this.fetchingTools &&
       // "Connect a tool" reads the server list from the slower second pass.
       !this.fetchingMCPAndTools &&
-      !this.unansweredInputs.has('budget') &&
       !this.unansweredInputs.has('tools') &&
       this.featuresResolved &&
       // The invite step reads the people list, so a checklist that offers it

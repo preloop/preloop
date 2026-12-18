@@ -613,6 +613,7 @@ class FlowExecutionListResponse(ExecutionModelProjection):
     start_time: datetime
     end_time: Optional[datetime] = None
     error_message: Optional[str] = None
+    repair_stop_reason: Optional[str] = None
     park_resume_of: Optional[uuid.UUID] = Field(
         None, description="ID of the paused execution this run continued."
     )

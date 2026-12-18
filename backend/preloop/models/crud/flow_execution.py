@@ -553,6 +553,23 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         return query.first()
 
     @staticmethod
+    def _repair_stop_projection() -> Any:
+        """Only controller repairs can supply a reason on lightweight rows."""
+        details = FlowExecution.trigger_event_details
+        return with_expression(
+            FlowExecution.repair_stop_reason,
+            case(
+                (
+                    and_(
+                        details["type"].astext == "implementation_feedback",
+                        details["_resume"]["thread_id"].astext != "",
+                    ),
+                    FlowExecution.result["continuation"]["stop_reason"].astext,
+                )
+            ),
+        )
+
+    @staticmethod
     def _park_resume_projection() -> Any:
         """Project park lineage without reading the full trigger payload."""
         details = FlowExecution.trigger_event_details
@@ -2952,6 +2969,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                         "resume_root"
                     ].astext,
                 ),
+                self._repair_stop_projection(),
                 self._park_resume_projection(),
                 *self._precheck_projection(),
                 joinedload(FlowExecution.flow).load_only(Flow.id, Flow.name),
@@ -3556,6 +3574,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                         "resume_root"
                     ].astext,
                 ),
+                self._repair_stop_projection(),
                 self._park_resume_projection(),
                 *self._precheck_projection(),
             )

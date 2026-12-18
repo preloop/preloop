@@ -7666,12 +7666,13 @@ export async function recoverNativeReview(
   return response.json();
 }
 
-export async function retryFlowExecution(executionId: string): Promise<any> {
+export async function retryFlowExecution(
+  executionId: string,
+  isCurrent?: () => boolean
+): Promise<{ id?: string; flow_id?: string }> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/retry`,
-    {
-      method: 'POST',
-    }
+    `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/retry`,
+    { method: 'POST', retryAuth: false, isCurrent }
   );
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));

@@ -8,6 +8,24 @@ from preloop.sync.trackers.gitlab import GitLabTracker
 
 
 class TestGitLabTrackerComments(unittest.IsolatedAsyncioTestCase):
+    async def test_merge_request_echo_skips_save_and_preserves_changes(self) -> None:
+        tracker = MagicMock(connection_details={"project_id": "org/repo"})
+        mr = MagicMock(title="Current", state="opened", description="Same", iid=7)
+        project = MagicMock()
+        tracker._make_request = AsyncMock(side_effect=[project, mr, project, mr, None])
+        result = await GitLabTracker.update_merge_request(
+            tracker, "7", title="Current", description="Same", state_event="reopen"
+        )
+        self.assertTrue(result["metadata_unchanged"])
+        self.assertEqual(tracker._make_request.await_count, 2)
+        result = await GitLabTracker.update_merge_request(
+            tracker, "7", title="Current", description="", state_event="close"
+        )
+        self.assertFalse(result["metadata_unchanged"])
+        tracker._make_request.assert_awaited_with(mr.save)
+        self.assertEqual(mr.description, "")
+        self.assertEqual(mr.state_event, "close")
+
     @patch("preloop.sync.trackers.gitlab.gitlab.Gitlab")  # Patch where it's looked up
     async def test_get_issues_fetches_and_transforms_comments(
         self, mock_gitlab_constructor

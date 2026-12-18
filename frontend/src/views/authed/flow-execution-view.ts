@@ -1,3 +1,4 @@
+import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -51,7 +52,6 @@ import {
   getFlowExecutionGatewayEvents,
   getFlowExecutionHostSessions,
   getFlowExecutionGatewayEvent,
-  retryFlowExecution,
   recoverNativeReview,
 } from '../../api';
 import type { HostExecSessionsResponse } from '../../api';
@@ -69,10 +69,7 @@ import {
 } from '../../utils/date';
 import { RUNNING_STATUSES, executionDurationText } from '../../utils/execution';
 import { actionsFor } from '../../actions';
-import {
-  canRetryExecution,
-  confirmRetryExecution,
-} from '../../actions/flow-execution-actions';
+import { canRetryExecution } from '../../actions/flow-execution-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/resource-actions.ts';
 import '../../components/operator-note-composer.ts';
@@ -1627,6 +1624,7 @@ export class FlowExecutionView extends LitElement {
   @state() private canViewSessions = false;
   /** Whether the viewer may edit flows, which "Publish again" requires. */
   @state() private canEditFlows = false;
+  @state() private retryAllowed = () => false;
 
   private canViewCost = false;
   private accessReady?: Promise<void>;
@@ -1750,6 +1748,7 @@ export class FlowExecutionView extends LitElement {
   };
 
   private applyPermissions(permissions: UserPermissions): void {
+    this.retryAllowed = bindRetryAccess(permissions);
     this.canViewCost = canReadCost(permissions);
     this.canViewSessions =
       permissions !== undefined &&
@@ -5354,11 +5353,13 @@ ${execution.resolved_input_prompt}</pre>
         <resource-actions
           .actions=${actionsFor('flow-execution', execution, {
             includeViewFlow: true,
+            canExecute: this.retryAllowed(),
+            missingFlow: this.flow?.id !== execution.flow_id,
             readOnlyReview:
               this.flow?.git_clone_config?.publication_mode === 'read_only',
             busy: this.isRetrying,
             onCancel: () => void this.stopExecution(),
-            onRetry: () => void this.retryExecution(),
+            onRetry: () => void this.retryExecution(execution),
           }).filter(
             (action) => action.id !== 'open-session' || this.canViewSessions
           )}
@@ -5910,7 +5911,12 @@ ${log.payload.content}</pre>
 
   /** The retry predicate lives with the actions; this is the page's view of it. */
   canRetry(): boolean {
-    if (!this.execution) return false;
+    if (
+      !this.execution ||
+      this.flow?.id !== this.execution.flow_id ||
+      !this.retryAllowed()
+    )
+      return false;
     return canRetryExecution(
       this.execution,
       this.flow?.git_clone_config?.publication_mode === 'read_only'
@@ -5945,40 +5951,31 @@ ${log.payload.content}</pre>
     }
   }
 
-  async retryExecution() {
-    if (!this.executionId) return;
-
-    const confirmed = await confirmRetryExecution({
-      status: this.execution?.status,
-      flow_name: this.flow?.name ?? this.execution?.flow_name ?? undefined,
-      agent_type: this.flow?.agent_type,
-      model_name: this.flow?.ai_model_name,
-      failure_category: this.execution?.failure_category,
-    });
-    if (!confirmed) return;
-
+  async retryExecution(execution = this.execution): Promise<void> {
+    if (!execution || !this.access || this.isRetrying) return;
+    const { signal } = this.access;
+    const generation = this.executionGeneration;
+    const flow = this.flow;
+    const allowed = this.retryAllowed;
+    this.isRetrying = true;
     try {
-      this.isRetrying = true;
-      const result = await retryFlowExecution(this.executionId);
-
-      // Navigate to the new execution
-      // Backend returns { id, status, flow_id }
-      if (result.id) {
-        window.location.href = consoleHref(
-          `/console/flows/executions/${result.id}`
-        );
-      }
-    } catch (error) {
-      console.error('Failed to retry execution:', error);
-      // Show error message
-      const message =
-        error instanceof Error ? error.message : 'Failed to retry execution';
-      this.dispatchEvent(
-        new CustomEvent('show-toast', {
-          bubbles: true,
-          composed: true,
-          detail: { message, variant: 'danger' },
-        })
+      await retryDisplayedRun(
+        execution,
+        flow ?? undefined,
+        signal,
+        () =>
+          this.isConnected &&
+          this.executionGeneration === generation &&
+          this.executionId === execution.id &&
+          this.execution === execution &&
+          this.flow === flow &&
+          this.retryAllowed === allowed &&
+          allowed(),
+        () => flow?.git_clone_config?.publication_mode === 'read_only',
+        (id) => {
+          window.location.href = consoleHref(`/console/flows/executions/${id}`);
+        },
+        (message) => showToast(message, 'danger')
       );
     } finally {
       this.isRetrying = false;

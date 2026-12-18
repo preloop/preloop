@@ -45920,6 +45920,11 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        repair_stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repair Stop Reason
         park_resume_of:
           anyOf:
           - type: string
@@ -55947,6 +55952,11 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        repair_stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repair Stop Reason
         park_resume_of:
           anyOf:
           - type: string
@@ -59370,6 +59380,11 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        repair_stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repair Stop Reason
         park_resume_of:
           anyOf:
           - type: string
@@ -62273,7 +62288,7 @@ components:
           type: integer
           title: Zero Priced Request Count
           description: Requests that consumed tokens and recorded zero cost, excluding
-            subscription-covered requests.
+            subscription-covered requests and client cancellations (HTTP 499).
           default: 0
         failed_request_count:
           type: integer
@@ -68345,7 +68360,7 @@ components:
           type: integer
           title: Zero Priced Request Count
           description: Requests that consumed tokens and recorded zero cost, excluding
-            subscription-covered requests.
+            subscription-covered requests and client cancellations (HTTP 499).
           default: 0
         failed_request_count:
           type: integer
@@ -79514,7 +79529,8 @@ components:
           - type: integer
           - type: 'null'
           title: Zero Priced Request Count
-          description: Zero-priced requests, null when cost is withheld.
+          description: Token-bearing zero-priced requests excluding subscriptions
+            and client cancellations (HTTP 499), null when cost is withheld.
         failed_request_count:
           type: integer
           title: Failed Request Count
