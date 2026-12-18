@@ -107,7 +107,7 @@ import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '../../components/icon-selector.ts';
 import '../../components/resource-actions.ts';
 import type { ResourceAction } from '../../components/resource-actions.ts';
-import { actionsFor } from '../../actions';
+import { actionsFor, offersAction } from '../../actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import { isNewConsole } from '../../utils/console-preferences';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -2055,6 +2055,27 @@ export class FlowView extends LitElement {
     }
   }
 
+  private get canSuggestFlowEdit(): boolean {
+    return this.permissionsKnown && this.canEditFlows && !this.flow.retired_at;
+  }
+
+  private renderNativeResultError() {
+    if (
+      this.flow?.agent_config?.native_result !== true ||
+      (this.flow.result_schema && this.flow.validate_result !== false)
+    )
+      return nothing;
+    const message =
+      'Native results require a result schema with validation enabled.';
+    return html`<sl-alert variant="danger" open data-native-result-error>
+      ${
+        this.canSuggestFlowEdit
+          ? `${message} Edit this flow to enable schema validation or disable native results.`
+          : message
+      }
+    </sl-alert>`;
+  }
+
   /**
    * The token, turn and USD ceilings a run of this flow is held to, with the
    * ones the flow did not set marked as defaults, so an operator can see the
@@ -2110,11 +2131,13 @@ export class FlowView extends LitElement {
                         : ''
                     }`
               )
-            : html`None.
-                <span class="meta" data-run-limits-hint
-                  >Edit the flow and set a spend or model-call limit under
-                  Advanced limits to bound each run.</span
-                >`
+            : this.canSuggestFlowEdit
+              ? html`None.
+                  <span class="meta" data-run-limits-hint
+                    >Edit the flow and set a spend or model-call limit under
+                    Advanced limits to bound each run.</span
+                  >`
+              : 'None.'
         }
       </span>
     `;
@@ -3388,21 +3411,7 @@ export class FlowView extends LitElement {
                 ? nothing
                 : html`${this.renderReferenceDataWarning()}
                   ${this.renderConfigWarnings()}
-                  ${
-                    this.flow?.agent_config?.native_result === true &&
-                    (!this.flow.result_schema ||
-                      this.flow.validate_result === false)
-                      ? html`<sl-alert
-                          variant="danger"
-                          open
-                          data-native-result-error
-                        >
-                          Native results require a result schema with validation
-                          enabled. Edit this flow to enable schema validation or
-                          disable native results.
-                        </sl-alert>`
-                      : nothing
-                  }`
+                  ${this.renderNativeResultError()}`
             }
             ${
               loading
@@ -3811,23 +3820,22 @@ export class FlowView extends LitElement {
     `;
   }
 
+  private emptyExecutionHint(actions: readonly ResourceAction[]): string {
+    if (offersAction(actions, 'restore'))
+      return 'Restore it, then Resume, before starting a run.';
+    if (offersAction(actions, 'resume'))
+      return 'Choose Resume before starting a run.';
+    if (this.flow.is_enabled && !this.flow.retired_at && this.isCiOnlyReview)
+      return 'Runs start from this flow’s CI identity.';
+    return offersAction(actions, 'run-now') ? 'Run now starts one.' : '';
+  }
+
   /** Recent executions, the ten newest runs (old console). */
-  private renderRecentExecutionsCard() {
+  private renderRecentExecutionsCard(actions: readonly ResourceAction[]) {
     const empty =
       this.flow.execution_stats === null
         ? html`<p>Execution history unavailable.</p>`
-        : html`<p>
-            No executions yet.
-            ${
-              this.flow.retired_at
-                ? 'Restore it, then Resume, before starting a run.'
-                : !this.flow.is_enabled
-                  ? 'Choose Resume before starting a run.'
-                  : this.isCiOnlyReview
-                    ? 'Runs start from this flow’s CI identity.'
-                    : 'Run now starts one.'
-            }
-          </p>`;
+        : html`<p>No executions yet. ${this.emptyExecutionHint(actions)}</p>`;
     return html`
       <sl-card data-recent-executions>
         <div slot="header">
@@ -4244,6 +4252,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   }
 
   renderFlowDetails() {
+    const actions = this.permittedFlowActions();
     return html`
       ${this.renderFlowDialogs()}
       <view-header headerText="${this.flow.name}" width="wide">
@@ -4280,9 +4289,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
                 >`
               : nothing
           }
-          <resource-actions
-            .actions=${this.permittedFlowActions()}
-          ></resource-actions>
+          <resource-actions .actions=${actions}></resource-actions>
         </div>
       </view-header>
       <div class="column-layout wide">
@@ -4299,17 +4306,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           ${this.renderReferenceDataWarning()} ${this.renderConfigWarnings()}
           ${this.renderSummaryStrip()}
           ${this.isInteractive && this.flow.execution_stats !== null ? html`<flow-conversation-list .flowId=${this.flowId || ''}></flow-conversation-list>` : nothing}
-          ${
-            this.flow?.agent_config?.native_result === true &&
-            (!this.flow.result_schema || this.flow.validate_result === false)
-              ? html`<sl-alert variant="danger" open data-native-result-error>
-                  Native results require a result schema with validation
-                  enabled. Edit this flow to enable schema validation or disable
-                  native results.
-                </sl-alert>`
-              : nothing
-          }
-          ${this.renderFailingSince()}
+          ${this.renderNativeResultError()} ${this.renderFailingSince()}
           ${
             this.canViewCost &&
             this.flow.execution_stats !== null &&
@@ -4330,7 +4327,8 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           }
           <!-- Recent executions come before the prompt (#1692): the runs are
                why the page is opened, the prompt is reference. -->
-          ${this.renderRecentExecutionsCard()} ${this.renderSkippedTriggers()}
+          ${this.renderRecentExecutionsCard(actions)}
+          ${this.renderSkippedTriggers()}
           <!-- #1692: the definition follows the runs. -->
           <!-- Flow Info Card -->
           ${this.renderDetailsCard()} ${this.renderPromptCards()}
