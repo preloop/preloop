@@ -248,6 +248,8 @@
   create_account_managed_agent_credential_api_v1_agents__agent_id__credentials_post
 - P DELETE /api/v1/agents/{agent_id}/credentials/{credential_id}
   revoke_account_managed_agent_credential_api_v1_agents__agent_id__credentials__credential_id__delete
+- H GET /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use
+  get_managed_agent_credential_first_use_api_v1_agents__agent_id__credentials__credential_id__first_use_get
 - P POST /api/v1/agents/{agent_id}/desktop-views
   create_agent_desktop_view_api_v1_agents__agent_id__desktop_views_post
 - P DELETE /api/v1/agents/{agent_id}/desktop-views/{view_id}

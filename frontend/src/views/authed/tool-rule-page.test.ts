@@ -1,5 +1,6 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { invalidateApiCaches } from '../../api';
 import { Router, type RouterLocation } from '../../router';
 import {
@@ -25,6 +26,7 @@ const tool = {
   access_rules: [
     {
       id: 'review',
+      condition_type: 'simple',
       action: 'require_approval',
       priority: 0,
       is_enabled: true,
@@ -61,55 +63,55 @@ describe('Shared rule page', () => {
         _permission_prompt_fingerprint: 'removed',
       },
     };
-    fetch = sinon
-      .stub(window, 'fetch')
-      .callsFake(async (input: RequestInfo | URL) => {
-        const path = new URL(String(input), location.origin).pathname.replace(
-          '/api/v1/',
-          ''
-        );
-        const data: Record<string, unknown> = {
-          'auth/users/me': {
-            id: 'viewer',
-            account_id: 'account',
-            permissions: [
-              'manage_tools',
-              'view_tools',
-              'manage_policies',
-              'view_policies',
-            ],
-          },
-          features: { features: { policy_simulation: true } },
-          tools: [
-            tool,
-            {
-              ...tool,
-              name: 'other',
-              source_id: 'other',
-              config_id: 'second',
-              schema: { properties: { other: { type: 'string' } } },
-            },
-          ],
-          'mcp-servers': [{ id: 'payments' }, { id: 'other' }],
-          'approval-workflows': [
-            { id: 'finance', name: 'Finance', is_default: true },
-          ],
-          'account/governance-defaults': { defaults: {}, mcp_default: 'deny' },
-          'approval-requests/call': approval,
-          'policies/evaluate': {
-            decision: 'allow',
-            matched_rule: 'draft-1',
-            checked_rules: [{ id: 'draft-1', matched: true }],
-          },
-        };
-        const payload = overrides[path] ?? data[path] ?? [];
-        return payload instanceof Response
-          ? payload.clone()
-          : new Response(JSON.stringify(payload));
-      });
+    fetch = sinon.stub(window, 'fetch').callsFake(respond);
   });
+  async function respond(input: RequestInfo | URL): Promise<Response> {
+    const path = new URL(String(input), location.origin).pathname.replace(
+      '/api/v1/',
+      ''
+    );
+    const data: Record<string, unknown> = {
+      'auth/users/me': {
+        id: 'viewer',
+        account_id: 'account',
+        permissions: [
+          'manage_tools',
+          'view_tools',
+          'manage_policies',
+          'view_policies',
+        ],
+      },
+      features: { features: { policy_simulation: true } },
+      tools: [
+        tool,
+        {
+          ...tool,
+          name: 'other',
+          source_id: 'other',
+          config_id: 'second',
+          schema: { properties: { other: { type: 'string' } } },
+        },
+      ],
+      'mcp-servers': [{ id: 'payments' }, { id: 'other' }],
+      'approval-workflows': [
+        { id: 'finance', name: 'Finance', is_default: true },
+      ],
+      'account/governance-defaults': { defaults: {}, mcp_default: 'deny' },
+      'approval-requests/call': approval,
+      'policies/evaluate': {
+        decision: 'allow',
+        matched_rule: 'draft-1',
+        checked_rules: [{ id: 'draft-1', matched: true }],
+      },
+    };
+    const payload = overrides[path] ?? data[path] ?? [];
+    return payload instanceof Response
+      ? payload.clone()
+      : new Response(JSON.stringify(payload));
+  }
   afterEach(() => {
     resetConsolePreferencesForTest();
+    resetConfirmDialogForTests();
     fetch.restore();
     go.restore();
     localStorage.clear();
@@ -258,6 +260,7 @@ describe('Shared rule page', () => {
         setNewConsoleForTest(modern);
         overrides['auth/users/me'] = {
           id: 'member',
+          account_id: 'account',
           permissions: [
             'manage_tools',
             'view_tools',
@@ -305,7 +308,7 @@ describe('Shared rule page', () => {
       );
     return JSON.parse(request!.args[1].body);
   }
-  it('proposes an edit without mutating the tool for a rule reader', async () => {
+  function reader(extra: string[] = []): void {
     overrides.features = { features: { rbac: true } };
     overrides['auth/users/me'] = {
       id: 'reader',
@@ -314,15 +317,535 @@ describe('Shared rule page', () => {
         'view_tools',
         'view_policies',
         'view_mcp_servers',
+        ...extra,
+      ],
+    };
+    overrides['policies/proposals'] = new Response(
+      JSON.stringify({ id: 'proposal-one', status: 'pending' }),
+      { status: 201 }
+    );
+  }
+  function writes(): string[] {
+    return fetch
+      .getCalls()
+      .filter((c) => (c.args[1]?.method || 'GET') !== 'GET')
+      .map((c) => String(c.args[0]).split('/api/v1/').pop()!);
+  }
+  async function settled(page: ToolRulePage): Promise<void> {
+    await waitUntil(
+      () =>
+        go.called ||
+        !!page.shadowRoot!.querySelector('.editor > [role=alert]') ||
+        page.shadowRoot!.textContent!.includes('proposal-one') ||
+        !page.shadowRoot!.querySelector('fieldset')
+    );
+  }
+  function proposalBody(): {
+    rule: { description?: string };
+    operations: unknown[];
+    expected_targets: { rule: { id: string } }[];
+  } {
+    const post = fetch
+      .getCalls()
+      .find((call) => String(call.args[0]).endsWith('/policies/proposals'));
+    return JSON.parse(post!.args[1].body);
+  }
+
+  it('keeps all controls out until a current profile resolves and denies an empty grant set', async () => {
+    reader();
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (release = resolve));
+    fetch.callsFake((input: RequestInfo | URL) =>
+      String(input).endsWith('/auth/users/me') ? pending : respond(input)
+    );
+    const page = await fixture<ToolRulePage>(
+      html`<tool-rule-page></tool-rule-page>`
+    );
+    enter(page, url + '&step=check');
+    await page.updateComplete;
+    expect(page.shadowRoot!.querySelector('button')).to.be.null;
+    release(
+      Response.json({ id: 'viewer', account_id: 'account', permissions: [] })
+    );
+    await waitUntil(() => page.shadowRoot!.textContent!.includes('permission'));
+    expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+    expect(writes()).to.deep.equal([]);
+  });
+
+  it('retires old controls and ignores a late confirmation after a session change', async () => {
+    reader(['view_approvals']);
+    const page = await mount(url + '&rule=review&step=check');
+    const old =
+      page.shadowRoot!.querySelector<HTMLButtonElement>('footer .primary')!;
+    click(page, 'Propose removal');
+    const confirm = () =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector<HTMLElement>(
+          '[data-testid=confirm-dialog-confirm]'
+        );
+    await waitUntil(() => !!confirm());
+    window.dispatchEvent(new CustomEvent('auth-change'));
+    await page.updateComplete;
+    confirm()!.click();
+    old.click();
+    await page.updateComplete;
+    expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+    expect(writes()).to.deep.equal([]);
+  });
+
+  it('sends one request and rejects an unexpected proposal status', async () => {
+    reader(['view_approvals']);
+    overrides['policies/proposals'] = new Response(
+      JSON.stringify({ id: 'unexpected', status: 'applied' }),
+      { status: 201 }
+    );
+    const page = await mount(url + '&step=check');
+    const submit =
+      page.shadowRoot!.querySelector<HTMLButtonElement>('footer .primary')!;
+    submit.click();
+    submit.click();
+    await settled(page);
+    expect(page.shadowRoot!.textContent).to.contain('Could not confirm');
+    expect(go.called).to.be.false;
+    expect(writes()).to.deep.equal(['policies/proposals']);
+  });
+
+  it('never sends a configuration save if a direct writer loses policy access', async () => {
+    overrides.tools = [{ ...tool, config_id: null, access_rules: [] }];
+    const page = await mount(url + '&step=check');
+    reader(['manage_tools', 'view_approvals']);
+    click(page, 'Save rule');
+    await settled(page);
+    expect(writes()).to.deep.equal([]);
+    expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+  });
+
+  const textRule = {
+    id: 'review-response',
+    target: 'model.response',
+    conditions: [
+      { action: 'deny', expression: 'true', condition_type: 'simple' },
+    ],
+  };
+  it('allows model-only proposals with no tool or approval reads', async () => {
+    reader();
+    overrides['auth/users/me'] = {
+      id: 'reader',
+      account_id: 'account',
+      permissions: ['view_policies'],
+    };
+    overrides['policies/model-io-rules'] = { rules: [textRule] };
+    const page = await mount('model=review-response&step=check');
+    input(page.shadowRoot!.querySelector('textarea')!, 'Review this response');
+    click(page, 'Propose change');
+    await settled(page);
+    expect(writes()).to.deep.equal(['policies/proposals']);
+    expect(proposalBody()).to.deep.include({
+      op: 'replace',
+      model_id: textRule.id,
+      expected_rule: textRule,
+    });
+    expect(proposalBody().rule.description).to.equal('Review this response');
+    expect(
+      fetch
+        .getCalls()
+        .some(
+          (c) =>
+            /\/(tools|approval-workflows|mcp-servers|proposals)$/.test(
+              c.args[0]
+            ) && !c.args[1]?.method
+        )
+    ).to.be.false;
+    expect(page.shadowRoot!.textContent).to.contain('Pending review');
+    expect(page.shadowRoot!.querySelector('button')).to.be.null;
+  });
+  it('refuses a stale model even when the ID is unchanged', async () => {
+    reader();
+    overrides['policies/model-io-rules'] = { rules: [textRule] };
+    const page = await mount('model=review-response&step=check');
+    overrides['policies/model-io-rules'] = {
+      rules: [{ ...textRule, enabled: false }],
+    };
+    click(page, 'Propose change');
+    await settled(page);
+    expect(writes()).to.deep.equal([]);
+    expect(page.shadowRoot!.textContent).to.contain('changed');
+  });
+  it('preserves direct model editing for a policy manager without tool management', async () => {
+    reader(['manage_policies']);
+    overrides['policies/model-io-rules'] = { rules: [textRule] };
+    const page = await mount('model=review-response&step=check');
+    click(page, 'Save rule');
+    expect(await saved('/model-io-rules/review-response')).to.include({
+      id: textRule.id,
+    });
+    enter(page, url);
+    await waitUntil(() =>
+      page.shadowRoot!.textContent!.includes('permission to manage tools')
+    );
+    expect(writes()).to.deep.equal(['policies/model-io-rules/review-response']);
+  });
+  it('keeps duplicate names on different servers separate and binds the removal to its exact position', async () => {
+    reader();
+    const earlier = { ...tool.access_rules[0], id: 'earlier', action: 'deny' };
+    const target = { ...tool.access_rules[0], priority: 2 };
+    overrides.tools = [
+      { ...tool, access_rules: [earlier, target] },
+      {
+        ...tool,
+        source_name: 'Other',
+        source_id: 'other',
+        config_id: 'second',
+        access_rules: [],
+      },
+    ];
+    const page = await mount(url + '&rule=review&step=check');
+    click(page, 'Propose removal');
+    const confirm = () =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector<HTMLElement>(
+          '[data-testid=confirm-dialog-confirm]'
+        );
+    await waitUntil(() => !!confirm());
+    confirm()!.click();
+    await settled(page);
+    expect(writes()).to.deep.equal(['policies/proposals']);
+    expect(proposalBody().operations).to.deep.equal([
+      { op: 'remove', server: 'Payments', tool: tool.name, index: 1 },
+    ]);
+    expect(proposalBody().expected_targets).to.deep.equal([
+      { server_id: 'payments', config_id: 'configured', rule: target },
+    ]);
+  });
+
+  it('does not reuse generated evidence after an unsuccessful recheck', async () => {
+    reader(['view_approvals']);
+    const target = { server: tool.source_name, tool: tool.name };
+    overrides['policies/generate'] = {
+      yaml: 'tools: []',
+      warnings: [],
+      tool_matches: [
+        { ...target, action: 'allow', write_warning: 'Write verb “refund”' },
+      ],
+      changes: [
+        {
+          ...target,
+          rules: [{ new: true, action: 'allow', expression: 'true' }],
+        },
+      ],
+    };
+    const page = await mount(url);
+    const root = page.shadowRoot!;
+    click(page, 'Describe in words');
+    await page.updateComplete;
+    input(root.querySelector('textarea')!, 'Allow all refunds');
+    await page.updateComplete;
+    click(page, 'Draft and check');
+    await waitUntil(() => !!root.querySelector('details pre'));
+    overrides['policies/generate'] = {
+      yaml: 'tools: []',
+      warnings: [],
+      changes: [],
+      already: ['No changes'],
+    };
+    click(page, 'Draft and check');
+    await waitUntil(() => root.textContent!.includes('No changes'));
+    enter(page, url + '&step=check');
+    await waitUntil(() => !!root.querySelector('.summary'));
+    expect(root.querySelector('.tool-matches')).to.be.null;
+    click(page, 'Propose change');
+    expect(writes()).to.deep.equal(['policies/generate', 'policies/generate']);
+  });
+  it('retires the review on a server conflict without falling through to a direct write', async () => {
+    reader(['view_approvals', 'manage_tools']);
+    overrides['policies/proposals'] = new Response(
+      JSON.stringify({ detail: 'Rule changed.' }),
+      { status: 409 }
+    );
+    const page = await mount(url + '&rule=review&step=check');
+    click(page, 'Propose change');
+    await settled(page);
+    expect(page.shadowRoot!.textContent).to.contain('Rule changed.');
+    expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+    expect(writes()).to.deep.equal(['policies/proposals']);
+  });
+  it('keeps inspection, account and workflow writes out of a tool manager proposal', async () => {
+    reader(['manage_tools', 'manage_approval_workflows', 'view_approvals']);
+    overrides.tools = [{ ...tool, free_form_code: true }];
+    const page = await mount(url);
+    const root = page.shadowRoot!;
+    expect(!!root.querySelector('code-rule-presets')).to.be.false;
+    expect(root.textContent).not.to.contain('inspection preset');
+    enter(page, url + '&step=decision');
+    await waitUntil(() => !!root.querySelector('button.allow'));
+    expect(root.querySelector('approval-intent-setting')).to.be.null;
+    expect(root.textContent).not.to.include('Create workflow');
+    expect(writes()).to.deep.equal([]);
+  });
+  for (const drift of [
+    'reorder',
+    'remove',
+    'replace',
+    'duplicate',
+    'hint',
+    'switch',
+    'workflow',
+  ]) {
+    it('refuses a stale proposal on ' + drift, async () => {
+      reader(['view_approvals']);
+      const first = {
+        ...tool.access_rules[0],
+        approval_workflow_id: 'finance',
+      };
+      const second = { ...first, priority: 1, id: 'second', action: 'deny' };
+      overrides.tools = [{ ...tool, access_rules: [first, second] }];
+      const page = await mount(url + '&rule=review&step=check');
+      if (drift === 'switch') {
+        overrides['auth/users/me'] = {
+          ...(overrides['auth/users/me'] as object),
+          id: 'other',
+        };
+      } else if (drift === 'hint') {
+        overrides.tools = [
+          { ...tool, access_rules: [first, second], destructive_hint: true },
+        ];
+      } else if (drift === 'workflow') {
+        overrides['approval-workflows'] = [{ id: 'another', name: 'Finance' }];
+      } else {
+        const rules =
+          drift === 'reorder'
+            ? [
+                { ...second, priority: 0 },
+                { ...first, priority: 1 },
+              ]
+            : drift === 'remove'
+              ? [second]
+              : drift === 'duplicate'
+                ? [first, first]
+                : [{ ...first, condition_expression: 'false' }, second];
+        overrides.tools = [{ ...tool, access_rules: rules }];
+      }
+      click(page, 'Propose change');
+      await settled(page);
+      expect(writes()).to.deep.equal([]);
+      expect(go.called).to.be.false;
+    });
+  }
+  it('rejects a renewed write instead of replaying the old edit as another user', async () => {
+    reader(['view_approvals']);
+    const page = await mount(url + '&step=check');
+
+    fetch.callsFake(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/policies/proposals')) {
+        localStorage.setItem('accessToken', 'changed');
+        return new Response('{}', { status: 401 });
+      }
+      return respond(input);
+    });
+    click(page, 'Propose change');
+    await settled(page);
+    expect(writes()).to.deep.equal(['policies/proposals']);
+    expect(go.called).to.be.false;
+  });
+  it('never restores a proposal as an authorized direct edit', async () => {
+    reader(['view_approvals']);
+    const page = await mount(url + '&step=decision');
+    click(page, 'Deny');
+    await page.updateComplete;
+    page.remove();
+    overrides['auth/users/me'] = {
+      id: 'reader',
+      account_id: 'account',
+      permissions: [
+        'manage_tools',
+        'manage_policies',
+        'view_tools',
+        'view_policies',
         'view_approvals',
       ],
     };
+    invalidateApiCaches();
+    const direct = await mount(url + '&step=check');
+    expect(
+      direct.shadowRoot!.querySelector('.summary')!.textContent
+    ).not.to.include('Deny');
+    expect(writes()).to.deep.equal([]);
+  });
+  it('keeps model proposals available if tool reads fail', async () => {
+    reader();
+    overrides.tools = new Response('{}', { status: 503 });
+    const page = await fixture<ToolRulePage>(
+      html`<tool-rule-page></tool-rule-page>`
+    );
+    enter(page, 'draft=model');
+    const root = page.shadowRoot!;
+    await waitUntil(() => !root.textContent!.includes('Opening rule'));
+    expect(root.querySelector('fieldset')).to.exist;
+    expect(root.textContent).to.contain('Model requests');
+    expect(root.textContent).to.contain('unavailable');
+    overrides['policies/model-io-rules'] = { rules: [] };
+    enter(page, 'draft=model&step=decision');
+    await waitUntil(() => !!root.querySelector('button.deny'));
+    click(page, 'Deny');
+    enter(page, 'draft=model&step=check');
+    await waitUntil(() => !!root.querySelector('.summary'));
+    input(root.querySelector<HTMLInputElement>('fieldset input')!, 'new-model');
+    click(page, 'Propose change');
+    await settled(page);
+    expect(writes()).to.deep.equal(['policies/proposals']);
+    expect(proposalBody()).to.include({ op: 'add', model_id: 'new-model' });
+  });
+  it('does not silently replace a missing destination or alter other model conditions', async () => {
+    reader(['view_approvals']);
+    const rule = {
+      id: 'check-text',
+      target: 'model.response',
+      approval_workflow: 'Original',
+      conditions: [
+        { action: 'require_approval', expression: 'true' },
+        { action: 'require_approval', expression: 'false' },
+      ],
+    };
+    overrides['policies/model-io-rules'] = { rules: [rule] };
+    const page = await mount('model=check-text&step=decision');
+    const select = page.shadowRoot!.querySelector('select')!;
+    expect(select.value).to.equal('');
+    select.value = 'finance';
+    select.dispatchEvent(new Event('change'));
+    enter(page, 'model=check-text&step=check');
+    await waitUntil(() => !!page.shadowRoot!.querySelector('.summary'));
+    click(page, 'Propose change');
+    await waitUntil(() => go.called);
+    expect(writes()).to.deep.equal([]);
+    expect(page.shadowRoot!.textContent).to.contain('workflow');
+  });
+  it('identifies a missing generated workflow and keeps the risk for a revised Allow', async () => {
+    reader(['view_approvals']);
+    const target = { tool: tool.name, server: tool.source_name };
+    const action = 'require_approval';
+    overrides['policies/generate'] = {
+      yaml: 'tools: []',
+      warnings: [],
+      tool_matches: [
+        { ...target, action, allow_warning: 'Write verb “refund”' },
+      ],
+      changes: [
+        {
+          ...target,
+          rules: [
+            {
+              new: true,
+              expression: 'true',
+              action,
+              approval_workflow: 'Original',
+            },
+          ],
+        },
+      ],
+    };
+    const page = await mount(url);
+    const root = page.shadowRoot!;
+    click(page, 'Describe in words');
+    await page.updateComplete;
+    input(root.querySelector('textarea')!, 'Review every refund');
+    await page.updateComplete;
+    click(page, 'Draft and check');
+    await waitUntil(() => !!root.querySelector('details pre'));
+    enter(page, url + '&step=decision');
+    await waitUntil(() => !!root.querySelector('button.allow'));
+    expect(root.querySelector('select')!.value).to.equal('');
+    expect(root.textContent).to.contain('Original');
+    expect(root.textContent).not.to.contain('revised rule');
+    click(page, 'Check rule');
+    expect(go.called).to.be.false;
+    click(page, 'Allow');
+    await page.updateComplete;
+    expect(
+      root.querySelector('.tool-matches [role=alert]')!.textContent
+    ).to.contain('refund');
+    expect(writes()).to.deep.equal(['policies/generate']);
+  });
+  it('checks a revised generated Allow against the effective tool before the button', async () => {
+    reader(['view_approvals']);
+    overrides.tools = [{ ...tool, read_only_hint: false }];
+    const target = { tool: tool.name, server: tool.source_name };
+    overrides['policies/generate'] = {
+      yaml: 'tools: []',
+      warnings: [],
+      tool_matches: [{ ...target, action: 'require_approval' }],
+      changes: [
+        {
+          ...target,
+          rules: [
+            {
+              new: true,
+              expression: 'true',
+              action: 'require_approval',
+              approval_workflow: 'Finance',
+            },
+          ],
+        },
+      ],
+    };
+    const page = await mount(url);
+    const root = page.shadowRoot!;
+    click(page, 'Describe in words');
+    await page.updateComplete;
+    input(root.querySelector('textarea')!, 'Review every refund');
+    await page.updateComplete;
+    click(page, 'Draft and check');
+    await waitUntil(() => !!root.querySelector('details pre'));
+    enter(page, url + '&step=decision');
+    await waitUntil(() => !!root.querySelector('button.allow'));
+    click(page, 'Allow');
+    enter(page, url + '&step=check');
+    await waitUntil(() => !!root.querySelector('.summary'));
+    const alert = root.querySelector('.tool-matches [role=alert]');
+    expect(alert).to.exist;
+    expect(
+      alert!.compareDocumentPosition(root.querySelector('footer .primary')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.greaterThan(0);
+    expect(root.textContent).to.include('original');
+    root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+    await page.updateComplete;
+    expect(root.querySelector('.tool-matches')).to.be.null;
+    root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+    await page.updateComplete;
+    click(page, 'Propose change');
+    await settled(page);
+    expect(writes()).to.deep.equal(['policies/generate', 'policies/proposals']);
+    expect(root.textContent).to.include('proposal-one');
+    expect(proposalBody().operations).to.deep.include({
+      op: 'add',
+      server: 'Payments',
+      tool: tool.name,
+      rule: {
+        action: 'allow',
+        expression: 'true',
+        condition_type: 'simple',
+        enabled: true,
+        description: null,
+        approval_workflow: null,
+      },
+    });
+  });
+  it('proposes an edit without mutating the tool for a rule reader', async () => {
+    reader(['view_approvals']);
     const page = await mount(url + '&rule=review&step=decision');
     click(page, 'Allow');
     enter(page, url + '&rule=review&step=check');
     await waitUntil(() => !!page.shadowRoot!.querySelector('.summary'));
     click(page, 'Propose change');
-    const body = await saved('/policies/proposals');
+    await settled(page);
+    expect(page.shadowRoot!.textContent)
+      .to.include('proposal-one')
+      .and.include('Pending review');
+    expect(go.called).to.be.false;
+    const body = proposalBody();
+    expect(body.expected_targets[0].rule.id).to.equal('review');
     expect(body.operations).to.deep.include({
       op: 'replace',
       server: 'Payments',
@@ -378,6 +901,36 @@ describe('Shared rule page', () => {
     );
     expect(rule.condition_type).to.equal('cel');
   });
+  it('carries a generated allow warning into the rule preview', async () => {
+    const target = { tool: tool.name, server: tool.source_name };
+    overrides['policies/generate'] = {
+      yaml: 'tools: []',
+      warnings: [],
+      tool_matches: [
+        { ...target, action: 'allow', write_warning: 'Write verb “refund”' },
+      ],
+      changes: [
+        {
+          ...target,
+          rules: [{ new: true, expression: 'true', action: 'allow' }],
+        },
+      ],
+    };
+    const page = await mount(url);
+    click(page, 'Describe in words');
+    await page.updateComplete;
+    const root = page.shadowRoot!;
+    input(root.querySelector('textarea')!, 'Allow all refunds');
+    await page.updateComplete;
+    click(page, 'Draft and check');
+    await waitUntil(() => root.querySelector('details pre'));
+    enter(page, url + '&step=decision');
+    await waitUntil(() => root.querySelector('[data-testid=tool-matches]'));
+    expect(
+      root.querySelector('[data-testid=tool-matches] [role=alert]')!.textContent
+    ).to.contain('refund');
+  });
+
   it('uses the scoped authoring API, shows the returned checks and YAML, and invalidates a changed prompt', async () => {
     overrides['policies/generate'] = {
       yaml: 'version: "1.0"\ntools: []',
@@ -631,7 +1184,10 @@ describe('Shared rule page', () => {
       overrides['policies/model-io-rules'] = { rules: [] };
       overrides['policies/proposals'] = refused
         ? Response.json({ detail: 'Review unavailable' }, { status: 403 })
-        : { id: 'pending', status: 'pending' };
+        : Response.json(
+            { id: 'proposal-one', status: 'pending' },
+            { status: 201 }
+          );
       const page = await mount('draft=model&step=when');
       const root = page.shadowRoot!;
       await waitUntil(() => !!root.querySelector('[data-detector]'));
@@ -648,7 +1204,12 @@ describe('Shared rule page', () => {
         await waitUntil(() => root.textContent!.includes('Review unavailable'));
         expect(go.called).to.be.false;
       } else {
-        expect(await saved('/policies/proposals')).to.include({
+        await settled(page);
+        expect(root.textContent).to.include('Pending review');
+        expect(root.textContent).to.include('proposal-one');
+        expect(root.textContent).to.include('The live policy is unchanged');
+        expect(go.called).to.be.false;
+        expect(proposalBody()).to.include({
           op: 'add',
           model_id: 'flag-injection',
         });

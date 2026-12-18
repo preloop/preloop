@@ -4,12 +4,13 @@ import sinon from 'sinon';
 import './agent-detail-view.ts';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import type { UpstreamConnections } from '../../components/upstream-connections';
+import type { AgentDetailView } from './agent-detail-view';
+import { invalidateApiCaches } from '../../api';
 import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
 } from '../../utils/console-preferences';
-import type { AgentDetailView } from './agent-detail-view';
-import { invalidateApiCaches } from '../../api';
 import { historyStateForNavigation } from '../../utils/in-app-history';
 
 describe('AgentDetailView', () => {
@@ -824,6 +825,77 @@ describe('AgentDetailView', () => {
         .filter((call) =>
           String(call.args[0]).includes('/discovery-extensions?')
         );
+
+    for (const frame of [null, false, true]) {
+      for (const tab of ['tools', 'credentials']) {
+        it(`opens the assigned connection from ${tab} (frame=${frame})`, async () => {
+          if (frame !== null) setNewConsoleForTest(frame);
+          try {
+            const search = `?tab=${tab}&assign=records`;
+            history.replaceState(null, '', search);
+            const element = document.createElement(
+              'agent-detail-view'
+            ) as AgentDetailView;
+            element.onBeforeEnter({ params: { agentId: 'agent-1' }, search });
+            await fixture(element);
+            await waitUntil(() => !(element as any).loading);
+            await element.updateComplete;
+            const root = element.shadowRoot!;
+            if (frame) {
+              const active = root.querySelector(
+                '[role="tab"][aria-selected="true"]'
+              );
+              expect(active?.getAttribute('data-tab')).to.equal(
+                tab === 'tools' ? 'rules' : 'access'
+              );
+            } else {
+              const selected = root.querySelector(`sl-tab[panel="${tab}"]`);
+              expect(selected?.hasAttribute('active')).to.equal(true);
+            }
+            const connections = root.querySelectorAll<UpstreamConnections>(
+              'upstream-connections'
+            );
+            expect(connections.length).to.equal(1);
+            expect(connections[0].principalId).to.equal('agent-1');
+            expect(connections[0].focusServer).to.equal('records');
+            expect(!!connections[0].closest('[data-credentials-tab]')).to.equal(
+              tab === 'credentials'
+            );
+            expect(new URLSearchParams(location.search).get('assign')).to.equal(
+              'records'
+            );
+            expect(
+              fetchStub
+                .getCalls()
+                .some((c) => (c.args[1]?.method ?? 'GET') !== 'GET')
+            ).to.be.false;
+          } finally {
+            resetConsolePreferencesForTest();
+          }
+        });
+      }
+    }
+
+    it('keeps the plain Tools bookmark on Tools', async () => {
+      const element = document.createElement(
+        'agent-detail-view'
+      ) as AgentDetailView;
+      element.onBeforeEnter({
+        params: { agentId: 'agent-1' },
+        search: '?tab=tools',
+      });
+      await fixture(element);
+      await waitUntil(() => !(element as any).loading);
+      await element.updateComplete;
+      expect(
+        element
+          .shadowRoot!.querySelector('sl-tab[panel="tools"]')
+          ?.hasAttribute('active')
+      ).to.equal(true);
+      expect(
+        !!element.shadowRoot!.querySelector('[data-credentials-tab]')
+      ).to.equal(false);
+    });
 
     for (const tab of ['credentials', 'extensions'] as const) {
       it(`opens a ${tab} deep link and selects its navigation tab`, async () => {

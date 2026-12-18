@@ -766,7 +766,6 @@ class GatewayUsageByAgent(BaseModel):
 class ManagedAgentUsageAggregate(BaseModel):
     """Historical usage aggregate across all sessions for one managed agent."""
 
-    model_requests: int = 0
     session_count: int = 0
     total_requests: int = 0
     successful_requests: int = 0
@@ -829,6 +828,18 @@ class ManagedAgentCredentialSummary(BaseModel):
     expires_at: Optional[datetime] = None
     revoked_at: Optional[datetime] = None
     revoked_reason: Optional[str] = None
+
+
+class ManagedAgentCredentialFirstUse(BaseModel):
+    """Completed calls since issuance, scoped to one current setup credential."""
+
+    agent_id: UUID
+    owner_user_id: UUID
+    credential_id: UUID
+    api_key_id: UUID
+    last_issued_at: datetime
+    model_succeeded: bool
+    mcp_succeeded: bool
 
 
 class ManagedAgentRegisterRequest(BaseModel):

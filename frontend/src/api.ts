@@ -1,3 +1,4 @@
+import { getConsoleAuthIdentity } from './utils/console-auth-identity';
 import { measureSession } from './utils/session-timing';
 import type { RunnerDiscoveryStatus } from './utils/discovery-freshness';
 import {
@@ -339,20 +340,24 @@ export function isTokenRefresh(event: Event): boolean {
   );
 }
 
+function notifyTokenChange(previous: string | null, next: string | null): void {
+  const refresh =
+    tokenSubject(previous) !== null &&
+    getConsoleAuthIdentity(previous) === getConsoleAuthIdentity(next);
+  window.dispatchEvent(
+    new CustomEvent('auth-change', {
+      bubbles: true,
+      composed: true,
+      detail: refresh ? { reason: 'refresh' } : undefined,
+    })
+  );
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
-    // Notify the app when the accessToken is changed by another tab. Another
-    // tab's refresh keeps the same subject; anything else is a new identity.
-    if (event.key === 'accessToken') {
-      const old = tokenSubject(event.oldValue);
-      const refresh = old !== null && old === tokenSubject(event.newValue);
-      window.dispatchEvent(
-        new CustomEvent('auth-change', {
-          bubbles: true,
-          composed: true,
-          detail: refresh ? { reason: 'refresh' } : undefined,
-        })
-      );
+    // Notify the app when the accessToken is changed by another tab
+    if (event.key === 'accessToken' || event.key === null) {
+      notifyTokenChange(event.oldValue, event.newValue);
     }
   });
   window.addEventListener('auth-change', (event) => {
@@ -506,15 +511,7 @@ async function refreshToken(): Promise<RefreshResult> {
       localStorage.setItem('refreshToken', data.refresh_token);
 
       if (typeof window !== 'undefined') {
-        // Dispatch to current window. A refresh keeps the same person, so
-        // listeners may keep what they show (see isTokenRefresh).
-        window.dispatchEvent(
-          new CustomEvent('auth-change', {
-            bubbles: true,
-            composed: true,
-            detail: { reason: 'refresh' },
-          })
-        );
+        notifyTokenChange(accessToken, data.access_token);
       }
 
       return { token: data.access_token, terminal: false };
@@ -576,6 +573,8 @@ export interface AuthFetchOptions extends RequestInit {
   isCurrent?: () => boolean;
   /** Revalidate a scoped operation before replaying a rejected request. */
   verifySession?: () => Promise<boolean>;
+  /** A reviewed write must not be replayed under a refreshed session. */
+  retryAuth?: boolean;
 }
 
 /**
@@ -687,7 +686,7 @@ export async function signOut(options: SignOutOptions = {}): Promise<string> {
 
   localStorage.removeItem('accessToken');
   localStorage.removeItem('refreshToken');
-  invalidateApiCaches();
+  // The synchronous auth-change listener invalidates the caches once.
   window.dispatchEvent(
     new CustomEvent('auth-change', { bubbles: true, composed: true })
   );
@@ -813,6 +812,7 @@ async function performFetchWithAuth(
     passive: isPassive,
     isCurrent,
     verifySession,
+    retryAuth = true,
     ...options
   } = requested;
   const passive = isPassive === true;
@@ -858,7 +858,7 @@ async function performFetchWithAuth(
   let response = overviewResponse ?? (await fetch(url, options));
 
   if (!current()) return response;
-  if (response.status === 401) {
+  if (response.status === 401 && retryAuth) {
     // Check if the 401 is actually a gateway upstream error (e.g., invalid Anthropic or OpenAI API key).
     // Gateway errors return a JSON envelope with an 'error' object rather than FastAPI's 'detail'.
     let isUpstreamGatewayError = false;
@@ -3338,6 +3338,7 @@ export interface ManagedAgentCredentialSummary {
   key_prefix?: string | null;
   status: string;
   created_at: string;
+  last_issued_at?: string;
   last_used_at?: string | null;
   expires_at?: string | null;
 }
@@ -3373,6 +3374,42 @@ export async function createManagedAgentCredential(
     );
   }
   return response.json();
+}
+
+interface ManagedAgentCredentialFirstUse {
+  agent_id: string;
+  owner_user_id: string;
+  credential_id: string;
+  api_key_id: string;
+  last_issued_at: string;
+  model_succeeded: boolean;
+  mcp_succeeded: boolean;
+}
+
+/** Older servers have no first-use proof. Distinguish that from lost access. */
+export async function getManagedAgentCredentialFirstUse(
+  agentId: string,
+  credentialId: string,
+  signal: AbortSignal
+): Promise<ManagedAgentCredentialFirstUse | 'denied' | 'unknown'> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/credentials/${encodeURIComponent(credentialId)}/first-use`,
+    { signal, cache: 'no-store', passive: true }
+  );
+  if (response.status === 401 || response.status === 403) return 'denied';
+  if (response.status !== 200) return 'unknown';
+  const data = await response.json().catch(() => null);
+  if (
+    !data?.agent_id ||
+    !data.owner_user_id ||
+    !data.credential_id ||
+    !data.api_key_id ||
+    !data.last_issued_at ||
+    typeof data.model_succeeded !== 'boolean' ||
+    typeof data.mcp_succeeded !== 'boolean'
+  )
+    return 'unknown';
+  return data;
 }
 
 /** List metadata only; the full key is never returned by this endpoint. */
@@ -8404,10 +8441,14 @@ export async function getTools(): Promise<any[]> {
   return response.json();
 }
 
-export async function createToolConfiguration(config: any): Promise<any> {
+export async function createToolConfiguration(
+  config: any,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
+): Promise<any> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/tool-configurations',
     {
+      retryAuth: request.retryAuth,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
@@ -8603,11 +8644,13 @@ async function accessRuleError(
 
 export async function createAccessRule(
   configId: string,
-  rule: AccessRuleCreate
+  rule: AccessRuleCreate,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<AccessRule> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/tool-configurations/${configId}/access-rules`,
     {
+      retryAuth: request.retryAuth,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8623,11 +8666,13 @@ export async function createAccessRule(
 
 export async function updateAccessRule(
   ruleId: string,
-  rule: AccessRuleUpdate
+  rule: AccessRuleUpdate,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<AccessRule> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/access-rules/${ruleId}`,
     {
+      retryAuth: request.retryAuth,
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8641,10 +8686,14 @@ export async function updateAccessRule(
   return response.json();
 }
 
-export async function deleteAccessRule(ruleId: string): Promise<void> {
+export async function deleteAccessRule(
+  ruleId: string,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
+): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/access-rules/${ruleId}`,
     {
+      retryAuth: request.retryAuth,
       method: 'DELETE',
     }
   );
@@ -8826,11 +8875,13 @@ export async function listModelIORules(): Promise<ModelIORule[]> {
 }
 
 export async function createModelIORule(
-  rule: ModelIORule
+  rule: ModelIORule,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<ModelIORule> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/policies/model-io-rules',
     {
+      retryAuth: request.retryAuth,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8847,11 +8898,13 @@ export async function createModelIORule(
 
 export async function updateModelIORule(
   ruleId: string,
-  rule: ModelIORule
+  rule: ModelIORule,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<ModelIORule> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/policies/model-io-rules/${encodeURIComponent(ruleId)}`,
     {
+      retryAuth: request.retryAuth,
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8887,10 +8940,13 @@ export async function patchModelIORule(
   return response.json();
 }
 
-export async function deleteModelIORule(ruleId: string): Promise<void> {
+export async function deleteModelIORule(
+  ruleId: string,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
+): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/policies/model-io-rules/${encodeURIComponent(ruleId)}`,
-    { method: 'DELETE' }
+    { retryAuth: request.retryAuth, method: 'DELETE' }
   );
   if (!response.ok) {
     throw new Error('Failed to delete model I/O rule');
@@ -9232,8 +9288,13 @@ export function normalizePolicyRollback(
 }
 
 // Approval Workflows API
-export async function getApprovalWorkflows(): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/approval-workflows');
+export async function getApprovalWorkflows(
+  cache?: RequestCache
+): Promise<any[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/approval-workflows',
+    { cache }
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch approval workflows');
   }
@@ -10744,7 +10805,17 @@ export interface PolicyExampleCheck {
   ok: boolean;
 }
 
+export interface PolicyToolMatch {
+  /** Risk if a scoped generated decision is revised to Allow. */
+  allow_warning?: string | null;
+  server: string;
+  tool: string;
+  action: string;
+  write_warning?: string | null;
+}
+
 export interface GeneratedPolicy {
+  tool_matches?: PolicyToolMatch[];
   yaml: string;
   warnings: string[];
   changes?: PolicyToolChange[];
@@ -10797,6 +10868,7 @@ async function generatedPolicyOrThrow(
 }
 
 export async function generatePolicy(options: {
+  retryAuth?: boolean;
   prompt: string;
   includeCurrentConfig?: boolean;
   scopeMcpServerName?: string;
@@ -10804,6 +10876,7 @@ export async function generatePolicy(options: {
   signal?: AbortSignal;
 }): Promise<GeneratedPolicy> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/policies/generate', {
+    retryAuth: options.retryAuth,
     method: 'POST',
     signal: options.signal,
     headers: { 'Content-Type': 'application/json' },
@@ -12099,6 +12172,7 @@ export interface DraftRule {
 
 /** A suggested rule that passed every check, in plain words. */
 export interface SuggestedRule extends DraftRule {
+  write_warning?: string | null;
   id: string;
   sentence: string;
   ticked: boolean;
@@ -12199,14 +12273,20 @@ export interface SavedSuggestedRule {
 export async function saveSuggestedRules(
   serverId: string,
   rules: DraftRule[],
-  expectedRules?: Record<string, { id: string; action: string } | null>
+  expectedRules?: Record<string, { id: string; action: string } | null>,
+  readOnlyPreset?: boolean
 ): Promise<SavedSuggestedRule[]> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
     {
       method: 'POST',
+      retryAuth: !readOnlyPreset,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rules, expected_rules: expectedRules }),
+      body: JSON.stringify({
+        rules,
+        expected_rules: expectedRules,
+        read_only_preset: readOnlyPreset,
+      }),
     }
   );
   if (!response.ok) {

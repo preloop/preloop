@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any, Optional
+from uuid import UUID
 
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
 
@@ -82,6 +84,114 @@ class CRUDManagedAgentCredential(CRUDBase[ManagedAgentCredential]):
             {**self._row_to_summary(credential, key), "tool_set_name": name}
             for credential, key, name in rows
         ]
+
+    def first_use(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        user_id: UUID,
+        agent_id: UUID,
+        credential_id: UUID,
+    ) -> dict[str, Any] | None:
+        """Check custom setup without touching the key or loading usage contents.
+
+        Args:
+            db: Active session.
+            account_id: Current account.
+            user_id: Issuing membership, independent of the selected owner.
+            agent_id: Visible custom agent.
+            credential_id: Durable credential from the setup receipt.
+
+        Returns:
+            The current binding and two completion flags, or None if unavailable.
+        """
+        agent = models.ManagedAgent
+        owner = aliased(models.User)
+        usage = models.ApiUsage
+        now = _utc_now().replace(tzinfo=None)
+        # One snapshot of the live binding and both indexed existence checks.
+        # Authentication alone can update last_used_at. Successful model calls
+        # use the custom source principal, whereas MCP records the agent UUID.
+        completed = select(usage.id).where(
+            usage.account_id == account_id,
+            usage.api_key_id == self.model.api_key_id,
+            usage.timestamp.between(self.model.last_issued_at, now),
+            usage.status_code == 200,
+            usage.error_class.is_(None),
+            usage.method == "POST",
+            usage.usage_source.is_distinct_from("imported"),
+            usage.usage_source.is_distinct_from("partial"),
+            usage.meta_data["preview"].astext.is_(None),
+            usage.meta_data["purpose"].astext.is_(None),
+        )
+        model = completed.where(
+            usage.action_type == "model_gateway",
+            usage.auth_subject_type == "api_key",
+            usage.runtime_principal_type == agent.session_source_type,
+            usage.runtime_principal_id == agent.session_source_id,
+        )
+        tool = completed.where(
+            usage.action_type == "mcp_tool_call",
+            usage.runtime_principal_type == "managed_agent",
+            usage.runtime_principal_id == str(agent_id),
+        )
+        context = ApiKey.context_data
+        principal = context["runtime_principal"]
+        row = (
+            db.execute(
+                select(
+                    self.model.id.label("credential_id"),
+                    self.model.api_key_id,
+                    self.model.last_issued_at,
+                    agent.id.label("agent_id"),
+                    agent.owner_user_id,
+                    model.exists().label("model_succeeded"),
+                    tool.exists().label("mcp_succeeded"),
+                )
+                .select_from(self.model)
+                .join(ApiKey, ApiKey.id == self.model.api_key_id)
+                .join(agent, agent.id == self.model.managed_agent_id)
+                .join(models.Account, models.Account.id == agent.account_id)
+                .join(models.User, models.User.id == self.model.created_by_user_id)
+                .join(owner, owner.id == agent.owner_user_id)
+                .where(
+                    models.Account.is_active.is_(True),
+                    models.User.account_id == account_id,
+                    models.User.id == user_id,
+                    models.User.is_active.is_(True),
+                    owner.account_id == account_id,
+                    owner.is_active.is_(True),
+                    agent.id == agent_id,
+                    agent.account_id == account_id,
+                    agent.session_source_type == "custom",
+                    agent.lifecycle_state == "active",
+                    self.model.id == credential_id,
+                    self.model.account_id == account_id,
+                    self.model.credential_type == "durable_api_key",
+                    self.model.status == "active",
+                    self.model.revoked_at.is_(None),
+                    self.model.last_issued_at <= now,
+                    self.model.last_issued_at >= self.model.created_at,
+                    self.model.last_issued_at >= ApiKey.created_at,
+                    ApiKey.account_id == account_id,
+                    ApiKey.user_id == user_id,
+                    ApiKey.is_active.is_(True),
+                    ApiKey.expires_at.is_(None) | (ApiKey.expires_at > now),
+                    ApiKey.credential_type == "legacy",
+                    ApiKey.credential_version.is_(None),
+                    ApiKey.ci_principal_id.is_(None),
+                    ApiKey.ci_actions.is_(None),
+                    context["credential_kind"].as_string() == "managed_agent_durable",
+                    context["managed_agent_id"].as_string() == str(agent_id),
+                    principal["type"].as_string() == agent.session_source_type,
+                    principal["id"].as_string() == agent.session_source_id,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return dict(row) if row else None
 
     def count_active_for_agent(
         self, db: Session, *, account_id: str, agent_id: str

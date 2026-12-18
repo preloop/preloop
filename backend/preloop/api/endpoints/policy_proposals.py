@@ -20,7 +20,12 @@ from preloop.models.db.session import get_db_session
 from preloop.schemas.management_tools import Change, RuleOperation
 from preloop.services.policy import PolicyApplier, export_current_policy
 from preloop.services.policy_changes import base_digest, canonical, prepare
-from preloop.services.policy.schema import ModelIORule
+from preloop.services.policy.loader import PolicyExportOrigins
+from preloop.services.policy.schema import (
+    ModelIORule,
+    PolicyDocument,
+    is_known_tool_source,
+)
 from preloop.services.policy_proposals import display, review_change
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
@@ -64,10 +69,33 @@ def human(
 Human = Annotated[models.User, Depends(human)]
 
 
+class ReviewedRule(BaseModel, extra="forbid", from_attributes=True):
+    """The rule or insertion anchor seen in the editor's tool inventory."""
+
+    id: UUID
+    priority: int
+    action: str
+    condition_expression: str | None
+    condition_type: str
+    is_enabled: bool
+    approval_workflow_id: UUID | None = None
+    description: str | None = None
+
+
+class ReviewedTarget(BaseModel, extra="forbid"):
+    """Identity behind one name-based policy operation."""
+
+    server_id: UUID | None = None
+    config_id: UUID | None = None
+    rule: ReviewedRule | None = None
+
+
 class ToolEdits(BaseModel, extra="forbid"):
     """Limit the rule editor to individual tool conditions."""
 
     operations: list[RuleOperation] = Field(min_length=1, max_length=100)
+    expected_targets: list[ReviewedTarget] | None = Field(None, max_length=100)
+    workflow_id: UUID | None = None
 
 
 class ModelEdit(BaseModel, extra="forbid"):
@@ -76,6 +104,63 @@ class ModelEdit(BaseModel, extra="forbid"):
     op: Literal["add", "replace", "remove"]
     model_id: str = Field(min_length=1)
     rule: ModelIORule | None = None
+    expected_rule: ModelIORule | None = None
+    workflow_id: UUID | None = None
+
+
+def _check_targets(
+    body: ToolEdits, live: PolicyDocument, origins: PolicyExportOrigins
+) -> None:
+    """Bind the editor's positions to the same rows the policy export used."""
+    if body.expected_targets is None:
+        return
+    stale = HTTPException(409, "Tool or rule changed. Reopen the editor to review it.")
+    if len(body.expected_targets) != len(body.operations):
+        raise stale
+    seen: set[tuple[str, str]] = set()
+    for op, target in zip(body.operations, body.expected_targets, strict=True):
+        source = op.server or "builtin"
+        key = (source, op.tool or "")
+        if key in seen:
+            # Earlier operations on this tool could shift the reviewed position.
+            raise stale
+        seen.add(key)
+        if source in ("agent", "builtin"):
+            if target.server_id is not None:
+                raise stale
+        elif (
+            is_known_tool_source(source)
+            or not target.server_id
+            or [s.server_id for s in live.mcp_servers or [] if s.name == source]
+            != [target.server_id]
+        ):
+            raise stale
+        config_id, rules = origins.tools.get(key, (None, []))
+        if config_id != target.config_id:
+            raise stale
+        if op.index is None:
+            if target.rule is not None:
+                raise stale
+        else:
+            if (
+                not target.rule
+                or op.index >= len(rules)
+                or ReviewedRule.model_validate(rules[op.index]) != target.rule
+                or sum(r.priority == target.rule.priority for r in rules) != 1
+            ):
+                raise stale
+        if op.rule and op.rule.get("action") == "require_approval":
+            _check_workflow(origins, body.workflow_id, op.rule.get("approval_workflow"))
+
+
+def _check_workflow(
+    origins: PolicyExportOrigins, workflow_id: UUID | None, name: str | None
+) -> None:
+    """Reject a renamed or recreated destination for an explicit approval."""
+    if not isinstance(name, str) or not name or not workflow_id:
+        raise HTTPException(422, "Choose an approval workflow.")
+    if origins.workflows.get(name) != workflow_id:
+        raise HTTPException(409, "Approval workflow changed. Review the destination.")
 
 
 @router.post("", status_code=201)
@@ -89,9 +174,30 @@ def propose(body: ToolEdits | ModelEdit, db: Db, current_user: Human) -> dict[st
             raise HTTPException(403, "Permission to view tools required")
         if any(not op.tool or op.tool_set or op.defaults for op in body.operations):
             raise HTTPException(422, "Choose an individual tool rule")
-    live = export_current_policy(db, account_id=account, include_credentials=False)
+    origins = PolicyExportOrigins()
+    live = export_current_policy(
+        db, account_id=account, include_credentials=False, origins=origins
+    )
     if isinstance(body, ModelEdit):
         rules = {rule.id: rule for rule in live.model_io or []}
+        if (
+            body.expected_rule is not None
+            and rules.get(body.model_id) != body.expected_rule
+        ):
+            raise HTTPException(
+                409, "Model rule changed. Reopen the editor to review it."
+            )
+        if body.workflow_id or (
+            body.expected_rule
+            and body.rule
+            and body.rule.conditions
+            and body.rule.conditions[0].action == "require_approval"
+        ):
+            _check_workflow(
+                origins,
+                body.workflow_id,
+                body.rule.approval_workflow if body.rule else None,
+            )
         if (body.op == "add") == (body.model_id in rules):
             raise HTTPException(409, "Model rule already exists or is missing")
         if body.op == "remove" and body.rule is None:
@@ -102,10 +208,12 @@ def propose(body: ToolEdits | ModelEdit, db: Db, current_user: Human) -> dict[st
             raise HTTPException(422, "Invalid model rule edit")
         updated = live.model_copy(update={"model_io": list(rules.values())})
         change = Change(
-            yaml=canonical(updated.model_dump(mode="json", exclude_none=True))
+            yaml=canonical(updated.model_dump(mode="json", exclude_none=True)),
+            operations=None,
         )
     else:
-        change = Change(operations=body.operations)
+        _check_targets(body, live, origins)
+        change = Change(yaml=None, operations=body.operations)
     try:
         result = review_change(
             db,

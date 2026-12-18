@@ -10035,6 +10035,51 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use:
+    get:
+      tags:
+      - Account
+      summary: Get Managed Agent Credential First Use
+      description: Check the issuing member's custom setup without returning traffic
+        details.
+      operationId: get_managed_agent_credential_first_use_api_v1_agents__agent_id__credentials__credential_id__first_use_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      - name: credential_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Credential Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedAgentCredentialFirstUse'
+        '403':
+          description: Credential setup unavailable
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/{agent_id}/credentials/{credential_id}:
     delete:
       tags:
@@ -82612,6 +82657,11 @@ components:
           type: array
           title: Warnings
           description: Non-fatal warnings from validation
+        tool_matches:
+          items:
+            $ref: '#/components/schemas/PolicyToolMatch'
+          type: array
+          title: Tool Matches
         changes:
           items:
             $ref: '#/components/schemas/PolicyToolChange'
@@ -87507,6 +87557,45 @@ components:
       - token
       title: ManagedAgentCredentialCreateResponse
       description: One-time response payload for a newly created agent credential.
+    ManagedAgentCredentialFirstUse:
+      properties:
+        agent_id:
+          type: string
+          format: uuid
+          title: Agent Id
+        owner_user_id:
+          type: string
+          format: uuid
+          title: Owner User Id
+        credential_id:
+          type: string
+          format: uuid
+          title: Credential Id
+        api_key_id:
+          type: string
+          format: uuid
+          title: Api Key Id
+        last_issued_at:
+          type: string
+          format: date-time
+          title: Last Issued At
+        model_succeeded:
+          type: boolean
+          title: Model Succeeded
+        mcp_succeeded:
+          type: boolean
+          title: Mcp Succeeded
+      type: object
+      required:
+      - agent_id
+      - owner_user_id
+      - credential_id
+      - api_key_id
+      - last_issued_at
+      - model_succeeded
+      - mcp_succeeded
+      title: ManagedAgentCredentialFirstUse
+      description: Completed calls since issuance, scoped to one current setup credential.
     ManagedAgentCredentialSummary:
       properties:
         id:
@@ -88810,10 +88899,6 @@ components:
       description: Operator-driven updates for one managed agent.
     ManagedAgentUsageAggregate:
       properties:
-        model_requests:
-          type: integer
-          title: Model Requests
-          default: 0
         session_count:
           type: integer
           title: Session Count
@@ -89517,6 +89602,16 @@ components:
           anyOf:
           - $ref: '#/components/schemas/ModelIORule'
           - type: 'null'
+        expected_rule:
+          anyOf:
+          - $ref: '#/components/schemas/ModelIORule'
+          - type: 'null'
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
       additionalProperties: false
       type: object
       required:
@@ -93547,6 +93642,34 @@ components:
       - tool
       title: PolicyToolChange
       description: A tool a proposal adds or edits, in plain words.
+    PolicyToolMatch:
+      properties:
+        server:
+          type: string
+          title: Server
+        tool:
+          type: string
+          title: Tool
+        action:
+          type: string
+          title: Action
+        write_warning:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Write Warning
+        allow_warning:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Allow Warning
+      type: object
+      required:
+      - server
+      - tool
+      - action
+      title: PolicyToolMatch
+      description: One tool targeted by a generated rule in the current inventory.
     PolicyUpdate:
       properties:
         marketplaces:
@@ -98012,6 +98135,51 @@ components:
       - survivor
       title: ReviewedResolution
       description: Keep direction explicit even if the pair was displayed in reverse.
+    ReviewedRule:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        priority:
+          type: integer
+          title: Priority
+        action:
+          type: string
+          title: Action
+        condition_expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Condition Expression
+        condition_type:
+          type: string
+          title: Condition Type
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+        approval_workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Approval Workflow Id
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - priority
+      - action
+      - condition_expression
+      - condition_type
+      - is_enabled
+      title: ReviewedRule
+      description: The rule or insertion anchor seen in the editor's tool inventory.
     ReviewedSelection:
       properties:
         selection:
@@ -98026,6 +98194,28 @@ components:
       - digest
       title: ReviewedSelection
       description: The selector and the digest displayed at review.
+    ReviewedTarget:
+      properties:
+        server_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Server Id
+        config_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Config Id
+        rule:
+          anyOf:
+          - $ref: '#/components/schemas/ReviewedRule'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      title: ReviewedTarget
+      description: Identity behind one name-based policy operation.
     ReviewedText:
       properties:
         id:
@@ -102929,6 +103119,11 @@ components:
           maxItems: 5000
           minItems: 1
           title: Rules
+        read_only_preset:
+          type: boolean
+          title: Read Only Preset
+          description: Verify the reviewed actions against current read-only hints.
+          default: false
         expected_rules:
           anyOf:
           - additionalProperties:
@@ -108915,6 +109110,11 @@ components:
         id:
           type: string
           title: Id
+        write_warning:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Write Warning
         sentence:
           type: string
           title: Sentence
@@ -110288,6 +110488,20 @@ components:
           maxItems: 100
           minItems: 1
           title: Operations
+        expected_targets:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ReviewedTarget'
+            type: array
+            maxItems: 100
+          - type: 'null'
+          title: Expected Targets
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
       additionalProperties: false
       type: object
       required:

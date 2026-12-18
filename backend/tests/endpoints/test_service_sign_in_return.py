@@ -58,7 +58,8 @@ async def test_service_sign_in_return(
         exchange.assert_not_awaited()
         store.complete.assert_not_called()
         assert response.status_code == 400
-        assert f'href="{path}"' in unescape(bytes(response.body).decode())
+        label = "Back to agent" if kind == "agent" else "Back to API key"
+        assert f'href="{path}">{label}</a>' in unescape(bytes(response.body).decode())
     else:
         exchange.assert_awaited_once()
         store.complete.assert_called_once_with(db_session, snapshot, {})

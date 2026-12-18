@@ -140,6 +140,7 @@ export class ToolsEditorComponent extends LitElement {
   @property({ attribute: false }) mcpDefault: McpDefault | null = null;
   /** Server-wide access messages computed before any search/filter is applied. */
   @property({ attribute: false }) serverAccess: Record<string, string> = {};
+  @property({ attribute: false }) readPresetServers = new Set<string>();
   @property({ type: Array }) tools: ToolWithRules[] = [];
   @property({ type: Array }) mcpServers: MCPServer[] = [];
   @property({ type: Object }) scopedToolRules: Record<
@@ -1326,6 +1327,7 @@ export class ToolsEditorComponent extends LitElement {
               <sl-dropdown hoist>
                 <sl-button
                   slot="trigger"
+                  data-server-actions=${group.id}
                   size="small"
                   aria-label=${`Actions for ${group.name}`}
                   title=${`Actions for ${group.name}`}
@@ -1387,6 +1389,16 @@ export class ToolsEditorComponent extends LitElement {
                           aria-label="Refresh tools"
                           @click=${() => this.dispatchEvent(new CustomEvent('scan-server', { detail: group.id }))}
                           >Refresh tools</sl-menu-item
+                        >`
+                      : nothing
+                  }
+                  ${
+                    canWriteToolRules(this.permissions) &&
+                    this.readPresetServers.has(group.id)
+                      ? html`<sl-menu-item
+                          data-action="read-preset"
+                          @click=${() => this.dispatchEvent(new CustomEvent('read-preset', { detail: group.id }))}
+                          >Review read-only preset</sl-menu-item
                         >`
                       : nothing
                   }

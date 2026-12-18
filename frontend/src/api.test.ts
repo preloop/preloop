@@ -480,7 +480,139 @@ describe('api', () => {
       expect(routerGoStub).to.have.been.calledWith('/login');
     });
 
+    it('never sends review controls to fetch or replays a guarded submission', async () => {
+      fetchStub.callsFake(async () =>
+        Response.json({ detail: { code: 'step_up_required' } }, { status: 401 })
+      );
+      const result = await fetchWithAuth('/api/v1/test', {
+        method: 'POST',
+        isCurrent: () => true,
+        retryAuth: false,
+        verifySession: async () => true,
+        passive: false,
+      });
+      expect(result.status).to.equal(401);
+      expect(fetchStub.callCount).to.equal(1);
+      const init = fetchStub.firstCall.args[1];
+      for (const key of [
+        'passive',
+        'retryAuth',
+        'isCurrent',
+        'verifySession',
+      ]) {
+        expect(init).not.to.have.property(key);
+      }
+    });
+
+    it('does not refresh an obsolete scoped read', async () => {
+      let current = true;
+      fetchStub.callsFake(async () => {
+        current = false;
+        return Response.json({}, { status: 401 });
+      });
+      const result = await fetchWithAuth('/api/v1/test', {
+        isCurrent: () => current,
+      });
+      expect(result.status).to.equal(401);
+      expect(fetchStub.callCount).to.equal(1);
+    });
+
+    for (const action of ['logout', 'switch']) {
+      it(`ignores a successful older renewal after a ${action}`, async () => {
+        fetchStub.onFirstCall().resolves(Response.json({}, { status: 401 }));
+        fetchStub.onSecondCall().callsFake(async () => {
+          localStorage.clear();
+          if (action === 'switch') {
+            localStorage.setItem('accessToken', 'other');
+            localStorage.setItem('refreshToken', 'other-refresh');
+          }
+          return Response.json({
+            access_token: 'late',
+            refresh_token: 'late-refresh',
+          });
+        });
+        fetchStub.onThirdCall().resolves(Response.json({}));
+        const result = await fetchWithAuth('/api/v1/test');
+        expect(localStorage.getItem('accessToken')).to.equal(
+          action === 'switch' ? 'other' : null
+        );
+        expect(localStorage.getItem('refreshToken')).to.equal(
+          action === 'switch' ? 'other-refresh' : null
+        );
+        expect(fetchStub.callCount).to.equal(2);
+        expect(result.status).to.equal(401);
+      });
+    }
+
+    function token(sub: string, account_id: string, version: number): string {
+      return 'x.' + btoa(JSON.stringify({ sub, account_id, version })) + '.x';
+    }
+
+    it('signals one renewal only for the same membership and handles storage clear', () => {
+      const reset = sinon.spy();
+      const off = onApiCachesInvalidated(reset);
+      try {
+        const previous = token('one', 'first', 1);
+        for (const [next, reason] of [
+          [token('one', 'first', 2), 'refresh'],
+          [token('two', 'first', 2), undefined],
+          [token('one', 'second', 2), undefined],
+          [null, undefined],
+        ] as const) {
+          reset.resetHistory();
+          window.dispatchEvent(
+            new StorageEvent('storage', {
+              key: next === null ? null : 'accessToken',
+              oldValue: next === null ? null : previous,
+              newValue: next,
+            })
+          );
+          expect(reset.callCount).to.equal(1);
+          expect(reset.firstCall.args[0]).to.equal(reason);
+        }
+      } finally {
+        off();
+      }
+    });
+
+    it('sends one cache reset when signing out', async () => {
+      const reset = sinon.spy();
+      const off = onApiCachesInvalidated(reset);
+      try {
+        await signOut({ serverSignOut: false, navigate: () => {} });
+        expect(reset.callCount).to.equal(1);
+        expect(reset.firstCall.args[0]).to.be.undefined;
+      } finally {
+        off();
+      }
+    });
+
+    it('retains the refresh reason through same-member renewal on a normal read', async () => {
+      localStorage.setItem('accessToken', token('one', 'first', 1));
+      fetchStub.onFirstCall().resolves(Response.json({}, { status: 401 }));
+      fetchStub.onSecondCall().resolves(
+        Response.json({
+          access_token: token('one', 'first', 2),
+          refresh_token: 'new-refresh',
+        })
+      );
+      fetchStub.onThirdCall().resolves(Response.json({}));
+      const reset = sinon.spy();
+      const off = onApiCachesInvalidated(reset);
+      try {
+        const response = await fetchWithAuth('/api/v1/test');
+        expect(response.status).to.equal(200);
+        expect(fetchStub.callCount).to.equal(3);
+        expect(reset.callCount).to.equal(1);
+        expect(reset.firstCall.args[0]).to.equal('refresh');
+      } finally {
+        off();
+      }
+    });
+
     it('refreshes token and retries on 401', async () => {
+      localStorage.setItem('accessToken', token('one', 'first', 1));
+      const renewed = token('one', 'first', 2);
       const successResponse = new Response(JSON.stringify({ data: 'ok' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -499,7 +631,7 @@ describe('api', () => {
         if (url.includes('/api/v1/auth/refresh')) {
           return new Response(
             JSON.stringify({
-              access_token: 'new-access-token',
+              access_token: renewed,
               refresh_token: 'new-refresh-token',
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -525,7 +657,8 @@ describe('api', () => {
             (c.args[1] as RequestInit).headers instanceof Headers &&
             ((c.args[1] as RequestInit).headers as Headers).get(
               'Authorization'
-            ) === 'Bearer new-access-token'
+            ) ===
+              'Bearer ' + renewed
         );
       expect(retryCall).to.exist;
     });
@@ -669,6 +802,8 @@ describe('api', () => {
     });
 
     it('recovers when the transient retry succeeds', async () => {
+      localStorage.setItem('accessToken', token('one', 'first', 1));
+      const renewed = token('one', 'first', 2);
       let refreshCalls = 0;
       fetchStub.callsFake(async (input: RequestInfo | URL) => {
         const url = typeof input === 'string' ? input : input.toString();
@@ -679,7 +814,7 @@ describe('api', () => {
           }
           return new Response(
             JSON.stringify({
-              access_token: 'recovered-access-token',
+              access_token: renewed,
               refresh_token: 'recovered-refresh-token',
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -690,7 +825,7 @@ describe('api', () => {
           null;
         const auth =
           headers instanceof Headers ? headers.get('Authorization') : null;
-        if (auth === 'Bearer recovered-access-token') {
+        if (auth === 'Bearer ' + renewed) {
           return new Response(JSON.stringify({ data: 'ok' }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -706,9 +841,7 @@ describe('api', () => {
 
       expect(response.status).to.equal(200);
       expect(refreshCalls).to.equal(2);
-      expect(localStorage.getItem('accessToken')).to.equal(
-        'recovered-access-token'
-      );
+      expect(localStorage.getItem('accessToken')).to.equal(renewed);
       expect(localStorage.getItem('refreshToken')).to.equal(
         'recovered-refresh-token'
       );

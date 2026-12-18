@@ -1,6 +1,7 @@
 /** Compare login identity for UI retention only; the API authorizes every read. */
-export function getConsoleAuthIdentity(): string | null {
-  const token = localStorage.getItem('accessToken');
+export function getConsoleAuthIdentity(
+  token: string | null = localStorage.getItem('accessToken')
+): string | null {
   if (!token) return null;
   try {
     const payload = JSON.parse(
