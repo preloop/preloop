@@ -200,6 +200,7 @@ from preloop.services.model_credentials import (
     check_reasoning_model_empty_content,
     resolve_model_call_credentials,
 )
+from preloop.services.gateway_usage_access import gateway_usage_scope
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 from preloop.services.runtime_session_visibility import (
@@ -1823,15 +1824,24 @@ def get_account_gateway_usage_summary(
     session_offset: int = Query(
         0, ge=0, description="Sessions to skip when session_limit is set."
     ),
-):
+) -> AccountGatewayUsageSummaryResponse:
     """Get account-scoped model gateway usage summary."""
+    sections: set[str] | None = set(breakdown) if isinstance(breakdown, list) else None
+    session_scope = gateway_usage_scope(
+        db,
+        account,
+        current_user,
+        include_sessions=include_breakdown
+        and (sections is None or "sessions" in sections),
+    )
     return ModelGatewayUsageService(db).get_account_summary(
         account=account,
         start_date=start_date,
         end_date=end_date,
         runtime_principal_id=runtime_principal_id,
         include_breakdown=include_breakdown,
-        breakdowns=set(breakdown) if isinstance(breakdown, list) else None,
+        breakdowns=sections,
+        session_scope=session_scope,
         session_limit=session_limit,
         session_offset=session_offset,
     )
@@ -1902,10 +1912,14 @@ def search_account_gateway_usage(
             "whether another page exists."
         ),
     ),
-):
+) -> AccountGatewayUsageSearchResponse:
     """Search or list indexed gateway interactions for the current account."""
+    session_scope = gateway_usage_scope(
+        db, account, current_user, include_sessions=True
+    )
     return ModelGatewayUsageService(db).search_account_interactions(
         account=account,
+        session_scope=session_scope,
         query=query,
         start_date=start_date,
         end_date=end_date,
