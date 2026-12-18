@@ -4,20 +4,32 @@ import {
   type ReactiveControllerHost,
   type TemplateResult,
 } from 'lit';
-import { getUserProfile, onApiCachesInvalidated } from '../api';
-import { currentConsoleSession } from '../console-session';
+import {
+  currentUserProfile,
+  getUserProfile,
+  onApiCachesInvalidated,
+  onUserProfileRead,
+  type UserProfile,
+} from '../api';
+import {
+  currentConsoleSession,
+  matchesConsoleReader,
+} from '../console-session';
 import { hasPermission } from '../permissions';
-import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
+import { getConsoleReaderIdentity } from '../utils/console-auth-identity';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import { sessionCost, sessionCostWithheld } from '../utils/session-observer';
 
 /** Classic also runs on servers with no console preferences endpoint. */
 export class SessionCostAccess implements ReactiveController {
   private unsubscribe?: () => void;
+  private stopFrame?: () => void;
   private generation = 0;
-  private readonly login = getConsoleAuthIdentity();
+  private readonly login = getConsoleReaderIdentity();
   private identity?: string;
-  private permitted = false;
+  private scope?: string;
+  private profile?: UserProfile;
+  private recheckAfter = 0;
 
   constructor(private readonly host: ReactiveControllerHost) {
     host.addController(this);
@@ -25,39 +37,84 @@ export class SessionCostAccess implements ReactiveController {
 
   get allowed(): boolean {
     return (
-      this.permitted &&
-      this.login === getConsoleAuthIdentity() &&
+      !!this.profile &&
+      (!this.scope ||
+        this.scope === currentConsoleSession()?.cache.scope.scope) &&
+      this.login === getConsoleReaderIdentity() &&
+      matchesConsoleReader(this.profile) &&
+      hasPermission(this.profile.permissions, 'view_cost') &&
       hasPermission(currentConsoleSession()?.permissions, 'view_cost')
     );
   }
 
   hostConnected(): void {
-    this.unsubscribe = onApiCachesInvalidated((reason) => {
-      this.permitted = false;
+    const stopProfile = onUserProfileRead((profile) => {
+      if (this.identity) this.apply(profile);
+    });
+    const stopReset = onApiCachesInvalidated((reason) => {
+      this.profile = undefined;
       this.host.requestUpdate();
       // The API drops its old profile and in-flight reads after notifying us.
       const generation = ++this.generation;
       if (reason === 'refresh' || this.identity)
         queueMicrotask(() => void this.verify(generation));
     });
+    this.unsubscribe = () => {
+      stopProfile();
+      stopReset();
+    };
     void this.verify(++this.generation);
   }
 
   hostDisconnected(): void {
     ++this.generation;
     this.unsubscribe?.();
-    this.permitted = false;
+    this.stopFrame?.();
+    this.profile = undefined;
+  }
+
+  /** Revalidate a mounted reader on its next update, never on a timer.
+   * Hosts share the API request. A failed read waits for later activity. */
+  hostUpdate(): void {
+    if (
+      !this.profile ||
+      Date.now() < this.recheckAfter ||
+      currentUserProfile() ||
+      this.login !== getConsoleReaderIdentity() ||
+      (this.scope && this.scope !== currentConsoleSession()?.cache.scope.scope)
+    )
+      return;
+    this.recheckAfter = Infinity;
+    void this.verify(++this.generation);
   }
 
   private async verify(generation: number): Promise<void> {
     if (
       generation !== this.generation ||
       !this.login ||
-      this.login !== getConsoleAuthIdentity()
+      this.login !== getConsoleReaderIdentity()
     )
       return;
     const profile = await getUserProfile().catch(() => null);
-    if (generation !== this.generation || !profile?.id) return;
+    if (generation !== this.generation) return;
+    if (!profile) {
+      this.recheckAfter = Date.now() + 1000;
+      return;
+    }
+    if (profile !== this.profile) this.apply(profile);
+  }
+
+  private apply(profile: UserProfile): void {
+    this.recheckAfter = 0;
+    this.stopFrame?.();
+    if (
+      !matchesConsoleReader(profile) ||
+      this.login !== getConsoleReaderIdentity()
+    ) {
+      this.profile = undefined;
+      this.host.requestUpdate();
+      return;
+    }
     const identity = JSON.stringify([
       profile.id,
       profile.account_id,
@@ -65,10 +122,10 @@ export class SessionCostAccess implements ReactiveController {
     ]);
     // Never redisplay the previous member's rows under a new profile.
     this.identity ??= identity;
-    this.permitted =
-      identity === this.identity &&
-      (profile.permissions == null || Array.isArray(profile.permissions)) &&
-      hasPermission(profile.permissions, 'view_cost');
+    const cache = currentConsoleSession()?.cache;
+    this.scope ??= cache?.scope.scope;
+    this.stopFrame = cache?.onDispose(() => this.host.requestUpdate());
+    this.profile = identity === this.identity ? profile : undefined;
     this.host.requestUpdate();
   }
 

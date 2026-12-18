@@ -1,4 +1,7 @@
-import { getConsoleAuthIdentity } from './utils/console-auth-identity';
+import {
+  getConsoleAuthIdentity,
+  getConsoleReaderIdentity,
+} from './utils/console-auth-identity';
 import { measureSession } from './utils/session-timing';
 import type { RunnerDiscoveryStatus } from './utils/discovery-freshness';
 import {
@@ -161,6 +164,25 @@ let userProfileCache: ProfileEntry | null = null;
 let userProfileInflight: Promise<UserProfile> | null = null;
 let userProfileEpoch = 0;
 let userProfileIdentity: string | null = null;
+const profileReaders = new Set<(profile: UserProfile) => void>();
+
+/** Observe accepted profile replies without starting another read or retry. */
+export function onUserProfileRead(
+  reader: (profile: UserProfile) => void
+): () => void {
+  profileReaders.add(reader);
+  return () => profileReaders.delete(reader);
+}
+
+/** Only the current login's unexpired result can update a mounted reader. */
+export function currentUserProfile(): UserProfile | null {
+  return userProfileCache &&
+    userProfileCache.expiresAt > Date.now() &&
+    userProfileIdentity &&
+    userProfileIdentity === getConsoleReaderIdentity()
+    ? userProfileCache.data
+    : null;
+}
 
 /**
  * GETs that are in the air right now, keyed by URL.
@@ -5115,7 +5137,7 @@ export async function deleteAvatar(): Promise<AvatarResponse> {
 // Account
 export async function getUserProfile(): Promise<UserProfile> {
   // A second tab may have switched memberships before its storage event.
-  const identity = getConsoleAuthIdentity();
+  const identity = getConsoleReaderIdentity();
   if (identity !== userProfileIdentity) {
     if (userProfileCache || userProfileInflight) invalidateUserProfileCache();
     userProfileIdentity = identity;
@@ -5129,6 +5151,7 @@ export async function getUserProfile(): Promise<UserProfile> {
   }
 
   const epoch = userProfileEpoch;
+  const readers = [...profileReaders];
   userProfileInflight = (async () => {
     try {
       const response = await fetchWithAuth(REST_API_PREFIX + '/auth/users/me');
@@ -5136,11 +5159,17 @@ export async function getUserProfile(): Promise<UserProfile> {
         throw new ApiError('Failed to fetch user profile', response.status);
       }
       const data = (await response.json()) as UserProfile;
-      if (epoch === userProfileEpoch) {
+      if (
+        epoch === userProfileEpoch &&
+        identity === getConsoleReaderIdentity()
+      ) {
         userProfileCache = {
           data,
           expiresAt: Date.now() + USER_PROFILE_CACHE_TTL_MS,
         };
+        for (const reader of readers) {
+          if (profileReaders.has(reader)) reader(data);
+        }
       }
       return data;
     } finally {
@@ -5185,7 +5214,7 @@ function takeBootAccount(): AccountOrganization | undefined {
     userProfileCache &&
     userProfileCache.expiresAt > Date.now() &&
     userProfileIdentity &&
-    userProfileIdentity === getConsoleAuthIdentity()
+    userProfileIdentity === getConsoleReaderIdentity()
   )
     return first.details;
 }
