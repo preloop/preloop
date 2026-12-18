@@ -98683,7 +98683,135 @@ components:
       - effective_requests
       title: ReviewTimings
       description: Recorded durations in seconds; absent observations remain null.
-    ReviewedBulk:
+    ReviewedAssignmentInput:
+      properties:
+        mode:
+          type: string
+          enum:
+          - unassigned
+          - owner
+          - member
+          - service
+          title: Mode
+        expected_assignment_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Assignment Id
+          description: Send null only for a caller with no assignment.
+        expected_grant_revision:
+          type: string
+          format: uuid
+          title: Expected Grant Revision
+        user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: User Id
+        token:
+          anyOf:
+          - type: string
+            format: password
+            writeOnly: true
+          - type: 'null'
+          title: Token
+      additionalProperties: false
+      type: object
+      required:
+      - mode
+      - expected_assignment_id
+      - expected_grant_revision
+      title: ReviewedAssignmentInput
+      description: Match both the server revision and the caller's previous assignment.
+    ReviewedMCPServerUpdate:
+      properties:
+        agent_key_header:
+          type: string
+          maxLength: 128
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]*$
+          title: Agent Key Header
+          description: Dedicated keys on OAuth servers use Bearer for Authorization
+            or the raw key for a custom header.
+          default: Authorization
+        connection_mode:
+          type: string
+          enum:
+          - shared
+          - per_member
+          title: Connection Mode
+          default: shared
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+          description: User-defined name for this MCP server
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+          description: URL of the external MCP server
+        transport:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Transport
+          description: 'Transport protocol (default: http-streaming)'
+          default: http-streaming
+        auth_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Auth Type
+          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'''
+          default: none
+        auth_config:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Auth Config
+          description: 'JSON configuration for authentication. Secret values are write-only:
+            responses return them as ''***REDACTED***''. Sending that marker (or {"redacted":
+            true}) keeps the stored value.'
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+          description: 'Server status: ''active'', ''error'', ''disabled'''
+          default: active
+        tool_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Prefix
+          description: Optional explicit prefix. When set, this server's tools are
+            exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
+            Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
+            null or an empty string to clear.
+        expected_grant_revision:
+          type: string
+          format: uuid
+          title: Expected Grant Revision
+        expected_connection_review:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Expected Connection Review
+          description: Digest from mode-change, required to switch modes or reset
+            individual grants.
+      additionalProperties: false
+      type: object
+      required:
+      - expected_grant_revision
+      title: ReviewedMCPServerUpdate
+      description: Match the server revision and review any reset of individual access.
+    ReviewedRule:
       properties:
         decisions:
           items:
@@ -98695,11 +98823,32 @@ components:
       additionalProperties: false
       type: object
       required:
-      - decisions
-      title: ReviewedBulk
-      description: Never infer selected identities or hashes from filters at write
-        time.
-    ReviewedInvitationCreate:
+      - id
+      - priority
+      - action
+      - condition_expression
+      - condition_type
+      - is_enabled
+      title: ReviewedRule
+      description: The rule or insertion anchor seen in the editor's tool inventory.
+    ReviewedServiceStart:
+      properties:
+        expected_assignment_id:
+          type: string
+          format: uuid
+          title: Expected Assignment Id
+        expected_grant_revision:
+          type: string
+          format: uuid
+          title: Expected Grant Revision
+      additionalProperties: false
+      type: object
+      required:
+      - expected_assignment_id
+      - expected_grant_revision
+      title: ReviewedServiceStart
+      description: Start sign-in for the specific OAuth assignment just reviewed.
+    ReviewedTarget:
       properties:
         email:
           type: string

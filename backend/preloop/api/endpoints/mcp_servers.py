@@ -1251,51 +1251,18 @@ def _unregister_proxied_tools(
         409: {"description": "Stale settings, missing review or update conflict."}
     },
 )
-@permission_checked
-def update_reviewed_mcp_server(
+@require_permission("edit_mcp_servers")
+async def update_reviewed_mcp_server(
     server_id: UUID,
     server_update: ReviewedMCPServerUpdate,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> MCPServerResponse:
     """Save only against the reviewed configuration and affected callers."""
-    # Keep the stricter body intact and enter the same decorated operation.
-    updated: MCPServerResponse = update_mcp_server(
-        server_id=server_id,
-        server_update=server_update,
-        current_user=current_user,
-        db=db,
-    )
-    return updated
+    from .upstream_connections import interactive
 
-
-def _lock_server_for_edit(
-    db: Session, current_user: User, server_id: UUID
-) -> MCPServer:
-    """Recheck membership and edit authority against the current locked owner."""
-    permission = "edit_mcp_servers"
-    ensure_permission_in_oss(db, current_user, permission, server_id=server_id)
-    server = crud_mcp_server.get(
-        db, id=server_id, account_id=str(current_user.account_id), for_update=True
-    )
-    if server is None:
-        raise HTTPException(404, "MCP server not found or access denied")
-    try:
-        upstream_connections.member(db, server, current_user.id)
-    except upstream_connections.ConnectionUnavailableError:
-        raise HTTPException(403, "Member unavailable.") from None
-
-    # The initial permission check can precede a concurrent reassignment.
-    owned = server.owner_user_id == current_user.id
-    if not _rbac_checks_enabled():
-        ensure_permission_in_oss(
-            db, current_user, permission, server_id=server_id if owned else None
-        )
-    elif not user_holds_permission(db, current_user, permission) and not (
-        owned and user_holds_permission(db, current_user, "manage_own_mcp_servers")
-    ):
-        raise HTTPException(403, "Server edit permission required")
-    return server
+    interactive(current_user)
+    return await _update_mcp_server(server_id, server_update, current_user, db)
 
 
 @router.put("/mcp-servers/{server_id}", response_model=MCPServerResponse)
@@ -1321,6 +1288,16 @@ def update_mcp_server(
     Raises:
         HTTPException: If server not found or update fails
     """
+    return await _update_mcp_server(server_id, server_update, current_user, db)
+
+
+async def _update_mcp_server(
+    server_id: UUID,
+    server_update: MCPServerUpdate,
+    current_user: User,
+    db: Session,
+) -> MCPServerResponse:
+    """Authorize and check the locked server before changing its configuration."""
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
     )
@@ -1332,9 +1309,10 @@ def update_mcp_server(
         db, id=server_id, account_id=str(current_user.account_id), for_update=True
     )
 
-        interactive(current_user)
-    server = _lock_server_for_edit(db, current_user, server_id)
-    if reviewed and not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server]):
+    reviewed = isinstance(server_update, ReviewedMCPServerUpdate)
+    if not server or (
+        reviewed and not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server])
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found or access denied",
@@ -1730,6 +1708,8 @@ def mint_authorize_token(
     permission: str,
     connection_id: UUID | None = None,
     assignment_id: UUID | None = None,
+    *,
+    grant_revision: UUID | None = None,
 ) -> dict[str, str]:
     """Bind the browser exchange to the authorized credential scope."""
     from datetime import timedelta
@@ -1747,6 +1727,7 @@ def mint_authorize_token(
             "permission": permission,
             **({"connection_id": str(connection_id)} if connection_id else {}),
             **({"assignment_id": str(assignment_id)} if assignment_id else {}),
+            **({"grant_revision": str(grant_revision)} if grant_revision else {}),
         },
         expires_delta=timedelta(seconds=MCP_OAUTH_AUTHORIZE_TTL_SECONDS),
         auth_generation=user_auth_generation(current_user),
@@ -1929,6 +1910,7 @@ async def mcp_server_oauth_authorize(
                     current_user.id,
                     service_id,
                     assignment_id=payload.get("assignment_id"),
+                    expected_grant_revision=grant_revision,
                 )
             )
         else:

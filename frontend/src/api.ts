@@ -9396,6 +9396,7 @@ export async function createMCPServer(
 ): Promise<any> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-servers', {
     method: 'POST',
+    noReplay: true,
     retryAuth: false,
     isCurrent,
     headers: { 'Content-Type': 'application/json' },
@@ -9432,16 +9433,25 @@ export class ConnectionReviewUnavailable extends Error {}
 export async function updateMCPServer(
   serverId: string,
   server: any,
-  isCurrent?: () => boolean
+  isCurrent?: () => boolean,
+  impact?: { revision: string; signal: AbortSignal }
 ): Promise<any> {
+  if (impact && (!impact.revision || !server.expected_grant_revision))
+    throw new ConnectionReviewUnavailable();
   const reviewed =
     'expected_grant_revision' in server ||
     'expected_connection_review' in server;
+  const query = impact
+    ? '?impact_revision=' + encodeURIComponent(impact.revision)
+    : '';
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/mcp-servers/${serverId}${reviewed ? '/reviewed' : ''}`,
+    `${REST_API_PREFIX}/mcp-servers/${serverId}${reviewed ? '/reviewed' : ''}${query}`,
     {
       method: 'PUT',
+      signal: impact?.signal,
+      noReplay: true,
       retryAuth: false,
+      ...(reviewed ? { redirect: 'error' } : {}),
       isCurrent,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(server),

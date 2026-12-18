@@ -28,6 +28,7 @@ import {
   settleConsoleSession,
 } from '../../console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
+import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
 
 describe('ToolsView (approvals + conditions)', () => {
   let fetchStub: sinon.SinonStub;
@@ -5504,6 +5505,47 @@ describe('ToolsView upstream OAuth lifecycle', () => {
       ).to.equal(state !== 'disconnected');
     });
   }
+
+  it('checks Classic server status against the same shared revision before disabling', async () => {
+    const { el } = await view('connected');
+    const saved = {
+      ...server,
+      connection_mode: 'shared',
+      grant_revision: 'reviewed',
+    };
+    Object.assign(el, { mcpServers: [saved] });
+    const path = '/api/v1/mcp-servers/' + server.id;
+    const read = fetchStub.withArgs(path);
+    read
+      .onFirstCall()
+      .resolves(Response.json({ ...saved, grant_revision: 'other' }));
+    read.onSecondCall().resolves(Response.json(saved));
+    const write = fetchStub.withArgs(path + '/reviewed');
+    write.resolves(
+      Response.json({ ...saved, grant_revision: 'updated', status: 'disabled' })
+    );
+    const disable = () =>
+      el['_handleToggleMCPServer'](
+        new CustomEvent('toggle', { detail: { id: server.id, enabled: false } })
+      );
+    try {
+      await disable();
+      expect(write.called).to.be.false;
+      const change = disable();
+      expect(await answerConfirmDialog(true)).to.contain('Disable server');
+      await change;
+      expect(write.calledOnce).to.be.true;
+      expect(JSON.parse(write.firstCall.args[1].body)).to.deep.equal({
+        status: 'disabled',
+        expected_grant_revision: 'reviewed',
+      });
+      expect(
+        fetchStub.getCalls().filter((call) => call.args[1]?.method === 'PUT')
+      ).to.have.length(1);
+    } finally {
+      resetConfirmDialogForTests();
+    }
+  });
 
   it('disconnects through the API and renders the returned state', async () => {
     const { el, editor } = await view('connected');

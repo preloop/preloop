@@ -1,7 +1,9 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { ConsoleReadCache } from '../console-read-cache';
-import { setConsoleSession } from '../console-session';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../utils/console-preferences';
 import { UpstreamConnections } from './upstream-connections';
 import './upstream-connections';
 import { answerConfirmDialog } from '../utils/test-confirm-dialog';
@@ -432,7 +434,12 @@ describe('Your connections', () => {
         if (init?.method === 'POST') return new Response(null, { status: 403 });
         if (String(url).endsWith('/members')) return Response.json([]);
         if (String(url).includes('/assignments/'))
-          return Response.json({ id: 'binding', mode: 'service', ...failed });
+          return Response.json({
+            id: 'binding',
+            mode: 'service',
+            credential_kind: 'oauth',
+            ...failed,
+          });
         return Response.json([
           {
             server_id: 'example',
@@ -734,6 +741,7 @@ describe('Your connections', () => {
 describe('Machine connection choices', () => {
   afterEach(() => {
     resetConfirmDialogForTests();
+    resetConsolePreferencesForTest();
     sinon.restore();
     localStorage.clear();
   });
@@ -773,6 +781,13 @@ describe('Machine connection choices', () => {
     };
     const fetch = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
       if (init?.method === 'PUT') {
+        if (
+          ['legacy', 'stale'].includes(afterPut) &&
+          String(url).endsWith('/reviewed')
+        )
+          return new Response('Do not display this', {
+            status: afterPut === 'legacy' ? 404 : 409,
+          });
         if (afterPut === 'refused')
           return Response.json(
             { detail: { code: 'step_up_required' } },
@@ -792,11 +807,14 @@ describe('Machine connection choices', () => {
         }
         return new Response(null, {
           status: 204,
-          headers: { 'X-Assignment-Id': 'fresh' },
+          headers:
+            afterPut === 'no-receipt' ? {} : { 'X-Assignment-Id': 'fresh' },
         });
       }
       if (init?.method === 'POST') {
         if (String(url).endsWith('/authorize-token')) {
+          if (afterPut === 'missing-start')
+            return new Response(null, { status: 404 });
           if (afterPut === 'switched') machine.credential_kind = 'key';
           return Response.json({ authorize_token: 'synthetic' });
         }
@@ -883,7 +901,7 @@ describe('Machine connection choices', () => {
         .filter((c) => ['PUT', 'POST'].includes(c.args[1]?.method || ''));
       expect(writes).to.have.length(1);
       expect(String(writes[0].args[0])).to.include(
-        '/assignments/' + kind + '/worker'
+        '/assignments/' + kind + '/worker/reviewed'
       );
       expect(JSON.parse(writes[0].args[1]!.body as string)).to.deep.equal({
         mode: 'service',
@@ -940,8 +958,13 @@ describe('Machine connection choices', () => {
       expected_grant_revision: 'server-generation',
       token: null,
     });
+    expect(JSON.parse(String(writes[1].args[1]?.body))).to.deep.equal({
+      expected_assignment_id: 'fresh',
+      expected_grant_revision: 'server-generation',
+    });
+    expect(writes[1].args[1]?.redirect).to.equal('error');
     expect(String(writes[1].args[0])).to.include(
-      '/assignments/agent/worker/authorize-token'
+      '/assignments/agent/worker/reviewed/authorize-token'
     );
   });
 
@@ -1003,7 +1026,9 @@ describe('Machine connection choices', () => {
       const request = fetch
         .getCalls()
         .find((c) => c.args[1]?.method === 'PUT')!;
-      expect(String(request.args[0])).to.include('/assignments/agent/worker');
+      expect(String(request.args[0])).to.include(
+        '/assignments/agent/worker/reviewed'
+      );
       expect(JSON.parse(request.args[1]!.body as string)).to.deep.equal({
         mode: 'service',
         user_id: null,
@@ -1087,6 +1112,7 @@ describe('Machine connection choices', () => {
       fetch.getCalls().some((c) => c.args[1]?.method === 'PUT')
     );
     const req = fetch.getCalls().find((c) => c.args[1]?.method === 'PUT')!;
+    expect(String(req.args[0])).to.match(/worker\/reviewed$/);
     expect(JSON.parse(req.args[1].body)).to.eql({
       mode: 'unassigned',
       expected_assignment_id: 'binding',
@@ -1094,7 +1120,13 @@ describe('Machine connection choices', () => {
     });
   });
 
-  for (const outcome of ['refused', 'swapped', 'switched']) {
+  for (const outcome of [
+    'refused',
+    'swapped',
+    'switched',
+    'no-receipt',
+    'missing-start',
+  ]) {
     it(`stops sign-in on a ${outcome} binding without replaying the assignment`, async () => {
       const { root, fetch, redirect } = await load(
         'connected',
@@ -1117,8 +1149,14 @@ describe('Machine connection choices', () => {
         .getCalls()
         .filter((c) => c.args[1]?.method !== 'GET');
       expect(writes.map((c) => c.args[1]?.method)).to.deep.equal(
-        outcome === 'switched' ? ['PUT', 'POST'] : ['PUT']
+        ['switched', 'missing-start'].includes(outcome)
+          ? ['PUT', 'POST']
+          : ['PUT']
       );
+      if (outcome === 'missing-start')
+        expect(root.textContent).to.contain('choose Sign in');
+      if (outcome === 'no-receipt')
+        expect(root.textContent).to.contain('Could not verify');
       expect(JSON.parse(String(writes[0].args[1]?.body))).to.include({
         expected_assignment_id: 'binding',
         expected_grant_revision: 'server-generation',
@@ -1126,6 +1164,29 @@ describe('Machine connection choices', () => {
       });
     });
   }
+
+  it('refuses an older sign-in handler without replacing the assignment', async () => {
+    const { root, fetch, redirect } = await load(
+      'disconnected',
+      'service',
+      false,
+      'oauth',
+      '',
+      'oauth',
+      'agent',
+      'missing-start'
+    );
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    const writes = fetch.getCalls().filter((c) => c.args[1]?.method !== 'GET');
+    expect(writes).to.have.length(1);
+    expect(writes[0].args[1]?.method).to.equal('POST');
+    expect(String(writes[0].args[0])).to.match(
+      /worker\/reviewed\/authorize-token$/
+    );
+    expect(redirect.called).to.be.false;
+    expect(root.textContent).to.contain('updated console');
+  });
 
   it('keeps an explicit second member and never submits the previous key', async () => {
     const { root, fetch, redirect } = await load(
@@ -1153,6 +1214,7 @@ describe('Machine connection choices', () => {
     await waitUntil(() => !root.querySelector('form'));
     const writes = fetch.getCalls().filter((c) => c.args[1]?.method !== 'GET');
     expect(writes.map((c) => c.args[1]?.method)).to.deep.equal(['PUT']);
+    expect(String(writes[0].args[0])).to.match(/worker\/reviewed$/);
     expect(JSON.parse(String(writes[0].args[1]?.body))).to.deep.equal({
       mode: 'member',
       user_id: 'second',
@@ -1185,6 +1247,78 @@ describe('Machine connection choices', () => {
     });
   }
 
+  for (const [kind, preference, outcome] of [
+    ['agent', 'unset', 'legacy'],
+    ['key', 'off', 'legacy'],
+    ['agent', 'on', 'legacy'],
+    ['key', 'on', 'legacy'],
+    ['agent', 'off', 'stale'],
+    ['key', 'on', 'stale'],
+  ]) {
+    it(`keeps the ${kind} review without fallback (${preference}, ${outcome})`, async () => {
+      if (preference !== 'unset') setNewConsoleForTest(preference === 'on');
+      const { root, fetch, redirect } = await load(
+        'connected',
+        'service',
+        false,
+        'oauth',
+        '',
+        'key',
+        kind,
+        outcome
+      );
+      root.querySelector<HTMLElement>('sl-button')!.click();
+      await waitUntil(() => !!root.querySelector('input[name=token]'));
+      const input = root.querySelector<HTMLInputElement>('input[name=token]')!;
+      input.value = 'discarded';
+      root.querySelector('form')!.requestSubmit();
+      await waitUntil(
+        () =>
+          !root.querySelector('sl-button[loading]') &&
+          fetch.getCalls().some((c) => c.args[1]?.method === 'PUT')
+      );
+      const writes = fetch
+        .getCalls()
+        .filter((c) => c.args[1]?.method !== 'GET');
+      expect(writes).to.have.length(1);
+      expect(String(writes[0].args[0])).to.equal(
+        `/api/v1/upstream-connections/example/assignments/${kind}/worker/reviewed`
+      );
+      expect(writes[0].args[1]?.redirect).to.equal('error');
+      expect(input.value).to.equal('');
+      expect(redirect.called).to.be.false;
+      expect(root.textContent)
+        .to.contain('Refresh')
+        .and.not.contain('Do not display');
+      expect(root.querySelector<HTMLInputElement>('input[value=key]')?.checked)
+        .to.be.true;
+      root.querySelector<HTMLButtonElement>('button')!.click();
+      await waitUntil(() => !root.querySelector('[role=alert]'));
+      expect(
+        fetch.getCalls().filter((c) => c.args[1]?.method !== 'GET')
+      ).to.have.length(1);
+    });
+  }
+
+  it('requires a current source-key check before a dedicated retry', async () => {
+    const { panel, root, fetch } = await load(
+      'disconnected',
+      'service',
+      false,
+      'oauth',
+      '',
+      'oauth',
+      'key'
+    );
+    panel.sourceKey = 'worker';
+    await panel.updateComplete;
+    await waitUntil(() => !!root.querySelector('sl-button'));
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
+      .true;
+  });
+
   it('does not send a key to an older assignment handler', async () => {
     const { root, fetch } = await load(
       'disconnected',
@@ -1203,6 +1337,9 @@ describe('Machine connection choices', () => {
     key.click();
     expect(root.textContent).to.contain('Update the server');
     expect(root.querySelector('input[name="token"]')).to.be.null;
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('Refresh');
     expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
       .true;
   });
