@@ -8,9 +8,9 @@ they are hunting for in their own agent transcripts, which is the last kind of
 string that should be sitting in a log file. A body costs a caller nothing and
 keeps it out.
 
-Session reads require ``view_runtime_sessions``. The finder also checks
-``search_session_content`` before searching text, so a caller can still
-look up session identities when content search is unavailable.
+Session reads require ``view_runtime_sessions``. Ranked search and similarity
+also require ``search_session_content``. The finder keeps identity lookup
+available when the caller cannot search content.
 
 The semantic half embeds the query, which spends money under the account's own
 opt in and daily cap. It is still one route and one body: a mode the account
@@ -23,7 +23,7 @@ session id the caller already has, so nothing an operator typed can end up in
 an access log, and a list that depends only on a path is one a browser may
 cache and revisit.
 
-Every call writes one audit row (#688). A content search is a read across
+Each ranked search writes one audit row (#688). A content search is a read across
 every captured prompt, response and tool call the account holds, which is the
 broadest read the product offers, and the record of who ran it is what makes
 the feature answerable to whoever is asked whether anyone grepped the
@@ -41,7 +41,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.api.auth.permissions import has_permission
 from preloop.api.common import get_account_for_user
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models.crud import crud_runtime_session
@@ -52,7 +51,6 @@ from preloop.models.crud.session_search_document import (
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
-from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.schemas.session_search import (
     SessionSearchRequest,
     SessionSearchResponse,
@@ -67,6 +65,7 @@ from preloop.schemas.gateway_usage import AccountRuntimeSessionListResponse
 from preloop.schemas.session_find import SessionFindRequest
 from preloop.services.session_find import find_sessions
 from preloop.services.runtime_session_visibility import (
+    can_search_session_content,
     project_session_list,
     require_session_reader,
 )
@@ -81,6 +80,17 @@ from preloop.services.member_scope import (
 from preloop.utils.permissions import require_permission
 
 router = APIRouter()
+
+
+def _require_content_reader(db: Session, user: User, response: Response) -> bool:
+    """Require both grants before ranking and return the separate cost decision."""
+    can_view_cost = require_session_reader(db, user, response)
+    if not can_search_session_content(db, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient permissions. Required: search_session_content",
+        )
+    return can_view_cost
 
 
 @router.post(
@@ -127,7 +137,7 @@ async def search_runtime_sessions(
                 db,
                 account_id=account.id,
                 request=payload,
-                withhold_gateway_cost=not require_session_reader(
+                withhold_gateway_cost=not _require_content_reader(
                     db, current_user, response
                 ),
             ),
@@ -217,7 +227,7 @@ async def similar_runtime_sessions(
             max_matches_per_session=max_matches_per_session,
             window_days=window_days,
             include_match_text=include_match_text,
-            withhold_gateway_cost=not require_session_reader(
+            withhold_gateway_cost=not _require_content_reader(
                 db, current_user, response
             ),
         )
@@ -261,14 +271,8 @@ def find_runtime_sessions(
     if payload.sort == "cost" and not can_view_cost:
         payload = payload.model_copy(update={"sort": "last_activity"})
     owner = own_work_user_id(db, current_user)
-    permission = "search_session_content"
-    can_search_content = (
-        bool(payload.query.strip())
-        and has_permission(current_user, permission, db)
-        and authorize(
-            AuthorizationContext(account_id=account.id, db=db, user=current_user),
-            permission,
-        ).allowed
+    can_search_content = bool(payload.query.strip()) and can_search_session_content(
+        db, current_user
     )
     found = find_sessions(
         db,
