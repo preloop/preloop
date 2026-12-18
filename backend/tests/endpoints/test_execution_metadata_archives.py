@@ -23,9 +23,11 @@ from preloop.api.endpoints import (
     websockets,
 )
 from preloop.models import models
-from preloop.models.crud import crud_flow_execution
+from preloop.models.crud import crud_account, crud_flow_execution
+from preloop.models.crud.base import CRUDBase
 from preloop.models.schemas.approval_request import ApprovalRequestResponse
-from preloop.services import approval_attribution, dynamic_fastmcp_http
+from preloop.schemas.auth import TokenData
+from preloop.services import approval_attribution, db_executor, dynamic_fastmcp_http
 
 
 @pytest.fixture
@@ -349,14 +351,41 @@ def test_session_attach_preserves_visibility_without_archives(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["ok", "missing", "foreign"])
+@pytest.mark.parametrize("case", ["ok", "missing", "foreign", "inactive"])
 async def test_legacy_websocket_preserves_denials_without_archives(
-    db_session: Session, archived_world: SimpleNamespace, case: str
+    db_session: Session, test_viewer_user: models.User, case: str
 ) -> None:
-    world = archived_world
-    user = SimpleNamespace(**vars(world.user))
+    """Only an active viewer may receive the archived run's lifecycle snapshot."""
+    user = test_viewer_user
+    account_id = user.account_id
     if case == "foreign":
-        user.account_id = uuid4()
+        account_id = crud_account.create(
+            db_session, obj_in={"organization_name": "Other"}, commit=False
+        ).id
+    flow = CRUDBase(models.Flow).create(
+        db_session,
+        obj_in={
+            "account_id": account_id,
+            "name": "Example",
+            "prompt_template": "Example",
+            "agent_config": {},
+        },
+        commit=False,
+    )
+    execution = CRUDBase(models.FlowExecution).create(
+        db_session,
+        obj_in={
+            "flow_id": flow.id,
+            "status": "SUCCEEDED",
+            "workspace_snapshot": b"archive" * 150000,
+            "evidence_archive": b"evidence" * 150000,
+        },
+        commit=False,
+    )
+    db_session.expunge_all()
+    if case == "inactive":
+        user.is_active = False
+    claims = TokenData(sub=str(user.id), gen=user.auth_generation)
     socket = SimpleNamespace(
         accept=AsyncMock(),
         scope={"state": {"user": user}},
@@ -379,21 +408,35 @@ async def test_legacy_websocket_preserves_denials_without_archives(
         close=AsyncMock(),
     )
     with (
+        patch.object(user, "_auth_token_data", claims, create=True),
         patch.object(websockets, "run_db_async", run),
+        patch.object(db_executor, "run_db_async", run),
         patch.object(websockets, "EventBus", return_value=bus),
         captured_sql(db_session) as statements,
     ):
         await websockets.flow_execution_websocket(
-            socket, uuid4() if case == "missing" else world.executions[0]
+            socket, uuid4() if case == "missing" else execution.id
         )
-    if case != "ok":
+    if case == "ok":
+        connected, snapshot = [
+            call.args[0] for call in socket.send_json.await_args_list
+        ]
+        assert connected["type"] == "connected"
+        assert snapshot["type"] == "snapshot"
+        assert snapshot["execution_id"] == str(execution.id)
+        assert snapshot["flow_id"] == str(flow.id)
+        assert snapshot["status"] == "SUCCEEDED"
+        socket.close.assert_awaited_once_with()
+    else:
         assert socket.send_json.call_args.args[0] == {
             "error": "Execution not found"
-            if case == "missing"
+            if case in {"missing", "inactive"}
             else "Unauthorized - you do not have access to this flow execution"
         }
         socket.close.assert_called_once_with(code=1008)
+        bus.connect.assert_not_awaited()
     assert all("workspace_snapshot" not in sql for sql in statements)
+    assert all("evidence_archive" not in sql for sql in statements)
 
 
 @pytest.mark.parametrize("managed", [False, True])
