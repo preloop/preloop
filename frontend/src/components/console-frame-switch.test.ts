@@ -256,6 +256,22 @@ describe('console-frame-switch', () => {
     expect(writes).to.equal(before);
   });
 
+  it('withdraws a warning invalidated by a sibling tab', async () => {
+    const item = await fixture<ConsoleFrameSwitch>(
+      html`<console-frame-switch></console-frame-switch>`
+    );
+    await turnOn(item);
+    const before = writes;
+    item.click();
+    await waitUntil(() => dialog()?.open);
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'preloop.console.changed' })
+    );
+    await waitUntil(() => !dialog()?.open);
+    expect(writes).to.equal(before);
+    expect(isNewConsole()).to.be.true;
+  });
+
   it('drops the question when the switch is removed', async () => {
     const item = await fixture<ConsoleFrameSwitch>(
       html`<console-frame-switch></console-frame-switch>`

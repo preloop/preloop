@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import {
+  CONSOLE_INVALIDATION_KEY,
   consoleSwitchState,
   getConsolePreferences,
   isNewConsole,
@@ -82,7 +83,7 @@ export class ConsoleFrameSwitch extends LitElement {
   private selectFrame = async (): Promise<void> => {
     if (this.asking || consoleSwitchState() !== 'ready') return;
     const on = !isNewConsole();
-    const { scope, revision, impersonating } = getConsolePreferences();
+    const { scope, impersonating } = getConsolePreferences();
     this.dispatchEvent(
       new CustomEvent('console-frame-select', { bubbles: true, composed: true })
     );
@@ -93,12 +94,15 @@ export class ConsoleFrameSwitch extends LitElement {
       // The shell announces a successful switch in its live region.
       await setNewConsole(on);
     } catch {
-      if (scope !== getConsolePreferences().scope) return;
+      const { revision, scope: currentScope } = getConsolePreferences();
+      if (!this.isConnected || scope !== currentScope) return;
       showToast('Could not save your view.', 'warning', {
         label: 'Retry',
         onClick: () => {
           if (
+            this.isConnected &&
             scope === getConsolePreferences().scope &&
+            impersonating === getConsolePreferences().impersonating &&
             revision === getConsolePreferences().revision &&
             on !== isNewConsole()
           )
@@ -126,6 +130,13 @@ export class ConsoleFrameSwitch extends LitElement {
       );
     };
     const stale = new AbortController();
+    window.addEventListener(
+      'storage',
+      (event) => {
+        if (event.key === CONSOLE_INVALIDATION_KEY) stale.abort();
+      },
+      { signal: stale.signal }
+    );
     const unsubscribe = subscribeConsolePreferences(() => {
       if (!matches()) stale.abort();
     });
@@ -152,6 +163,7 @@ export class ConsoleFrameSwitch extends LitElement {
       return confirmed && !stale.signal.aborted && matches();
     } finally {
       unsubscribe();
+      stale.abort();
       this.asking = false;
       if (this.lifetime === stale) this.lifetime = undefined;
     }

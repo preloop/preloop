@@ -48,6 +48,9 @@ describe('console-shell frame flip on Home', () => {
   });
 
   for (const [path, tag] of [
+    ['map', 'home-map'],
+    ['delivery', 'delivery-definition-view'],
+    ['sessions/sample', 'session-case-view'],
     ['start', 'start-view'],
     ['plan', 'rollout-plan'],
     ['people/roles', 'roles-view'],
@@ -67,6 +70,15 @@ describe('console-shell frame flip on Home', () => {
       }
     );
   }
+
+  it('replaces a failed Briefing with Classic Overview', () => {
+    const element = shell('/console', 'console-route-skeleton');
+    element._newFrame = true;
+    setNewConsoleForTest(false);
+    element._handlePreferencesChanged();
+    expect(render.calledOnceWith('/console', { history: 'replace' })).to.be
+      .true;
+  });
 
   it('keeps an ordinary page mounted', () => {
     const element = shell('/console/flows', 'flows-view');

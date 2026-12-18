@@ -15,6 +15,7 @@ import {
   consoleSwitchState,
   getConsolePreferences,
   resetConsolePreferencesForTest,
+  setNewConsole,
 } from '../utils/console-preferences';
 import { beginOverviewShell } from '../utils/overview-bootstrap';
 import { AppHeader } from './app-header';
@@ -81,7 +82,11 @@ describe('console entry with the prerendered landing page', () => {
       if (path.endsWith('/auth/refresh')) return refresh();
       if (path.endsWith('/features'))
         return Response.json({ features: { policies_console: true } });
-      if (path.endsWith('/console/me')) return choice();
+      if (path.endsWith('/console/me')) {
+        if (init?.method === 'PATCH')
+          modern = JSON.parse(String(init.body)).new_console ?? modern;
+        return choice();
+      }
       if (path.endsWith('/console/navigation'))
         return Response.json({
           scope: 'scope',
@@ -93,6 +98,8 @@ describe('console entry with the prerendered landing page', () => {
       if (path.endsWith('/overview/shell')) return new Response(overview);
       if (path.endsWith('/console/inbox'))
         return Response.json({ scope: 'scope', items: [], next_cursor: null });
+      if (path.endsWith('/delivery/definition'))
+        return new Response(null, { status: 503 });
       return new Response(null, { status: 404 });
     });
   });
@@ -454,6 +461,113 @@ describe('console entry with the prerendered landing page', () => {
       );
       expect(requests.some((url) => /policies|tool-access-rules/.test(url))).to
         .be.false;
+    });
+  }
+
+  it('leaves a failed Delivery read without loading Briefing or retaining Retry', async () => {
+    const briefing = sinon.stub(consoleRouteLoaders, 'briefing-view').rejects();
+    await enter('/console/delivery?range=7d#preview');
+    const delivery = shell()!.querySelector('delivery-definition-view')!;
+    await waitUntil(() => delivery.shadowRoot?.textContent?.includes('Retry'));
+    const retry = delivery.shadowRoot!.querySelector('button')!;
+    expect(await setNewConsole(false)).to.be.true;
+    await waitUntil(() => shell()?.querySelector('dashboard-view'));
+    expect(delivery.isConnected || briefing.called).to.be.false;
+    expect(location.pathname + location.search + location.hash).to.equal(
+      '/console?range=7d#preview'
+    );
+    expect(attempts('PATCH /api/v1/console/me')).to.equal(1);
+    retry.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      attempts('GET /api/v1/console/briefing/delivery/definition')
+    ).to.equal(1);
+  });
+
+  it('resolves a sibling opt-out before opening another New page', async () => {
+    await enter('/console/delivery');
+    modern = false;
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'preloop.console.changed' })
+    );
+    expect(shell()!.querySelector('delivery-definition-view')).to.exist;
+    await router.render('/console/map?view=table#node', { history: 'push' });
+    expect(shell()!.querySelector('dashboard-view')).to.exist;
+    expect(location.pathname + location.search + location.hash).to.equal(
+      '/console?view=table#node'
+    );
+    expect(attempts('GET /api/v1/console/map')).to.equal(0);
+    expect(attempts('PATCH /api/v1/console/me')).to.equal(0);
+  });
+
+  it('keeps unsaved delivery rules and sends nothing on Stay', async () => {
+    (window.fetch as sinon.SinonStub)
+      .withArgs(sinon.match(/\/delivery\/definition\?/))
+      .resolves(
+        Response.json({
+          scope: 'scope',
+          revision: 1,
+          can_manage: true,
+          available: ['merge'],
+          rules: [{ kind: 'merge', label: 'All requests', available: true }],
+          result: {
+            headline: 1,
+            coverage: {},
+            details: { counts: {} },
+            items: [],
+          },
+        })
+      );
+    await enter('/console/delivery');
+    const root = shell()!.querySelector(
+      'delivery-definition-view'
+    )!.shadowRoot!;
+    const remove = () =>
+      root.querySelector<HTMLButtonElement>('[aria-label^="Remove "]');
+    await waitUntil(remove);
+    remove()!.click();
+    await waitUntil(() => root.textContent?.includes('Unsaved rules'));
+    const leaving = setNewConsole(false);
+    const stay = () =>
+      root
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector<HTMLElement>('.cancel');
+    await waitUntil(stay);
+    stay()!.click();
+    expect(await leaving).to.be.false;
+    expect(location.pathname).to.equal('/console/delivery');
+    expect(root.textContent).to.contain('Unsaved rules');
+    expect(attempts('PATCH /api/v1/console/me')).to.equal(0);
+  });
+
+  it('offers a voluntary settings link on a failed New leaf', async () => {
+    sinon.stub(consoleRouteLoaders, 'home-map').rejects();
+    await enter('/console/map?view=table#node');
+    const panel = app.shadowRoot!.querySelector('route-load-error')!;
+    await panel.updateComplete;
+    const link = panel.shadowRoot!.querySelector('a')!;
+    expect(link.getAttribute('href')).to.equal('/console/settings/appearance');
+    expect(shell()).to.equal(null);
+    link.focus();
+    await pressEnter();
+    await waitUntil(() => shell()?.querySelector('appearance-view'));
+    expect(attempts('PATCH /api/v1/console/me')).to.equal(0);
+    expect(shell()!.shadowRoot!.querySelector('console-header')).to.exist;
+  });
+
+  for (const path of ['map', 'delivery', 'start', 'plan']) {
+    it(`replaces the old ${path} address on Classic history traversal`, async () => {
+      modern = false;
+      await enter('/console/settings/appearance');
+      const url = '/console/' + path + '?range=7d#preview';
+      history.replaceState({ step: 1 }, '', url);
+      await router.render(url, { history: 'none' });
+      expect(shell()!.querySelector('dashboard-view')).to.exist;
+      expect(location.pathname + location.search + location.hash).to.equal(
+        '/console?range=7d#preview'
+      );
+      expect(history.state.step).to.equal(1);
+      expect(attempts('PATCH /api/v1/console/me')).to.equal(0);
     });
   }
 
