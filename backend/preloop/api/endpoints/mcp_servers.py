@@ -56,6 +56,7 @@ from preloop.models.schemas.mcp_server import (
     MCPServerCreate,
     MCPServerResponse,
     MCPServerUpdate,
+    ReviewedMCPServerCreate,
     ReviewedMCPServerUpdate,
     merge_auth_config,
 )
@@ -121,9 +122,31 @@ MCP_OAUTH_AUTHORIZE_PURPOSE = "mcp_oauth_authorize"
 MCP_OAUTH_AUTHORIZE_TTL_SECONDS = 120
 
 
+@router.post(
+    "/mcp-servers/reviewed/create",
+    status_code=status.HTTP_201_CREATED,
+    response_model=MCPServerResponse,
+    responses={
+        403: {"description": "Interactive session or creation permission required."},
+        409: {"description": "Server name or tool prefix is already in use."},
+    },
+)
+@require_permission("create_mcp_servers")
+def create_reviewed_mcp_server(
+    server_data: ReviewedMCPServerCreate,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> MCPServerResponse:
+    """Create after review and only auto-discover with manage_mcp_servers."""
+    from .upstream_connections import interactive
+
+    interactive(current_user)
+    return _create_mcp_server(server_data, current_user, db, reviewed=True)
+
+
 @router.post("/mcp-servers", status_code=status.HTTP_201_CREATED)
 @require_permission("create_mcp_servers")
-async def create_mcp_server(
+def create_mcp_server(
     server_data: MCPServerCreate,
     reviewed: bool = False,
     current_user: User = Depends(get_current_active_user),
@@ -142,9 +165,14 @@ async def create_mcp_server(
     Raises:
         HTTPException: If creation fails or validation fails
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "create_mcp_servers")
-    )
+    return _create_mcp_server(server_data, current_user, db, reviewed=reviewed)
+
+
+def _create_mcp_server(
+    server_data: MCPServerCreate, current_user: User, db: Session, *, reviewed: bool
+) -> MCPServerResponse:
+    """Check local constraints before sending credentials, then recheck under lock."""
+    ensure_permission_in_oss(db, current_user, "create_mcp_servers")
     logger.info(
         f"Account {current_user.account_id} creating MCP server: {server_data.name} "
         f"(auth_type={server_data.auth_type!r})"
@@ -153,17 +181,16 @@ async def create_mcp_server(
     if server_data.connection_mode == "per_member":
         from .upstream_connections import require_admin
 
-        await run_db_off_loop(lambda: require_admin(db, current_user))
+        require_admin(db, current_user)
         if server_data.auth_type not in {"oauth", "api_key", "bearer"}:
             raise HTTPException(
                 422, "Each member signs in requires an authentication method."
             )
-    # Check if server with same name already exists for this account
-    existing_server = crud_mcp_server.get_by_name(
+    if reviewed:
+        _impact(db, current_user, server_data.name, server_data.tool_prefix)
+    elif crud_mcp_server.get_by_name(
         db, account_id=str(current_user.account_id), name=server_data.name
-    )
-
-    if existing_server:
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"MCP server with name '{server_data.name}' already exists",
@@ -172,37 +199,15 @@ async def create_mcp_server(
     # Redaction markers carry no secret on create; drop them.
     auth_config = merge_auth_config(server_data.auth_config, None)
 
-    # Validate connection to the MCP server before saving
-    # Skip validation for OAuth — no credentials until the OAuth flow completes
-    from preloop.services.mcp_client_pool import (
-        MCPClient,
-        describe_mcp_connection_error,
-    )
-
     validation_error = None
     if server_data.auth_type == "oauth":
         logger.info(
             "Skipping connection validation for OAuth MCP server until credentials are available"
         )
     else:
-        try:
-            logger.info("Validating MCP server connection")
-            test_client = MCPClient(
-                url=server_data.url,
-                auth_type=server_data.auth_type or "none",
-                auth_config=auth_config,
-                transport=server_data.transport or "http-streaming",
-            )
-
-            # Try to connect and initialize
-            await test_client.connect()
-            logger.info("Successfully validated MCP server connection")
-            await test_client.close()
-
-        except Exception as e:
-            validation_error = describe_mcp_connection_error(e)
-            logger.warning("MCP server validation failed")
-            # Don't raise here - we'll store the error and mark status as 'error'
+        validation_error = from_thread.run(
+            _validate_server_connection, server_data, auth_config
+        )
 
     if reviewed:
         _impact(db, current_user, server_data.name, server_data.tool_prefix, lock=True)
@@ -274,8 +279,8 @@ async def create_mcp_server(
             else:
                 try:
                     logger.info(f"Auto-scanning MCP server {new_server.id} for tools")
-                    tools = await scan_mcp_server_tools(
-                        new_server.id, db, user=current_user
+                    tools = from_thread.run(
+                        scan_mcp_server_tools, new_server.id, db, current_user
                     )
                     logger.info(
                         f"Auto-scan complete: discovered {len(tools)} tools for {new_server.name}"
@@ -295,6 +300,30 @@ async def create_mcp_server(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error creating MCP server: {str(e)}",
         )
+
+
+async def _validate_server_connection(
+    server_data: MCPServerCreate, auth_config: dict[str, Any] | None
+) -> str | None:
+    """Return a connection error so the saved server can be repaired in place."""
+    from preloop.services.mcp_client_pool import (
+        MCPClient,
+        describe_mcp_connection_error,
+    )
+
+    try:
+        client = MCPClient(
+            url=server_data.url,
+            auth_type=server_data.auth_type or "none",
+            auth_config=auth_config,
+            transport=server_data.transport or "http-streaming",
+        )
+        await client.connect()
+        await client.close()
+    except Exception as exc:
+        logger.warning("MCP server validation failed")
+        return describe_mcp_connection_error(exc)
+    return None
 
 
 class CatalogStarterRuleRead(BaseModel):

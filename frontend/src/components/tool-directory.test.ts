@@ -11,6 +11,7 @@ import '../views/authed/tools-view';
 import type { ConnectionsView } from '../views/authed/connections-view';
 import type { ToolsView } from '../views/authed/tools-view';
 import type { ToolDirectoryList } from './tool-directory';
+import type { ConnectServer } from './connect-server';
 import './tool-set-directory';
 import { answerConfirmDialog } from '../utils/test-confirm-dialog';
 
@@ -48,6 +49,18 @@ const summary = {
   can_manage: true,
 };
 const emptyPage = { items: [], nextCursor: null };
+const reviewedCreate = '/mcp-servers/reviewed/create';
+const created = {
+  ...server,
+  account_id: 'account',
+  owner_user_id: 'operator',
+  url: 'https://example.com/mcp',
+  transport: 'http-streaming',
+  grant_revision: 'initial',
+  tool_prefix: null,
+  status: 'error',
+  last_scan_at: null,
+};
 const response = (body: unknown, status = 200): Response =>
   Response.json(body, { status });
 const original = location.href;
@@ -66,6 +79,8 @@ describe('Console server inventory', () => {
   let session: ConsoleSession;
   let reads: URL[];
   let writes: string[];
+  let create: () => Promise<Response>;
+  let createRequest: RequestInit | undefined;
   let failCount: boolean;
   let available: boolean;
   let deny: boolean;
@@ -109,6 +124,8 @@ describe('Console server inventory', () => {
     setNewConsoleForTest(true);
     reads = [];
     writes = [];
+    create = async () => response(created, 201);
+    createRequest = undefined;
     failCount = false;
     available = true;
     deny = false;
@@ -171,11 +188,10 @@ describe('Console server inventory', () => {
           oauth: false,
           required: false,
         });
-      if (path === '/mcp-servers' && init?.method === 'POST')
-        return response(
-          { ...server, status: 'error', last_scan_at: null },
-          201
-        );
+      if (path === reviewedCreate && !url.search && init?.method === 'POST') {
+        createRequest = init;
+        return create();
+      }
       if (path === '/mcp-servers/s0/scan') {
         scanned = true;
         return response({ tool_count: 0 });
@@ -524,7 +540,7 @@ describe('Console server inventory', () => {
     await waitUntil(() => form.textContent!.includes('0 tools'));
     expect(writes).to.deep.equal([
       '/mcp-servers/check',
-      '/mcp-servers',
+      reviewedCreate,
       '/mcp-servers/s0/scan',
     ]);
     expect(form.textContent?.replace(/\s+/g, ' ')).to.contain(
@@ -532,7 +548,7 @@ describe('Console server inventory', () => {
     );
   });
 
-  it('keeps scan permission separate on a create-only launch', async () => {
+  async function reviewServer(): Promise<ShadowRoot> {
     session.permissions = ['create_mcp_servers'];
     await start('?dialog=connect');
     const form = host().querySelector('connect-server')!.shadowRoot!;
@@ -546,14 +562,118 @@ describe('Console server inventory', () => {
     await waitUntil(() => !!form.querySelector('[name=auth_type]'));
     next();
     await waitUntil(() => form.textContent!.includes('What this allows'));
-    next();
+    return form;
+  }
+
+  it('keeps scan permission separate on a create-only launch', async () => {
+    const form = await reviewServer();
+    const dialog = form.host as ConnectServer;
+    const fetchWithAuth = sinon.spy(dialog._api.fetchWithAuth);
+    dialog._api = { ...dialog._api, fetchWithAuth };
+    click(form, 'footer [variant=primary]');
     await waitUntil(() => form.textContent!.includes('discovery unverified'));
     expect(form.textContent).to.contain('Ask an account admin');
     expect(form.textContent).not.to.contain('Scan tools');
     expect(reads.some((url) => url.pathname.endsWith('/inventory'))).to.be
       .false;
-    expect(writes).to.deep.equal(['/mcp-servers/check', '/mcp-servers']);
+    expect(writes).to.deep.equal(['/mcp-servers/check', reviewedCreate]);
+    expect(fetchWithAuth.firstCall.args[1]).to.include({
+      noReplay: true,
+      retryAuth: false,
+    });
+    expect(createRequest?.redirect).to.equal('error');
+    expect(JSON.parse(String(createRequest?.body))).to.deep.equal({
+      name: created.name,
+      url: created.url,
+      auth_type: 'none',
+      auth_config: null,
+      connection_mode: 'shared',
+      tool_prefix: null,
+      transport: 'http-streaming',
+    });
   });
+
+  it('stops reviewed creation when permission is withdrawn after review', async () => {
+    const form = await reviewServer();
+    session.permissions = [];
+    click(form, 'footer [variant=primary]');
+    await waitUntil(() => form.querySelector('[role=alert]'));
+    expect(form.textContent).to.contain('access');
+    expect(writes).to.deep.equal(['/mcp-servers/check']);
+  });
+
+  it('stops reviewed creation on a late receipt after permission loss', async () => {
+    const form = await reviewServer();
+    create = async () => {
+      session.permissions = [];
+      return response(created, 201);
+    };
+    click(form, 'footer [variant=primary]');
+    await waitUntil(() => form.querySelector('[role=alert]'));
+    expect(form.textContent).to.include('may have been saved');
+    expect(writes).to.deep.equal(['/mcp-servers/check', reviewedCreate]);
+  });
+
+  for (const [outcome, reply, advice] of [
+    ['older route', () => response({}, 404), 'updated API'],
+    ['unsupported method', () => response({}, 405), 'updated API'],
+    ['stale prefix', () => response({}, 409), 'name or prefix'],
+    ['permission loss', () => response({}, 403), 'access'],
+    ['expired session', () => response({}, 401), 'access'],
+    ['invalid settings', () => response({}, 422), 'settings'],
+    ['interrupted save', () => response({}, 503), 'may have been saved'],
+    [
+      'empty receipt',
+      () => new Response(null, { status: 204 }),
+      'may have been saved',
+    ],
+    [
+      'unreadable receipt',
+      () => new Response('{', { status: 201 }),
+      'may have been saved',
+    ],
+    [
+      'lost reply',
+      () => Promise.reject(new TypeError()),
+      'may have been saved',
+    ],
+    [
+      'incomplete receipt',
+      () => response({ id: server.id }, 201),
+      'may have been saved',
+    ],
+    [
+      'wrong prefix',
+      () => response({ ...created, tool_prefix: 'other' }, 201),
+      'may have been saved',
+    ],
+    [
+      'wrong owner',
+      () => response({ ...created, owner_user_id: 'other' }, 201),
+      'may have been saved',
+    ],
+  ] as const) {
+    it(
+      'stops reviewed creation without fallback or replay on ' + outcome,
+      async () => {
+        const form = await reviewServer();
+        create = async () => reply();
+        const submit = form.querySelector<HTMLButtonElement>(
+          'footer [variant=primary]'
+        )!;
+        submit.click();
+        submit.click();
+        await waitUntil(() => form.querySelector('[role=alert]'));
+        expect(form.querySelector('[role=alert]')!.textContent).to.contain(
+          advice
+        );
+        expect(form.textContent).to.include('What this allows');
+        expect(submit.disabled).to.equal(true);
+        submit.click();
+        expect(writes).to.deep.equal(['/mcp-servers/check', reviewedCreate]);
+      }
+    );
+  }
 
   it('does not open a stale launcher or the classic remembered tab', async () => {
     localStorage.setItem('preloop.tools.tab', 'native');

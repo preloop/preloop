@@ -2,6 +2,7 @@ import './capability-extension';
 import { css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { scanMCPServer } from '../api';
+import { REST_API_PREFIX } from '../api-path';
 import { currentConsoleSession } from '../console-session';
 import type { PresetDiscovery } from './plan-rule-review';
 import {
@@ -39,7 +40,11 @@ interface Impact {
 interface Receipt {
   id: string;
   account_id?: string;
+  owner_user_id?: string;
   name: string;
+  url?: string;
+  transport?: string;
+  tool_prefix?: string | null;
   status: string;
   last_scan_at?: string;
   connection_state?: string;
@@ -203,6 +208,86 @@ export class ConnectServer extends MCPServerForm {
     return this.saved?.id ?? this.server?.id;
   }
 
+  private async createReviewed(
+    payload: Record<string, unknown>,
+    current: () => boolean,
+    matches: (saved: Receipt) => boolean
+  ): Promise<Receipt | undefined> {
+    const session = currentConsoleSession();
+    const allowed = () =>
+      session?.enabled &&
+      currentConsoleSession() === session &&
+      (session.permissions === null ||
+        session.permissions.includes('create_mcp_servers'));
+    const stop = (
+      message = 'The server may have been saved. Close this dialog and refresh Tools. Check for the server or ask an account admin before trying again.'
+    ): undefined => {
+      if (current()) {
+        this.unverifiedSave = true;
+        this.bearerToken = this.oauthClientSecret = '';
+        this.errorMessage = message;
+      }
+    };
+    const access =
+      'Check your sign-in and access with an account admin before connecting a server.';
+    if (!session || !allowed()) return stop(access);
+
+    // Older handlers ignore query options, even after a successful preview.
+    const response = await this._api
+      .fetchWithAuth(REST_API_PREFIX + '/mcp-servers/reviewed/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        noReplay: true,
+        retryAuth: false,
+        redirect: 'error',
+        isCurrent: current,
+        body: JSON.stringify(payload),
+        signal: this.lifetime.signal,
+      })
+      .catch(() => undefined);
+    if (!current()) return;
+    if (!response || !allowed()) return stop();
+    if ([404, 405].includes(response.status))
+      return stop(
+        'Connecting a server requires an updated API. Close this dialog and reopen it after the update.'
+      );
+    if (response.status === 409)
+      return stop(
+        'This name or prefix is in use. Close this dialog and start again with a different name or prefix.'
+      );
+    if ([401, 403].includes(response.status)) return stop(access);
+    if (response.status === 422)
+      return stop(
+        'The server settings were refused. Close this dialog and check the settings again.'
+      );
+    if (response.status !== 201) return stop();
+
+    const saved: Receipt | undefined = await response
+      .json()
+      .catch(() => undefined);
+    if (!current()) return;
+    const { scope } = session.cache;
+    if (
+      !allowed() ||
+      typeof saved?.id !== 'string' ||
+      !saved.id.trim() ||
+      typeof saved.grant_revision !== 'string' ||
+      !saved.grant_revision.trim() ||
+      saved.account_id !== scope.account ||
+      saved.owner_user_id !== scope.effectivePerson ||
+      saved.name !== payload.name ||
+      saved.url !== payload.url ||
+      saved.transport !== payload.transport ||
+      saved.tool_prefix !== payload.tool_prefix ||
+      saved.auth_type !== payload.auth_type ||
+      saved.connection_mode !== payload.connection_mode ||
+      !['active', 'error'].includes(saved.status) ||
+      !matches(saved)
+    )
+      return stop();
+    return saved;
+  }
+
   protected saveReviewed = async (
     payload: Record<string, unknown>
   ): Promise<void> => {
@@ -212,22 +297,24 @@ export class ConnectServer extends MCPServerForm {
       this.connectionMode === 'shared' &&
       this.authType === 'oauth';
     if (this.switching) payload.connection_mode = 'per_member';
-    const result: Receipt = this.server
-      ? await this._api.updateMCPServer(this.server.id, payload, current, {
+    let result: Receipt;
+    if (this.server) {
+      result = await this._api.updateMCPServer(
+        this.server.id,
+        payload,
+        current,
+        {
           revision: this.impact?.revision ?? '',
           signal: this.lifetime.signal,
-        })
-      : await request<Receipt>('/mcp-servers?reviewed=true', {
-          method: 'POST',
-          noReplay: true,
-          retryAuth: false,
-          redirect: 'error',
-          isCurrent: current,
-          body: JSON.stringify(payload),
-          signal: this.lifetime.signal,
-        });
-    if (!current() || this.step !== 2) return;
-    if (!matches(result)) throw new Error('Check the saved settings.');
+        }
+      );
+      if (!current() || this.step !== 2) return;
+      if (!matches(result)) throw new Error('Check the saved settings.');
+    } else {
+      const created = await this.createReviewed(payload, current, matches);
+      if (!created || !current() || this.step !== 2) return;
+      result = created;
+    }
     this.saved = result;
     this.bearerToken = this.oauthClientSecret = '';
     this.go(3);

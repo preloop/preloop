@@ -87,6 +87,21 @@ Use the following operations under `/api/v1` from an interactive session.
 Keep the review fields from the same server and caller. A successful read or
 preview does not establish which server will handle the write.
 
+- **Connect a server** in the guided dialog with `create_mcp_servers`.
+  Preview the name, URL and optional tool prefix with `POST /mcp-servers/check`
+  without credentials. Send the reviewed settings to
+  `POST /mcp-servers/reviewed/create` with explicit `auth_type` and
+  `connection_mode`. Individual sign-in requires an account administrator.
+  The API checks the name and prefix before connection validation and again
+  under lock before saving. A conflict returns `409`. Choose a different name
+  or prefix and review again. Automatic discovery requires
+  `manage_mcp_servers` and waits for sign-in on OAuth servers.
+  A `201` response identifies the saved server. Check discovery separately
+  and retry a failed scan on that same server. If the receipt is missing or
+  does not match, refresh **Tools** or ask an account admin to check for
+  the server before creating another. On `404` or `405`, reopen the dialog
+  after updating the API. Older versions can ignore `?reviewed=true` on
+  the ordinary `POST /mcp-servers` used by Classic and API clients.
 - **Assign, replace or disconnect** with
   `PUT /upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed`.
   An account administrator supplies `expected_grant_revision` from the connection
