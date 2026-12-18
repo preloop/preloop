@@ -16,7 +16,7 @@ import type { ConsoleReadCache } from '../console-read-cache';
 import { hasPermission } from '../permissions';
 import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { subscribeConsolePreferences } from '../utils/console-preferences';
-import { PlanRuleReview, planRulesAvailable } from './plan-rule-review';
+import { ServerRuleReview, ruleReviewAvailable } from './plan-rule-review';
 import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import './plan-handoff';
@@ -60,7 +60,7 @@ export class PlanStepDialogs extends LitElement {
   @state() private step?: PlanStep;
   @state() private restoreError = '';
   @state() private control?: (typeof CONTROLS)[number]['id'];
-  @state() private rules?: PlanRuleReview;
+  @state() private rules?: ServerRuleReview;
   private cache?: ConsoleReadCache;
   private reviewer: string | null = null;
   private address = '';
@@ -394,7 +394,7 @@ export class PlanStepDialogs extends LitElement {
       step.state !== 'skipped' &&
       step.facts.reason !== 'no_access' &&
       location.href === this.address &&
-      planRulesAvailable(this.cache, this.reviewer)
+      ruleReviewAvailable(this.cache, this.reviewer, 'plan')
     );
   }
 
@@ -424,8 +424,8 @@ export class PlanStepDialogs extends LitElement {
     )
       return;
     this.rules?.dispose();
-    const review: PlanRuleReview = new PlanRuleReview(
-      event.detail,
+    const review: ServerRuleReview = new ServerRuleReview(
+      { ...event.detail, source: 'plan' },
       () =>
         this.rules === review && this.control === 'rule' && this.canChooseRules,
       (focus) => {

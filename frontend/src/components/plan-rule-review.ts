@@ -1,4 +1,4 @@
-import { html, nothing } from 'lit';
+import { html, nothing, type TemplateResult } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 import {
   fetchWithAuth,
@@ -42,8 +42,14 @@ import {
 import type { PlanSuggestionReview } from './server-rule-suggestions';
 import type { ApprovalWorkflow } from './tool-card';
 
-function permitted(permissions: UserPermissions): boolean {
-  // The target picker checks account management as well as server visibility.
+type ReviewTarget =
+  | (TargetOption & { source: 'plan' })
+  | (PresetDiscovery & { source: 'server' });
+
+function permitted(
+  permissions: UserPermissions,
+  source: ReviewTarget['source']
+): boolean {
   if (permissions === null) {
     const features = preparedConsoleFrame()?.features?.features;
     return !!features && features.rbac !== true;
@@ -51,16 +57,18 @@ function permitted(permissions: UserPermissions): boolean {
   return (
     Array.isArray(permissions) &&
     canReviewToolRule(permissions) &&
-    ['manage_account', 'view_mcp_servers', 'view_tools', 'view_policies'].every(
-      (p) => hasPermission(permissions, p)
+    (source === 'server' || hasPermission(permissions, 'manage_account')) &&
+    ['view_mcp_servers', 'view_tools', 'view_policies'].every((p) =>
+      hasPermission(permissions, p)
     )
   );
 }
 
-/** Bind the drawer to the resolved New frame that opened it. */
-export function planRulesAvailable(
+/** Bind review to the resolved New frame. Only the plan picker needs account management. */
+export function ruleReviewAvailable(
   cache: ConsoleReadCache | undefined,
-  reviewer: string | null
+  reviewer: string | null,
+  source: ReviewTarget['source']
 ): boolean {
   const session = currentConsoleSession();
   const preferences = getConsolePreferences();
@@ -79,8 +87,16 @@ export function planRulesAvailable(
       preferences.scope + (preferences.impersonating ? ':as' : '') &&
     reviewer &&
     reviewer === getConsoleAuthIdentity() &&
-    permitted(session.permissions)
+    permitted(session.permissions, source)
   );
+}
+
+/** Unfiltered facts from Verify, server detail or a successful scan. */
+export interface PresetDiscovery extends TargetOption {
+  auth_type: string;
+  connection_mode: string;
+  last_scan_at: string;
+  tools: number;
 }
 
 interface Review {
@@ -88,6 +104,18 @@ interface Review {
   tools: ToolSummary[];
   workflow?: ApprovalWorkflow;
   snapshot: string;
+}
+
+/** Saving changes the rule and configuration IDs, not discovery or the default. */
+function discoverySnapshot({ server, workflow, tools }: Review): string {
+  return JSON.stringify([
+    server.url,
+    server.tool_prefix,
+    workflow,
+    tools
+      .map((t) => JSON.stringify([t.name, t.upstream_name, t.read_only_hint]))
+      .sort(),
+  ]);
 }
 
 const changed =
@@ -125,16 +153,17 @@ function canSaveDraft(
 }
 
 /** A single selection. Closing or changing the control retires its review. */
-export class PlanRuleReview {
+export class ServerRuleReview {
   private review?: Review;
-  private saved?: SavedSuggestedRule[];
+  private saved?: { results: SavedSuggestedRule[]; discovery?: string };
+  private saving = false;
   private pending = false;
   private error = '';
   private authoring = false;
   private readonly request = new AbortController();
 
   constructor(
-    readonly target: TargetOption,
+    readonly target: ReviewTarget,
     private readonly active: () => boolean,
     private readonly update: (focus?: boolean) => void,
     private readonly finish: (saved: boolean) => void
@@ -142,6 +171,14 @@ export class PlanRuleReview {
 
   dispose(): void {
     this.request.abort();
+  }
+
+  get accepted(): boolean {
+    return !!this.saved;
+  }
+
+  close(): void {
+    if (!this.saving) this.finish(false);
   }
 
   private current = (): boolean =>
@@ -168,20 +205,30 @@ export class PlanRuleReview {
       : null;
     const matches: MCPServer[] = servers.filter((s) => s.id === this.target.id);
     const [server] = matches;
+    const discovery = this.target.source === 'server' ? this.target : undefined;
     if (
       !this.current() ||
       !hasConsoleIdentity(profile) ||
       profile.account_id !== scope.account ||
       profile.id !== scope.effectivePerson ||
       (profile.person_id || profile.id) !== scope.person ||
-      !permitted(profile.permissions) ||
+      !permitted(profile.permissions, this.target.source) ||
       Array.isArray(profile.permissions) !==
         Array.isArray(session.permissions) ||
       matches.length !== 1 ||
       server.name !== this.target.name ||
       server.account_id !== scope.account ||
       !canReviewPreset(server, profile) ||
-      !completeInventory(server, inventory) ||
+      (discovery &&
+        (server.last_scan_at !== discovery.last_scan_at ||
+          server.auth_type !== discovery.auth_type ||
+          server.connection_mode !== discovery.connection_mode ||
+          (server.tool_count != null &&
+            server.tool_count !== discovery.tools))) ||
+      !completeInventory(
+        discovery ? { ...server, tool_count: discovery.tools } : server,
+        inventory
+      ) ||
       !Array.isArray(workflows) ||
       workflows.some(
         (w) =>
@@ -215,16 +262,21 @@ export class PlanRuleReview {
       if (!this.current()) return;
       if (this.saved) {
         if (
-          review.tools.length === this.saved.length &&
-          presetVerified(review.tools, this.saved)
+          review.tools.length === this.saved.results.length &&
+          presetVerified(review.tools, this.saved.results) &&
+          (!this.saved.discovery ||
+            this.saved.discovery === discoverySnapshot(review))
         )
           this.finish(true);
         else
-          this.error =
-            'Preset saved. Check the current rules before making another change.';
+          this.error = this.saved.discovery
+            ? 'The server accepted the preset. Reload tools to check the current rules and approval workflow.'
+            : 'Preset saved. Check the current rules before making another change.';
       } else this.review = review;
     } catch {
-      this.error = unavailable;
+      this.error = this.saved?.discovery
+        ? 'The server accepted the preset. Could not verify the saved rules.'
+        : unavailable;
     } finally {
       this.pending = false;
       this.update();
@@ -261,11 +313,19 @@ export class PlanRuleReview {
     this.update();
     try {
       if (!(await this.recheck(review)) || !this.current()) return;
-      this.saved = await saveReadPreset(review.server, review.tools);
+      this.saving = this.target.source === 'server';
+      if (this.saving) this.update();
+      const results = await saveReadPreset(review.server, review.tools);
+      if (!this.current()) return;
+      this.saved = {
+        results,
+        discovery: this.saving ? discoverySnapshot(review) : undefined,
+      };
     } catch {
       this.error =
         'Could not confirm the save. Reload tools and review the current rules.';
     } finally {
+      this.saving = false;
       this.pending = false;
       if (this.review === review) this.review = undefined;
       this.update();
@@ -378,14 +438,19 @@ export class PlanRuleReview {
   }
 
   render(): unknown {
-    if (!this.current()) return nothing;
+    const standalone = this.target.source === 'server';
+    if (!this.current())
+      return standalone ? html`<p role="alert">${changed}</p>` : nothing;
+    if (this.saving) return html`<p role="status">Saving reviewed rules…</p>`;
     const review = this.review;
-    const cancel = html`<sl-button @click=${() => this.finish(false)}
-      >Cancel</sl-button
+    const cancel = html`<sl-button @click=${() => this.close()}
+      >${standalone && this.saved ? 'Close' : 'Cancel'}</sl-button
     >`;
     if (!review)
       return this.pending
-        ? html`<p role="status">Checking tool access…</p>`
+        ? html`<p role="status">
+            ${standalone && this.saved ? 'Checking saved rules…' : 'Checking tool access…'}
+          </p>`
         : html`<p role="alert">${this.error}</p>
             ${cancel}
             <sl-button @click=${() => void this.load()}
@@ -398,6 +463,27 @@ export class PlanRuleReview {
     const preset =
       tools.length <= 5000 &&
       tools.some((t) => typeof t.read_only_hint === 'boolean');
+    const split = (): TemplateResult =>
+      preset
+        ? renderReadPreset(tools, {
+            warning,
+            cancel,
+            busy: this.pending,
+            apply: () => void this.apply(review),
+            keepApprovals: true,
+          })
+        : html`<p class="need">
+              The read-only preset is unavailable for this server.
+            </p>
+            ${cancel}`;
+    if (standalone)
+      return keyed(
+        review,
+        html`
+          ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+          ${split()}
+        `
+      );
     const advanced =
       '/console/tools?editor=advanced&server=' + encodeURIComponent(server.id);
     return keyed(
@@ -433,20 +519,7 @@ export class PlanRuleReview {
                 >
               `
             : html`
-                ${
-                  preset
-                    ? renderReadPreset(tools, {
-                        warning,
-                        cancel,
-                        busy: this.pending,
-                        apply: () => void this.apply(review),
-                        keepApprovals: true,
-                      })
-                    : html`<p class="need">
-                          The read-only preset is unavailable for this server.
-                        </p>
-                        ${cancel}`
-                }
+                ${split()}
                 ${
                   tools.length
                     ? html` <div class="optional">
