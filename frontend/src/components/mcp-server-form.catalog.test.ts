@@ -148,8 +148,8 @@ describe('MCPServerForm catalog', () => {
           'Automation',
           'Editor',
           '2 individual connections',
-          '1 assignments',
-          '1 pending sign-ins',
+          '1 assignment',
+          '1 pending sign-in',
         ])
           expect(dialog.textContent).to.include(label);
         expect(
@@ -390,7 +390,7 @@ describe('MCPServerForm catalog', () => {
       await el.updateComplete;
       expect(el.shadowRoot!.textContent).to.include('the raw key in X-Changed');
       const update = fetchStub.withArgs(
-        '/api/v1/mcp-servers/reports?impact_revision=inventory'
+        '/api/v1/mcp-servers/reports/reviewed?impact_revision=inventory'
       );
       update.callsFake(async () =>
         result === 'refused'
@@ -430,6 +430,159 @@ describe('MCPServerForm catalog', () => {
     });
   }
 
+  for (const status of [404, 405, 409]) {
+    it(`keeps guided server review after a ${status} without a second write`, async () => {
+      const el = await fixture<MCPServerForm>(
+        html`<connect-server
+          .canManageDiscovery=${true}
+          .server=${oauthServer}
+        ></connect-server>`
+      );
+      Object.assign(el, {
+        step: 2,
+        impact: { can_manage: true, revision: 'inventory', sets: [] },
+        agentKeyHeader: 'X-Changed',
+      });
+      const update = fetchStub.withArgs(
+        '/api/v1/mcp-servers/reports/reviewed?impact_revision=inventory'
+      );
+      update.callsFake(async () => new Response(null, { status }));
+      await el.handleSave(true);
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(root.textContent).to.contain('X-Changed').and.contain('Refresh');
+      expect(root.querySelector('footer [variant=primary]')).to.have.property(
+        'disabled',
+        true
+      );
+      expect(
+        root.querySelector('footer sl-button')!.textContent!.trim()
+      ).to.equal('Close');
+      await el.handleSave();
+      expect(update.calledOnce).to.be.true;
+      expect(update.firstCall.args[1]).to.include({
+        method: 'PUT',
+        redirect: 'error',
+      });
+      expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    });
+  }
+
+  for (const missing of ['impact', 'server']) {
+    it(`refuses a guided shared edit without the ${missing} revision`, async () => {
+      const el = await fixture<MCPServerForm>(
+        html`<connect-server
+          .server=${{
+            ...oauthServer,
+            grant_revision: missing === 'server' ? undefined : 'current',
+            connection_mode: 'shared',
+          }}
+        ></connect-server>`
+      );
+      Object.assign(el, {
+        step: 2,
+        impact: {
+          can_manage: false,
+          revision: missing === 'impact' ? undefined : 'inventory',
+          sets: [],
+        },
+      });
+      await el.handleSave();
+      expect(requests.every((r) => r.method === 'GET')).to.be.true;
+      expect(el['errorMessage']).to.include('Refresh');
+    });
+  }
+
+  it('saves a guided shared connection with edit authority alone', async () => {
+    const server = { ...oauthServer, connection_mode: 'shared' };
+    const el = await fixture<MCPServerForm>(
+      html`<connect-server .server=${server}></connect-server>`
+    );
+    Object.assign(el, {
+      step: 2,
+      impact: { can_manage: false, revision: 'inventory', sets: [] },
+    });
+    const update = fetchStub.withArgs(
+      '/api/v1/mcp-servers/reports/reviewed?impact_revision=inventory'
+    );
+    update.resolves(Response.json(server));
+    await el.handleSave();
+    expect(update.calledOnce).to.be.true;
+    expect(JSON.parse(update.firstCall.args[1].body))
+      .to.include({
+        connection_mode: 'shared',
+        expected_grant_revision: 'reviewed',
+      })
+      .and.not.have.property('agent_key_header');
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    expect(el['errorMessage']).to.equal('');
+  });
+
+  it('binds both guided reviews before a deferred switch and retries only sign-in', async () => {
+    const el = await fixture<MCPServerForm>(
+      html`<connect-server
+        .canManageDiscovery=${true}
+        .server=${oauthServer}
+      ></connect-server>`
+    );
+    Object.assign(el, {
+      step: 2,
+      connectionMode: 'shared',
+      impact: { can_manage: true, revision: 'inventory', sets: [] },
+    });
+    const update = fetchStub.withArgs(
+      '/api/v1/mcp-servers/reports/reviewed?impact_revision=inventory'
+    );
+    update.resolves(Response.json(oauthServer));
+    const start = fetchStub.withArgs(
+      '/api/v1/upstream-connections/reports/shared-authorize-token'
+    );
+    start.callsFake(async () => new Response(null, { status: 401 }));
+    const saving = el.handleSave();
+    expect(await answerConfirmDialog(true)).to.include(
+      'Other edits are saved before sign-in'
+    );
+    await saving;
+    expect(JSON.parse(update.firstCall.args[1].body)).to.include({
+      connection_mode: 'per_member',
+      expected_grant_revision: 'reviewed',
+      expected_connection_review: 'a'.repeat(64),
+    });
+    expect(start.calledOnce).to.be.true;
+    expect(el['errorMessage']).to.include('Use Sign in');
+    el.shadowRoot!.querySelector<HTMLElement>(
+      'footer [variant=primary]'
+    )!.click();
+    await waitUntil(() => start.calledTwice);
+    expect(update.calledOnce).to.be.true;
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+  });
+
+  it('restarts discovery on the exact existing server without saving it again', async () => {
+    const el = await fixture<MCPServerForm>(
+      html`<connect-server
+        .canManageDiscovery=${true}
+        .server=${oauthServer}
+      ></connect-server>`
+    );
+    const start = fetchStub.withArgs(
+      '/api/v1/mcp-servers/reports/oauth/authorize-token'
+    );
+    start.resolves(new Response(null, { status: 401 }));
+    const button = Array.from(
+      el.shadowRoot!.querySelectorAll('sl-button')
+    ).find((item) => item.textContent?.includes('Reconnect discovery'))!;
+    button.click();
+    await waitUntil(() => !!el['errorMessage']);
+    expect(start.calledOnce).to.be.true;
+    expect(start.firstCall.args[1]).to.include({
+      method: 'POST',
+      redirect: 'error',
+    });
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    expect(pendingRuleSuggestions()).to.be.null;
+  });
+
   it('keeps an unknown header untouched when an older detail omits it', async () => {
     const server = { ...oauthServer, agent_key_header: undefined };
     const el = await fixture<MCPServerForm>(
@@ -454,7 +607,7 @@ describe('MCPServerForm catalog', () => {
     );
     expect(el.shadowRoot!.textContent).to.include('Header unavailable');
     const update = fetchStub.withArgs(
-      '/api/v1/mcp-servers/reports?impact_revision=inventory'
+      '/api/v1/mcp-servers/reports/reviewed?impact_revision=inventory'
     );
     update.resolves(Response.json({ ...server, agent_key_header: 'X-Saved' }));
     await el.handleSave();

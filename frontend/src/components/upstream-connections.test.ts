@@ -1218,8 +1218,13 @@ describe('Machine connection choices', () => {
     };
     const fetch = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
       if (init?.method === 'PUT') {
-        if (afterPut === 'legacy' && String(url).endsWith('/reviewed'))
-          return new Response('Do not display this', { status: 404 });
+        if (
+          ['legacy', 'stale'].includes(afterPut) &&
+          String(url).endsWith('/reviewed')
+        )
+          return new Response('Do not display this', {
+            status: afterPut === 'legacy' ? 404 : 409,
+          });
         if (afterPut === 'refused')
           return Response.json(
             { detail: { code: 'step_up_required' } },
@@ -1680,12 +1685,16 @@ describe('Machine connection choices', () => {
     });
   }
 
-  for (const [kind, preference] of [
-    ['agent', 'unset'],
-    ['key', 'off'],
+  for (const [kind, preference, outcome] of [
+    ['agent', 'unset', 'legacy'],
+    ['key', 'off', 'legacy'],
+    ['agent', 'on', 'legacy'],
+    ['key', 'on', 'legacy'],
+    ['agent', 'off', 'stale'],
+    ['key', 'on', 'stale'],
   ]) {
-    it(`never falls back to the legacy ${kind} writer with Classic ${preference}`, async () => {
-      if (preference === 'off') setNewConsoleForTest(false);
+    it(`keeps the ${kind} review without fallback (${preference}, ${outcome})`, async () => {
+      if (preference !== 'unset') setNewConsoleForTest(preference === 'on');
       const { root, fetch, redirect } = await load(
         'connected',
         'service',
@@ -1694,7 +1703,7 @@ describe('Machine connection choices', () => {
         '',
         'key',
         kind,
-        'legacy'
+        outcome
       );
       root.querySelector<HTMLElement>('sl-button')!.click();
       await waitUntil(() => !!root.querySelector('input[name=token]'));
@@ -1728,6 +1737,25 @@ describe('Machine connection choices', () => {
       ).to.have.length(1);
     });
   }
+
+  it('requires a current source-key check before a dedicated retry', async () => {
+    const { panel, root, fetch } = await load(
+      'disconnected',
+      'service',
+      false,
+      'oauth',
+      '',
+      'oauth',
+      'key'
+    );
+    panel.sourceKey = 'worker';
+    await panel.updateComplete;
+    await waitUntil(() => !!root.querySelector('sl-button'));
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
+      .true;
+  });
 
   it('does not send a key to an older assignment handler', async () => {
     const { root, fetch } = await load(

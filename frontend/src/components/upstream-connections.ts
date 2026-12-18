@@ -661,7 +661,7 @@ export class UpstreamConnections extends LitElement {
       if (poll) {
         await verifySignInViewer(signal);
         if (!current()) return;
-        if (this.checkBinding && !(await this.checkBinding(signal)))
+        if (!(await this.bindingCurrent(signal)))
           throw new Error('Assignment changed.');
         if (!current()) return;
       }
@@ -928,6 +928,12 @@ export class UpstreamConnections extends LitElement {
     }
   }
 
+  /** A key link must still resolve to the caller the person inspected. */
+  private async bindingCurrent(signal: AbortSignal): Promise<boolean> {
+    if (!this.checkBinding) return !this.sourceKey;
+    return (await this.checkBinding(signal)) === true;
+  }
+
   /** Recheck the chosen provider and assignee before replacing a delegation.
    * Reassignment resets consent, even for the same member. */
   private async unchanged(
@@ -955,7 +961,7 @@ export class UpstreamConnections extends LitElement {
       this.kind === 'agent' && this.currentOwner !== undefined
         ? agentOwner(this.principalId, signal)
         : this.currentOwner,
-      this.checkBinding?.(signal) ?? true,
+      this.bindingCurrent(signal),
     ]);
     const provider = services.find((s) => s.server_id === row.server_id);
     const member = (rows: Member[], id: string) =>
@@ -1002,7 +1008,7 @@ export class UpstreamConnections extends LitElement {
     const signal = this.lifetime.signal;
     await verifySignInViewer(signal);
     if (!current()) return false;
-    if (this.checkBinding && !(await this.checkBinding(signal))) return false;
+    if (!(await this.bindingCurrent(signal))) return false;
     if (!current()) return false;
     if (
       this.kind === 'agent' &&

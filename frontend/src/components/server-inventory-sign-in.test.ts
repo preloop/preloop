@@ -2,6 +2,8 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { invalidateUserProfileCache } from '../api';
+import { answerConfirmDialog } from '../utils/test-confirm-dialog';
+import { resetConfirmDialogForTests } from './confirm-dialog';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession, type ConsoleSession } from '../console-session';
 import {
@@ -180,6 +182,7 @@ describe('Provider sign-in in the server inventory', () => {
     });
   });
   afterEach(async () => {
+    resetConfirmDialogForTests();
     sinon.restore();
     resetConsolePreferencesForTest();
     setConsoleSession(null);
@@ -198,6 +201,108 @@ describe('Provider sign-in in the server inventory', () => {
     sign_in_issue: null,
     personal_state: 'disconnected',
   };
+
+  for (const mode of ['shared', 'per_member']) {
+    it(`reviews the current ${mode} server before disabling and stops on an older writer`, async () => {
+      servers = [
+        { ...healthy, connection_mode: mode, grant_revision: 'current' },
+      ];
+      const stub = window.fetch as sinon.SinonStub;
+      const preview = stub.withArgs(
+        '/api/v1/upstream-connections/documents/mode-change'
+      );
+      preview.callsFake(async () =>
+        Response.json({
+          callers: [],
+          grants: 2,
+          assignments: 1,
+          pending: 0,
+          review: 'a'.repeat(64),
+        })
+      );
+      const write = stub.withArgs('/api/v1/mcp-servers/documents/reviewed');
+      write.resolves(new Response(null, { status: 404 }));
+      await detail();
+      await waitUntil(() => host().querySelector('sl-menu-item[value=toggle]'));
+      host()
+        .querySelector('sl-menu')!
+        .dispatchEvent(
+          new CustomEvent('sl-select', {
+            detail: { item: { value: 'toggle' } },
+          })
+        );
+      const text = await answerConfirmDialog(true);
+      await waitUntil(() =>
+        host().textContent?.includes('Check the refreshed server')
+      );
+      expect(write.calledOnce).to.be.true;
+      expect(write.firstCall.args[1]).to.include({
+        method: 'PUT',
+        redirect: 'error',
+      });
+      const expected = {
+        status: 'disabled',
+        expected_grant_revision: 'current',
+      };
+      if (mode === 'per_member') {
+        expect(text).to.contain('2 individual connections');
+        Object.assign(expected, { expected_connection_review: 'a'.repeat(64) });
+      } else expect(preview.called).to.be.false;
+      expect(JSON.parse(write.firstCall.args[1].body)).to.deep.equal(expected);
+      expect(requests.every((r) => r.startsWith('GET '))).to.be.true;
+    });
+  }
+
+  for (const changed of [false, true]) {
+    it(`rechecks edit access before enabling a saved server (changed: ${changed})`, async () => {
+      servers = [{ ...healthy, status: 'disabled', grant_revision: 'current' }];
+      const write = (window.fetch as sinon.SinonStub).withArgs(
+        '/api/v1/mcp-servers/documents/reviewed'
+      );
+      write.callsFake(async () => {
+        servers = [{ ...healthy, grant_revision: 'updated' }];
+        return Response.json(servers[0]);
+      });
+      await detail();
+      await waitUntil(() => host().querySelector('sl-menu-item[value=toggle]'));
+      host()
+        .querySelector('sl-menu')!
+        .dispatchEvent(
+          new CustomEvent('sl-select', {
+            detail: { item: { value: 'toggle' } },
+          })
+        );
+      await waitUntil(
+        () =>
+          !!document
+            .querySelector('confirm-dialog')
+            ?.shadowRoot?.querySelector('sl-dialog[open]')
+      );
+      if (changed) session.permissions = ['view_tools', 'view_mcp_servers'];
+      expect(await answerConfirmDialog(true)).to.contain('Enable server');
+      await waitUntil(
+        () => !view.shadowRoot!.querySelector('server-inventory')!['pending']
+      );
+      if (changed) expect(write.called).to.be.false;
+      else {
+        expect(write.calledOnce).to.be.true;
+        expect(JSON.parse(write.firstCall.args[1].body)).to.deep.equal({
+          status: 'active',
+          expected_grant_revision: 'current',
+        });
+        await waitUntil(() =>
+          host()
+            .querySelector('sl-menu-item[value=toggle]')
+            ?.textContent?.includes('Disable')
+        );
+      }
+      expect(
+        requests.every(
+          (r) => r.startsWith('GET ') && !r.endsWith('mode-change')
+        )
+      ).to.be.true;
+    });
+  }
 
   it('settles pending inventory in one page read and sanitizes before caching', async () => {
     servers = [{ ...healthy, personal_state: 'connecting' }];

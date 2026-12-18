@@ -775,6 +775,46 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     expect(writes).empty;
   });
 
+  it('starts discovery only for the selected editable server and never retries a refused start', async () => {
+    session.permissions!.push('edit_mcp_servers');
+    servers = ['s1', 's2'].map((id) => ({
+      id,
+      name: 'Reports ' + id,
+      status: 'active',
+      auth_type: 'oauth',
+      connection_mode: 'per_member',
+      connection_state: 'disconnected',
+      member_connection_state: 'disconnected',
+    }));
+    const attempt = (window.fetch as sinon.SinonStub).withArgs(
+      '/api/v1/mcp-servers/s1/oauth/authorize-token'
+    );
+    attempt.callsFake(async () =>
+      Response.json({ detail: { code: 'step_up_required' } }, { status: 401 })
+    );
+    await start('?setup=mcp&setup_service=s1');
+    await waitUntil(() => setupBody()?.servers.length === 2);
+    const launch = (id: string) =>
+      setupBody()!.dispatchEvent(
+        new CustomEvent('setup-connect-server', { detail: id })
+      );
+    launch('s2');
+    launch('s1');
+    await waitUntil(() =>
+      inner('connection-setup-page')?.textContent?.includes(
+        'could not open provider sign-in'
+      )
+    );
+    expect(attempt.calledOnce).to.be.true;
+    expect(attempt.firstCall.args[1]).to.include({
+      method: 'POST',
+      redirect: 'error',
+    });
+    expect(writes).empty;
+    expect(sessionStorage.getItem(SETUP_RESUME)).to.be.null;
+    expect(document.querySelector('step-up-dialog')).to.be.null;
+  });
+
   it('preserves the discovery receipt on route cleanup and ignores unauthorized setup events', async () => {
     servers = [
       {

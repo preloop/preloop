@@ -130,8 +130,11 @@ preview does not establish which server will handle the write.
   apply. Individual connections require account administration. To switch
   modes or reset individual grants, include `expected_connection_review`
   from the `review` field of `GET /upstream-connections/{server_id}/mode-change`.
-  A header-only edit needs the revision alone. Success returns the updated
-  server with `200`.
+  Disabling a server with individual connections also requires this review.
+  A header-only edit needs the server revision alone. The guided editor also
+  sends the inventory preview's `revision` as the `impact_revision` query
+  parameter. If either review is stale, reopen the server and check the new
+  impact. Success returns the updated server with `200`.
 
 Missing required IDs or malformed fields return `422`. A stale expectation
 or missing review for a reset returns `409` before replacement. An unavailable
