@@ -153,7 +153,6 @@ function flowSummaryRow(summary: FlowSummary): FlowListItem {
     trigger_event_source: summary.trigger_event_source ?? undefined,
     trigger_event_types: summary.trigger_event_types ?? undefined,
     ai_model_id: summary.ai_model_id ?? undefined,
-    execution_stats: summary.execution_stats ?? undefined,
   };
 }
 
@@ -215,7 +214,7 @@ function flowSnapshot(flows: FlowListItem[]): FlowListItem[] {
               end_time: run.end_time,
             },
           }
-        : undefined,
+        : stats,
     };
   });
 }
@@ -327,8 +326,8 @@ export interface FlowListRow {
    * still knows when it was; the cell says so rather than "No run".
    */
   lastRunAt: string | null;
-  runs: number;
-  failed: number;
+  runs: number | null;
+  failed: number | null;
   /**
    * Tokens over the same window as `cost`, or null when the server measured
    * no window or no run fell in it. Null means unknown, not zero.
@@ -411,9 +410,9 @@ function compareFlowRowsByKey(
         sensitivity: 'base',
       });
     case 'runs':
-      return a.runs - b.runs;
+      return (a.runs ?? -1) - (b.runs ?? -1);
     case 'failed':
-      return a.failed - b.failed;
+      return (a.failed ?? -1) - (b.failed ?? -1);
     case 'tokens':
       return (
         (a.tokenUsage ? totalTokensOf(a.tokenUsage) : -1) -
@@ -484,7 +483,7 @@ export function filterFlowRows(
     }
     if (filters.statuses.length) {
       const matched = filters.statuses.some((status) =>
-        status === 'failing' ? row.failed > 0 : row.status === status
+        status === 'failing' ? (row.failed ?? 0) > 0 : row.status === status
       );
       if (!matched) return false;
     }
@@ -1885,7 +1884,11 @@ export class FlowsView extends LitElement {
    * happens to hold.
    */
   private get countsFromServer(): boolean {
-    return this.flows.some((flow) => Boolean(flow.execution_stats?.since));
+    return (
+      this.flows.some((flow) => Boolean(flow.execution_stats?.since)) ||
+      (this.flows.length > 0 &&
+        this.flows.every((flow) => flow.execution_stats === null))
+    );
   }
 
   private get sampleNote(): string {
@@ -1899,14 +1902,16 @@ export class FlowsView extends LitElement {
     const presetNames = this.presetNames;
     const runs = this.runsInRange;
     return this.flows.map((flow) => {
-      const entry = runs.get(flow.id);
+      // Only a legacy omission may fall back to a sample. An explicit null
+      // supersedes even a sample loaded while the reader had wider access.
+      const stats = flow.execution_stats;
+      const entry = stats === null ? undefined : runs.get(flow.id);
       const status = flowStatusOf(flow);
       // Runs, failures and spend for the page range come from one place. The
       // server measures all three over the window the header names; the
       // sample is the fallback for a response that predates `stats_since`,
       // and then there is no spend to state, because the only figure the
       // page has for it was measured over a different window.
-      const stats = flow.execution_stats;
       const countsFromServer = Boolean(stats?.since);
       const rowRuns = countsFromServer
         ? Number(stats?.runs || 0)
@@ -1957,8 +1962,8 @@ export class FlowsView extends LitElement {
           entry?.last?.start_time ||
           (countsFromServer ? stats?.last_run_at : null) ||
           null,
-        runs: rowRuns,
-        failed: rowFailed,
+        runs: stats === null ? null : rowRuns,
+        failed: stats === null ? null : rowFailed,
         tokenUsage: rowTokens,
         cost: rowCost,
         countsFromServer,
@@ -2785,8 +2790,8 @@ export class FlowsView extends LitElement {
     // Every run in flight, queued ones included: a run waiting for a worker
     // is the one an operator most often wants to see and stop, and it used
     // to be fetched and then filtered out of this section.
-    const inFlight = this.activeExecutions.filter((e) =>
-      RUNNING_STATUSES.has(e.status)
+    const inFlight = this.activeExecutions.filter(
+      (e) => RUNNING_STATUSES.has(e.status) && this.historyVisible(e)
     );
 
     return html`
@@ -3198,14 +3203,16 @@ export class FlowsView extends LitElement {
         searchText: () => '',
         cellTitle: rangeNote,
         cell: (row) =>
-          row.runs > 0
-            ? html`<a
-                class="row-link"
-                style="display: inline;"
-                href=${consoleHref(`/console/flows/executions?flow_id=${row.id}`)}
-                >${row.runs.toLocaleString()}</a
-              >`
-            : html`<span class="muted-cell">0</span>`,
+          row.runs === null
+            ? '—'
+            : row.runs > 0
+              ? html`<a
+                  class="row-link"
+                  style="display: inline;"
+                  href=${consoleHref(`/console/flows/executions?flow_id=${row.id}`)}
+                  >${row.runs.toLocaleString()}</a
+                >`
+              : html`<span class="muted-cell">0</span>`,
       },
       {
         id: 'failed',
@@ -3216,9 +3223,11 @@ export class FlowsView extends LitElement {
         searchText: () => '',
         cellTitle: rangeNote,
         cell: (row) =>
-          row.failed > 0
-            ? row.failed.toLocaleString()
-            : html`<span class="muted-cell">0</span>`,
+          row.failed === null
+            ? '—'
+            : row.failed > 0
+              ? row.failed.toLocaleString()
+              : html`<span class="muted-cell">0</span>`,
       },
       {
         // Tokens before cost, over the same window, and silent for the
@@ -3254,7 +3263,7 @@ export class FlowsView extends LitElement {
         searchText: () => '',
         cellTitle: () => `Estimated spend, last ${this.rangeLabel}`,
         cell: (row) =>
-          row.cost != null && row.countsFromServer && row.runs > 0
+          row.cost != null && row.countsFromServer && (row.runs ?? 0) > 0
             ? html`<span title=${formatUsdExact(row.cost)}
                 >${formatUsd(row.cost)}</span
               >`
@@ -3264,6 +3273,7 @@ export class FlowsView extends LitElement {
   }
 
   private renderLastRun(row: FlowListRow) {
+    if (row.runs === null) return 'Last run unavailable';
     const run = row.lastRun;
     if (!run) {
       // The server knows when the flow last ran even when that run is outside
@@ -3406,15 +3416,19 @@ export class FlowsView extends LitElement {
           </span>
           ${this.renderScheduleStat(row.source)}
           ${modelHealthMarker(row.source)}
-          <span
-            class="stat-item"
-            title=${`In the last ${this.rangeLabel}${this.sampleNote}`}
-          >
-            <sl-icon name="play-circle"></sl-icon>${row.runs}
-            runs${row.failed > 0 ? `, ${row.failed} failed` : ''}
-          </span>
           ${
-            row.cost != null && row.countsFromServer && row.runs > 0
+            row.runs === null
+              ? nothing
+              : html`<span
+                  class="stat-item"
+                  title=${`In the last ${this.rangeLabel}${this.sampleNote}`}
+                >
+                  <sl-icon name="play-circle"></sl-icon>${row.runs}
+                  runs${row.failed ? `, ${row.failed} failed` : ''}
+                </span>`
+          }
+          ${
+            row.cost != null && row.countsFromServer && (row.runs ?? 0) > 0
               ? html`<span class="stat-item"
                   >${html`<span title=${formatUsdExact(row.cost)}>${formatUsd(row.cost)}</span>`}
                   est.</span
@@ -3471,6 +3485,10 @@ export class FlowsView extends LitElement {
    * Last run column prints. Without it a card is a name and two buttons.
    */
   private renderCardLastRun(row: FlowListRow) {
+    if (row.runs === null)
+      return html`<span class="card-last-run muted-cell"
+        >Last run unavailable</span
+      >`;
     const run = row.lastRun;
     if (!run) {
       return html`<span class="card-last-run muted-cell"
@@ -3622,6 +3640,13 @@ export class FlowsView extends LitElement {
     `;
   }
 
+  private historyVisible(exec: FlowExecution): boolean {
+    return (
+      this.flows.find((flow) => flow.id === exec.flow_id)?.execution_stats !==
+      null
+    );
+  }
+
   renderExecutionItem(exec: FlowExecution) {
     const flow = this.flows.find((f) => f.id === exec.flow_id);
     const duration = executionDurationText(exec);
@@ -3705,7 +3730,11 @@ export class FlowsView extends LitElement {
    * be seen from this page but only stopped from another one.
    */
   private executionActions(exec: FlowExecution): ResourceAction[] {
-    if (this.paged && !this.paged.can('execute_flows')) return [];
+    if (
+      !this.historyVisible(exec) ||
+      (this.paged && !this.paged.can('execute_flows'))
+    )
+      return [];
     return actionsFor('flow-execution', exec, {
       onCancel: () => void this.stopExecution(exec),
     });
@@ -3720,11 +3749,13 @@ export class FlowsView extends LitElement {
    * before it was ever dispatched has no runtime to publish one.
    */
   private async stopExecution(exec: FlowExecution): Promise<void> {
+    if (!this.historyVisible(exec)) return;
     const connection = this.connection;
     const confirmed = await confirmStopExecution(exec);
     if (
       !confirmed ||
       connection !== this.connection ||
+      !this.historyVisible(exec) ||
       (this.paged && !this.paged.can('execute_flows'))
     )
       return;

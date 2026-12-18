@@ -18,7 +18,7 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Query
+from sqlalchemy.orm import Query, Session
 
 from preloop.models import models
 from preloop.models.crud.api_usage import exclude_replay_usage_condition
@@ -37,15 +37,46 @@ class FlowListQuery:
     sort: list[str]
     triggers: dict[UUID, str]
     presets: dict[UUID, str]
+    owner_user_id: UUID | None = None
 
-    def apply(self, query: Query, *, count: bool = False) -> Query:
+    def uses_history(self, *, count: bool = False) -> bool:
+        """Whether the requested filters or sort depend on executions."""
+        return bool(self.search or self.statuses) or (
+            not count
+            and any(key.lstrip("-") not in {"flow", "trigger"} for key in self.sort)
+        )
+
+    def order_visible(self, db: Session, rows: list[Any]) -> list[Any]:
+        """Filter and order already authorized definitions without reloading them."""
+        if not rows:
+            return []
+        by_id = {row.id: row for row in rows}
+        query = self.apply(db.query(models.Flow.id), visible_ids=list(by_id))
+        return [by_id[key] for (key,) in query]
+
+    def apply(
+        self,
+        query: Query,
+        *,
+        count: bool = False,
+        visible_ids: list[UUID] | None = None,
+    ) -> Query:
         """Filter a scoped flow query and optionally order it by display values."""
         flow, run, usage = models.Flow, models.FlowExecution, models.ApiUsage
         keys = set() if count else {key.lstrip("-") for key in self.sort}
-        owned: ColumnElement[bool] = flow.account_id == self.account_id
+        owned: ColumnElement[bool] = and_(
+            flow.account_id == self.account_id, ordinary_flow()
+        )
+        # Scope both aggregates before filtering, ordering or paging. The
+        # outer query still includes definitions with private executions.
+        if self.owner_user_id is not None:
+            owned = and_(owned, flow.created_by_user_id == self.owner_user_id)
+        if visible_ids is not None:
+            visible = flow.id.in_(visible_ids)
+            query = query.filter(visible)
+            owned = and_(owned, visible)
         started = literal(self.since) <= run.start_time
         window = and_(started, run.status != "SKIPPED")
-        needs_state = self.search or self.statuses or "status" in keys
         fields: dict[str, Any] = {"flow": func.lower(flow.name)}
         if self.types:
             ids = [UUID(t) for t in self.types if t != "custom"]
@@ -58,7 +89,7 @@ class FlowListQuery:
                 )
             )
 
-        if needs_state or keys & {"runs", "failed", "last_run", "cost", "tokens"}:
+        if self.uses_history(count=count):
             # Only aggregate this account's executions. Shared flows expose no
             # execution data, including indirectly through rank or count.
             stats = (

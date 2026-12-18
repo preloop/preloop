@@ -939,6 +939,11 @@ def _page_viewable_flows(
                 **scope,
             )
         )
+    # A per-resource refusal must precede any execution-derived ranking or
+    # filtering. Authorize the lightweight definitions first in that case.
+    deferred = catalogue if catalogue and catalogue.uses_history() else None
+    if deferred:
+        scope.pop("catalogue")
     visible = filter_viewable(
         db,
         current_user,
@@ -954,6 +959,8 @@ def _page_viewable_flows(
             **scope,
         ),
     )
+    if deferred:
+        visible = deferred.order_visible(db, visible)
     response.headers["X-Total-Count"] = str(len(visible))
     return visible[max(skip, 0) : max(skip, 0) + max(limit, 0)]
 
@@ -1188,6 +1195,7 @@ def read_flow_summaries(
             }
         catalogue = FlowListQuery(
             account_id=current_user.account_id,
+            owner_user_id=own_work_user_id(db, current_user),
             since=stats_since,
             search=search.strip(),
             types=[str(value) for value in types or []],
@@ -1216,6 +1224,7 @@ def read_flow_summaries(
             stats_since=stats_since,
             cost_visible=cost_visible,
             lifetime_usage=stats_since is None,
+            catalogue=catalogue,
         )
     summaries = []
     for row in rows:
@@ -1231,6 +1240,12 @@ def read_flow_summaries(
     return summaries
 
 
+def _clear_flow_history(flow: Any) -> None:
+    """Remove prior projections, including skip links on a reused detail row."""
+    flow.execution_stats = None
+    flow.recent_commit_trigger_skips = []
+
+
 def _attach_flow_stats(
     db: Session,
     flows: List[Any],
@@ -1239,6 +1254,7 @@ def _attach_flow_stats(
     stats_since: Optional[datetime],
     cost_visible: bool | None = None,
     lifetime_usage: bool = True,
+    catalogue: FlowListQuery | None = None,
 ) -> None:
     """Project the same owned-flow statistics into both catalogue contracts.
 
@@ -1250,7 +1266,20 @@ def _attach_flow_stats(
         cost_visible: Whether the caller can see spend and token usage.
         lifetime_usage: Also sum the lifetime spend and tokens. When False,
             ``estimated_cost`` is None.
+        catalogue: Reuse the execution scope applied to ordering and filters.
     """
+    owner = catalogue.owner_user_id if catalogue else own_work_user_id(db, current_user)
+    if owner is not None:
+        visible = []
+        for flow in flows:
+            if (
+                flow.account_id == current_user.account_id
+                and flow.created_by_user_id != owner
+            ):
+                _clear_flow_history(flow)
+            else:
+                visible.append(flow)
+        flows = visible
     if flows:
         if cost_visible is None:
             cost_visible = can_view_execution_cost(db, current_user)
@@ -5315,6 +5344,17 @@ def read_flow(
     flow = crud_flow.get(db=db, id=flow_id, account_id=current_user.account_id)
     if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
         raise HTTPException(status_code=404, detail="Flow not found")
+    owner = own_work_user_id(db, current_user)
+    if owner is not None and flow.created_by_user_id != owner:
+        _clear_flow_history(flow)
+    else:
+        _attach_flow_detail_history(db, flow, current_user)
+    set_flow_etag(response, getattr(flow, "config_revision", None))
+    return _with_config_warnings(db, flow, account_id=current_user.account_id)
+
+
+def _attach_flow_detail_history(db: Session, flow: Any, current_user: User) -> None:
+    """Attach counts and duplicate-commit links for a visible execution history."""
     # The same lifetime counts the list carries. The detail page shows ten
     # recent runs and has to be able to say how many there are in total; a
     # link that reads "View all executions" over 95 of them tells the operator
@@ -5339,11 +5379,9 @@ def read_flow(
     flow.recent_commit_trigger_skips = [
         {**event.event_data, "timestamp": event.timestamp}
         for event in crud.crud_event.recent_flow_commit_skips(
-            db, account_id=current_user.account_id, flow_id=flow_id
+            db, account_id=current_user.account_id, flow_id=flow.id
         )
     ]
-    set_flow_etag(response, getattr(flow, "config_revision", None))
-    return _with_config_warnings(db, flow, account_id=current_user.account_id)
 
 
 @router.post(
