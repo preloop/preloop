@@ -6,13 +6,13 @@ import '../../components/console-windowed-list';
 import { sessionTitle } from '../../utils/session-title';
 import { sessionHref, openSessionWindow } from '../../utils/session-window';
 import { formatCount } from '../../utils/count-format';
-import { formatUsd } from '../../utils/money';
 import { formatLocalDateTime } from '../../utils/date';
 import type {
   RuntimeSessionSummary,
   GatewayUsageSearchResultItem,
 } from '../../types';
 import { readModel } from './model-data';
+import { ModelDetailSpend } from './model-detail-spend';
 
 interface Activity {
   id: string;
@@ -20,7 +20,7 @@ interface Activity {
   time: string | null;
   session?: string;
   run?: string;
-  cost: number | null;
+  unpriced?: boolean;
   tokens: number;
   state: string;
 }
@@ -34,7 +34,7 @@ function project(row: Entry): Activity {
       time: row.timestamp,
       session: row.runtime_session_id || undefined,
       run: row.flow_execution_id || undefined,
-      cost: row.unpriced ? null : row.estimated_cost,
+      unpriced: row.unpriced,
       tokens: row.token_usage.total_tokens,
       state: row.outcome === 'error' ? 'Failed' : 'Succeeded',
     };
@@ -44,7 +44,6 @@ function project(row: Entry): Activity {
     time: row.last_activity_at || row.started_at,
     session: row.id,
     run: row.flow_execution_id || undefined,
-    cost: row.estimated_cost,
     tokens: row.token_usage.total_tokens,
     state: row.ended_at ? 'Ended' : 'Live',
   };
@@ -52,7 +51,7 @@ function project(row: Entry): Activity {
 
 export class ModelActivity {
   readonly pager: ConsolePager<Activity>;
-  private excerpts = new Map<string, string>();
+  private excerpts = new WeakMap<Activity, string>();
   private privateCache?: ConsoleReadCache;
   private stop?: () => void;
   constructor(
@@ -62,7 +61,8 @@ export class ModelActivity {
     range: string,
     dates: { startDate?: string; endDate?: string },
     query: string,
-    changed: () => void
+    changed: () => void,
+    private spend = new ModelDetailSpend(cache, changed)
   ) {
     const params = new URLSearchParams();
     if (dates.startDate) params.set('start_date', dates.startDate);
@@ -70,36 +70,56 @@ export class ModelActivity {
     if (query) params.set('query', query);
     const kind = sessions ? 'runtime-sessions' : 'interactions';
     const path = '/' + encodeURIComponent(model) + '/' + kind + '?' + params;
-    const read = (offset: number, limit: number, signal: AbortSignal) =>
-      readModel<{ items: Entry[]; total: number | null; has_more: boolean }>(
-        path + '&offset=' + offset + '&limit=' + limit,
-        signal
-      );
+    const read = async (offset: number, limit: number, signal: AbortSignal) => {
+      const result = await readModel<{
+        items: Entry[];
+        total: number | null;
+        has_more: boolean;
+      }>(path + '&offset=' + offset + '&limit=' + limit, signal);
+      signal.throwIfAborted();
+      spend.observe(result, result.items);
+      return result;
+    };
     // Keep searches and captured text local to this mounted tab.
     if (query) this.privateCache = new ConsoleReadCache(cache.scope);
-    const excerpts = this.excerpts;
     this.stop = cache.onDispose(() => {
-      excerpts.clear();
+      this.excerpts = new WeakMap();
       this.privateCache?.dispose();
     });
     this.pager = new ConsolePager(
       this.privateCache || cache,
       {
         resource: 'model.activity',
-        filters: { model, kind, projection: 2 },
+        filters: { model, kind, projection: 3 },
         range,
       },
       {
-        async page(cursor, limit, signal) {
+        page: async (cursor, limit, signal) => {
           const offset = Number(cursor);
           const result = await read(offset, limit, signal);
           signal.throwIfAborted();
-          for (const row of result.items)
-            if ('api_usage_id' in row)
-              excerpts.set(row.api_usage_id, row.excerpt);
+          const items = result.items.map((row) => {
+            const item = project(row);
+            if ('api_usage_id' in row) {
+              // Older servers flatten generated response fields into the
+              // excerpt. Keep ordinary captured text and user-entered prices.
+              if (row.excerpt)
+                this.excerpts.set(
+                  item,
+                  row.excerpt.replace(
+                    /(?:^|\s|^\.\.\.)response\.usage\.cost(?:_details(?:\.\w+)*)?:\s*[-+\d.eE]+/g,
+                    ''
+                  )
+                );
+              spend.record(item, row, result, row.excerpt);
+            } else if (row.cost_is_known === true) {
+              spend.record(item, row, result);
+            }
+            return item;
+          });
           const end = offset + result.items.length;
           return {
-            items: result.items.map(project),
+            items,
             nextCursor:
               result.has_more || end < (result.total ?? 0) ? String(end) : null,
           };
@@ -118,7 +138,7 @@ export class ModelActivity {
     this.stop?.();
     this.pager.disconnect();
     this.privateCache?.dispose();
-    this.excerpts.clear();
+    this.excerpts = new WeakMap();
   }
   private window(id: string): unknown {
     return html`<a
@@ -130,6 +150,13 @@ export class ModelActivity {
   private present = (r: Activity): ConsoleRow => {
     const run = r.run ? '/console/runs/' + encodeURIComponent(r.run) : '';
     const link = r.session ? sessionHref(r.session) : '';
+    const pager = this.pager;
+    const fresh =
+      pager.countConfirmed &&
+      !pager.pageFailed &&
+      (!pager.loading || pager.loadingMore);
+    const excerpt =
+      (fresh && this.spend.get(r)?.excerpt) || this.excerpts.get(r);
     return {
       id: r.id,
       name: r.name,
@@ -138,12 +165,14 @@ export class ModelActivity {
         '/console/spend/gateway?request=' + encodeURIComponent(r.id),
       facts: [
         r.state,
-        r.cost == null ? 'Unknown' : formatUsd(r.cost) + ' est.',
+        fresh || this.spend.withheld
+          ? this.spend.label(r, r.unpriced)
+          : 'Unknown',
         formatCount(r.tokens),
         r.time ? formatLocalDateTime(r.time) : 'Unknown',
       ],
       annotation: this.sessions && r.session ? this.window(r.session) : nothing,
-      actions: html`${this.excerpts.get(r.id) ? html`<p>${this.excerpts.get(r.id)}</p>` : nothing}
+      actions: html`${excerpt ? html`<p>${excerpt}</p>` : nothing}
       ${run ? html`<a href=${run}>Open run case</a>` : nothing}
       ${!this.sessions && r.session ? html`<a href=${link}>Open session</a> ${this.window(r.session)}` : nothing}`,
     };
