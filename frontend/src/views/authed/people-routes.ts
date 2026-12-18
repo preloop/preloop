@@ -19,10 +19,16 @@ export function peopleShape(
       ? 'These people have yet to accept their invitations.'
       : 'Manage members and invitations together.',
     action: hasPermission(permissions, 'invite_users')
-      ? { label: 'Invite a person', href: '/console/people?dialog=invite' }
+      ? {
+          label: 'Invite a person',
+          href: hasPermission(permissions, 'view_users')
+            ? '/console/people?dialog=invite'
+            : '/console/people/invitations?dialog=invite',
+        }
       : undefined,
     more: [
-      ...(hasPermission(permissions, 'invite_users')
+      ...(hasPermission(permissions, 'invite_users') &&
+      hasPermission(permissions, 'view_users')
         ? [
             {
               label: 'Invite several people',

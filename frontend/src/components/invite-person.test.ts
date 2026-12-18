@@ -1,5 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import { InvitePerson, NO_TOOLS, invitationBody } from './invite-person';
 import './invite-person';
 import {
@@ -8,6 +10,13 @@ import {
 } from '../utils/console-preferences';
 import type { Role } from '../types';
 
+const permissions = [
+  'invite_users',
+  'view_users',
+  'view_teams',
+  'view_approvals',
+];
+const profile = { id: 'm', person_id: 'p', account_id: 'a', permissions };
 const roles: Role[] = [
   {
     id: 'r-admin',
@@ -57,6 +66,7 @@ function stubApi(
     delayed?: Promise<Response>;
     emailSent?: boolean;
     setsStatus?: number;
+    canManage?: boolean;
   } = {}
 ) {
   const writes: { url: string; body: unknown }[] = [];
@@ -83,6 +93,8 @@ function stubApi(
         : json(
             {
               id: 'inv-1',
+              account_id: 'a',
+              invited_by: 'm',
               scope_digest: 'scope',
               no_tools: !!sent.no_tools,
               tool_set_id: sent.tool_set_id ?? 'empty',
@@ -131,8 +143,20 @@ function stubApi(
         approval_route: null,
       });
     }
+    if (url.endsWith('/auth/users/me')) return json(profile);
     if (url.includes('/features'))
-      return json({ features: { rbac: options.rbac ?? true } });
+      return json({
+        features: {
+          user_management: true,
+          team_management: true,
+          rbac: options.rbac ?? true,
+        },
+      });
+    if (url.endsWith('/tool-sets/mine'))
+      return json({
+        can_manage: options.canManage ?? options.setsStatus !== 403,
+        assignments: [],
+      });
     if (url.includes('/roles')) return json({ roles, total: 2 });
     if (url.includes('/teams'))
       return json({ teams: [{ id: 't-1', name: 'Support' }], total: 1 });
@@ -179,7 +203,21 @@ async function fillPerson(el: InvitePerson, role = 'Member'): Promise<void> {
 }
 
 describe('invite-person', () => {
+  beforeEach(() => {
+    setConsoleSession({
+      enabled: true,
+      permissions,
+      cache: new ConsoleReadCache({
+        account: 'a',
+        person: 'p',
+        effectivePerson: 'm',
+        scope: 'account',
+        accessRevision: 'one',
+      }),
+    });
+  });
   afterEach(() => {
+    setConsoleSession(null);
     sinon.restore();
     localStorage.removeItem('accessToken');
   });
@@ -192,7 +230,7 @@ describe('invite-person', () => {
     expect(el.roleLimit).to.equal('This role cannot connect agents.');
   });
 
-  it('never selects a custom namesake as the default role', () => {
+  it('never selects a custom namesake as a system role', () => {
     const custom = { ...roles[1]!, id: 'custom', is_system_role: false };
     const draft = {
       email: 'member@example.com',
@@ -205,9 +243,9 @@ describe('invite-person', () => {
     expect(
       invitationBody({ ...draft, roles: [custom, ...roles] }).role_ids
     ).to.deep.equal(['r-exec']);
-    expect(
-      invitationBody({ ...draft, roles: [custom] }).role_ids
-    ).to.deep.equal([]);
+    expect(() => invitationBody({ ...draft, roles: [custom] })).to.throw(
+      'requires a role'
+    );
   });
 
   it('builds the exact invitation body from labels', () => {
@@ -344,6 +382,16 @@ describe('invite-person', () => {
       if (status === 402) expect(writes[1]).to.deep.equal(writes[0]);
     });
   }
+
+  it('never falls back to an ordinary invitation when set authority changes', async () => {
+    const options = { canManage: true, sendStatus: 403 };
+    const writes = stubApi(options);
+    const el = await review();
+    options.canManage = false;
+    await el.send();
+    expect(writes).to.be.empty;
+    expect(root(el).textContent).to.include('must review the tool access');
+  });
 
   it('never falls back to an ordinary invitation when review is unavailable', async () => {
     const writes = stubApi({
@@ -648,13 +696,7 @@ describe('invite-person', () => {
 
   it('shows the error state with a retry when choices fail to load', async () => {
     localStorage.setItem('accessToken', 'test');
-    sinon
-      .stub(window, 'fetch')
-      .callsFake(async (input) =>
-        String(input).includes('/tool-sets')
-          ? json({ detail: 'x' }, 500)
-          : json({})
-      );
+    stubApi({ setsStatus: 500 });
     const el = await fixture<InvitePerson>(
       html`<invite-person open></invite-person>`
     );

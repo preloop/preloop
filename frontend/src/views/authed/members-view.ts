@@ -44,6 +44,7 @@ import {
 } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { hasPermission } from '../../permissions';
+import { invitationAllowed, verifyInviter } from '../../services/invite-access';
 import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
@@ -242,7 +243,10 @@ export interface PeopleQuery {
 }
 
 /** The same filters for the page and the count; counts never follow loaded rows. */
-export function peopleSource(query: PeopleQuery): CursorSource<PersonRow> {
+export function peopleSource(
+  query: PeopleQuery,
+  onDenied?: () => void
+): CursorSource<PersonRow> {
   const params = (cursor: string | null, limit: number): string => {
     const search = new URLSearchParams({ limit: String(limit) });
     if (query.q) search.set('q', query.q);
@@ -259,6 +263,7 @@ export function peopleSource(query: PeopleQuery): CursorSource<PersonRow> {
       signal,
       passive: true,
     });
+    if (response.status === 403 && !signal.aborted) onDenied?.();
     if (!response.ok)
       throw new ApiError('Could not load people.', response.status);
     return response.json();
@@ -305,6 +310,7 @@ export class MembersView extends LitElement {
   @state() private resumed?: ReviewedDraft;
   private activation = 0;
   @state() private accessLost = false;
+  @state() private directoryDenied = false;
   private readonly renewal = new InvitationSession(
     this,
     () => sessionOwner(this.session),
@@ -373,6 +379,7 @@ export class MembersView extends LitElement {
     super.connectedCallback();
     const params = new URLSearchParams(location.search);
     this.accessLost = false;
+    this.directoryDenied = false;
     const activation = ++this.activation;
     this.pending = location.pathname.endsWith('/invitations');
     this.query = {
@@ -422,7 +429,8 @@ export class MembersView extends LitElement {
             this.requestUpdate();
           })
         );
-      this.start();
+      // Direct entries must verify the live membership before a directory read.
+      if (!this.inviting && !this.invitingSeveral) this.start();
       if (params.get('invite') === 'resume' && session?.enabled) {
         void this.resumeInvitation(activation);
       }
@@ -434,6 +442,7 @@ export class MembersView extends LitElement {
     this.clearInvite();
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
+    this.pager = undefined;
     clearTimeout(this.searchTimer);
     super.disconnectedCallback();
   }
@@ -464,7 +473,9 @@ export class MembersView extends LitElement {
         },
         sort: this.query.descending ? '-name,-key' : 'name,key',
       },
-      peopleSource(this.query),
+      peopleSource(this.query, () => {
+        this.directoryDenied = true;
+      }),
       () => this.tick++
     );
     void this.pager.refresh();
@@ -491,12 +502,28 @@ export class MembersView extends LitElement {
 
   /** invite_users alone may invite; it never lists or reads members. */
   private get canInvite(): boolean {
-    return Boolean(
-      !this.accessLost &&
-      this.session?.enabled &&
-      !this.session.cache.disposed &&
-      hasPermission(this.session.permissions, 'invite_users')
-    );
+    return !this.accessLost && invitationAllowed(this.session);
+  }
+
+  private inviteVerified(): void {
+    // The Invitations URL also serves as a fresh entry after list refusal.
+    // Keep that editor independent of the directory until it closes.
+    if (!this.pending && !this.pager) this.start();
+  }
+
+  private async resumeDirectory(): Promise<void> {
+    if (!this.allowed || this.pager) return;
+    const activation = this.activation;
+    const profile = await verifyInviter(this.session).catch(() => null);
+    if (
+      activation !== this.activation ||
+      this.inviting ||
+      this.invitingSeveral ||
+      this.pager
+    )
+      return;
+    if (profile && this.renewal.current && this.allowed) this.start();
+    else this.accessLost = true;
   }
 
   async openConsoleForm({ id, email, signal }: FormRequest): Promise<void> {
@@ -562,6 +589,7 @@ export class MembersView extends LitElement {
 
   private closeInvite(): void {
     this.clearInvite();
+    void this.resumeDirectory();
     const url = new URL(location.href);
     url.searchParams.delete('dialog');
     history.replaceState(history.state, '', url);
@@ -572,6 +600,7 @@ export class MembersView extends LitElement {
   }
 
   private setDialog(name: 'create' | 'invite-several' | null): void {
+    if (!name) void this.resumeDirectory();
     this.resumed = undefined;
     this.creating = name === 'create';
     this.invitingSeveral =
@@ -866,6 +895,12 @@ export class MembersView extends LitElement {
     void this.tick;
     const permissions = this.session?.permissions ?? null;
     const shape = peopleShape(this.session ? permissions : [], this.pending);
+    if (!this.canInvite) {
+      shape.action = undefined;
+      shape.more = shape.more?.filter(
+        (link) => !link.href.includes('dialog=invite')
+      );
+    }
     if (this.session && !this.allowed && this.canInvite)
       return html`<console-route-skeleton
           directory
@@ -892,8 +927,8 @@ export class MembersView extends LitElement {
           }}
         >
           <p>
-            You can invite people here. Seeing who is already a member or
-            invited needs permission to view people.
+            Seeing who is already a member or invited needs permission to view
+            people.
           </p>
         </console-route-skeleton>
         <invite-person
@@ -905,13 +940,28 @@ export class MembersView extends LitElement {
     if (this.accessLost || (this.session && !this.allowed))
       return html`<console-route-skeleton
         directory
-        .shape=${{ ...shape, action: undefined, more: undefined, filters: undefined, columns: undefined }}
+        .shape=${{ ...shape, state: 'Access unavailable', tabs: undefined, action: undefined, more: undefined, filters: undefined, columns: undefined }}
         .busy=${false}
       >
-        <p>
-          You cannot invite a person here. An account admin can review your
-          access.
-        </p>
+        ${
+          this.directoryDenied
+            ? html`<p>Could not verify access to People.</p>
+                ${
+                  hasPermission(permissions, 'invite_users')
+                    ? html`<sl-button
+                        @click=${() =>
+                          location.assign(
+                            '/console/people/invitations?dialog=invite'
+                          )}
+                        >Check invitation access</sl-button
+                      >`
+                    : nothing
+                }`
+            : html`<p>
+                You cannot invite a person here. An account admin can review
+                your access.
+              </p>`
+        }
       </console-route-skeleton>`;
     const pager = this.pager;
     const ready = pager?.ready ?? false;
@@ -1021,6 +1071,7 @@ export class MembersView extends LitElement {
         }
       </console-route-skeleton>
       <invite-person
+        @invite-access-verified=${this.inviteVerified}
         .resumed=${this.inviting ? this.resumed : undefined}
         .initialEmail=${this.initialEmail}
         ?open=${this.inviting && this.canInvite}
@@ -1028,6 +1079,7 @@ export class MembersView extends LitElement {
         @invite-person-closed=${this.closeInvite}
       ></invite-person>
       <invite-several
+        @invite-access-verified=${this.inviteVerified}
         .resumed=${this.invitingSeveral ? this.resumed : undefined}
         ?open=${this.invitingSeveral && this.allowed && this.canInvite}
         @invite-person-sent=${() => this.invalidate()}
