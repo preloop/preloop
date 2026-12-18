@@ -3148,14 +3148,42 @@ async def update_pull_request(
             status="unchanged",
             message="No change needed. Do not repeat this call. No review was submitted. "
             "Read with get_pull_request and use review_action only for the final review. "
-            "For a reaction, use add_reaction or remove_reaction without metadata.",
+            "On GitHub and GitLab, use add_reaction or remove_reaction without metadata.",
         )
+
+    # GitHub and GitLab already load current metadata when updating.
+    # Bitbucket and Azure write directly, so compare only for flow edits.
+    provider = (tracker_client.tracker_type or "").lower()
+    requested_state = (state or "").strip().lower()
+    if (
+        receipt_execution_id
+        and provider in {"bitbucket", "azure_devops"}
+        and (
+            title is not None
+            or description is not None
+            or requested_state in {"open", "active"}
+        )
+    ):
+        current = await _run_bitbucket(
+            f"read pull request {pr_number}",
+            tracker_client.get_pull_request(pr_number),
+            "Azure DevOps" if provider == "azure_devops" else "Bitbucket",
+        )
+        if title == current.get("title"):
+            title = None
+        if description == (current.get("description") or ""):
+            description = None
+        # Never suppress a refused close, merge or abandon operation.
+        current_state = current.get("status" if provider == "azure_devops" else "state")
+        if requested_state in {"open", "active"} and str(current_state).lower() in {
+            "open",
+            "active",
+        }:
+            state = None
 
     if (
         receipt_execution_id
-        and not any(
-            (review_action, review_body, review_comments, add_reaction, remove_reaction)
-        )
+        and not (review_action or review_comments or add_reaction or remove_reaction)
         and all(
             value is None
             for value in (
@@ -3186,7 +3214,7 @@ async def update_pull_request(
             provider_review_id=review_id,
         )
 
-    if (tracker_client.tracker_type or "").lower() == "azure_devops":
+    if provider == "azure_devops":
         azure_result = await _run_bitbucket(
             f"update pull request {pr_number}",
             mcp_azure_devops.update_pull_request(
@@ -3216,7 +3244,7 @@ async def update_pull_request(
             )
         return azure_result
 
-    if (tracker_client.tracker_type or "").lower() == "bitbucket":
+    if provider == "bitbucket":
         bitbucket_result = await _run_bitbucket(
             f"update pull request {pr_number}",
             mcp_bitbucket.update_pull_request(
@@ -3249,9 +3277,7 @@ async def update_pull_request(
 
     # Determine platform from tracker if not yet known
     if platform is None:
-        platform = (
-            "github" if tracker_client.tracker_type.lower() == "github" else "gitlab"
-        )
+        platform = "github" if provider == "github" else "gitlab"
 
     try:
         result_url = None
@@ -3467,13 +3493,9 @@ async def update_pull_request(
                     labels=labels,
                     draft=draft,
                 )
-                if receipt_execution_id and pr_data.get("metadata_unchanged") is True:
-                    has_updates = False
-                    if not (review_action or add_reaction or remove_reaction):
-                        return unchanged()
+                metadata_unchanged = pr_data.get("metadata_unchanged") is True
                 result_id = result_id or pr_data.get("id")
                 result_url = result_url or pr_data.get("url")
-                logger.info(f"Successfully updated pull request {pr_number}")
 
             else:  # GitLab
                 logger.info(f"Updating GitLab merge request {pr_number}")
@@ -3558,9 +3580,19 @@ async def update_pull_request(
                     labels=labels,
                     draft=draft,
                 )
+                metadata_unchanged = mr_data.get("metadata_unchanged") is True
                 result_id = result_id or mr_data.get("id")
                 result_url = result_url or mr_data.get("url")
-                logger.info(f"Successfully updated merge request {pr_number}")
+
+            logger.info(
+                "PR %s metadata %s",
+                pr_number,
+                "unchanged" if metadata_unchanged else "updated",
+            )
+            if receipt_execution_id and metadata_unchanged:
+                has_updates = False
+                if not (review_action or add_reaction or remove_reaction):
+                    return unchanged()
 
         # Handle reactions
         reaction_added = False
