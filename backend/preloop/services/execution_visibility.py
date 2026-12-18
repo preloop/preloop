@@ -352,6 +352,23 @@ def without_result_usage(result: Any, *, delivery_report: bool = False) -> Any:
     """
     public = _result_value(result, "")
     if isinstance(public, dict):
+        # Flow feedback writes this snapshot on the publisher as well as repairs.
+        # Only the complete top-level shape distinguishes it from application data.
+        continuation = public.get("continuation")
+        if (
+            isinstance(continuation, dict)
+            and type(continuation.get("estimated_cost")) in (int, float)
+            and isinstance(continuation.get("thread_id"), str)
+            and isinstance(continuation.get("state"), str)
+            and "stop_reason" in continuation
+            and type(continuation.get("repair_turns")) is int
+            and type(continuation.get("max_turns")) is int
+            and type(continuation.get("pending_feedback")) is int
+            and "head_sha" in continuation
+            and isinstance(continuation.get("expires_at"), str)
+        ):
+            public["continuation"] = continuation.copy()
+            del public["continuation"]["estimated_cost"]
         spend = public.get("spend")
         if delivery_report or (
             public.get("schema") == REPORT_SCHEMA

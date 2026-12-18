@@ -199,13 +199,35 @@ function meteredUsage(value: unknown): boolean {
   );
 }
 
+// Match the feedback controller's snapshot only at the result root.
+function removeFeedbackCost(result: Record<string, unknown>): void {
+  const { continuation } = result;
+  if (
+    isRecord(continuation) &&
+    typeof continuation.estimated_cost === 'number' &&
+    typeof continuation.thread_id === 'string' &&
+    typeof continuation.state === 'string' &&
+    'stop_reason' in continuation &&
+    Number.isInteger(continuation.repair_turns) &&
+    Number.isInteger(continuation.max_turns) &&
+    Number.isInteger(continuation.pending_feedback) &&
+    'head_sha' in continuation &&
+    typeof continuation.expires_at === 'string'
+  ) {
+    const copy = { ...continuation };
+    delete copy.estimated_cost;
+    result.continuation = copy;
+  }
+}
+
 function withoutResultCost(
   value: unknown,
-  field = '',
+  field?: string,
   deliveryReport = false
 ): unknown {
+  // An array element can be a report, but only a root object can carry feedback.
   if (Array.isArray(value))
-    return value.map((item) => withoutResultCost(item, field));
+    return value.map((item) => withoutResultCost(item, field ?? ''));
   if (!isRecord(value)) return value;
   const result = { ...value };
   for (const [key, item] of Object.entries(value)) {
@@ -218,7 +240,7 @@ function withoutResultCost(
       continue;
     if (
       resultMetering.has(key) ||
-      (limitFields.has(field) && budgetAmounts.has(key))
+      (limitFields.has(field ?? '') && budgetAmounts.has(key))
     ) {
       delete result[key];
     } else if (key === 'usage' && meteredUsage(item)) {
@@ -227,6 +249,7 @@ function withoutResultCost(
       result[key] = withoutResultCost(item, key);
     }
   }
+  if (field === undefined) removeFeedbackCost(result);
   if (
     deliveryReport ||
     (!field &&
@@ -266,7 +289,7 @@ export function visibleDeliveryReport<
   if (row.report) {
     copy.report = withoutResultCost(
       row.report,
-      '',
+      undefined,
       true
     ) as DeliveryReportDocument;
   }
