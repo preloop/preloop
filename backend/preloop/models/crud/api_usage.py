@@ -2189,9 +2189,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "completion_tokens"
             ),
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                "estimated_cost"
-            ),
+            func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
             func.coalesce(func.sum(case((unpriced_condition, 1), else_=0)), 0).label(
                 "unpriced_request_count"
             ),
@@ -2334,6 +2332,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "prompt_tokens": int(row.prompt_tokens or 0),
                 "completion_tokens": int(row.completion_tokens or 0),
                 "total_tokens": int(row.total_tokens or 0),
+                "cost_is_known": row.estimated_cost is not None,
                 "estimated_cost": float(row.estimated_cost or 0.0),
                 "unpriced_request_count": int(row.unpriced_request_count or 0),
                 "zero_priced_request_count": int(row.zero_priced_request_count or 0),
