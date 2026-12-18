@@ -41,9 +41,12 @@ from preloop.models.crud.upstream_mcp_oauth import (
     INCOMPLETE_SIGN_IN,
     crud_upstream_mcp_oauth,
     OAuthContextError,
+    OAuthSnapshot,
     digest,
 )
 from preloop.services.upstream_mcp_oauth import (
+    CLIENT_REJECTION_ERRORS,
+    OAuthClientRejectedError,
     OAuthDiscoveryError,
     OAuthError,
     OAuthHTTP,
@@ -1201,6 +1204,7 @@ def _server_response(
             or (
                 response.connection_state == "reconnect_required"
                 and not (server.auth_config or {}).get("client_id")
+                and not (server.auth_config or {}).get("cimd_client_id")
             )
         )
     ):
@@ -1828,7 +1832,15 @@ async def mcp_server_oauth_authorize(
         await run_db_off_loop(lambda: require_admin(db, current_user))
         if server.connection_mode != "per_member":
             raise HTTPException(404, "Member connection unavailable")
-    service_id = UUID(payload["connection_id"]) if purpose == "service" else None
+    service_id = None
+    if purpose == "service":
+        # An older ticket can name a row reused by a different assignment.
+        if not payload.get("assignment_id"):
+            raise HTTPException(401, "Service assignment missing. Start sign-in again.")
+        try:
+            service_id = UUID(str(payload.get("connection_id")))
+        except ValueError:
+            raise HTTPException(401, "Service connection unavailable.") from None
     if member_sign_in:
         if server.connection_mode != "per_member" or not filter_viewable(
             db, current_user, VISIBLE_MCP_SERVER, [server]
@@ -1850,6 +1862,7 @@ async def mcp_server_oauth_authorize(
             from .upstream_connections import require_admin
 
             await run_db_off_loop(lambda: require_admin(db, current_user))
+    initiating_user_id = current_user.id
     stage = "setup"
     try:
         if member_sign_in:
@@ -1877,36 +1890,34 @@ async def mcp_server_oauth_authorize(
             snapshot.config, metadata, _oauth_callback_uri(), http
         )
         stage = "authorization"
-        state = secrets.token_urlsafe(32)
-        nonce = secrets.token_urlsafe(32)
-        verifier = secrets.token_urlsafe(64)
-        destination = authorization_url(config, state, verifier)
-        await run_db_off_loop(
-            lambda: crud_upstream_mcp_oauth.begin(
-                db,
-                snapshot,
-                user_id=current_user.id,
-                state=state,
-                browser_nonce=nonce,
-                verifier=verifier,
-                config=config,
-                switch_shared=purpose == "switch_shared",
-                server_url=metadata.get("server_url"),
-            )
+        fallback_metadata: dict[str, Any] | None = None
+        if (
+            not snapshot.config.get("client_id")
+            and metadata.get("client_id_metadata_document_supported") is True
+            and config["token_endpoint_auth_method"] == "none"
+            and config["client_id"] == client_metadata_url(config["redirect_uri"])
+            and metadata.get("registration_endpoint")
+        ):
+            # Keep the verified registration details in the encrypted transaction,
+            # separate from editable configuration and the final grant.
+            fallback_metadata = {
+                key: metadata[key]
+                for key in (
+                    "registration_endpoint",
+                    "token_endpoint_auth_methods_supported",
+                )
+                if key in metadata
+            }
+        return await _start_authorization(
+            db,
+            snapshot,
+            initiating_user_id,
+            config,
+            switch_shared=purpose == "switch_shared",
+            server_url=metadata.get("server_url"),
+            fallback_metadata=fallback_metadata,
+            auth_generation=payload.get("gen", 0),
         )
-        response = RedirectResponse(destination, status_code=302)
-        response.set_cookie(
-            _oauth_cookie(state),
-            nonce,
-            max_age=600,
-            httponly=True,
-            secure=_oauth_callback_uri().startswith("https:"),
-            samesite="lax",
-            path="/api/v1/mcp-servers/oauth",
-        )
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        return response
     except (OAuthError, OAuthContextError) as error:
         if isinstance(error, OAuthRedirectRejectedError):
             stage = "callback_rejected"
@@ -1935,6 +1946,52 @@ async def mcp_server_oauth_authorize(
                 headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
             )
         raise HTTPException(400, str(error)) from None
+
+
+async def _start_authorization(
+    db: Session,
+    snapshot: OAuthSnapshot,
+    user_id: UUID,
+    config: dict[str, Any],
+    *,
+    switch_shared: bool,
+    server_url: str | None,
+    fallback_metadata: dict[str, Any] | None = None,
+    auth_generation: int | None = None,
+) -> RedirectResponse:
+    """Bind each trip to consent to its own state, browser cookie and S256 verifier."""
+    state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(64)
+    destination = authorization_url(config, state, verifier)
+    await run_db_off_loop(
+        lambda: crud_upstream_mcp_oauth.begin(
+            db,
+            snapshot,
+            user_id=user_id,
+            state=state,
+            browser_nonce=nonce,
+            verifier=verifier,
+            config=config,
+            switch_shared=switch_shared,
+            server_url=server_url,
+            fallback_metadata=fallback_metadata,
+            auth_generation=auth_generation,
+        )
+    )
+    response = RedirectResponse(destination, status_code=302)
+    response.set_cookie(
+        _oauth_cookie(state),
+        nonce,
+        max_age=600,
+        httponly=True,
+        secure=_oauth_callback_uri().startswith("https:"),
+        samesite="lax",
+        path="/api/v1/mcp-servers/oauth",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 def _oauth_callback_uri() -> str:
@@ -1970,6 +2027,12 @@ async def mcp_server_oauth_callback(
 ) -> Response:
     """Consume a durable browser-bound transaction before any token exchange."""
     try:
+        # A second error must not turn a denial into a client rejection.
+        if any(
+            len(request.query_params.getlist(key)) > 1
+            for key in ("state", "code", "iss", "error")
+        ):
+            raise OAuthContextError("Ambiguous OAuth response.")
         snapshot = await run_db_off_loop(
             lambda: crud_upstream_mcp_oauth.consume(
                 db,
@@ -2000,12 +2063,43 @@ return to Tools and start sign-in again.</p>
     success = False
     stage = "authorization"
     try:
-        if error is not None or not code:
-            raise OAuthError("OAuth authorization was not completed.")
-        stage = "token_exchange"
-        config = await request_tokens(
-            snapshot.config, OAuthHTTP(), code=code, verifier=snapshot.verifier
-        )
+        try:
+            if code is None and error in CLIENT_REJECTION_ERRORS:
+                raise OAuthClientRejectedError("OAuth client rejected.")
+            if error is not None or not code:
+                raise OAuthError("OAuth authorization was not completed.")
+            stage = "token_exchange"
+            config = await request_tokens(
+                snapshot.config, OAuthHTTP(), code=code, verifier=snapshot.verifier
+            )
+        except OAuthClientRejectedError:
+            if not snapshot.fallback_metadata or snapshot.initiator_id is None:
+                raise
+            if code is not None:
+                await run_db_off_loop(
+                    lambda: crud_upstream_mcp_oauth.check_registration_retry(
+                        db, snapshot
+                    )
+                )
+            stage = "registration"
+            registration = dict(snapshot.config)
+            del registration["client_id"]
+            registered = await configure_client(
+                registration,
+                snapshot.fallback_metadata,
+                snapshot.config["redirect_uri"],
+                OAuthHTTP(),
+            )
+            retry = await _start_authorization(
+                db,
+                snapshot,
+                snapshot.initiator_id,
+                registered,
+                switch_shared=snapshot.switch_shared,
+                server_url=snapshot.url,
+            )
+            retry.delete_cookie(_oauth_cookie(state), path="/api/v1/mcp-servers/oauth")
+            return retry
         stage = "saving"
         success = await run_db_off_loop(
             lambda: crud_upstream_mcp_oauth.complete(db, snapshot, config)

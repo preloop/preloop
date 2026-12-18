@@ -281,6 +281,15 @@ const CANVAS_CARD_GAP = 48;
 const AGENT_SNAPSHOT_LIMIT = 25;
 const AGENT_GATEWAY_SNAPSHOT_KEY = 'agents-gateway-v1';
 
+// A saved page can establish history, never current price access. Apply this
+// on restore too, since earlier versions saved the subscription calculation.
+const uncheckedSpend = {
+  estimated_cost: null,
+  cost_unpriced_requests: null,
+  subscription_usage: null,
+  subscription_usage_computed: false,
+};
+
 /** Keep the first page's display fields. Control and edit state come from live rows. */
 function agentListSnapshot(
   page: AccountManagedAgentListResponse
@@ -320,11 +329,8 @@ function agentListSnapshot(
       usage_computed: agent.usage_computed,
       is_shared: agent.is_shared,
       token_usage: agent.token_usage,
-      estimated_cost: agent.estimated_cost,
-      cost_unpriced_requests: agent.cost_unpriced_requests,
       cost_withheld: agent.cost_withheld,
-      subscription_usage: agent.subscription_usage,
-      subscription_usage_computed: agent.subscription_usage_computed,
+      ...uncheckedSpend,
       configured_model_alias: agent.configured_model_alias,
       configured_model_id: agent.configured_model_id,
       latest_model_alias: agent.latest_model_alias,
@@ -1521,7 +1527,11 @@ export class AgentsView extends LitElement {
     this.extensionSessionIdentity = getConsoleAuthIdentity();
     void this.loadExtensionCount();
     if (this.extensionsPage && !this.inlineExtensions) this.openExtensions();
-    this.unsubscribeCacheReset = watchAgentAccess(() => {
+    this.unsubscribeCacheReset = watchAgentAccess((reason) => {
+      // On entry the pending page already awaits this profile. Restarting it
+      // here would issue the same list request twice on a cost revision.
+      if (reason === 'cost' && this.loading && !this.access && !this.agents)
+        return;
       forgetAgentSnapshots(this.access?.scope ?? null);
       this.access = null;
       const identity = getConsoleAuthIdentity();
@@ -1923,7 +1933,7 @@ export class AgentsView extends LitElement {
     if (!access.canSpend || previous?.scope?.owner !== access.scope?.owner) {
       this.subscriptionEstimates.clear();
       this.exitingCanvasItems.clear();
-      if (previous?.canSpend) {
+      if (previous) {
         forgetAgentSnapshots(previous.scope);
         this.flows = this.flows.map(withholdFlowCost);
         if (this.agents)
@@ -1934,6 +1944,16 @@ export class AgentsView extends LitElement {
       }
     }
     return access;
+  }
+
+  private clearListSpend(): void {
+    this.subscriptionEstimates.clear();
+    this.exitingCanvasItems.clear();
+    if (this.agents)
+      this.agents = {
+        ...this.agents,
+        items: this.agents.items.map((row) => ({ ...row, ...uncheckedSpend })),
+      };
   }
 
   private discardDeniedPage(): void {
@@ -2066,6 +2086,8 @@ export class AgentsView extends LitElement {
       this.agents = null;
       this.flows = [];
       this.showingAgentSnapshot = false;
+    } else if (this.agents && !this.access?.canSpend) {
+      this.clearListSpend();
     }
     this.loading = true;
 
@@ -2088,14 +2110,15 @@ export class AgentsView extends LitElement {
           snapshotKey
         );
         if (!Array.isArray(snapshot?.items) || !snapshot.items.length) return;
-        const items = snapshot.items.map((row) => visibleAgent(row, canSpend));
+        const items = snapshot.items.map((row) =>
+          visibleAgent({ ...row, ...uncheckedSpend }, canSpend)
+        );
         this.agents = { ...snapshot, items };
         // Never renew a saved page on a failed refresh.
         if (
           snapshot.items.some(
             (row) =>
-              (!canSpend || row.cost_withheld) &&
-              (row.estimated_cost != null || row.subscription_usage != null)
+              row.estimated_cost != null || row.subscription_usage != null
           )
         )
           forgetAgentSnapshots(scope);
@@ -2268,7 +2291,7 @@ export class AgentsView extends LitElement {
         await access;
         if (!isCurrent()) return;
         this.discardDeniedPage();
-      }
+      } else this.clearListSpend();
       console.error('Failed to load managed agents or gateway summary:', error);
       this.error =
         error instanceof Error

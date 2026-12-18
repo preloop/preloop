@@ -1579,7 +1579,14 @@ export class AgentDetailView extends LitElement {
     this.stopWatchingAccess = watchAgentAccess((reason) => {
       forgetAgentSnapshots(this.access?.scope ?? null);
       this.clearSpend();
-      if (reason !== 'refresh') {
+      const keepPage = reason === 'cost' && !!this.agent && !this.loading;
+      if (keepPage) {
+        // Re-read the sections without unmounting the observer or editors.
+        // Existing rows remain masked until their own replies arrive.
+        this.spendWithheld = false;
+        this.loadedSections.clear();
+        this.sessionsChain = null;
+      } else if (reason !== 'refresh') {
         this.clearSessions();
         this.agent = null;
       }
@@ -1594,7 +1601,7 @@ export class AgentDetailView extends LitElement {
           this.agentId &&
           generation === this.detailLoadGeneration
         )
-          void this.loadData();
+          void this.loadData(keepPage);
       });
     });
     this.connectRealtime();

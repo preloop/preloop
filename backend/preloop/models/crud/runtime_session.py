@@ -1556,6 +1556,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         has_artifacts: Optional[str] = None,
         session_ids: Optional[list[str]] = None,
         prompt_since: Optional[datetime] = None,
+        include_opening_prompts: bool = True,
         usage_start_date: Optional[datetime] = None,
         usage_end_date: Optional[datetime] = None,
         workspace_id: Optional[str] = None,
@@ -1575,6 +1576,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
 
         ``has_artifacts`` keeps sessions holding at least one available
         artifact: ``any`` for any kind, otherwise that artifact kind.
+
+        ``include_opening_prompts`` controls both matching a prompt before
+        pagination and reading its preview for a selected session.
 
         ``usage_start_date`` and ``usage_end_date`` bound context-row metrics
         independently of which family identities are visible.
@@ -1791,8 +1795,12 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 matching_opening_prompt_ids,
             )
 
-            prompt_ids = matching_opening_prompt_ids(
-                db, session_query=session_query, query=query, since=prompt_since
+            prompt_ids = (
+                matching_opening_prompt_ids(
+                    db, session_query=session_query, query=query, since=prompt_since
+                )
+                if include_opening_prompts
+                else []
             )
             session_query = session_query.filter(
                 identity_match(query, prompt_ids=prompt_ids)
@@ -1977,11 +1985,15 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
 
         from preloop.models.crud.session_discovery import opening_prompts
 
-        prompts = opening_prompts(
-            db,
-            account_id=account_id,
-            session_ids=session_ids,
-            since=prompt_since,
+        prompts = (
+            opening_prompts(
+                db,
+                account_id=account_id,
+                session_ids=session_ids,
+                since=prompt_since,
+            )
+            if include_opening_prompts
+            else {}
         )
         items = []
         for row in rows:

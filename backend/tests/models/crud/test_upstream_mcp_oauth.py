@@ -189,6 +189,36 @@ def test_cross_worker_authorization_is_encrypted_and_single_use(storage):
         consume(CRUDUpstreamMCPOAuth(), db)
 
 
+def test_pre_document_transaction_finishes_without_registration(
+    storage: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pending legacy browser grant has no proof for dynamic registration."""
+    import json
+
+    from preloop.models.crud import upstream_mcp_oauth
+
+    encrypt = upstream_mcp_oauth.encrypt_value
+
+    def legacy_context(value: str) -> str:
+        """Encode the earlier transaction layout without new optional fields."""
+        context = json.loads(value)
+        if "verifier" in context:
+            context.pop("fallback_metadata")
+            context.pop("connection_mode")
+        return encrypt(json.dumps(context))
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(upstream_mcp_oauth, "encrypt_value", legacy_context)
+        store = begin(storage)
+    factory, (_, user_id, _) = storage
+    with factory() as db:
+        attempt = consume(store, db)
+        assert attempt.initiator_id == user_id and attempt.fallback_metadata is None
+        assert store.complete(db, attempt, {**CONFIG, "access_token": "fixture"})
+        with pytest.raises(OAuthContextError):
+            consume(store, db)
+
+
 def test_concurrent_consumption_has_one_winner(storage):
     begin(storage)
     factory, _ = storage
@@ -1297,7 +1327,11 @@ def test_creator_loses_server_edit_during_sign_in(
     monkeypatch.setattr(
         permissions, "user_holds_permission", lambda db, user, action: action in grants
     )
+    with pytest.raises(OAuthContextError):
+        begin(storage)
+    grants.add("manage_own_mcp_servers")
     store = begin(storage)
+    grants.clear()
     with factory() as db:
         with pytest.raises(OAuthContextError):
             consume(store, db)

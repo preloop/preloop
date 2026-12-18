@@ -438,6 +438,7 @@ describe('AgentsView', () => {
     let profile: Record<string, unknown> | null;
     let listStatus: number;
     let pendingProfile: Promise<void> | undefined;
+    let pendingList: Promise<void> | undefined;
 
     beforeEach(() => {
       Object.assign(agentItems[0], priced);
@@ -448,6 +449,7 @@ describe('AgentsView', () => {
       };
       listStatus = 200;
       pendingProfile = undefined;
+      pendingList = undefined;
       localStorage.setItem('preloop.agents.view_mode', 'list');
       fetchStub.callsFake(async (input: RequestInfo | URL) => {
         const path = new URL(String(input), location.origin).pathname;
@@ -458,8 +460,11 @@ describe('AgentsView', () => {
             ? Response.json(result)
             : new Response('{}', { status: 503 });
         }
-        if (path === '/api/v1/agents' && listStatus !== 200)
-          return new Response('{}', { status: listStatus });
+        if (path === '/api/v1/agents') {
+          await pendingList;
+          if (listStatus !== 200)
+            return new Response('{}', { status: listStatus });
+        }
         return defaultFetch(input);
       });
     });
@@ -486,6 +491,31 @@ describe('AgentsView', () => {
       invalidateApiCaches('refresh');
       await waitUntil(() => !!el['agents']?.items.length);
       expect(el['getListRows']()[0].spend.kind).to.equal('withheld');
+    });
+
+    it('rechecks expired access on mounted list refresh and restores fresh prices', async () => {
+      const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+      let release!: () => void;
+      try {
+        const el = await mount();
+        expect(el.shadowRoot!.textContent).to.contain('$12.34');
+        clock.tick(46000);
+        pendingProfile = new Promise<void>((resolve) => (release = resolve));
+        const refresh = el['loadAgents']();
+        await el.updateComplete;
+        expect(el.shadowRoot!.textContent).not.to.contain('$');
+        expect(el['getListRows']()[0].requests).to.equal(3);
+        release();
+        await refresh;
+        await el.updateComplete;
+        expect(el.shadowRoot!.textContent).to.contain('$12.34');
+        expect(
+          el['getListRows']()[0].withoutSubscriptions?.value
+        ).to.be.closeTo(19.12, 0.001);
+      } finally {
+        release?.();
+        clock.restore();
+      }
     });
 
     it('requires complete metered spend for a list subscription estimate', async () => {
@@ -516,6 +546,73 @@ describe('AgentsView', () => {
         expect(el['subscriptionEstimates'].size).to.equal(0);
       }
     });
+
+    for (const result of ['granted', 'withheld', 'failed']) {
+      it(`keeps counts without prices on warm return until the ${result} reply`, async () => {
+        Object.assign(agentItems[0], {
+          total_requests: 2,
+          token_usage: {
+            total_tokens: 68,
+            input_tokens: 42,
+            output_tokens: 26,
+          },
+          cost_unpriced_requests: 1,
+        });
+        agentItems.push({
+          ...makeAgent('free', 'Sample free', 'custom'),
+          total_requests: 1,
+          estimated_cost: 0,
+          cost_unpriced_requests: 0,
+          subscription_usage: null,
+          subscription_usage_computed: true,
+        });
+        const first = await mount();
+        expect(first.shadowRoot!.textContent).to.contain('≥ $12.34');
+        expect(first.shadowRoot!.textContent).to.contain('$0.00');
+        first.remove();
+        const scope = await getConsoleSnapshotScope();
+        const saved = readConsoleSnapshot(scope, 'agents-list-v2:all');
+        // A previous bundle could still have saved prices for this member.
+        if (result !== 'granted')
+          writeConsoleSnapshot(scope, 'agents-list-v2:all', {
+            items: agentItems,
+          });
+        let release!: () => void;
+        pendingList = new Promise<void>((resolve) => (release = resolve));
+        if (result === 'failed') listStatus = 503;
+        if (result === 'withheld')
+          agentItems = agentItems.map((row) => ({
+            ...row,
+            cost_withheld: true,
+          }));
+        const el = await mount();
+        const rows = (): AgentListRow[] => el['getListRows']();
+        try {
+          expect(el['showingAgentSnapshot']).to.be.true;
+          expect(rows()[0].requests).to.equal(2);
+          expect(rows()[0].tokenUsage?.total_tokens).to.equal(68);
+          expect(rows().map((row) => row.spend)).to.eql([null, null]);
+          expect(rows().every((row) => !row.withoutSubscriptions)).to.be.true;
+          expect(el.shadowRoot!.textContent).to.contain('Unchecked');
+          expect(el.shadowRoot!.textContent).not.to.contain('$');
+          expect(JSON.stringify(saved)).not.to.match(/12\.34|6\.78/);
+        } finally {
+          release();
+        }
+        await waitUntil(() => !el['showingAgentSnapshot'] || !!el['error']);
+        await el.updateComplete;
+        if (result === 'granted') {
+          expect(rows().map((row) => row.spend)).to.eql([12.34, 0]);
+          expect(el.shadowRoot!.textContent).to.contain('$0.00');
+        } else {
+          expect(el.shadowRoot!.textContent).not.to.contain('$');
+          expect(el.shadowRoot!.textContent).to.contain(
+            result === 'failed' ? 'Unchecked' : 'Withheld'
+          );
+          expect(rows()[0].requests).to.equal(2);
+        }
+      });
+    }
 
     it('prevents an old reader from recovering a vetoed price on 503', async () => {
       const scope = await getConsoleSnapshotScope(['view_agents']);

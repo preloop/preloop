@@ -1,0 +1,430 @@
+"""Model detail reads of stored interactions and linked sessions."""
+
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from preloop.api.auth.jwt import get_current_user
+from preloop.api.auth.permissions import has_permission
+from preloop.api.endpoints import account, ai_models, session_search
+from preloop.models import crud, models
+from preloop.models.crud.base import CRUDBase
+from preloop.models.crud.session_search_document import SessionSearchChunk
+from preloop.plugins import account_hooks
+from preloop.services.gateway_usage_search import GatewayUsageSearchService
+from preloop.utils import permissions
+
+
+def _reader(
+    db: Session, user: models.User, monkeypatch: pytest.MonkeyPatch, veto: str = ""
+) -> TestClient:
+    """Resolve seeded roles and optionally refuse a separately granted action."""
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    if veto:
+        assert has_permission(user, veto, db)
+        monkeypatch.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda context, action, resource: account_hooks.Decision(
+                "deny" if action == veto else "allow"
+            ),
+        )
+    app = FastAPI()
+    app.include_router(session_search.router)
+    app.include_router(ai_models.router)
+    app.include_router(account.router)
+    app.dependency_overrides[ai_models.get_db_session] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: user
+    return TestClient(app)
+
+
+def _model(db: Session, user: models.User) -> models.AIModel:
+    """Store an account model without any external configuration."""
+    return CRUDBase(models.AIModel).create(
+        db,
+        obj_in=dict(
+            account_id=user.account_id,
+            name="Example",
+            provider_name="example",
+            model_identifier="sample",
+        ),
+    )
+
+
+def _session(db: Session, user: models.User, label: str) -> models.RuntimeSession:
+    """Store an attributed session with distinct authored fields."""
+    agent = crud.crud_managed_agent.create_custom_agent(
+        db, account_id=user.account_id, display_name=label, owner_user_id=user.id
+    )
+    return CRUDBase(models.RuntimeSession).create(
+        db,
+        obj_in=dict(
+            account_id=user.account_id,
+            session_source_type="example",
+            session_source_id=str(uuid4()),
+            runtime_principal_type="custom",
+            runtime_principal_id=agent.session_source_id,
+            title=f"{label} invoice $19",
+            summary=f"{label} notes",
+            session_reference=f"{label} reference",
+            started_at=datetime.now(UTC) - timedelta(hours=1),
+            last_activity_at=datetime.now(UTC),
+        ),
+    )
+
+
+def _usage(
+    db: Session, model: models.AIModel, minutes: int = 1, **fields: Any
+) -> models.ApiUsage:
+    """Create one synthetic ledger entry."""
+    return crud.crud_api_usage.create(
+        db,
+        obj_in=dict(
+            account_id=model.account_id,
+            ai_model_id=model.id,
+            endpoint="/chat",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            action_type="model_gateway",
+            model_alias="sample",
+            provider_name="example",
+            prompt_tokens=21,
+            completion_tokens=13,
+            total_tokens=34,
+            estimated_cost=12.34,
+            timestamp=datetime.now(UTC) - timedelta(minutes=minutes),
+            **fields,
+        ),
+    )
+
+
+@pytest.mark.parametrize("access", ["viewer", "veto", "owner"])
+def test_metering_across_readers(
+    db_session: Session,
+    test_viewer_user: models.User,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    access: str,
+) -> None:
+    """The same receipt keeps token detail, application fields and raw values."""
+    db = db_session
+    user = test_viewer_user if access == "viewer" else test_user
+    allowed = access == "owner"
+    client = _reader(db, user, monkeypatch, "view_cost" if access == "veto" else "")
+    assert has_permission(user, "view_ai_models", db)
+    assert has_permission(user, "view_runtime_sessions", db)
+    assert has_permission(user, "view_cost", db) == (access != "viewer")
+    if access == "viewer":
+        with pytest.raises(HTTPException) as refusal:
+            permissions.ensure_permission_in_oss(db, user, "view_cost")
+        assert refusal.value.status_code == 403
+    if access == "veto":
+        assert (
+            client.get(
+                "/account/gateway-usage/summary?include_breakdown=false"
+            ).status_code
+            == 403
+        )
+    model = _model(db, user)
+    session = _session(db, user, "Example")
+    invoice = {"cost": 86.41, "invoice_usd": 73, "text": "The invoice cost was 19"}
+    counts: dict[str, Any] = {
+        "total_tokens": 34,
+        "prompt_tokens_details": {
+            "cached_tokens": 5,
+            "cache_creation": {"ephemeral_5m_input_tokens": 2},
+        },
+        "completion_tokens_details": {"reasoning_tokens": 0},
+        "input_tokens_details": {"cached_tokens": 2},
+        "output_tokens_details": {"reasoning_tokens": 3},
+    }
+    details = deepcopy(counts)
+    details["cost"] = 9.87
+    details["prompt_tokens_details"]["cost"] = 4.56
+    details["prompt_tokens_details"]["cache_creation"]["cost"] = 0.25
+    details["completion_tokens_details"]["cost_usd"] = "3.45"
+    details["input_tokens_details"]["cost_details"] = {"upstream_inference_cost": 2.34}
+    details["output_tokens_details"]["estimated_cost"] = 1.23
+
+    def metadata(usage: dict[str, Any]) -> dict[str, Any]:
+        """Repeat provider facts alongside an unrelated tool argument."""
+        return {
+            "usage_details": usage,
+            "prompt_tokens_details": usage["prompt_tokens_details"],
+            "request_payload": {"usage": invoice},
+            "response_payload": {
+                "content": invoice,
+                "stream_events": [{"data": {"response": {"usage": usage}}}],
+                "choices": [{"message": {"tool_calls": [{"arguments": invoice}]}}],
+            },
+        }
+
+    row = _usage(
+        db, model, runtime_session_id=session.id, meta_data=deepcopy(metadata(details))
+    )
+    text = GatewayUsageSearchService().build_searchable_text(
+        usage=row, request_payload=invoice, response_payload={"usage": details}
+    )
+    crud.crud_gateway_usage_search_document.upsert_for_api_usage(
+        db, api_usage=row, searchable_text=text
+    )
+    expected = metadata(details if allowed else counts)
+    paths = [
+        (f"/runtime-sessions/{session.id}/interactions", "interaction_query"),
+        (f"/ai-models/{model.id}/interactions", "query"),
+    ]
+    for path, key in paths:
+        for params in ({}, {key: "invoice"}):
+            result = client.get(path, params=params)
+            assert result.status_code == 200
+            page = result.json()
+            assert page["total"] == 1 and not page["has_more"]
+            assert page["cost_withheld"] is not allowed
+            (hit,) = page["items"]
+            assert hit["api_usage_id"] == str(row.id)
+            assert hit["estimated_cost"] == (12.34 if allowed else None)
+            assert hit["token_usage"]["total_tokens"] == 34
+            assert hit["meta_data"] == expected
+            assert "86.41" in hit["excerpt"]
+    assert row.meta_data == metadata(details)
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_existing_metering_lines(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    allowed: bool,
+) -> None:
+    """Check positive, negative and ordinary matches before clipping or counting."""
+    db = db_session
+    client = _reader(db, test_user, monkeypatch, "" if allowed else "view_cost")
+    model = _model(db, test_user)
+    session = _session(db, test_user, "Example")
+    row = _usage(db, model, runtime_session_id=session.id)
+    # Model a stored document with paths intact. Today's writer masks token keys.
+    text = (
+        "request.input: invoice\n"
+        "response.usage.prompt_tokens_details.cost: 4.56\n"
+        "response.stream_events.0.data.usage.input_tokens_details.cost_usd: 2.34\n"
+        "response.usage.prompt_tokens_details.cached_tokens: 12345\n"
+        "response.content.cost: 74.26\n"
+        "request.tools.0.arguments.usage.cost: 86.41\n"
+        "response.output_text: The invoice cost was 19"
+    )
+    doc = crud.crud_gateway_usage_search_document.upsert_for_api_usage(
+        db, api_usage=row, searchable_text=text
+    )
+    crud.crud_session_search_document.replace_source_chunks(
+        db,
+        account_id=test_user.account_id,
+        runtime_session_id=session.id,
+        source_kind="gateway_interaction",
+        source_id=str(row.id),
+        occurred_at=datetime.now(UTC),
+        chunks=[SessionSearchChunk(content=text, role="assistant")],
+    )
+    for path, key in (
+        (f"/ai-models/{model.id}/interactions", "query"),
+        (f"/runtime-sessions/{session.id}/interactions", "interaction_query"),
+    ):
+        for query, match in (
+            ("", True),
+            ("invoice", True),
+            ("4.56", allowed),
+            ("2.34", allowed),
+            ("invoice -4.56", not allowed),
+            ("74.26", True),
+            ("86.41", True),
+            ("12345", True),
+        ):
+            result = client.get(path, params={key: query} if query else {})
+            assert result.status_code == 200
+            page = result.json()
+            assert page["total"] == len(page["items"]) == int(match)
+            assert not page["has_more"]
+            if match:
+                excerpt = page["items"][0]["excerpt"]
+                if query in ("", "invoice"):
+                    assert ("4.56" in excerpt) is allowed
+                    assert ("2.34" in excerpt) is allowed
+                if not allowed:
+                    assert "4.56" not in excerpt and "2.34" not in excerpt
+    for query, match in (("4.56", allowed), ("invoice", True), ("74.26", True)):
+        response = client.post(
+            "/runtime-sessions/search", json={"query": query, "mode": "keyword"}
+        )
+        assert response.status_code == 200
+        assert response.json()["total"] == int(match)
+        if not allowed:
+            assert "4.56" not in str(response.json()["results"])
+    assert doc.searchable_text == text
+
+
+def _members(db: Session, *grants: str) -> tuple[models.User, models.User]:
+    """Create peers in a private-work account with explicit grants for the reader."""
+    organization = crud.crud_account.create(
+        db, obj_in=dict(organization_name="Example", members_view_others_work=False)
+    )
+    user, other = [
+        crud.crud_user.create(
+            db,
+            obj_in=dict(
+                account_id=organization.id,
+                username=name,
+                email=f"{name}@example.com",
+            ),
+        )
+        for name in ("reader", "colleague")
+    ]
+    role = crud.crud_role.create(
+        db, obj_in=dict(account_id=user.account_id, name="Model reader")
+    )
+    for name in grants:
+        permission = crud.crud_permission.get_by_name(db, name=name)
+        assert permission is not None
+        crud.crud_role.assign_permission(
+            db, role_id=role.id, permission_id=permission.id
+        )
+    crud.crud_user_role.assign_role(db, user_id=user.id, role_id=role.id)
+    return user, other
+
+
+@pytest.mark.parametrize("access", ["model_only", "missing", "veto", "own", "all"])
+def test_model_session_scope(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    access: str,
+) -> None:
+    """Apply session access before grouping, paging and matching model receipts."""
+    db = db_session
+    grants = ["view_ai_models"]
+    if access != "model_only":
+        grants.append("view_cost")
+    if access in {"veto", "own", "all"}:
+        grants.append("view_runtime_sessions")
+    if access == "all":
+        grants.append("view_others_work")
+    user, other = _members(db, *grants)
+    client = _reader(
+        db, user, monkeypatch, "view_runtime_sessions" if access == "veto" else ""
+    )
+    assert has_permission(user, "view_cost", db) == ("view_cost" in grants)
+    assert has_permission(user, "view_runtime_sessions", db) == (
+        "view_runtime_sessions" in grants
+    )
+
+    model = _model(db, user)
+    mine = _session(db, user, "Mine")
+    theirs = _session(db, other, "Theirs")
+    foreign = _session(db, test_user, "Foreign")
+    for minutes, (session, label) in enumerate(
+        [(foreign, "foreign"), (theirs, "theirs"), (mine, "mine"), (None, "plain")], 1
+    ):
+        usage = _usage(
+            db, model, minutes, runtime_session_id=session.id if session else None
+        )
+        crud.crud_gateway_usage_search_document.upsert_for_api_usage(
+            db, api_usage=usage, searchable_text=f"invoice {label}"
+        )
+    base = f"/ai-models/{model.id}"
+    sessions = {"own": [mine], "all": [theirs, mine]}.get(access, [])
+    assert client.get(base + "/runtime-sessions").status_code == (
+        200 if sessions else 403
+    )
+    response = client.get(base + "/summary")
+    assert response.status_code == 200
+    summary = response.json()
+    assert summary["total_requests"] == 4
+    assert summary["token_usage"]["total_tokens"] == 136
+    assert summary["cost_withheld"] == (access == "model_only")
+    assert summary["estimated_cost"] == (
+        None if access == "model_only" else pytest.approx(49.36)
+    )
+    expected = [str(session.id) for session in sessions]
+    path = base + "/interactions"
+    recent = client.get(path, params={"limit": 1})
+    matches = client.get(path, params={"query": "invoice"})
+    filtered = client.get(path, params={"session_source_type": "example"})
+    assert recent.status_code == matches.status_code == filtered.status_code == 200
+    assert [
+        row["runtime_session_id"] for row in summary["usage_by_session"]
+    ] == expected
+    for row, session in zip(summary["usage_by_session"], sessions, strict=True):
+        assert row["title"] == session.title
+        assert row["session_summary"] == session.summary
+    assert recent.json()["items"][0]["runtime_session_id"] == (expected + [None])[0]
+    assert recent.json()["has_more"] == bool(sessions)
+    assert matches.json()["total"] == len(sessions) + 1
+    assert [
+        hit["runtime_session_id"] for hit in matches.json()["items"]
+    ] == expected + [None]
+    assert matches.json()["items"][-1]["excerpt"] == "invoice plain"
+    assert filtered.json()["total"] == len(sessions)
+    last = client.get(path, params={"offset": len(sessions), "limit": 1}).json()
+    assert last["total"] == len(sessions) + 1 and not last["has_more"]
+    assert last["items"][0]["excerpt"] == "invoice plain"
+    assert client.get(path, params={"query": "theirs"}).json()["total"] == int(
+        access == "all"
+    )
+    result = client.get(path, params={"runtime_session_id": str(mine.id)})
+    assert result.status_code == 200 and result.json()["total"] == int(bool(sessions))
+
+
+def test_legacy_execution_links(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preserve the session boundary when only a legacy execution link remains."""
+    db = db_session
+    user, _ = _members(db, "view_ai_models", "view_runtime_sessions")
+    model = _model(db, user)
+    for label, owner in (("mine", user.id), ("unowned", None)):
+        flow = CRUDBase(models.Flow).create(
+            db,
+            obj_in=dict(
+                account_id=user.account_id,
+                created_by_user_id=owner,
+                name=label,
+                prompt_template="",
+                agent_config={},
+                is_enabled=False,
+            ),
+        )
+        run = CRUDBase(models.FlowExecution).create(
+            db,
+            obj_in=dict(
+                flow_id=flow.id,
+                status="SUCCEEDED",
+                start_time=datetime.now(UTC).replace(tzinfo=None),
+                agent_session_reference=label,
+            ),
+        )
+        for link in (
+            {"flow_execution_id": run.id},
+            {
+                "runtime_principal_type": "flow_execution",
+                "runtime_principal_id": f"{run.id}:client",
+            },
+        ):
+            receipt = _usage(db, model, **link)
+            crud.crud_gateway_usage_search_document.upsert_for_api_usage(
+                db, api_usage=receipt, searchable_text=f"invoice {label}"
+            )
+
+    base = f"/ai-models/{model.id}"
+    for veto, expected in (("", ["mine"]), ("view_runtime_sessions", [])):
+        client = _reader(db, user, monkeypatch, veto)
+        rows = client.get(base + "/summary").json()["usage_by_session"]
+        assert [row["session_reference"] for row in rows] == expected
+        for query in ("", "?query=invoice"):
+            page = client.get(base + "/interactions" + query).json()
+            assert page["total"] == len(expected) * 2
+            assert all(hit["excerpt"] == "invoice mine" for hit in page["items"])
