@@ -408,10 +408,14 @@ class ModelGatewayUsageService:
                 )
         tool_invocations_truncated = None
         if "tools" in selected:
+            # A named invocation can identify a session's execution principal.
+            # Keep account-wide totals independent of that detail.
             usage_by_tool = ToolUsageStatsService(self.db).get_account_usage_by_tool(
                 account_id=str(account.id),
                 start_date=start_date,
                 end_date=end_date,
+                include_agents=session_scope is None or session_scope.allowed,
+                owner_user_id=session_scope.owner_user_id if session_scope else None,
             )
         elif "tool_invocations" in selected:
             usage_by_tool, tool_invocations_truncated = ToolUsageStatsService(
