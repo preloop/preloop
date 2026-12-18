@@ -159,11 +159,20 @@ def test_summary_omits_heavy_fields_and_stats_queries(mocker: Any) -> None:
 
 
 def test_summary_uses_owned_stats_and_same_window_projection(mocker: Any) -> None:
-    user = SimpleNamespace(account_id=uuid4())
+    """Only owned flows contribute history, even when the window is empty."""
+    user = SimpleNamespace(
+        id=uuid4(), account_id=uuid4(), is_active=True, is_superuser=False
+    )
     owned, shared = summary_row(user.account_id), summary_row(uuid4())
     mocker.patch.object(flows.crud_flow, "get_multi", return_value=[owned, shared])
     aggregate = mocker.patch.object(
         flows.crud_flow_execution, "get_execution_stats_for_flows", return_value=[]
+    )
+    last_runs = mocker.patch.object(
+        flows.crud_flow_execution, "get_last_runs_for_flows", return_value={}
+    )
+    holds = mocker.patch.object(
+        flows.crud_flow_execution, "active_holds", return_value={}
     )
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     db = MagicMock()
@@ -179,8 +188,13 @@ def test_summary_uses_owned_stats_and_same_window_projection(mocker: Any) -> Non
     aggregate.assert_called_once_with(
         db, [owned.id], start_date=start, include_lifetime_usage=False
     )
+    last_runs.assert_called_once_with(db, [owned.id])
+    holds.assert_called_once_with(db, flow_ids=[owned.id], account_id=user.account_id)
+    assert [row.id for row in result] == [owned.id, shared.id]
     assert all(row.execution_stats["since"] == start.isoformat() for row in result)
     assert all(row.execution_stats["runs"] == 0 for row in result)
+    assert all(row.execution_stats["cost"] is None for row in result)
+    assert all(row.execution_stats["token_usage"] is None for row in result)
 
 
 def test_summary_preserves_authorizer_visibility(mocker: Any) -> None:
