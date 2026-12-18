@@ -136,8 +136,18 @@ describe('New Tools · server preset', () => {
         posts.push(path);
         if (path === '/mcp-servers/check')
           return Response.json({ can_manage: true, sets: [] });
-        if (path === '/mcp-servers')
-          return Response.json(server, { status: 201 });
+        if (path === '/mcp-servers/reviewed/create')
+          return Response.json(
+            {
+              ...server,
+              owner_user_id: 'member',
+              grant_revision: 'initial',
+              url: 'https://example.com/mcp',
+              transport: 'http-streaming',
+              tool_prefix: null,
+            },
+            { status: 201 }
+          );
         if (path === '/mcp-servers/records/scan')
           return Response.json({
             server_id: scanId,
@@ -250,7 +260,10 @@ describe('New Tools · server preset', () => {
       .to.exist;
     expect(form.querySelector('a[href="/console/tools?server=records"]')).to
       .exist;
-    expect(posts).to.deep.equal(['/mcp-servers/check', '/mcp-servers']);
+    expect(posts).to.deep.equal([
+      '/mcp-servers/check',
+      '/mcp-servers/reviewed/create',
+    ]);
   });
 
   for (const kind of ['success', 'discovery']) {
