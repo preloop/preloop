@@ -311,6 +311,16 @@ class MCPServerCreate(MCPServerBase):
     url: str
 
 
+class ReviewedMCPServerCreate(MCPServerCreate, extra="forbid"):
+    """Require the sign-in choices confirmed in the guided server review."""
+
+    connection_mode: Literal["shared", "per_member"] = Field(...)
+    auth_type: Literal["none", "bearer", "api_key", "oauth"] = Field(...)
+    auth_config: dict[str, Any] | None = Field(
+        None, json_schema_extra={"writeOnly": True}
+    )
+
+
 class MCPServerUpdate(MCPServerBase):
     """Schema for updating an MCP server."""
 
