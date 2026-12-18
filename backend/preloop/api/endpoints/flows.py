@@ -1165,6 +1165,12 @@ def read_flow_summaries(
     matching flows the caller can see. Use limit=0 for the independent count.
     Repeat sort for secondary keys and prefix a key with - for descending.
     """
+    usage_sort = any(key.removeprefix("-") in {"cost", "tokens"} for key in sort or [])
+    cost_visible = (include_stats or usage_sort) and can_view_execution_cost(
+        db, current_user
+    )
+    if usage_sort and not cost_visible:
+        raise HTTPException(403, "Cost access required")
     catalogue = None
     if search.strip() or types or statuses or sort:
         if stats_since is None:
@@ -1209,6 +1215,7 @@ def read_flow_summaries(
             rows,
             current_user=current_user,
             stats_since=stats_since,
+            cost_visible=cost_visible,
             lifetime_usage=stats_since is None,
         )
     summaries = []
@@ -1231,6 +1238,7 @@ def _attach_flow_stats(
     *,
     current_user: User,
     stats_since: Optional[datetime],
+    cost_visible: bool | None = None,
     lifetime_usage: bool = True,
 ) -> None:
     """Project the same owned-flow statistics into both catalogue contracts.
@@ -1240,10 +1248,13 @@ def _attach_flow_stats(
         flows: Rows to decorate with ``execution_stats``.
         current_user: The caller; stats cover their account's flows only.
         stats_since: Start of the window the list states, if any.
+        cost_visible: Whether the caller can see spend and token usage.
         lifetime_usage: Also sum the lifetime spend and tokens. When False,
             ``estimated_cost`` is None.
     """
     if flows:
+        if cost_visible is None:
+            cost_visible = can_view_execution_cost(db, current_user)
         # Execution stats cover own flows only: the runs of a flow another
         # account shares here (account hook H3) belong to that account.
         flow_ids = [f.id for f in flows if f.account_id == current_user.account_id]
@@ -1251,7 +1262,7 @@ def _attach_flow_stats(
             db,
             flow_ids,
             start_date=stats_since,
-            include_lifetime_usage=lifetime_usage,
+            include_lifetime_usage=lifetime_usage and cost_visible,
         )
         # The list's Last run cell links the run and prints its outcome;
         # without these it could only say when, from the window counts.
@@ -1266,13 +1277,17 @@ def _attach_flow_stats(
                 "since": stats_since.isoformat(),
                 "runs": int(getattr(stat, "runs", 0) or 0) if stat else 0,
                 "failed": int(getattr(stat, "failed", 0) or 0) if stat else 0,
-                "cost": float(getattr(stat, "cost", 0.0) or 0.0) if stat else 0.0,
+                "cost": float(getattr(stat, "cost", 0.0) or 0.0)
+                if cost_visible
+                else None,
                 # Tokens before cost: null when no run fell in the window,
                 # which the list reads as "nothing to state", not as zero.
                 # This shadows the all-time figure below on purpose, so
                 # `token_usage` always covers the same period as the counts
                 # printed next to it.
-                "token_usage": (getattr(stat, "token_usage", None) if stat else None),
+                "token_usage": getattr(stat, "token_usage", None)
+                if cost_visible
+                else None,
                 "last_run_at": last_run_at.isoformat() if last_run_at else None,
                 # Pre-check skips in the window (#2541), not counted in runs.
                 "skipped_count": (
@@ -1292,12 +1307,14 @@ def _attach_flow_stats(
                 "last_seen_at": s.last_seen_at.isoformat() if s.last_seen_at else None,
                 "estimated_cost": (
                     float(s.estimated_cost or 0.0)
-                    if s.estimated_cost is not None
+                    if cost_visible and s.estimated_cost is not None
                     else None
                 ),
                 # All-time tokens beside the all-time spend. A row that
                 # states money and no volume reads as unmeasured traffic.
-                "token_usage": getattr(s, "token_usage", None),
+                "token_usage": getattr(s, "token_usage", None)
+                if cost_visible
+                else None,
                 **_window_fields(s),
                 "last_run": last_runs.get(str(s.flow_id)),
             }
@@ -1311,7 +1328,7 @@ def _attach_flow_stats(
                     "total_execs": 0,
                     "running_execs": 0,
                     "last_seen_at": None,
-                    "estimated_cost": 0.0,
+                    "estimated_cost": 0.0 if cost_visible else None,
                     "token_usage": None,
                     **_window_fields(),
                     "last_run": None,
