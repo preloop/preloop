@@ -4,7 +4,7 @@ import { sendKeys, setViewport } from '@web/test-runner-commands';
 
 import { getUserProfile, invalidateApiCaches } from '../../api';
 import { SessionCostAccess } from '../../controllers/session-cost-access';
-import { memberToken } from '../../test-helpers/member-token';
+import { memberToken, renewMember } from '../../test-helpers/member-token';
 import { readAgentAccess } from './agent-spend';
 import { LOCATION_CHANGED } from '../../router';
 import {
@@ -2919,6 +2919,77 @@ describe('console frame in the shell', () => {
     expect(el.firstElementChild).to.be.null;
     expect(location.search).to.equal('');
   });
+
+  for (const enabled of [false, true]) {
+    it(`keeps the custom role in the live outlet only through a verified renewal (new frame ${enabled})`, async () => {
+      const { RolesView } = await import('./settings/roles-view');
+      choice = enabled;
+      const path = enabled
+        ? '/console/people/roles?editor=custom'
+        : '/console/settings/roles';
+      history.replaceState({}, '', path);
+      localStorage.setItem('accessToken', memberToken(1));
+      let permissions = ['view_users', 'view_tools'];
+      fetchStub
+        .withArgs('/api/v1/features')
+        .callsFake(async () =>
+          json({ plugins: [], features: { rbac: true, user_management: true } })
+        );
+      fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+        json({
+          id: 'member',
+          person_id: 'person',
+          account_id: 'account',
+          permissions,
+        })
+      );
+      const catalog = fetchStub
+        .withArgs('/api/v1/roles?include_permissions=true')
+        .callsFake(async () =>
+          json({
+            can_manage: true,
+            roles: [
+              {
+                id: 'one',
+                name: 'Custom',
+                is_system_role: false,
+                permissions: ['view_tools'],
+              },
+            ],
+            permissions: [{ name: 'view_tools', category: 'tools' }],
+          })
+        );
+      const shell = await mount();
+      const session = currentConsoleSession()!;
+      expect(session.enabled).to.equal(enabled);
+      const page = new RolesView();
+      shell.replaceChildren(page);
+      const root = page.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('[data-edit]'));
+      root.querySelector<HTMLElement>('[data-edit]')!.click();
+      await page.updateComplete;
+      const name = root.querySelector<HTMLInputElement>('#name')!;
+      name.value = 'Custom observer';
+      name.focus();
+      name.setSelectionRange(2, 6);
+      renewMember(memberToken(2));
+      await waitUntil(() => catalog.callCount === 2);
+      await shell.updateComplete;
+      await page.updateComplete;
+      expect(currentConsoleSession()?.cache === session.cache).to.be.true;
+      expect(root.activeElement === name).to.be.true;
+      expect([
+        name.value,
+        name.selectionStart,
+        name.selectionEnd,
+      ]).to.deep.equal(['Custom observer', 2, 6]);
+      permissions = [];
+      renewMember(memberToken(3));
+      await waitUntil(() => session.cache.disposed);
+      await page.updateComplete;
+      expect(root.querySelector('form')).to.equal(null);
+    });
+  }
 
   it('keeps the new frame and its cache through a token refresh', async () => {
     choice = true;

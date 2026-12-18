@@ -25,6 +25,7 @@ import { getUserProfile, invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import {
   beginConsoleSession,
+  currentConsoleSession,
   setConsoleSession,
   settleConsoleSession,
 } from '../../console-session';
@@ -5099,6 +5100,53 @@ describe('ToolsView – suggested rules', () => {
       );
   }
 
+  it('restarts an opening preset read after renewal and ignores the earlier refusal', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!presetItem(el));
+    const list = fetchStub.withArgs('/api/v1/approval-workflows');
+    let release!: (response: Response) => void;
+    const calls = list.callCount;
+    list
+      .onCall(calls)
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    presetItem(el)!.click();
+    await waitUntil(() => list.callCount > calls);
+    renewMember(memberToken(2, member.id, member.account_id));
+    await waitUntil(() => !!accessDialog(el)?.querySelector('.read-preset'));
+    release(new Response(null, { status: 403 }));
+    await el.updateComplete;
+    expect(accessDialog(el)?.querySelector('.read-preset')).to.exist;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  for (const enabled of [false, true]) {
+    it(`rechecks an interrupted preset with the renewed profile (new frame ${enabled})`, async () => {
+      history.replaceState(null, '', '/console/tools?editor=advanced');
+      reviewedInventory();
+      setNewConsoleForTest(enabled);
+      const session = currentConsoleSession()!;
+      setConsoleSession({ ...session, enabled });
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const dialog = await returnToPreset(el);
+      const me = fetchStub.withArgs('/api/v1/auth/users/me');
+      me.onCall(me.callCount).resolves(Response.json({}, { status: 401 }));
+      const renew = fetchStub
+        .withArgs('/api/v1/auth/refresh')
+        .callsFake(async () =>
+          Response.json({
+            access_token: memberToken(2, member.id, member.account_id),
+            refresh_token: 'next',
+          })
+        );
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(() => !accessDialog(el));
+      expect(renew.calledOnce).to.equal(true);
+      expect(session.cache.disposed).to.equal(false);
+      expect(suggestionCalls()).to.have.length(1);
+    });
+  }
+
   it('keeps the open preset across membership renewal', async () => {
     reviewedInventory();
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
@@ -5163,6 +5211,7 @@ describe('ToolsView – suggested rules', () => {
   for (const change of [
     'ownership',
     'grant revision',
+    'prefix',
     'access revision',
     'person',
     'permission',
@@ -5178,6 +5227,7 @@ describe('ToolsView – suggested rules', () => {
         const dialog = await returnToPreset(el);
         const apply = accessButton(dialog, 'Apply preset');
         if (change === 'ownership') servers[0].owner_user_id = null;
+        if (change === 'prefix') servers[0].tool_prefix = 'later';
         if (change === 'read-only') servers[0].read_only = true;
         if (change === 'grant revision') servers[0].grant_revision = 'changed';
         if (change === 'person' || change === 'permission') {

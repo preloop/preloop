@@ -1,3 +1,9 @@
+import { ConsoleReadCache } from '../../../console-read-cache';
+import { setConsoleSession } from '../../../console-session';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../../utils/console-preferences';
 import { memberToken, renewMember } from '../../../test-helpers/member-token';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -229,6 +235,60 @@ describe('Role definitions', () => {
       await waitUntil(() => !root.querySelector('form'));
       form.dispatchEvent(new SubmitEvent('submit'));
       expect(fetch.withArgs('/api/v1/roles/two').called).to.be.false;
+    });
+  }
+
+  for (const enabled of [false, true]) {
+    it(`renews the mounted custom editor once and withdraws it on cache disposal (new frame ${enabled})`, async () => {
+      setNewConsoleForTest(enabled);
+      const cache = new ConsoleReadCache({
+        account: 'account',
+        effectivePerson: 'member',
+        person: 'person',
+        scope: 'test',
+        accessRevision: 'one',
+      });
+      setConsoleSession({
+        enabled,
+        cache,
+        permissions: [
+          'view_users',
+          'view_policies',
+          'view_tools',
+          'manage_tools',
+        ],
+      });
+      localStorage.setItem('refreshToken', 'initial');
+      try {
+        const root = await mount();
+        root.querySelector<HTMLElement>('[data-edit]')!.click();
+        await waitUntil(() => !!root.querySelector('form'));
+        const form = root.querySelector('form')!;
+        const me = fetch.withArgs('/api/v1/auth/users/me');
+        me.onCall(me.callCount).resolves(Response.json({}, { status: 401 }));
+        const renew = fetch
+          .withArgs('/api/v1/auth/refresh')
+          .callsFake(async () =>
+            Response.json({
+              access_token: memberToken(2),
+              refresh_token: 'next',
+            })
+          );
+        const put = fetch
+          .withArgs('/api/v1/roles/two')
+          .callsFake(async () => Response.json({}, { status: 401 }));
+        form.requestSubmit();
+        await waitUntil(() => !!root.querySelector('[role=alert]'));
+        expect(renew.calledOnce).to.equal(true);
+        expect(put.calledOnce).to.equal(true);
+        cache.dispose();
+        await waitUntil(() => !root.querySelector('form'));
+        form.dispatchEvent(new SubmitEvent('submit'));
+        expect(put.calledOnce).to.equal(true);
+      } finally {
+        setConsoleSession(null);
+        resetConsolePreferencesForTest();
+      }
     });
   }
 

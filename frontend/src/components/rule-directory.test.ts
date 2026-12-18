@@ -1,3 +1,4 @@
+import { memberToken, renewMember } from '../test-helpers/member-token';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys, emulateMedia, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -75,6 +76,7 @@ describe('Reviewed console rules', () => {
   let rows: unknown[];
   let native: unknown;
   let denied: boolean;
+  let renewed: string;
   let canSave = true;
   let canPropose = true;
   let hold = false;
@@ -105,6 +107,7 @@ describe('Reviewed console rules', () => {
     requests = [];
     rows = items;
     native = { ...tool, enabled: true };
+    renewed = '';
     denied = false;
     writes = [];
     fail = empty = hold = false;
@@ -153,6 +156,12 @@ describe('Reviewed console rules', () => {
           return Response.json({ matched: empty ? 0 : 96, total: 96 });
         return Response.json({ items: empty ? [] : rows, nextCursor: 'next' });
       }
+      if (path.endsWith('/auth/users/me'))
+        return Response.json({
+          id: 'operator',
+          account_id: 'account',
+          permissions: renewed === 'lost' ? [] : session.permissions,
+        });
       if (path === '/case/one')
         return Response.json({
           tool,
@@ -202,6 +211,7 @@ describe('Reviewed console rules', () => {
         if (denied)
           return Response.json({ detail: 'Access changed.' }, { status: 403 });
         if (hold) await gate;
+        if (renewed === 'refused') return Response.json({}, { status: 401 });
         return Response.json({ ids: ['new'] });
       }
       if (path === '/verify')
@@ -922,6 +932,38 @@ describe('Reviewed console rules', () => {
     await waitUntil(() => !!dialog!.shadowRoot!.activeElement);
     expect(writes).to.be.empty;
   });
+  for (const outcome of ['confirmed', 'refused', 'lost']) {
+    it(
+      'never repeats a submitted native rule across renewal · ' + outcome,
+      async () => {
+        localStorage.setItem('accessToken', memberToken(1, 'operator'));
+        const root = await editor();
+        button(root, 'Continue').click();
+        await waitUntil(() => !!root.querySelector('rule-picker'));
+        button(root, 'Review rule').click();
+        await waitUntil(() => !!root.querySelector('rule-matches'));
+        hold = true;
+        button(root, 'Save rule').click();
+        await waitUntil(() => writes.some((w) => w.path === '/apply'));
+        renewed = outcome;
+        renewMember(memberToken(2, 'operator'));
+        release();
+        await waitUntil(() =>
+          outcome === 'lost'
+            ? !root.querySelector('rule-matches')
+            : !!root.querySelector(
+                outcome === 'confirmed'
+                  ? 'div[role=status] .line'
+                  : '[role=alert]'
+              )
+        );
+        expect(writes.filter((w) => w.path === '/apply')).to.have.length(1);
+        expect(writes.filter((w) => w.path === '/verify')).to.have.length(
+          outcome === 'confirmed' ? 1 : 0
+        );
+      }
+    );
+  }
   it('prevents duplicate confirmation and rereads the reviewed sample', async () => {
     const root = await editor();
     button(root, 'Continue').click();

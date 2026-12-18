@@ -1,3 +1,4 @@
+import { memberToken, renewMember } from '../test-helpers/member-token';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
@@ -48,6 +49,10 @@ describe('Write a rule · inspection and account settings', () => {
   let ordered: CodePreset['rules'];
   let unavailable: boolean;
   let release: () => void;
+  let renewedAccess: boolean;
+  let profilePending: Promise<void> | undefined;
+  let detailPending: Promise<void> | undefined;
+  let refused: boolean;
   let pending: Promise<void> | undefined;
   let calls: { path: string; method: string; body: Record<string, unknown> }[];
   const changes = () =>
@@ -88,6 +93,10 @@ describe('Write a rule · inspection and account settings', () => {
     ordered = [];
     unavailable = false;
     failed = mismatch = false;
+    renewedAccess = true;
+    profilePending = undefined;
+    detailPending = undefined;
+    refused = false;
     mode = undefined;
     pending = undefined;
     sinon.stub(window, 'fetch').callsFake(async (url, init) => {
@@ -98,6 +107,14 @@ describe('Write a rule · inspection and account settings', () => {
       const body = JSON.parse(String(init?.body || '{}'));
       const method = init?.method || 'GET';
       calls.push({ path, body, method });
+      if (path === '/auth/users/me') {
+        await profilePending;
+        return Response.json({
+          id: 'viewer',
+          account_id: 'workspace',
+          permissions: renewedAccess ? session.permissions : [],
+        });
+      }
       if (path.endsWith('/directory'))
         return Response.json({
           items: [tool],
@@ -105,7 +122,8 @@ describe('Write a rule · inspection and account settings', () => {
           total: 1,
           matched: 1,
         });
-      if (path.endsWith('/detail'))
+      if (path.endsWith('/detail')) {
+        await detailPending;
         return Response.json({
           tool: ordered.length ? { ...tool, revision: 'two' } : tool,
           rules: ordered.map((r) => ({
@@ -114,6 +132,7 @@ describe('Write a rule · inspection and account settings', () => {
             is_enabled: true,
           })),
         });
+      }
       if (
         unavailable &&
         (path.endsWith('/rule-suggestions') ||
@@ -128,6 +147,7 @@ describe('Write a rule · inspection and account settings', () => {
         });
       if (method === 'PUT' || path.endsWith('/save')) {
         await pending;
+        if (refused) return Response.json({}, { status: 401 });
         if (failed)
           return Response.json({ detail: 'private failure' }, { status: 403 });
         if (path.endsWith('/save')) {
@@ -224,6 +244,108 @@ describe('Write a rule · inspection and account settings', () => {
     ]);
     expect(calls.filter((c) => c.path.endsWith('/detail'))).to.have.length(3);
   });
+
+  it('ignores a late native detail while renewal is still being checked', async () => {
+    localStorage.setItem('accessToken', memberToken(1, 'viewer', 'workspace'));
+    let finish!: () => void;
+    detailPending = new Promise((resolve) => (finish = resolve));
+    const node = await mount('?source=reports&tool=reports_run_query');
+    const details = () => calls.filter((c) => c.path.endsWith('/detail'));
+    await waitUntil(() => details().length === 1);
+    profilePending = new Promise((resolve) => (release = resolve));
+    renewMember(memberToken(2, 'viewer', 'workspace'));
+    await waitUntil(() => calls.some((c) => c.path === '/auth/users/me'));
+    finish();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(!!node.shadowRoot!.querySelector('rule-picker')).to.equal(false);
+    release();
+    await waitUntil(() => !!node.shadowRoot!.querySelector('rule-picker'));
+    expect(details()).to.have.length(2);
+    expect(changes()).to.be.empty;
+  });
+
+  it('waits for renewed authority before adding an inspection preset', async () => {
+    localStorage.setItem('accessToken', memberToken(1, 'viewer', 'workspace'));
+    const node = await mount('?source=reports&tool=reports_run_query');
+    const panel = () =>
+      node.shadowRoot!.querySelector('code-rule-presets')?.shadowRoot;
+    await waitUntil(() => !!panel()?.querySelector('summary'));
+    panel()!.querySelector('summary')!.click();
+    renewedAccess = false;
+    profilePending = new Promise((resolve) => (release = resolve));
+    renewMember(memberToken(2, 'viewer', 'workspace'));
+    panel()!.querySelector('sl-button')!.click();
+    await waitUntil(() => calls.some((c) => c.path === '/auth/users/me'));
+    release();
+    await waitUntil(() => !panel());
+    expect(changes()).to.be.empty;
+  });
+
+  it('never retries a refused inspection preset after renewal', async () => {
+    localStorage.setItem('accessToken', memberToken(1, 'viewer', 'workspace'));
+    const node = await mount('?source=reports&tool=reports_run_query');
+    const panel = () =>
+      node.shadowRoot!.querySelector('code-rule-presets')?.shadowRoot;
+    await waitUntil(() => !!panel()?.querySelector('summary'));
+    panel()!.querySelector('summary')!.click();
+    refused = true;
+    pending = new Promise((resolve) => (release = resolve));
+    panel()!.querySelector('sl-button')!.click();
+    await waitUntil(() => changes().length === 1);
+    renewMember(memberToken(2, 'viewer', 'workspace'));
+    release();
+    await waitUntil(() => !!panel()?.querySelector('[role=alert]'));
+    expect(changes()).to.have.length(1);
+    expect(changes()[0].path).to.equal(
+      '/mcp-servers/reports/rule-suggestions/save'
+    );
+  });
+
+  for (const loss of [false, true]) {
+    it(
+      'checks a renewed native rule before keeping the focused draft · loss ' +
+        loss,
+      async () => {
+        localStorage.setItem(
+          'accessToken',
+          memberToken(1, 'viewer', 'workspace')
+        );
+        const node = await mount('', true);
+        choose(node, tool);
+        await node.updateComplete;
+        click(node, 'Continue');
+        await node.updateComplete;
+        const root = node.shadowRoot!;
+        const name =
+          root.querySelector<HTMLInputElement>('input[placeholder]')!;
+        name.value = 'Review records';
+        name.dispatchEvent(new Event('input'));
+        name.focus();
+        name.setSelectionRange(2, 6);
+        renewedAccess = !loss;
+        renewMember(memberToken(2, 'viewer', 'workspace'));
+        node.session = {
+          ...session,
+          permissions: [...session.permissions!].reverse(),
+        };
+        await node.updateComplete;
+        await waitUntil(() => calls.some((c) => c.path === '/auth/users/me'));
+        await node.updateComplete;
+        if (loss) {
+          await waitUntil(() => !root.querySelector('input[placeholder]'));
+          expect(root.textContent).not.to.include('Review records');
+        } else {
+          expect(root.activeElement === name).to.equal(true);
+          expect([
+            name.value,
+            name.selectionStart,
+            name.selectionEnd,
+          ]).to.deep.equal(['Review records', 2, 6]);
+        }
+        expect(changes()).to.be.empty;
+      }
+    );
+  }
 
   it('uses the selected route, keeps the draft on Back and separates browsing from Add', async () => {
     const node = await mount('', true);

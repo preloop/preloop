@@ -10,6 +10,15 @@ import {
   getConsoleReaderIdentity,
 } from './console-auth-identity';
 
+export function sameEditorGrants(
+  before: UserProfile['permissions'],
+  after: UserProfile['permissions']
+): boolean {
+  const grants = (values: UserProfile['permissions']) =>
+    values == null ? null : JSON.stringify([...values].sort());
+  return grants(before) === grants(after);
+}
+
 export type EditorCheck = Pick<
   EditorSession,
   'current' | 'revision' | 'matches'
@@ -28,13 +37,14 @@ export class EditorSession {
 
   constructor(
     verify: (session: EditorCheck) => Promise<boolean>,
-    retire: () => void
+    retire: () => void,
+    private readonly cache = currentConsoleSession()?.cache
   ) {
     const close = (): void => {
+      if (this.closed) return;
       this.dispose();
       retire();
     };
-    this.unbind = currentConsoleSession()?.cache.onDispose(close);
     this.unsubscribe = onApiCachesInvalidated((reason) => {
       const next = localStorage.getItem('accessToken');
       if (
@@ -58,6 +68,7 @@ export class EditorSession {
         if (!signal.aborted && (!valid || !this.current)) close();
       });
     });
+    this.unbind = this.cache?.onDispose(close);
   }
 
   get current(): boolean {
@@ -73,7 +84,7 @@ export class EditorSession {
     const { id, account_id, person_id, permissions } = profile;
     const valid = (value: string): boolean =>
       typeof value === 'string' && !!value.trim();
-    const scope = currentConsoleSession()?.cache.scope;
+    const scope = (this.cache ?? currentConsoleSession()?.cache)?.scope;
     const identity = getConsoleAuthIdentity(this.token);
     return (
       this.current &&
@@ -121,8 +132,10 @@ export class EditorSession {
   async read<T>(
     read: (current: () => boolean) => Promise<T>
   ): Promise<T | undefined> {
-    while (await this.verified()) {
+    while (this.current) {
       const revision = this.revision;
+      if (!(await this.verified())) return;
+      if (revision !== this.revision) continue;
       const current = () => revision === this.revision && this.current;
       const result = await this.untilChange(() => read(current));
       if (current()) return result;

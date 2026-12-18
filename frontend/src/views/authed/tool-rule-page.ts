@@ -573,7 +573,8 @@ export class ToolRulePage extends LitElement {
       if (
         cache &&
         (profile.id !== cache.scope.effectivePerson ||
-          profile.account_id !== cache.scope.account)
+          profile.account_id !== cache.scope.account ||
+          (profile.person_id ?? profile.id) !== cache.scope.person)
       ) {
         this.retire();
         return;
