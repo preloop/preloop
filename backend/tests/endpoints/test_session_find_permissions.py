@@ -489,6 +489,27 @@ def test_search_cannot_replace_session_access(
     assert not _audits(db, user)
 
 
+def test_finder_requires_current_membership(
+    db_session: Session, test_viewer_user: models.User, test_user: models.User
+) -> None:
+    """Reject a stale membership before looking up any sessions."""
+    db, user = db_session, test_viewer_user
+    assert _reader(db, user).post(FIND, json={}).status_code == 200
+    assert user.person_id != test_user.person_id
+    stale = models.User(
+        id=user.id,
+        account_id=user.account_id,
+        person_id=test_user.person_id,
+        is_active=True,
+    )
+    with patch.object(
+        search_api, "find_sessions", side_effect=AssertionError("unexpected lookup")
+    ):
+        response = _reader(db, stale).post(FIND, json={"query": "Example"})
+    assert response.status_code == 403
+    assert not _audits(db, user)
+
+
 def test_finder_recognizes_owned_sources_before_paging(
     db_session: Session,
     test_viewer_user: models.User,

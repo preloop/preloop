@@ -43,7 +43,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.api.loop_safety import run_db_off_loop
-from preloop.models.crud import crud_runtime_session
+from preloop.models.crud import crud_managed_agent, crud_runtime_session
 from preloop.models.crud.session_search_document import (
     MAX_SIMILAR_MATCHES_PER_SESSION,
     MAX_SIMILAR_SESSIONS,
@@ -262,6 +262,12 @@ def find_runtime_sessions(
 
     A plain handler so FastAPI runs it, and its session, on the threadpool.
     """
+    if (
+        current_user.account_id != account.id
+        or not current_user.is_active
+        or not crud_managed_agent.active_reader(db, user=current_user)
+    ):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Active membership required")
     actor = session_search_audit.user_actor(
         current_user,
         ip_address=request.client.host if request.client else None,
