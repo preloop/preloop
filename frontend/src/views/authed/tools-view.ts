@@ -2,6 +2,8 @@ import {
   consoleSessionReady,
   currentConsoleSession,
 } from '../../console-session';
+import { EditorSession } from '../../utils/editor-session';
+import { editorIdentity } from '../../utils/rule-editor-review';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import {
@@ -944,7 +946,6 @@ export class ToolsView extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    window.addEventListener('auth-change', this._clearPreset);
     const entry = new URL(location.href);
     this._readMcpSetupLocation();
     this._tabFrame = isNewConsole();
@@ -1068,7 +1069,6 @@ export class ToolsView extends LitElement {
     super.disconnectedCallback();
     this._unsubscribeFrame?.();
     this._unsubscribeFrame = undefined;
-    window.removeEventListener('auth-change', this._clearPreset);
     this._clearPreset();
     window.removeEventListener('popstate', this._onFilterPopState);
     window.removeEventListener('keydown', this._onSlashKey);
@@ -1241,10 +1241,52 @@ export class ToolsView extends LitElement {
     this.editingPolicy = null;
   }
 
-  private _clearPreset = (): void => {
-    this.presetReady = false;
+  private review?: EditorSession;
+
+  private _watchReview(server: MCPServer): void {
+    this.review?.dispose();
+    const member = this.currentUser;
+    this.review = new EditorSession(async (review) => {
+      const [profile, servers] = await Promise.all([
+        getUserProfile(),
+        getMCPServers({ cache: 'no-store' }),
+      ]);
+      const matches = servers.filter((row) => row.id === server.id);
+      const current: MCPServer = matches[0];
+      return (
+        !!member &&
+        review.matches(profile) &&
+        editorIdentity(member) === editorIdentity(profile) &&
+        canWriteToolRules(profile.permissions) &&
+        matches.length === 1 &&
+        !current.is_shared &&
+        !current.read_only &&
+        (!current.account_id || current.account_id === profile.account_id) &&
+        current.account_id === server.account_id &&
+        current.name === server.name &&
+        current.url === server.url &&
+        current.updated_at === server.updated_at &&
+        current.last_scan_at === server.last_scan_at &&
+        current.owner_user_id === server.owner_user_id &&
+        current.grant_revision === server.grant_revision &&
+        current.connection_mode === server.connection_mode &&
+        current.auth_type === server.auth_type &&
+        current.status === server.status &&
+        current.connection_state === server.connection_state
+      );
+    }, this._clearPreset);
+  }
+
+  private _endReview(): void {
+    this.review?.dispose();
+    this.review = undefined;
     this.accessServer = null;
     this.suggestRulesFor = null;
+  }
+
+  private _clearPreset = (): void => {
+    this._endReview();
+    this.presetReady = false;
     this.accessError = '';
   };
 
@@ -1909,12 +1951,35 @@ export class ToolsView extends LitElement {
   }
 
   private _presetSnapshot(server: MCPServer, tools: ToolWithRules[]): string {
-    return presetSnapshot(
-      server,
-      tools,
-      this.currentUser,
-      this.approvalPolicies
-    );
+    return JSON.stringify([
+      this.currentUser?.account_id,
+      this.currentUser?.id,
+      server.id,
+      server.account_id,
+      server.owner_user_id,
+      server.grant_revision,
+      server.name,
+      server.url,
+      server.updated_at,
+      server.last_scan_at,
+      server.auth_type,
+      server.connection_mode,
+      server.tool_prefix,
+      this.approvalPolicies.find((policy) => policy.is_default)?.id,
+      tools
+        .map((tool) =>
+          JSON.stringify([
+            tool.name,
+            tool.upstream_name,
+            tool.read_only_hint,
+            tool.config_id,
+            tool.approval_workflow_id,
+            tool.has_approval_condition,
+            tool.access_rules,
+          ])
+        )
+        .sort(),
+    ]);
   }
 
   /** Show the same provider-based split at discovery and on the server row. */
@@ -1982,7 +2047,9 @@ export class ToolsView extends LitElement {
   /** After a successful write, retry only the read until the rules are visible. */
   private async _reloadPreset(server: MCPServer): Promise<void> {
     const saved = this.presetSaved;
-    await this.loadData(undefined, true);
+    const review = this.review;
+    if (!review) return;
+    const generation = await this._readInventory(review);
     if (
       review !== this.review ||
       generation !== this.toolsLoadGeneration ||
@@ -2028,10 +2095,15 @@ export class ToolsView extends LitElement {
     const stillOpen = (): boolean => {
       if (
         !this.isConnected ||
+        review !== this.review ||
         target !== (this.accessServer ?? this.suggestRulesFor?.server)
       )
         return false;
-      if (!reviewer || reviewer !== getConsoleAuthIdentity()) {
+      if (
+        !review.current ||
+        !reviewer ||
+        reviewer !== getConsoleAuthIdentity()
+      ) {
         this._clearPreset();
         return false;
       }
@@ -2041,9 +2113,7 @@ export class ToolsView extends LitElement {
     this.checkingPreset = true;
     this.accessError = '';
     try {
-      const check = this.loadData(undefined, true);
-      const generation = this.toolsLoadGeneration;
-      await check;
+      const generation = await this._readInventory(review);
       if (!stillOpen() || generation !== this.toolsLoadGeneration) return;
       const current = this.mcpServers.find((row) => row.id === server.id);
       const tools = current ? this._presetTools(current) : [];
@@ -2057,7 +2127,16 @@ export class ToolsView extends LitElement {
         return;
       }
       this.accessSaving = true;
-      const results = await saveReadPreset(server, tools);
+      const results = await saveSuggestedRules(
+        server.id,
+        tools.map((tool) => ({
+          tool: tool.name,
+          action: readPresetAction(tool),
+        })),
+        this._expectedRules(tools),
+        true
+      );
+      await review.verified();
       if (!stillOpen()) return;
       this.presetSaved = results;
       await this._reloadPreset(server);
