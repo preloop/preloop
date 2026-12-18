@@ -5,8 +5,7 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { fetchWithAuth } from '../api';
 import { getBrandConfig, hasBrandConfig } from '../brand-config';
 import { REST_API_PREFIX } from '../api-path';
-import { warmDestination } from './navigation-more';
-import { Router } from '../router';
+import { Router, warmDestination } from '../router';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { legacyConsolePath } from '../console-route-aliases';
 import {
