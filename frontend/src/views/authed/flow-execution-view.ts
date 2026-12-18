@@ -38,6 +38,7 @@ import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import {
   getFlowExecution,
+  getUserProfile,
   ApiError,
   currentUserProfile,
   onApiCachesInvalidated,
@@ -542,6 +543,8 @@ export class FlowExecutionView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   // Vaadin Router lifecycle callback
   onBeforeEnter(location: any) {
+    if (location.params.executionId !== this.executionId)
+      this.dismissRunAction();
     this.executionId = location.params.executionId;
   }
 
@@ -1309,7 +1312,21 @@ export class FlowExecutionView extends LitElement {
   private isLoading = false;
 
   @state()
-  private isRetrying = false;
+  private pendingAction?: {
+    controller: AbortController;
+    current: () => boolean;
+  };
+
+  private dismissRunAction(): void {
+    const action = this.pendingAction;
+    this.pendingAction = undefined;
+    action?.controller.abort();
+  }
+
+  private recheckRunAction(): void {
+    if (this.pendingAction && !this.pendingAction.current())
+      this.dismissRunAction();
+  }
 
   /**
    * Clock used to render the elapsed time of a still-running execution.
@@ -1476,6 +1493,7 @@ export class FlowExecutionView extends LitElement {
   }
 
   private invalidateExecutionRequests(): void {
+    this.dismissRunAction();
     this.detailRead?.abort();
     this.initialGatewayRead = undefined;
     if (
@@ -1634,6 +1652,8 @@ export class FlowExecutionView extends LitElement {
   @state() private canViewSessions = false;
   /** Whether the viewer may edit flows, which "Publish again" requires. */
   @state() private canEditFlows = false;
+  @state() private retryAllowed = () => false;
+  private recoveryAllowed = () => false;
 
   private canViewCost = false;
   private accessReady?: Promise<void>;
@@ -1782,6 +1802,7 @@ export class FlowExecutionView extends LitElement {
   }
 
   private async resolveAccess(signal: AbortSignal): Promise<void> {
+    const login = getConsoleReaderIdentity();
     const session = await consoleSessionReady();
     if (signal.aborted) return;
     let permissions = await executionPermissions();
@@ -1807,16 +1828,38 @@ export class FlowExecutionView extends LitElement {
     const member = scope?.effectivePerson ?? initial?.id;
     const account = scope?.account ?? initial?.account_id;
     const person = scope?.person ?? initial?.person_id ?? member;
+    const readable = (profile: UserProfile): boolean =>
+      matchesConsoleReader(profile) &&
+      !!account &&
+      profile.id === member &&
+      profile.account_id === account &&
+      (profile.person_id ?? profile.id) === person &&
+      (!Array.isArray(permissions) || profile.permissions != null) &&
+      hasPermission(profile.permissions, 'view_flows');
+    let cache = session?.cache;
+    // Login storage can change before its event, and a profile can narrow
+    // access before the frame publishes its replacement cache.
+    this.recoveryAllowed = () => {
+      const frame = currentConsoleSession();
+      const profile = currentUserProfile();
+      return (
+        !signal.aborted &&
+        !!login &&
+        login === getConsoleReaderIdentity() &&
+        !!member &&
+        !!account &&
+        frame?.cache === cache &&
+        frame?.enabled === session?.enabled &&
+        (!frame ||
+          (hasPermission(frame.permissions, 'view_flows') &&
+            hasPermission(frame.permissions, 'edit_flows'))) &&
+        (!profile ||
+          (readable(profile) &&
+            hasPermission(profile.permissions, 'edit_flows')))
+      );
+    };
     const reconcile = (profile: UserProfile): void => {
-      if (
-        !matchesConsoleReader(profile) ||
-        !account ||
-        profile.id !== member ||
-        profile.account_id !== account ||
-        (profile.person_id ?? profile.id) !== person ||
-        (Array.isArray(permissions) && profile.permissions == null) ||
-        !hasPermission(profile.permissions, 'view_flows')
-      ) {
+      if (!readable(profile)) {
         this.withdrawAccess();
         return;
       }
@@ -1827,10 +1870,14 @@ export class FlowExecutionView extends LitElement {
     };
     // A scoped frame reconciles profile reads itself. Wait for the shell to
     // adopt the new permissions before granting access to that reader.
-    const stopProfile = session ? undefined : onUserProfileRead(reconcile);
+    const stopProfile = onUserProfileRead((profile) => {
+      if (!session) reconcile(profile);
+      this.recheckRunAction();
+    });
     // The shell disposes the old cache just before publishing its successor.
     // Only follow an access revision verified for the same reader and scope.
     const replaced = (): void => {
+      this.dismissRunAction();
       const profile = currentUserProfile();
       if (!profile?.id || !profile.account_id) {
         this.withdrawAccess();
@@ -1850,6 +1897,7 @@ export class FlowExecutionView extends LitElement {
           this.withdrawAccess();
           return;
         }
+        cache = next.cache;
         reconcile(profile);
         if (!signal.aborted) unbind = next.cache.onDispose(replaced);
       });
@@ -1858,7 +1906,7 @@ export class FlowExecutionView extends LitElement {
     signal.addEventListener(
       'abort',
       () => {
-        stopProfile?.();
+        stopProfile();
         unbind?.();
       },
       { once: true }
@@ -1950,6 +1998,10 @@ export class FlowExecutionView extends LitElement {
     if (!execution) return '-';
 
     return executionDurationText(execution, this.durationNow) || '-';
+  }
+
+  protected willUpdate(): void {
+    this.recheckRunAction();
   }
 
   async updated(changedProperties: Map<string, any>) {
@@ -5363,7 +5415,7 @@ ${execution.resolved_input_prompt}</pre>
             includeViewFlow: true,
             readOnlyReview:
               this.flow?.git_clone_config?.publication_mode === 'read_only',
-            busy: this.isRetrying,
+            busy: !!this.pendingAction,
             onCancel: () => void this.stopExecution(),
             onRetry: () => void this.retryExecution(),
           }).filter(
@@ -5371,11 +5423,11 @@ ${execution.resolved_input_prompt}</pre>
           )}
         ></resource-actions>
         ${
-          execution.native_review_recoverable && this.canEditFlows
+          this.canRecoverReview(execution)
             ? html`<sl-button
                 size="small"
-                ?loading=${this.isRetrying}
-                @click=${() => void this.recoverAppReview()}
+                ?loading=${!!this.pendingAction}
+                @click=${() => void this.recoverAppReview(execution)}
                 >Recover GitHub App review</sl-button
               >`
             : nothing
@@ -5924,14 +5976,52 @@ ${log.payload.content}</pre>
     );
   }
 
-  private async recoverAppReview() {
-    const executionId = this.executionId;
-    if (!executionId || this.isRetrying || this.execution?.id !== executionId)
+  private canRecoverReview(row: FlowExecution): boolean {
+    return (
+      this.canEditFlows &&
+      row.native_review_recoverable === true &&
+      ['FAILED', 'ERROR', 'TIMEOUT', 'TIMED_OUT'].includes(row.status)
+    );
+  }
+
+  protected openRecoveredRun(id: string): void {
+    window.location.href = consoleHref(
+      `/console/flows/executions/${encodeURIComponent(id)}`
+    );
+  }
+
+  private async recoverAppReview(row: FlowExecution): Promise<void> {
+    if (this.pendingAction || this.execution !== row || !row.id || !row.flow_id)
       return;
-    const revision = this.execution.paused_project_revision;
-    this.isRetrying = true;
+    const { id, flow_id, status } = row;
+    const generation = this.executionGeneration;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // A detail refresh can replace the object without changing the run.
+    // A different visit to the same run must never inherit the question.
+    const current = () =>
+      !signal.aborted &&
+      this.isConnected &&
+      !this.loadingError &&
+      this.executionGeneration === generation &&
+      this.executionId?.toLowerCase() === id.toLowerCase() &&
+      this.execution?.id === id &&
+      this.execution.flow_id === flow_id &&
+      this.execution.status === status &&
+      this.canRecoverReview(this.execution) &&
+      this.recoveryAllowed();
+    if (!current()) return;
+    // Without a frame, Classic's profile can expire on either side of the
+    // request. Recheck the live grant after each asynchronous boundary.
+    const needsProfile = () =>
+      !currentConsoleSession() && !currentUserProfile();
+    const renew = () =>
+      current() && needsProfile() ? getUserProfile().catch(() => null) : null;
+    const ready = () => current() && !this.isLoading && !needsProfile();
+    this.pendingAction = { controller, current };
     try {
       const confirmed = await confirmDialog({
+        signal,
         title: 'Recover GitHub App review',
         message: 'Start a fresh review of the original pull request candidate?',
         detail:
@@ -5944,58 +6034,69 @@ ${log.payload.content}</pre>
         variant: 'primary',
       });
       if (!confirmed) return;
-      const result = await recoverNativeReview(this.executionId);
-      window.location.href = consoleHref(
-        `/console/flows/executions/${result.id}`
-      );
+      await renew();
+      if (!ready()) return;
+      const result = await recoverNativeReview(id, signal, ready);
+      await renew();
+      if (!ready()) return;
+      if (
+        typeof result?.id !== 'string' ||
+        !/^[\w-]+$/.test(result.id) ||
+        result.id.toLowerCase() === id.toLowerCase() ||
+        result.flow_id !== flow_id
+      ) {
+        showToast(
+          'The review did not return a new run. Check the executions list.',
+          'danger'
+        );
+        return;
+      }
+      this.openRecoveredRun(result.id);
     } catch (error) {
+      await renew();
+      if (!ready()) return;
       showToast(
         error instanceof Error ? error.message : 'Failed to recover the review',
         'danger'
       );
     } finally {
-      this.isRetrying = false;
+      if (this.pendingAction?.controller === controller)
+        this.pendingAction = undefined;
     }
   }
 
-  async retryExecution() {
-    if (!this.executionId) return;
-
-    const confirmed = await confirmRetryExecution({
-      manualRepair: isManualRepair(this.execution),
-      status: this.execution?.status,
-      flow_name: this.flow?.name ?? this.execution?.flow_name ?? undefined,
-      agent_type: this.flow?.agent_type,
-      model_name: this.flow?.ai_model_name,
-      failure_category: this.execution?.failure_category,
-    });
-    if (!confirmed) return;
-
+  async retryExecution(execution = this.execution): Promise<void> {
+    if (!execution || !this.access || this.pendingAction) return;
+    const { signal } = this.access;
+    const generation = this.executionGeneration;
+    const flow = this.flow;
+    const allowed = this.retryAllowed;
+    const controller = new AbortController();
+    const current = () =>
+      !signal.aborted &&
+      this.isConnected &&
+      this.executionGeneration === generation &&
+      this.executionId === execution.id &&
+      this.execution === execution &&
+      this.flow === flow &&
+      this.retryAllowed === allowed &&
+      allowed();
+    this.pendingAction = { controller, current };
     try {
-      this.isRetrying = true;
-      const result = await retryFlowExecution(this.executionId);
-
-      // Navigate to the new execution
-      // Backend returns { id, status, flow_id }
-      if (result.id) {
-        window.location.href = consoleHref(
-          `/console/flows/executions/${result.id}`
-        );
-      }
-    } catch (error) {
-      console.error('Failed to retry execution:', error);
-      // Show error message
-      const message =
-        error instanceof Error ? error.message : 'Failed to retry execution';
-      this.dispatchEvent(
-        new CustomEvent('show-toast', {
-          bubbles: true,
-          composed: true,
-          detail: { message, variant: 'danger' },
-        })
+      await retryDisplayedRun(
+        execution,
+        flow ?? undefined,
+        controller.signal,
+        current,
+        () => flow?.git_clone_config?.publication_mode === 'read_only',
+        (id) => {
+          window.location.href = consoleHref(`/console/flows/executions/${id}`);
+        },
+        (message) => showToast(message, 'danger')
       );
     } finally {
-      this.isRetrying = false;
+      if (this.pendingAction?.controller === controller)
+        this.pendingAction = undefined;
     }
   }
 
