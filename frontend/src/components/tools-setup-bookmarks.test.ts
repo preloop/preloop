@@ -711,6 +711,240 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     await waitUntil(() => !setupBody());
     expect(writes).to.deep.equal([]);
   });
+  it('batches missing older states without guessing or replacing current and withheld results', async () => {
+    const row = {
+      ...servers[0],
+      connection_mode: 'per_member',
+      auth_type: 'oauth',
+      connection_state: 'connected',
+    };
+    servers = [
+      row,
+      { ...row, id: 'second' },
+      { ...row, id: 'withheld', member_connection_state: null },
+      { ...row, id: 'current', member_connection_state: 'disconnected' },
+      { ...row, id: 'off', status: 'disabled' },
+      { ...row, id: 'external', is_shared: true },
+    ];
+    const lookup = (window.fetch as sinon.SinonStub)
+      .withArgs('/api/v1/upstream-connections')
+      .callsFake(async () =>
+        Response.json(
+          servers.map((s) => ({ server_id: s.id, state: 'connected' }))
+        )
+      );
+    await start('?setup=mcp&setup_service=s1');
+    await waitUntil(() => setupBody()?.servers.length === servers.length);
+    expect(lookup.callCount).to.equal(1);
+    expect(
+      setupBody()!.servers.map((s) => s.member_connection_state)
+    ).to.deep.equal([
+      'connected',
+      'connected',
+      null,
+      'disconnected',
+      undefined,
+      undefined,
+    ]);
+    expect(writes).empty;
+  });
+
+  it('starts discovery only for the selected editable server and never retries a refused start', async () => {
+    session.permissions!.push('edit_mcp_servers');
+    servers = ['s1', 's2'].map((id) => ({
+      id,
+      name: 'Reports ' + id,
+      status: 'active',
+      auth_type: 'oauth',
+      connection_mode: 'per_member',
+      connection_state: 'disconnected',
+      member_connection_state: 'disconnected',
+    }));
+    const attempt = (window.fetch as sinon.SinonStub).withArgs(
+      '/api/v1/mcp-servers/s1/oauth/authorize-token'
+    );
+    attempt.callsFake(async () =>
+      Response.json({ detail: { code: 'step_up_required' } }, { status: 401 })
+    );
+    await start('?setup=mcp&setup_service=s1');
+    await waitUntil(() => setupBody()?.servers.length === 2);
+    const launch = (id: string) =>
+      setupBody()!.dispatchEvent(
+        new CustomEvent('setup-connect-server', { detail: id })
+      );
+    launch('s2');
+    launch('s1');
+    await waitUntil(() =>
+      inner('connection-setup-page')?.textContent?.includes(
+        'could not open provider sign-in'
+      )
+    );
+    expect(attempt.calledOnce).to.be.true;
+    expect(attempt.firstCall.args[1]).to.include({
+      method: 'POST',
+      redirect: 'error',
+    });
+    expect(writes).empty;
+    expect(sessionStorage.getItem(SETUP_RESUME)).to.be.null;
+    expect(document.querySelector('step-up-dialog')).to.be.null;
+  });
+
+  it('preserves the discovery receipt on route cleanup and ignores unauthorized setup events', async () => {
+    servers = [
+      {
+        id: 's1',
+        name: 'Docs',
+        status: 'active',
+        auth_type: 'oauth',
+        connection_mode: 'per_member',
+        connection_state: 'connected',
+        member_connection_state: 'disconnected',
+      },
+    ];
+    mine = { can_manage: false, assignments: [] };
+    await start('?setup=mcp&setup_service=s1#setup_mcp=discovery');
+    await waitUntil(() => setupBody()?.servers.length === 1);
+    const page = root().querySelector('connection-setup-page')!;
+    page.address = location.pathname + location.search;
+    await page.updateComplete;
+    expect(page.shadowRoot!.textContent).to.include(
+      'Discovery sign-in completed'
+    );
+    for (const type of ['setup-connect-server', 'setup-scan-server']) {
+      setupBody()!.dispatchEvent(new CustomEvent(type, { detail: 's1' }));
+    }
+    await page.updateComplete;
+    expect(writes).empty;
+  });
+
+  it('uses the scoped compatibility read in the retained Advanced editor', async () => {
+    servers = [
+      {
+        id: 's1',
+        name: 'Docs',
+        status: 'active',
+        auth_type: 'oauth',
+        connection_mode: 'per_member',
+        connection_state: 'connected',
+      },
+    ];
+    const lookup = (window.fetch as sinon.SinonStub)
+      .withArgs('/api/v1/upstream-connections?server_id=s1')
+      .callsFake(async () =>
+        Response.json([{ server_id: 's1', state: 'reconnect_required' }])
+      );
+    await start('?editor=advanced&tab=mcp');
+    await waitUntil(() => !view['toolsContextLoading']);
+    expect(view['mcpServers'][0]?.member_connection_state).to.equal(
+      'reconnect_required'
+    );
+    expect(lookup.calledOnce).true;
+    expect(writes).empty;
+  });
+
+  it('only carries known setup failure codes into the recovery address', () => {
+    const tools = location.origin + '/console/tools';
+    for (const [incoming, suffix] of [
+      ['stage=private_failure&reason=dns', ''],
+      ['stage=constructor&reason=dns', ''],
+      ['stage=registration&reason=dns', '&stage=registration'],
+      ['stage=discovery&reason=private_detail', '&stage=discovery'],
+      ['stage=discovery&reason=dns', '&stage=discovery&reason=dns'],
+    ]) {
+      rememberSetup('personal:s1', session);
+      expect(
+        resumeSetupAddress(tools + '#server=s1&setup_mcp=error&' + incoming)
+      ).to.equal(
+        tools + '?setup=mcp&setup_service=s1#setup_mcp=error' + suffix
+      );
+    }
+  });
+
+  it('retires abandoned setup context before a later uncorrelated result', () => {
+    const tools = location.origin + '/console/tools';
+    rememberSetup('discovery:s1', session);
+    rememberRuleSuggestions('s1');
+    expect(resumeSetupAddress(tools)).to.be.null;
+    expect(resumeSetupAddress(tools + '#setup_mcp=discovery')).to.be.null;
+    expect(pendingRuleSuggestions()).to.be.null;
+    rememberSetup('personal:s1', session);
+    expect(
+      resumeSetupAddress(
+        tools + '#server=s1&setup_mcp=error&stage=registration'
+      )
+    ).to.equal(
+      tools + '?setup=mcp&setup_service=s1#setup_mcp=error&stage=registration'
+    );
+  });
+
+  it('refreshes personal readiness in the routed guide and both client summaries', async () => {
+    mine = { can_manage: false, assignments: [direct, inherited] };
+    serviceAllowed = true;
+    servers = ['s1', 's2'].map((id, index) => ({
+      id,
+      name: 'Service ' + id,
+      status: 'active',
+      auth_type: 'oauth',
+      connection_mode: 'per_member',
+      connection_state: 'connected',
+      member_connection_state: index ? 'connected' : 'disconnected',
+    }));
+    await start('?setup=mcp&setup_service=s1');
+    const ready = (): string => setupBody()?.shadowRoot?.textContent || '';
+    await waitUntil(() => ready().includes('Your connection · Not connected'));
+    expect(setupBody()!.shadowRoot!.querySelector('sl-copy-button')).to.be.null;
+    servers[0].member_connection_state = 'connected';
+    setupBody()!.dispatchEvent(
+      new CustomEvent('member-connections-changed', {
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await waitUntil(() => ready().includes('Your connection · Connected'));
+    await waitUntil(() =>
+      setupBody()!.shadowRoot!.querySelector('sl-copy-button')
+    );
+    view.remove();
+    await start('');
+    connect();
+    const panels = (): NodeListOf<Element> | undefined =>
+      inner('mcp-setup-dialog')?.querySelectorAll('upstream-connections');
+    await waitUntil(() => panels()?.length === 2);
+    expect(panels()![0].shadowRoot!.textContent).to.contain('Connected');
+    servers[0].member_connection_state = 'reconnect_required';
+    panels()![0].dispatchEvent(
+      new CustomEvent('member-connections-changed', {
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await waitUntil(() =>
+      panels()?.[0]?.shadowRoot?.textContent?.includes('Reconnect')
+    );
+    expect(
+      inner('mcp-setup-dialog')!.querySelector('pre')!.textContent
+    ).to.include('/sets/reports');
+    expect(writes).empty;
+  });
+
+  it('rejects bare and mismatched intents even when the previous server is visible', async () => {
+    sessionStorage.setItem(SETUP_RESUME, 'discovery:s1');
+    await start('#setup_mcp=discovery');
+    expect(setupBody()).not.to.exist;
+    expect(sessionStorage.getItem(SETUP_RESUME)).to.be.null;
+    rememberRuleSuggestions('s1');
+    const changed = {
+      ...session,
+      cache: new ConsoleReadCache({
+        ...session.cache.scope,
+        accessRevision: 'next',
+      }),
+    };
+    setConsoleSession(changed);
+    expect(pendingRuleSuggestions()).to.be.null;
+    expect(writes).empty;
+  });
+
   it('opens the general setup with verified direct and inherited limits for non-managers', async () => {
     mine = { can_manage: false, assignments: [direct, inherited] };
     await start('');

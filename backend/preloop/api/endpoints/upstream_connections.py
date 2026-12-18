@@ -4,7 +4,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -278,16 +278,7 @@ def set_reviewed_assignment(
 @router.put(
     "/upstream-connections/{server_id}/assignments/{kind}/{principal_id}",
     status_code=204,
-    responses={
-        204: {
-            "headers": {
-                "X-Assignment-Id": {
-                    "description": "Fresh binding identifier when assigning a caller.",
-                    "schema": {"type": "string", "format": "uuid"},
-                }
-            }
-        }
-    },
+    responses=_ASSIGNMENT_RESPONSES,
 )
 def set_assignment(
     kind: Literal["agent", "key"],
@@ -423,7 +414,7 @@ def _service_token(
     selector = {"agent_id" if kind == "agent" else "api_key_id": principal_id}
     row = connections.owned(db, server, selector)
     binding = connections.service_assignment_id(db, server, row) if row else None
-    if not row or not binding:
+    if not row or row.is_service_key or not binding or binding != assignment["id"]:
         raise HTTPException(404, "Assign a service connection before signing in.")
     if review:
         return mint_authorize_token(

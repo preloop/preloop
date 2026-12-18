@@ -80,3 +80,55 @@ request omits the assignment ID and supplies no new key. It leaves the
 assignment intact. Refresh in the updated console and check the current method
 and state. Use the retry action for an interrupted sign-in. Choose **Replace**
 only when you intend to remove the existing credential.
+
+## Reviewed connection API
+
+Use the following operations under `/api/v1` from an interactive session.
+Keep the review fields from the same server and caller. A successful read or
+preview does not establish which server will handle the write.
+
+- **Assign, replace or disconnect** with
+  `PUT /upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed`.
+  An account administrator supplies `expected_grant_revision` from the connection
+  list and `expected_assignment_id` from the caller. Use an explicit JSON `null`
+  for a first assignment. Both fields are required for agents (`agent`) and
+  standalone keys (`key`). Use `mode: member` with `user_id`, `owner` for the
+  current owner as a member, `service` for dedicated access, or `unassigned`
+  to disconnect. Member selection requires fresh consent. For a service, send
+  a fresh `token` to install or rotate a key or bearer token. Only OAuth
+  servers allow a service without a token to start dedicated sign-in.
+  Success returns `204` and a fresh `X-Assignment-Id` except on disconnect.
+- **Start or resume dedicated sign-in** with `POST` to the same reviewed
+  address followed by `/authorize-token`. Send the current assignment ID and
+  server revision in the two expectation fields. This returns `200` with a
+  short-lived `authorize_token` bound to the connection, assignment and server
+  revision. The browser authorization step checks them again before setup.
+  An older handler rejects the reviewed ticket with `401`. Refresh and start
+  sign-in again on the current assignment. After returning, check the account and
+  submit its current `authorization_id` to the existing caller `/confirm`
+  endpoint. A superseded or already confirmed authorization returns `422`.
+- **Edit server settings** with `PUT /mcp-servers/{server_id}/reviewed` and
+  `expected_grant_revision` from server detail. The usual server edit rights
+  apply. Individual connections require account administration. To switch
+  modes or reset individual grants, include `expected_connection_review`
+  from the `review` field of `GET /upstream-connections/{server_id}/mode-change`.
+  Disabling a server with individual connections also requires this review.
+  A header-only edit needs the server revision alone. The guided editor also
+  sends the inventory preview's `revision` as the `impact_revision` query
+  parameter. If either review is stale, reopen the server and check the new
+  impact. Success returns the updated server with `200`.
+
+Missing required IDs or malformed fields return `422`. A stale expectation
+or missing review for a reset returns `409` before replacement. An unavailable
+caller, connection or reviewed route can return `404`. Refresh in an updated
+console and verify the current method, assignment, header and status. If the
+response or assignment receipt was lost, the change may already have taken
+effect. If sign-in stopped after a successful save, use **Sign in** on that
+disconnected assignment. Never automatically repeat a write or fall back to
+an unreviewed route.
+
+The original endpoints remain available. Older tabs and API callers can
+still send unguarded edits, including a changed header, a new credential,
+a member selection or a disconnect. An intentional header change and a stale
+form restoring its earlier header can send identical requests. Reopen older
+forms on a compatible version before editing.

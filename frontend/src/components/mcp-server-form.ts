@@ -45,6 +45,119 @@ interface ModeChange {
   }>;
 }
 
+function connectionCounts({
+  grants,
+  assignments,
+  pending,
+}: ModeChange): string {
+  const count = (n: number, label: string) =>
+    n + ' ' + label + (n === 1 ? '' : 's');
+  return (
+    [
+      count(grants, 'individual connection'),
+      count(assignments, 'assignment'),
+    ].join(', ') +
+    ' and ' +
+    count(pending, 'pending sign-in')
+  );
+}
+
+async function connectionImpact(
+  serverId: string,
+  current: () => boolean,
+  fetcher = api.fetchWithAuth
+): Promise<ModeChange> {
+  const response = await fetcher(
+    REST_API_PREFIX + '/upstream-connections/' + serverId + '/mode-change',
+    { cache: 'no-store', isCurrent: current, passive: true }
+  );
+  if (!response.ok)
+    throw new Error(
+      'Unable to check affected callers. Try again before changing mode.'
+    );
+  const reviewed: ModeChange = await response.json();
+  const { callers, grants, assignments, pending, review } = reviewed;
+  if (
+    !/^[0-9a-f]{64}$/.test(review) ||
+    !Array.isArray(callers) ||
+    [grants, assignments, pending].some(
+      (n) => !Number.isSafeInteger(n) || n < 0
+    )
+  )
+    throw new Error('Review unavailable.');
+  return reviewed;
+}
+
+/** Disabling a server also removes its individual connections. */
+export async function changeServerStatus(
+  row: {
+    id: string;
+    name: string;
+    status: string;
+    connection_mode?: string;
+    grant_revision?: string;
+    auth_type: string;
+  },
+  current: () => boolean
+): Promise<boolean> {
+  if (!current()) return false;
+  const server: MCPServer = await api.getMCPServer(row.id, current);
+  if (!current()) return false;
+  if (
+    !server.grant_revision ||
+    (row.grant_revision && server.grant_revision !== row.grant_revision) ||
+    !['shared', 'per_member'].includes(server.connection_mode ?? '') ||
+    server.id !== row.id ||
+    server.name !== row.name ||
+    server.status !== row.status ||
+    server.connection_mode !== row.connection_mode ||
+    server.auth_type !== row.auth_type ||
+    server.is_shared ||
+    server.read_only
+  )
+    throw new api.ConnectionReviewUnavailable();
+  const enable = server.status === 'disabled';
+  const impact =
+    !enable && server.connection_mode === 'per_member'
+      ? await connectionImpact(row.id, current)
+      : undefined;
+  if (!current()) return false;
+  const verb = enable ? 'Enable server' : 'Disable server';
+  const accepted = await confirmDialog({
+    title: verb + ' · ' + row.name,
+    message: enable
+      ? 'Calls can resume subject to existing rules.'
+      : 'Calls to this server will stop.' +
+        (impact ? ` This removes ${connectionCounts(impact)}.` : ''),
+    confirmLabel: verb,
+    variant: enable ? 'primary' : 'danger',
+  });
+  if (!accepted || !current()) return false;
+  const status = enable ? 'active' : 'disabled';
+  const saved: MCPServer = await api.updateMCPServer(
+    row.id,
+    {
+      status,
+      expected_grant_revision: server.grant_revision,
+      ...(impact ? { expected_connection_review: impact.review } : {}),
+    },
+    current
+  );
+  if (!current()) return false;
+  if (
+    saved.id !== row.id ||
+    saved.status !== status ||
+    saved.connection_mode !== server.connection_mode ||
+    saved.auth_type !== server.auth_type ||
+    saved.read_only ||
+    saved.is_shared ||
+    !saved.grant_revision ||
+    saved.grant_revision === server.grant_revision
+  )
+    throw new api.ConnectionReviewUnavailable();
+  return true;
+}
+
 @customElement('mcp-server-form')
 export class MCPServerForm extends LitElement {
   @property({ type: Boolean }) focusTitle = false;
@@ -91,8 +204,6 @@ export class MCPServerForm extends LitElement {
 
   @state()
   protected errorMessage = '';
-
-  @state() private reviewBlocked = false;
 
   @state() private accountName = 'this account';
   private manuallySelectedAuth = false;
@@ -344,10 +455,10 @@ export class MCPServerForm extends LitElement {
         label=${this.useApiKey ? `Connect ${entry?.name || this.serverName}` : this.server ? 'Edit MCP Server' : entry ? `Connect ${entry.name}` : 'Add MCP Server'}
         ?open=${this.opened}
         @sl-input=${() => {
-          if (!this.reviewBlocked) this.errorMessage = '';
+          if (!this.unverifiedSave) this.errorMessage = '';
         }}
         @sl-change=${() => {
-          if (!this.reviewBlocked) this.errorMessage = '';
+          if (!this.unverifiedSave) this.errorMessage = '';
         }}
         @sl-request-close=${(event: Event) => {
           if (event.target === event.currentTarget) this.closeModal();
@@ -619,7 +730,7 @@ export class MCPServerForm extends LitElement {
                       <sl-button
                         variant="primary"
                         outline
-                        ?disabled=${this.oauthConnecting || this.reviewBlocked}
+                        ?disabled=${this.oauthConnecting || this.unverifiedSave}
                         @click=${() => this.handleSave(true)}
                       >
                         <sl-icon
@@ -960,33 +1071,20 @@ export class MCPServerForm extends LitElement {
     switching: boolean,
     current: () => boolean
   ): Promise<string | null> {
-    const response = await this._api.fetchWithAuth(
-      REST_API_PREFIX + '/upstream-connections/' + serverId + '/mode-change',
-      { cache: 'no-store', isCurrent: current, passive: true }
+    const reviewed = await connectionImpact(
+      serverId,
+      current,
+      this._api.fetchWithAuth
     );
-    if (!response.ok)
-      throw new Error(
-        'Unable to check affected callers. Try again before changing mode.'
-      );
-    const { callers, grants, assignments, pending, review }: ModeChange =
-      await response.json();
     if (!current()) return null;
-    if (
-      !/^[0-9a-f]{64}$/.test(review) ||
-      !Array.isArray(callers) ||
-      [grants, assignments, pending].some(
-        (n) => !Number.isSafeInteger(n) || n < 0
-      )
-    )
-      throw new Error('Review unavailable.');
+    const { callers, review } = reviewed;
     const shared = this.connectionMode === 'shared';
     const content = document.createElement('div');
     render(
       html`
         <p>
           ${switching ? 'Switching modes' : 'Changing these settings'} deletes
-          ${grants} individual connections, ${assignments} assignments and
-          ${pending} pending sign-ins.
+          ${connectionCounts(reviewed)}.
         </p>
         ${
           switching && shared && this.authType === 'oauth'
@@ -1041,7 +1139,26 @@ export class MCPServerForm extends LitElement {
       variant: 'danger',
       confirmLabel: 'Apply changes',
     });
-    return accepted ? review : null;
+    if (
+      !accepted ||
+      !current() ||
+      !this.opened ||
+      !this.canManageDiscovery ||
+      this.server?.id !== serverId
+    )
+      return null;
+    const verified = await connectionImpact(
+      serverId,
+      current,
+      this._api.fetchWithAuth
+    );
+    if (
+      !current() ||
+      verified.review !== review ||
+      this.modeSnapshot(verified) !== this.modeSnapshot(reviewed)
+    )
+      throw new Error('Affected callers changed. Review the connection again.');
+    return review;
   }
 
   async handleSave(connect = false) {
@@ -1049,7 +1166,8 @@ export class MCPServerForm extends LitElement {
       this.unverifiedSave ||
       this.isLoading ||
       this.oauthConnecting ||
-      this.probing
+      this.probing ||
+      this.reviewBlocked
     )
       return;
     if (
@@ -1209,9 +1327,10 @@ export class MCPServerForm extends LitElement {
         (!target || saved.id === target.id) &&
         !saved.read_only &&
         !saved.is_shared &&
-        (saved.auth_type === undefined ||
+        (!target?.grant_revision || !!saved.grant_revision) &&
+        ((!target?.grant_revision && saved.auth_type === undefined) ||
           saved.auth_type === serverData.auth_type) &&
-        (saved.connection_mode === undefined ||
+        ((!target?.grant_revision && saved.connection_mode === undefined) ||
           saved.connection_mode === serverData.connection_mode) &&
         (!serverData.agent_key_header ||
           (saved.auth_type === serverData.auth_type &&
@@ -1232,7 +1351,8 @@ export class MCPServerForm extends LitElement {
           (server.connection_mode || 'shared') !== this.connectionMode;
         const reset =
           server.connection_mode === 'per_member' &&
-          (server.auth_type !== this.authType ||
+          (server.status === 'disabled' ||
+            server.auth_type !== this.authType ||
             server.url !== this.serverUrl ||
             (server.transport || 'http-streaming') !== this.transport ||
             [
@@ -1251,6 +1371,11 @@ export class MCPServerForm extends LitElement {
           this.server.connection_mode === 'per_member' &&
           this.connectionMode === 'shared' &&
           this.authType === 'oauth';
+        if (
+          (switching || server.connection_mode === 'per_member') &&
+          !server.grant_revision
+        )
+          throw new api.ConnectionReviewUnavailable();
         if (switchWithOAuth && reset) {
           this.errorMessage =
             'Review and save the provider changes in individual mode first. They remove individual connections even if you cancel shared sign-in.';
@@ -1320,12 +1445,16 @@ export class MCPServerForm extends LitElement {
         );
       }
       this.closeModal(true);
-    } catch {
+    } catch (error) {
       if (current()) {
         this.oauthClientSecret = this.bearerToken = '';
-        this.errorMessage = reviewing
-          ? 'Unable to check affected callers. Refresh before making changes.'
-          : 'Could not verify the saved server. Refresh and check its settings before trying again.';
+        const unavailable = error instanceof api.ConnectionReviewUnavailable;
+        if (unavailable) this.unverifiedSave = true;
+        this.errorMessage = unavailable
+          ? 'Server settings changed or review is unavailable. Refresh and reopen this server in the updated console. Check the header and affected callers before saving.'
+          : reviewing
+            ? 'Unable to check affected callers. Refresh before making changes.'
+            : 'Could not verify the saved server. Refresh and check its settings before trying again.';
       }
     } finally {
       this.isLoading = false;
@@ -1354,7 +1483,13 @@ export class MCPServerForm extends LitElement {
         switchShared
           ? `${REST_API_PREFIX}/upstream-connections/${id}/shared-authorize-token`
           : `${REST_API_PREFIX}/mcp-servers/${id}/oauth/authorize-token`,
-        { method: 'POST', retryAuth: false, isCurrent: current }
+        {
+          method: 'POST',
+          noReplay: true,
+          retryAuth: false,
+          redirect: 'error',
+          isCurrent: current,
+        }
       );
       if (!current()) return;
       if (!response.ok) {

@@ -17,7 +17,6 @@ import {
   getApprovalWorkflows,
   getMCPServer,
   scanMCPServer,
-  updateMCPServer,
 } from '../api';
 import { type ConsoleSession, isHistoryTraversal } from '../console-session';
 import { hasPermission } from '../permissions';
@@ -39,6 +38,7 @@ import {
   clearRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
 import { confirmDialog } from './confirm-dialog';
+import { changeServerStatus } from './mcp-server-form';
 import type { ConnectServer } from './connect-server';
 import {
   ruleReviewAvailable,
@@ -815,40 +815,59 @@ export class ServerInventory extends LitElement {
     const scan = action === 'scan',
       remove = action === 'delete',
       disconnect = action === 'disconnect';
-    const enable = row.status === 'disabled';
+    const allowed = (): boolean =>
+      scan
+        ? this.canScan(row)
+        : this.canChange(
+            row,
+            remove ? 'delete_mcp_servers' : 'edit_mcp_servers'
+          );
+    if (!allowed()) return;
+    const directory = this.source ?? this.list;
+    const current = () =>
+      this.signInCurrent() &&
+      !!this.reviewer &&
+      this.reviewer === getConsoleAuthIdentity() &&
+      directory === (this.source ?? this.list) &&
+      allowed();
+    if (action === 'toggle') {
+      this.pending = row.id;
+      this.message = '';
+      try {
+        if (await changeServerStatus(row, current)) {
+          this.scanned = undefined;
+          this.refresh();
+        }
+      } catch {
+        if (current()) {
+          this.message =
+            'Could not confirm the change. Check the refreshed server before trying again.';
+          this.refresh();
+        }
+      } finally {
+        this.pending = '';
+      }
+      return;
+    }
+    if (!scan && !remove && !disconnect) return;
     const verb = scan
       ? 'Scan tools'
       : remove
         ? 'Delete server'
-        : disconnect
-          ? 'Disconnect'
-          : enable
-            ? 'Enable server'
-            : 'Disable server';
-    const directory = this.source ?? this.list;
+        : this.disconnectLabel(row);
     const ok = await confirmDialog({
       title: verb + ' · ' + row.name,
       message: scan
         ? 'Scanning contacts this server and refreshes the tools available through it. Whole-server selections include future tools.'
         : remove
           ? 'This removes the server, its tools and their rules. Clients and selections that rely on them will stop working.'
-          : disconnect
-            ? 'Provider calls will stop until you sign in again.'
-            : enable
-              ? 'Calls can resume subject to existing rules.'
-              : 'Calls to this server will stop.',
+          : row.connection_mode === 'per_member'
+            ? 'Discovery will stop until an administrator reconnects. Personal sign-ins and service assignments are separate.'
+            : 'Provider calls will stop until you sign in again.',
       confirmLabel: verb,
-      variant: scan || (enable && !remove) ? 'primary' : 'danger',
+      variant: scan ? 'primary' : 'danger',
     });
-    if (
-      !ok ||
-      directory !== (this.source ?? this.list) ||
-      !allowed() ||
-      this.pending ||
-      !this.isConnected ||
-      this.session.cache.disposed
-    )
-      return;
+    if (!ok || this.pending || !current()) return;
     this.pending = row.id;
     this.message = '';
     this.scanned = undefined;
@@ -890,10 +909,10 @@ export class ServerInventory extends LitElement {
       } else if (disconnect)
         await request('/mcp-servers/' + row.id + '/oauth/disconnect', {
           method: 'POST',
-        });
-      else
-        await updateMCPServer(row.id, {
-          status: enable ? 'active' : 'disabled',
+          noReplay: true,
+          retryAuth: false,
+          redirect: 'error',
+          isCurrent: current,
         });
     } catch {
       if (directory !== (this.source ?? this.list)) return;

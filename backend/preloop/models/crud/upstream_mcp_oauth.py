@@ -412,6 +412,7 @@ class CRUDUpstreamMCPOAuth:
         service_id: UUID | None = None,
         *,
         assignment_id: str | None = None,
+        expected_grant_revision: str | None = None,
     ) -> OAuthSnapshot:
         """Start from the server registration without copying its discovery grant."""
         from . import upstream_connections as connections
@@ -454,16 +455,7 @@ class CRUDUpstreamMCPOAuth:
                 "token_endpoint_auth_method",
             }
         }
-        if service_id is not None:
-            row = self._selected(db, server, service_id)
-            if (
-                not isinstance(row, models.UpstreamConnection)
-                or row.user_id is not None
-            ):
-                raise OAuthContextError("Service connection unavailable.")
-            assignment_id = self._service_binding(db, server, row, assignment_id)
-            _check_service_access(db, server, row, actor)
-        else:
+        if service_id is None:
             row = connections.owned(db, server, {"user_id": user_id}, create=True)
         assert row is not None
         snapshot = OAuthSnapshot(

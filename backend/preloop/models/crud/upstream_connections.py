@@ -471,10 +471,6 @@ def assign(
                 "Refresh and review the dedicated connection in the updated console "
                 "before retrying sign-in or replacing it."
             )
-    # Also erase orphaned secrets and pending callbacks from older assignments.
-    clear_machine(db, server_id=server.id, **selector)
-    if mode == "unassigned":
-        return None
     if mode in {"owner", "member"}:
         target = owner if mode == "owner" else user_id
         if not target:

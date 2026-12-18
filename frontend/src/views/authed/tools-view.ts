@@ -31,7 +31,6 @@ import {
   getMCPServer,
   deleteMCPServer,
   scanMCPServer,
-  updateMCPServer,
   createToolConfiguration,
   updateToolConfiguration,
   getApprovalWorkflows,
@@ -53,7 +52,7 @@ import {
   listConnectedMcpClients,
 } from '../../api';
 import type { AccountGovernanceDefaults, McpDefault } from '../../types';
-import '../../components/mcp-server-form';
+import { changeServerStatus } from '../../components/mcp-server-form';
 import type { MCPServerForm } from '../../components/mcp-server-form';
 import '../../components/upstream-connections';
 import {
@@ -2718,7 +2717,13 @@ export class ToolsView extends LitElement {
     try {
       const response = await fetchWithAuth(
         `${REST_API_PREFIX}/mcp-servers/${serverId}/oauth/authorize-token`,
-        { method: 'POST', retryAuth: false, isCurrent: current }
+        {
+          method: 'POST',
+          retryAuth: false,
+          noReplay: true,
+          redirect: 'error',
+          isCurrent: current,
+        }
       );
       if (!current()) return;
       if (!response.ok) throw new Error('Could not start OAuth authorization.');
@@ -2747,7 +2752,13 @@ export class ToolsView extends LitElement {
     try {
       const response = await fetchWithAuth(
         `${REST_API_PREFIX}/mcp-servers/${serverId}/oauth/disconnect`,
-        { method: 'POST', retryAuth: false, isCurrent: current }
+        {
+          method: 'POST',
+          retryAuth: false,
+          noReplay: true,
+          redirect: 'error',
+          isCurrent: current,
+        }
       );
       if (!current()) return;
       if (!response.ok) throw new Error('Could not disconnect OAuth.');
@@ -2815,13 +2826,26 @@ export class ToolsView extends LitElement {
 
   private async _handleToggleMCPServer(e: CustomEvent) {
     const { id, enabled } = e.detail;
+    const server = this.mcpServers.find((item) => item.id === id);
+    if (!server || enabled !== (server.status === 'disabled')) return;
+    const active = this.serverAction();
+    const current = () =>
+      active() &&
+      this.mcpServers.includes(server) &&
+      this.canConfigure(server) &&
+      canManageServer(
+        this.permissions,
+        this.currentUser?.id,
+        server,
+        'edit_mcp_servers'
+      );
+    if (!current()) return;
     try {
-      await updateMCPServer(id, {
-        status: enabled ? 'active' : 'disabled',
-      });
-      await this.loadData();
-    } catch (err: any) {
-      this.error = err.message || 'Failed to update MCP server status';
+      if (await changeServerStatus(server, current)) await this.loadData();
+    } catch {
+      if (current())
+        this.error =
+          'Could not confirm the change. Refresh and check the server status.';
     }
   }
 

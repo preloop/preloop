@@ -81,18 +81,33 @@ def test_deployed_schema() -> None:
 
 
 def test_reviewed_console_writes_are_person_only() -> None:
-    """Even explicit operation grants cannot dispatch either reviewed write."""
-    from preloop.api.endpoints import cost, invitations
+    """Even explicit operation grants cannot dispatch reviewed console writes."""
+    from preloop.api.endpoints import (
+        cost,
+        invitations,
+        mcp_servers,
+        upstream_connections,
+    )
+    from preloop.api.auth.ci_policy import restricted_route_inventory
 
     app = FastAPI()
-    app.include_router(cost.router, prefix="/api/v1")
-    app.include_router(invitations.router, prefix="/api/v1")
+    for module in (cost, invitations, mcp_servers, upstream_connections):
+        app.include_router(module.router, prefix="/api/v1")
     bridge = ManagementBridge(app, AsyncMock())
-    for path in (
-        "/api/v1/invitations/reviewed/create",
-        "/api/v1/cost/reprice/reviewed",
+    inventory = restricted_route_inventory(app)
+    assignment = (
+        "/api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}"
+        "/reviewed"
+    )
+    for method, path in (
+        ("POST", "/api/v1/invitations/reviewed/create"),
+        ("POST", "/api/v1/cost/reprice/reviewed"),
+        ("PUT", "/api/v1/mcp-servers/{server_id}/reviewed"),
+        ("PUT", assignment),
+        ("POST", assignment + "/authorize-token"),
     ):
-        operation, kind = CORE_ROUTES["POST", path]
+        operation, kind = CORE_ROUTES[method, path]
+        assert inventory[f"{method} {path}"] == "deny"
         assert kind == Kind.PERSON_ONLY
         assert operation not in bridge.http.handlers
         with pytest.raises(ToolError, match="Only a person"):

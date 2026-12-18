@@ -244,7 +244,13 @@ export class ConnectionSetupPage extends LitElement {
     try {
       const response = await fetchWithAuth(
         `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(id)}/oauth/authorize-token`,
-        { method: 'POST' }
+        {
+          method: 'POST',
+          noReplay: true,
+          retryAuth: false,
+          isCurrent: current,
+          redirect: 'error',
+        }
       );
       if (!response.ok) throw new Error('authorize');
       const { authorize_token: token } = await response.json();
