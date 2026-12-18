@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, exists, or_, select, update
@@ -18,6 +19,23 @@ TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT", "ABORTED", "STOPPED
 # ``sessionless_retry`` in the feedback service uses the same set: a status
 # added on only one side would revive a thread the scheduler stopped on purpose.
 SESSIONLESS_RETRY_STATUSES = frozenset({"FAILED", "TIMED_OUT"})
+
+
+class RepairRetryConflictError(ValueError):
+    """The failed repair cannot safely be retried on its original PR."""
+
+
+@dataclass(frozen=True)
+class ManualRepair:
+    """Controller binding checked again after provider and routing I/O."""
+
+    thread_id: uuid.UUID
+    flow_id: uuid.UUID
+    account_id: uuid.UUID
+    revision: int
+    original_id: uuid.UUID
+    head_sha: str
+    event_keys: frozenset[str]
 
 
 class CRUDFlowFeedback:
@@ -471,6 +489,102 @@ class CRUDFlowFeedback:
             original + timedelta(hours=int(policy.get("max_age_hours", 168))),
         )
         db.commit()
+
+    def retry_feedback(
+        self,
+        db: Session,
+        thread_id: uuid.UUID,
+        original_id: uuid.UUID,
+        *,
+        lock: bool = False,
+    ) -> list[models.FlowFeedback]:
+        """Include receipts consumed by this failure, never an earlier repair."""
+        query = select(models.FlowFeedback).where(
+            models.FlowFeedback.thread_id == thread_id,
+            or_(
+                models.FlowFeedback.consumed_by.is_(None),
+                models.FlowFeedback.consumed_by == original_id,
+            ),
+        )
+        if lock:
+            query = query.with_for_update()
+        return list(db.execute(query).scalars())
+
+    def reserve_manual_retry(
+        self, db: Session, *, plan: ManualRepair, event_data: dict[str, Any]
+    ) -> models.FlowExecution:
+        """Reserve one operator retry without spending or granting automatic turns."""
+        flow = db.execute(
+            select(models.Flow)
+            .where(
+                models.Flow.id == plan.flow_id,
+                models.Flow.account_id == plan.account_id,
+            )
+            .execution_options(populate_existing=True)
+            .with_for_update(read=True)
+        ).scalar_one_or_none()
+        thread = db.execute(
+            select(models.FlowThread)
+            .where(
+                models.FlowThread.id == plan.thread_id,
+                models.FlowThread.flow_id == plan.flow_id,
+                models.FlowThread.account_id == plan.account_id,
+            )
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        ).scalar_one_or_none()
+        now = datetime.now(UTC).replace(tzinfo=None)
+        policy = (flow.agent_config or {}).get("feedback") if flow else None
+        resume = event_data["_resume"]
+        if (
+            not flow
+            or not flow.is_enabled
+            or flow.config_revision != plan.revision
+            or not isinstance(policy, dict)
+            or policy.get("enabled") is not True
+            or not thread
+            or thread.latest_execution_id != plan.original_id
+            or thread.state != "stopped"
+            or thread.stop_reason
+            not in {"repair_runtime_failed", "turn_budget_exhausted"}
+            or thread.active_execution_id
+            or thread.lease_token
+            or thread.head_sha != plan.head_sha
+            or thread.branch != resume["source_branch"]
+            or thread.pr_url != resume["pr_url"]
+            or thread.expires_at <= now
+            or thread.cost >= float(policy.get("max_cost", 100))
+            or thread.no_progress >= int(policy.get("max_no_progress", 2))
+        ):
+            raise RepairRetryConflictError(
+                "This repair is no longer eligible. Refresh the execution."
+            )
+        receipts = [
+            item
+            for item in self.retry_feedback(db, thread.id, plan.original_id, lock=True)
+            if item.event_key in plan.event_keys
+        ]
+        if not receipts or len(receipts) != len(plan.event_keys):
+            raise RepairRetryConflictError(
+                "The feedback changed. Refresh the execution."
+            )
+        retry = models.FlowExecution(
+            id=uuid.uuid4(),
+            flow_id=flow.id,
+            status="PENDING",
+            retry_of_execution_id=plan.original_id,
+            trigger_event_details=event_data,
+        )
+        db.add(retry)
+        db.flush()
+        for item in receipts:
+            item.consumed_by = retry.id
+        thread.active_execution_id = retry.id
+        thread.state = "repairing"
+        thread.stop_reason = None
+        thread.due_at = now + timedelta(seconds=30)
+        db.commit()
+        return retry
 
     def reserve(
         self,

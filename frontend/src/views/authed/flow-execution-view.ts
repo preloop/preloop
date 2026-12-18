@@ -50,6 +50,7 @@ import { actionsFor } from '../../actions';
 import {
   canRetryExecution,
   confirmRetryExecution,
+  isManualRepair,
 } from '../../actions/flow-execution-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/resource-actions.ts';
@@ -5436,6 +5437,7 @@ ${log.payload.content}</pre>
     if (!this.executionId) return;
 
     const confirmed = await confirmRetryExecution({
+      manualRepair: isManualRepair(this.execution),
       status: this.execution?.status,
       flow_name: this.flow?.name ?? this.execution?.flow_name ?? undefined,
       agent_type: this.flow?.agent_type,

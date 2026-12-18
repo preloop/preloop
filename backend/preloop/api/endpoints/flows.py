@@ -5031,9 +5031,15 @@ async def retry_flow_execution(
     from preloop.models.models.flow_execution import ROUTING_RECORD_KEY
     from preloop.services.flow_trigger_service import FlowTriggerService
 
+    from preloop.models.crud.flow_feedback import RepairRetryConflictError
+
     trigger_data = dict(original.trigger_event_details or {})
     resume = trigger_data.get("_resume")
-    if isinstance(resume, dict) and resume.get("thread_id"):
+    repair = isinstance(resume, dict) and bool(resume.get("thread_id"))
+    if repair and (
+        trigger_data.get("type") != "implementation_feedback"
+        or original.status not in {"FAILED", "TIMED_OUT"}
+    ):
         publisher = resume.get("resume_root") or resume.get("execution_id")
         raise HTTPException(
             status_code=409,
@@ -5045,7 +5051,7 @@ async def retry_flow_execution(
                 "feedback will determine whether another repair is needed."
             ),
         )
-    if isinstance(resume, dict) and resume.get("resume_root"):
+    if not repair and isinstance(resume, dict) and resume.get("resume_root"):
         raise HTTPException(
             status_code=409,
             detail="This run continued a conversation. Open the conversation "
@@ -5070,6 +5076,7 @@ async def retry_flow_execution(
             flow_id=original.flow_id,
             test_mode=False,
             trigger_event_data=trigger_data,
+            manual_repair=repair,
             retry_of_execution_id=original.id,
             triggered_by=_display_name(current_user),
             authorization_context=AuthorizationContext(
@@ -5078,7 +5085,11 @@ async def retry_flow_execution(
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except (TriageControllerError, ReadOnlyHumanTriggerError) as exc:
+    except (
+        TriageControllerError,
+        ReadOnlyHumanTriggerError,
+        RepairRetryConflictError,
+    ) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ModelCredentialsRejectedError as exc:
         raise HTTPException(409, exc.to_detail()) from exc

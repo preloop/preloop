@@ -4,7 +4,7 @@ from tests.credential_fixtures import ai_model_with_secret
 
 import os
 import uuid
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -2618,4 +2618,141 @@ async def test_started_repair_without_checkpoint_does_not_repeat_same_review(
         db.refresh(repair)
         assert repair.result["continuation"]["stop_reason"] == "repair_runtime_failed"
         assert repair.result["continuation"]["pending_feedback"] == 1
+        dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns", [1, 5])
+async def test_manual_retry_reserves_once_and_preserves_automatic_turns(
+    database: Engine,
+    turns: int,
+) -> None:
+    from preloop.services.flow_feedback import prepare_manual_retry, run_feedback_tick
+    from preloop.models.crud.flow_feedback import RepairRetryConflictError
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    state = FeedbackState(
+        "head",
+        source_branch="implementation-7",
+        checks_passed=True,
+        feedback=[event("review")],
+    )
+    provider = SimpleNamespace(read=AsyncMock(return_value=state))
+    with (
+        Session(database) as db,
+        patch(
+            "preloop.services.flow_feedback.FeedbackProvider.for_thread",
+            AsyncMock(return_value=provider),
+        ),
+        patch(
+            "preloop.services.flow_execution_dispatcher.flow_execution_worker_enabled",
+            return_value=True,
+        ),
+        patch(
+            "preloop.services.flow_execution_dispatcher.dispatch_execute", AsyncMock()
+        ) as dispatch,
+    ):
+        thread = create_thread(db)
+        thread.expires_at = now + timedelta(days=1)
+        thread.due_at = now
+        db.commit()
+        await run_feedback_tick(db, now=now)
+        db.refresh(thread)
+        failed = db.get(models.FlowExecution, thread.active_execution_id)
+        assert failed is not None
+        failed.status = "FAILED"
+        failed.agent_session_reference = "runtime"
+        thread.turns = turns
+        db.commit()
+        await run_feedback_tick(db, now=now + timedelta(seconds=31))
+        db.refresh(thread)
+        if turns == 5:
+            thread.stop_reason = "turn_budget_exhausted"
+            db.commit()
+        flow = db.get(models.Flow, thread.flow_id)
+        assert flow is not None
+        flow.runner_pool = "server"
+        db.commit()
+
+        async def prepare() -> Any:
+            return await prepare_manual_retry(db, flow=flow, original=failed)
+
+        state.closed = True
+        with pytest.raises(RepairRetryConflictError):
+            await prepare()
+        state.closed = False
+        state.head_sha = "different"
+        with pytest.raises(RepairRetryConflictError):
+            await prepare()
+        state.head_sha = "head"
+        state.source_branch = "another"
+        with pytest.raises(RepairRetryConflictError):
+            await prepare()
+        state.source_branch = thread.branch
+        state.feedback = []
+        with pytest.raises(RepairRetryConflictError):
+            await prepare()
+        state.feedback = [event("review")]
+        plan, details = await prepare()
+        thread.cost = 100
+        db.commit()
+        with pytest.raises(RepairRetryConflictError):
+            crud_flow_feedback.reserve_manual_retry(db, plan=plan, event_data=details)
+        db.rollback()
+        thread.cost = 0
+        db.commit()
+        from preloop.services.flow_trigger_service import FlowTriggerService
+
+        with (
+            patch(
+                "preloop.services.flow_trigger_service.flows_halted", return_value=False
+            ),
+            patch("preloop.services.flow_trigger_service.get_nats_client", AsyncMock()),
+            patch.object(
+                FlowTriggerService, "_start_flow_execution", AsyncMock()
+            ) as start,
+        ):
+            result = await FlowTriggerService(db).trigger_flow(
+                flow.id,
+                retry_of_execution_id=failed.id,
+                manual_repair=True,
+                triggered_by="Jane Doe",
+                trigger_event_data={"_feedback_prompt": "stale"},
+            )
+        start.assert_awaited_once()
+        retry = db.get(models.FlowExecution, uuid.UUID(result["id"]))
+        assert retry is not None
+        assert retry.trigger_event_details["triggered_by"] == "Jane Doe"
+        assert "stale" not in retry.trigger_event_details["_feedback_prompt"]
+        assert retry.retry_of_execution_id == failed.id
+        assert retry.trigger_event_details["_resume"]["execution_id"] == str(failed.id)
+        assert retry.trigger_event_details["_resume"]["source_branch"] == thread.branch
+        assert (
+            retry.trigger_event_details["_resume"]["resume_root"]
+            == failed.trigger_event_details["_resume"]["resume_root"]
+        )
+        assert thread.active_execution_id == retry.id and thread.turns == turns
+        assert not crud_flow_feedback.pending(db, thread.id)
+        with pytest.raises(RepairRetryConflictError):
+            crud_flow_feedback.reserve_manual_retry(db, plan=plan, event_data=details)
+        db.rollback()
+        if turns == 5:
+            retry.status = "SUCCEEDED"
+            state.feedback = [event("new-review")]
+            db.commit()
+            await run_feedback_tick(db, now=now + timedelta(seconds=90))
+            db.refresh(thread)
+            assert thread.state == "stopped" and thread.turns == turns
+            assert thread.stop_reason == "turn_budget_exhausted"
+            dispatch.assert_awaited_once()
+            return
+        retry.status = "FAILED"
+        retry.estimated_cost = 0.25
+        db.commit()
+        await run_feedback_tick(db, now=now + timedelta(seconds=90))
+        db.refresh(thread)
+        assert thread.state == "stopped" and thread.turns == turns
+        assert thread.cost == pytest.approx(0.25)
+        assert thread.stop_reason == "repair_runtime_failed"
+        assert len(crud_flow_feedback.pending(db, thread.id)) == 1
         dispatch.assert_awaited_once()

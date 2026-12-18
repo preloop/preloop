@@ -18,6 +18,7 @@ from preloop.models.crud import (
     crud_agent_control_command,
     crud_flow,
     crud_flow_execution,
+    crud_flow_feedback,
     crud_issue,
     crud_tracker,
 )
@@ -3696,6 +3697,7 @@ class FlowTriggerService:
         triggered_by: Optional[str] = None,
         source_execution_id: Optional[uuid.UUID] = None,
         *,
+        manual_repair: bool = False,
         conversation_id: uuid.UUID | None = None,
         parent_execution_id: Optional[uuid.UUID] = None,
         root_execution_id: Optional[uuid.UUID] = None,
@@ -3713,6 +3715,7 @@ class FlowTriggerService:
         Manually trigger a flow execution for testing purposes or as a retry.
 
         Args:
+            manual_repair: Reserve an explicit retry through the feedback controller.
             flow_id: The ID of the flow to trigger
             webhook_revision: Revision verified by the direct webhook entry
                 point. Enables configured webhook admission.
@@ -3799,6 +3802,21 @@ class FlowTriggerService:
         # Merge custom trigger_event_data with test_mode flag
         # Important: Set test_mode AFTER updating from trigger_event_data to ensure
         # retries don't inherit test_mode=True from the original test execution
+        repair_plan = None
+        if manual_repair:
+            from preloop.models.crud.flow_feedback import RepairRetryConflictError
+            from preloop.services.flow_feedback import prepare_manual_retry
+
+            if not retry_of_execution_id:
+                raise RepairRetryConflictError("Missing failed repair.")
+            failed = crud_flow_execution.get(
+                self.db, id=retry_of_execution_id, account_id=flow.account_id
+            )
+            if failed is None or failed.flow_id != flow.id:
+                raise RepairRetryConflictError("The failed repair is unavailable.")
+            repair_plan, trigger_event_data = await prepare_manual_retry(
+                self.db, flow=flow, original=failed
+            )
         trigger_details = {}
         if trigger_event_data:
             trigger_details.update(trigger_event_data)
@@ -3981,7 +3999,15 @@ class FlowTriggerService:
                     )
                 self.db.commit()
                 return admitted
-        if triage_flow:
+        if repair_plan is not None:
+            if triage_flow:
+                raise RepairRetryConflictError("This flow now uses issue triage.")
+            execution = crud_flow_feedback.reserve_manual_retry(
+                self.db,
+                plan=repair_plan,
+                event_data=trigger_details,
+            )
+        elif triage_flow:
             if (
                 parent_execution_id is not None
                 or root_execution_id is not None

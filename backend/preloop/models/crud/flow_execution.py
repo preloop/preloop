@@ -2898,6 +2898,10 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                         "resume_root"
                     ].astext,
                 ),
+                with_expression(
+                    FlowExecution.repair_stop_reason,
+                    FlowExecution.result["continuation"]["stop_reason"].astext,
+                ),
                 self._park_resume_projection(),
                 *self._precheck_projection(),
                 joinedload(FlowExecution.flow).load_only(Flow.id, Flow.name),
@@ -3496,6 +3500,10 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                     FlowExecution.trigger_event_details["_resume"][
                         "resume_root"
                     ].astext,
+                ),
+                with_expression(
+                    FlowExecution.repair_stop_reason,
+                    FlowExecution.result["continuation"]["stop_reason"].astext,
                 ),
                 self._park_resume_projection(),
                 *self._precheck_projection(),

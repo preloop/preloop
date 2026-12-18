@@ -50,6 +50,8 @@ export interface FlowExecutionActionResource {
   runtime_session_id?: string | null;
   trigger_event_details?: Record<string, unknown> | null;
   resume_of?: string | null;
+  repair_stop_reason?: string | null;
+  result?: unknown;
   park_resume_of?: string | null;
 }
 
@@ -109,6 +111,7 @@ export function confirmStopExecution(execution: {
  * States the model and harness the retry will use (re-resolved from current flow).
  */
 export interface RetryConfirmOptions {
+  manualRepair?: boolean;
   status?: string;
   flow_name?: string | null;
   agent_type?: string | null;
@@ -132,6 +135,9 @@ export const NON_TRANSIENT_FAILURE_CATEGORIES: ReadonlySet<string> = new Set([
 
 /** The body of the retry confirmation. */
 export function retryConfirmDetail(options: RetryConfirmOptions): string {
+  if (options.manualRepair) {
+    return 'Retry once on the same pull request if the commit is unchanged and feedback still applies. This uses the normal spending limits and leaves automatic turns unchanged.';
+  }
   if (executionSucceeded(options.status)) {
     return 'This will run the flow again on the same trigger. It may post its results again, such as a second review or comment.';
   }
@@ -178,6 +184,25 @@ export function canRetryExecution(
   return !retryUnavailableReason(execution, readOnlyReview);
 }
 
+export function isManualRepair(
+  execution?: FlowExecutionActionResource | null
+): boolean {
+  if (!execution || !['FAILED', 'TIMED_OUT'].includes(execution.status))
+    return false;
+  const resume = execution.trigger_event_details?._resume;
+  const result = execution.result as
+    { continuation?: { stop_reason?: string } } | undefined;
+  const reason =
+    execution.repair_stop_reason ?? result?.continuation?.stop_reason;
+  return !!(
+    (reason === 'repair_runtime_failed' ||
+      reason === 'turn_budget_exhausted') &&
+    (resume && typeof resume === 'object'
+      ? 'thread_id' in resume && resume.thread_id
+      : execution.resume_of)
+  );
+}
+
 function retryUnavailableReason(
   execution: FlowExecutionActionResource,
   readOnlyReview?: boolean
@@ -188,7 +213,8 @@ function retryUnavailableReason(
       : 'This execution is still running.';
   }
   const resume = execution.trigger_event_details?._resume;
-  if (resume && typeof resume === 'object') {
+  const repair = isManualRepair(execution);
+  if (!repair && resume && typeof resume === 'object') {
     if ('thread_id' in resume && resume.thread_id) {
       return 'The review and CI controller owns this continuation. Open the publishing execution and use its follow-up preview.';
     }
@@ -196,7 +222,7 @@ function retryUnavailableReason(
       return 'This run continued a conversation. Open the conversation and send your request there again.';
     }
   }
-  if (execution.resume_of) {
+  if (!repair && execution.resume_of) {
     return 'This run continued an earlier execution. Open its conversation or the publishing run’s follow-up preview.';
   }
   if (
