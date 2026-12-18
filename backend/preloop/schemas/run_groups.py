@@ -166,6 +166,7 @@ class FlowGroup(BaseModel):
     paused: int
     retired: int
     has_shared: bool
+    has_unavailable_runs: bool = False
     latest_status: Optional[str] = None
     latest_run_at: Optional[datetime] = None
 
@@ -206,7 +207,7 @@ class FlowGroupMember(BaseModel):
     trigger_event_types: Optional[List[str]] = None
     schedule_state: Optional[Dict[str, Any]] = None
     last_run: Optional[FlowLastRun] = None
-    total_runs: int = 0
+    total_runs: int | None = None
 
 
 class FlowGroupMemberPage(BaseModel):

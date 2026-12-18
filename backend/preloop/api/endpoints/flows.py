@@ -71,7 +71,11 @@ from preloop.models.crud import (
 from preloop.models.crud.ci_principal import CiAuthorizationContext
 from preloop.models.crud.flow import CRUDFlow, FlowDeleteBlockers
 from preloop.models.crud.flow_list import FlowListQuery
-from preloop.services.console_groups import FlowStatus, flow_catalogue
+from preloop.services.console_groups import (
+    FlowStatus,
+    flow_catalogue,
+    visible_run_flow_ids,
+)
 from preloop.models.crud.flow_execution import CRUDFlowExecution
 from preloop.models.crud.flow_execution_log import crud_flow_execution_log
 from preloop.models.db.session import get_db_session as get_db
@@ -1191,10 +1195,12 @@ def _page_viewable_flows(
     projection["include_retired"] = include_retired
     # Retired flows stay out under the catalogue filters too: the
     # retirement predicate is applied beside ``catalogue.apply``.
-    scope: dict[str, Any] = {"catalogue": catalogue} if catalogue else {}
+    scope: dict[str, Any] = {}
     if name_query:
         scope["name_query"] = name_query
     if get_authorizer() is None:
+        if catalogue:
+            scope["catalogue"] = catalogue
         # Nothing is hidden per row, so page and count in SQL.
         response.headers["X-Total-Count"] = str(
             crud_flow.count_multi(
@@ -1219,6 +1225,7 @@ def _page_viewable_flows(
                 **scope,
             )
         )
+    # Resolve resource refusals before any run-dependent filters or ordering.
     visible = filter_viewable(
         db,
         current_user,
@@ -1234,6 +1241,10 @@ def _page_viewable_flows(
             **scope,
         ),
     )
+    if catalogue and visible:
+        by_id = {row.id: row for row in visible}
+        matches = catalogue.matching_ids(db, visible=list(by_id), ordered=limit > 0)
+        visible = [by_id[key] for key in matches]
     response.headers["X-Total-Count"] = str(len(visible))
     return visible[max(skip, 0) : max(skip, 0) + max(limit, 0)]
 
@@ -1458,6 +1469,7 @@ def read_flow_summaries(
             stats_since=stats_since,
             cost_visible=cost_visible,
             lifetime_usage=stats_since is None,
+            catalogue=catalogue,
         )
     summaries = []
     for row in rows:
@@ -1473,6 +1485,12 @@ def read_flow_summaries(
     return summaries
 
 
+def _clear_flow_history(flow: Any) -> None:
+    """Remove prior projections, including skip links on a reused detail row."""
+    flow.execution_stats = None
+    flow.recent_commit_trigger_skips = []
+
+
 def _attach_flow_stats(
     db: Session,
     flows: List[Any],
@@ -1481,6 +1499,7 @@ def _attach_flow_stats(
     stats_since: Optional[datetime],
     cost_visible: bool | None = None,
     lifetime_usage: bool = True,
+    catalogue: FlowListQuery | None = None,
 ) -> None:
     """Project the same owned-flow statistics into both catalogue contracts.
 
@@ -1492,15 +1511,29 @@ def _attach_flow_stats(
         cost_visible: Whether the caller can see spend and token usage.
         lifetime_usage: Also sum the lifetime spend and tokens. When False,
             ``estimated_cost`` is None.
+        catalogue: Reuse the creator scope already used for ranking, if any.
     """
     if flows:
         if cost_visible is None:
             cost_visible = work_selection.holds_permission(
                 db, current_user, "view_cost"
             )
-        # Execution stats cover own flows only: the runs of a flow another
-        # account shares here (account hook H3) belong to that account.
-        flow_ids = [f.id for f in flows if f.account_id == current_user.account_id]
+        owner = (
+            catalogue.owner_user_id if catalogue else own_work_user_id(db, current_user)
+        )
+        flow_ids = visible_run_flow_ids(flows, current_user.account_id, owner)
+        visible = set(flow_ids)
+        # Shared definitions keep the existing empty list projection. Local
+        # definitions outside the creator scope carry no statistics at all.
+        for flow in flows:
+            _clear_flow_history(flow)
+        flows = [
+            flow
+            for flow in flows
+            if flow.account_id != current_user.account_id or flow.id in visible
+        ]
+        if not flows:
+            return
         stats = crud_flow_execution.get_execution_stats_for_flows(
             db,
             flow_ids,
@@ -6836,11 +6869,15 @@ def read_flow(
         if visible_runs
         else None
     )
-    flow.recent_commit_trigger_skips = [
-        {**event.event_data, "timestamp": event.timestamp}
-        for event in crud.crud_event.recent_flow_commit_skips(
-            db, account_id=current_user.account_id, flow_id=flow_id
+    skips = (
+        crud.crud_event.recent_flow_commit_skips(
+            db, account_id=current_user.account_id, flow_id=flow.id
         )
+        if visible_runs
+        else []
+    )
+    flow.recent_commit_trigger_skips = [
+        {**event.event_data, "timestamp": event.timestamp} for event in skips
     ]
     set_flow_etag(response, getattr(flow, "config_revision", None))
     return _with_config_warnings(db, flow, account_id=current_user.account_id)

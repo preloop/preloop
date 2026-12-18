@@ -260,6 +260,7 @@ export interface FlowGroup {
   paused: number;
   retired: number;
   has_shared: boolean;
+  has_unavailable_runs?: boolean;
   latest_status: string | null;
   latest_run_at: string | null;
 }

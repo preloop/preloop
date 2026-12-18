@@ -74,6 +74,7 @@ describe('Grouped Flows and retirement on the new console', () => {
   let posts: Array<{ url: URL; body: any }>;
   let summaries: () => unknown[];
   let members: unknown[];
+  let unavailable = false;
   let flowTotal = 431;
 
   const mount = (permissions: string[] | null = ALL): Promise<FlowsView> =>
@@ -116,6 +117,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     reads = [];
     posts = [];
     flowTotal = 431;
+    unavailable = false;
     summaries = () => [summary(1)];
     members = [
       member(1),
@@ -162,7 +164,14 @@ describe('Grouped Flows and retirement on the new console', () => {
       if (path.endsWith('/flows/groups'))
         return json({
           items: [
-            group('reviews', 'Reviews', 124, 17),
+            unavailable
+              ? {
+                  ...group('reviews', 'Reviews', 2),
+                  latest_status: null,
+                  latest_run_at: null,
+                  has_unavailable_runs: true,
+                }
+              : group('reviews', 'Reviews', 124, 17),
             group('scheduled', 'Scheduled', 64, 0),
           ],
           next_cursor: null,
@@ -903,11 +912,50 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(next[next.length - 1].searchParams.get('cursor')).to.equal('50');
   });
 
+  it('keeps local actions and distinguishes unavailable history from zero', async () => {
+    localStorage.setItem('preloop.console.flows.group', 'preset');
+    unavailable = true;
+    members = [
+      member(1, {
+        last_run: null,
+        total_runs: null,
+        trigger_event_source: null,
+      }),
+      member(2, { last_run: null, total_runs: 0, trigger_event_source: null }),
+    ];
+    const view = await mount();
+    const root = groupRoot(view);
+    await waitUntil(() => root.querySelector('button.toggle'));
+    const toggle = root.querySelector<HTMLButtonElement>('button.toggle')!;
+    toggle.click();
+    await waitUntil(() => root.querySelectorAll('.member').length === 2);
+    const [privateRow, idle] = root.querySelectorAll('.member');
+    expect(toggle.textContent).to.contain('Last run unavailable');
+    expect(privateRow.textContent).to.contain('Last run unavailable');
+    expect(privateRow.textContent).not.to.match(
+      /Never run|0 runs|Shared|Draft/
+    );
+    expect(privateRow.querySelector('.last-run')).to.equal(null);
+    expect(idle.textContent).to.contain('Never run');
+    expect(idle.textContent).to.contain('0 runs');
+    expect(idle.textContent).to.contain('Draft');
+    privateRow.querySelector<HTMLButtonElement>('.menu > button')!.click();
+    await groups(view)!.updateComplete;
+    expect(privateRow.textContent).to.contain('Run now');
+    expect(privateRow.textContent).to.contain('Pause');
+    expect(posts).to.be.empty;
+  });
+
   it('identifies drafts, read-only shares and preset actions in a mixed group', async () => {
     localStorage.setItem('preloop.console.flows.group', 'preset');
     members = [
       member(1, { is_preset: true }),
-      member(2, { is_shared: true, last_run: null, total_runs: 0 }),
+      member(2, {
+        is_shared: true,
+        trigger_event_source: null,
+        last_run: null,
+        total_runs: 0,
+      }),
       member(3, { trigger_event_source: null, last_run: null, total_runs: 0 }),
       member(4, { trigger_event_source: null, total_runs: 0 }),
     ];
@@ -920,6 +968,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(draft.textContent).to.contain('Draft');
     expect(prior.textContent).to.contain('Enabled');
     expect(shared.textContent).to.contain('Last run unavailable');
+    expect(shared.textContent).not.to.contain('Draft');
     expect(preset.textContent).to.contain('Saved preset');
     for (const row of [preset, shared]) {
       row.querySelector<HTMLButtonElement>('.menu > button')!.click();

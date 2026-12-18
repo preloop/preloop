@@ -206,9 +206,10 @@ async def test_retry_readers(
     monkeypatch.setattr(work_cases, "ensure_permission_in_oss", Mock())
     monkeypatch.setattr(work_cases, "ensure_execution_visible", Mock())
     monkeypatch.setattr(work_cases, "_naming", Mock())
-    monkeypatch.setattr(work_cases, "_may", Mock(return_value=execute))
     monkeypatch.setattr(
-        work_cases.work_selection, "holds_permission", Mock(return_value=False)
+        work_cases.work_selection,
+        "holds_permission",
+        lambda db, user, action: action == "execute_flows" and execute,
     )
     monkeypatch.setattr(work_cases, "_run_approval_evidence", Mock(return_value=[]))
     monkeypatch.setattr(

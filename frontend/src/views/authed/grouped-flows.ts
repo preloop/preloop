@@ -108,7 +108,13 @@ type FlowState = 'Enabled' | 'Paused' | 'Draft' | 'Retired';
 function stateOf(flow: FlowItem): FlowState {
   if (flow.retired_at) return 'Retired';
   if (!flow.is_enabled) return 'Paused';
-  if (!flow.trigger_event_source && !flow.last_run) return 'Draft';
+  if (
+    !flow.is_shared &&
+    !flow.trigger_event_source &&
+    !flow.last_run &&
+    flow.total_runs === 0
+  )
+    return 'Draft';
   return 'Enabled';
 }
 
@@ -789,6 +795,7 @@ export class ConsoleFlowGroups extends LitElement {
     const pending = this.pending.get(flow.id);
     const checked = this.selection.has(flow.id, groupKey);
     const run = flow.last_run;
+    const unavailable = flow.is_shared || flow.total_runs === null;
     const canSelect =
       this.can('edit_flows') && this.selection.canToggle(groupKey);
     return html`<div
@@ -832,7 +839,7 @@ export class ConsoleFlowGroups extends LitElement {
       <span class="facts">
         ${statusBadge(pending ?? state, state === 'Enabled' && !pending ? 'success' : 'neutral')}
         ${
-          flow.is_shared
+          unavailable
             ? html`<span>Last run unavailable</span>`
             : run
               ? html`<a
@@ -846,7 +853,7 @@ export class ConsoleFlowGroups extends LitElement {
                 >`
               : html`<span>Never run</span>`
         }
-        ${flow.is_shared ? nothing : html`<span class="medium-up">${plural(flow.total_runs ?? 0, 'run')}</span>`}
+        ${unavailable ? nothing : html`<span class="medium-up">${plural(flow.total_runs ?? 0, 'run')}</span>`}
       </span>
       ${rowMenu(
         'flow:' + flow.id,
@@ -862,7 +869,12 @@ export class ConsoleFlowGroups extends LitElement {
     const parts = [group.detail ?? ''];
     if (group.latest_status)
       parts.push('Last run ' + runWord(group.latest_status).toLowerCase());
-    else parts.push(group.has_shared ? 'Last run unavailable' : 'Never run');
+    else
+      parts.push(
+        group.has_shared || group.has_unavailable_runs
+          ? 'Last run unavailable'
+          : 'Never run'
+      );
     return parts.filter(Boolean).join(' · ');
   }
 
