@@ -73,7 +73,7 @@ var terminalFailureStatuses = map[string]bool{
 var flowCmd = &cobra.Command{
 	Use:   "flow",
 	Short: "Trigger and inspect Preloop flows",
-	Long:  `Trigger flow executions from CI or the command line.`,
+	Long:  `Inspect flows, edit verification commands and trigger runs from CI or the command line.`,
 }
 
 // flowTriggerCmd implements `preloop flow trigger`.

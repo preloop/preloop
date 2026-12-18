@@ -71,6 +71,7 @@ import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
 import '@shoelace-style/shoelace/dist/components/radio/radio.js';
 import '../../components/flow-governance-card';
 import '../../components/flow-platform-review-card';
+import '../../components/flow-verification-profile';
 import { hasPermission } from '../../permissions';
 import '../../components/preloop-flow-form';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
@@ -901,6 +902,19 @@ export class FlowView extends LitElement {
                 its final commit.
               </p>`
             : ''
+        }
+        ${
+          this.flow.git_clone_config?.verification?.profile?.version === 'v1'
+            ? html`<flow-verification-profile
+                .flow=${this.flow}
+                .editable=${this.canEditFlows}
+                @flow-updated=${(e: CustomEvent) => {
+                  if (e.detail.flow.id === this.flow.id) {
+                    this.flow = { ...this.flow, ...e.detail.flow };
+                  }
+                }}
+              ></flow-verification-profile>`
+            : nothing
         }
       </sl-card>
     `;
