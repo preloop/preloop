@@ -5,6 +5,7 @@ import {
   expect,
   waitUntil,
 } from '@open-wc/testing';
+import type { LitElement } from 'lit';
 import sinon from 'sinon';
 import { router, Router, LOCATION_CHANGED } from '../router';
 import { CapabilityRouteGate } from '../lazy-routes';
@@ -290,18 +291,51 @@ describe('LitApp routing', () => {
   it('loads /register and a cold SaaS /pricing through their route', async () => {
     invalidateApiCaches();
     (window as any).BRAND_CONFIG.edition = 'saas';
-    const el = await fixture<HTMLElement>(html`<lit-app></lit-app>`);
-    for (const [path, tag] of [
-      ['/register', 'register-view'],
-      ['/pricing', 'public-pricing-view'],
-    ]) {
-      Router.go(path);
-      await waitUntil(
-        () => el.shadowRoot?.querySelector(tag)?.shadowRoot?.childElementCount,
-        `Expected ${path} to load its chunk and render`
-      );
+    const register = sinon.spy(publicRouteLoaders, 'register-view');
+    const pricing = sinon.spy(publicRouteLoaders, 'public-pricing-view');
+    try {
+      const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+      for (const [path, tag, load, content] of [
+        ['/register', 'register-view', register, 'form'],
+        ['/pricing', 'public-pricing-view', pricing, 'main h1'],
+      ] as const) {
+        expect(load.called, `Loaded ${path} before navigation`).to.equal(false);
+
+        // Router.go only reports dispatch. Bound the actual navigation and
+        // first Lit update together, including a chunk that never arrives.
+        let timer: number | undefined;
+        const deadline = new Promise<never>((_, reject) => {
+          timer = window.setTimeout(
+            () => reject(new Error(`Timed out rendering ${path}`)),
+            10_000
+          );
+        });
+        try {
+          await Promise.race([
+            router.render(path, { history: 'push' }),
+            deadline,
+          ]);
+          expect(load.calledOnce, `Expected one import for ${path}`).to.equal(
+            true
+          );
+          expect(definedElements([tag])).to.deep.equal([tag]);
+          expect(location.pathname).to.equal(path);
+          const view = el.shadowRoot!.querySelector<LitElement>(tag);
+          expect(view, `Expected ${path} to mount ${tag}`).to.exist;
+          await Promise.race([view!.updateComplete, deadline]);
+          expect(
+            view!.shadowRoot!.querySelector(content),
+            `Expected ${path} to render ${content}`
+          ).to.exist;
+        } finally {
+          window.clearTimeout(timer);
+        }
+      }
+    } finally {
+      register.restore();
+      pricing.restore();
+      invalidateApiCaches();
     }
-    invalidateApiCaches();
   });
 
   // Runs before any test that mounts the console: those leave lazy console
