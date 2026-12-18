@@ -2,7 +2,13 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import './flow-view';
-import { ApiError, invalidateUserProfileCache } from '../../api';
+import {
+  ApiError,
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+  onUserProfileRead,
+} from '../../api';
 import { Router } from '../../router';
 import type { PreloopFlowForm } from '../../components/preloop-flow-form';
 import { FlowEditPreviewError } from '../../flow-edit-api';
@@ -57,10 +63,11 @@ interface Api {
   cost?: (url: URL) => Response | Promise<Response>;
   runs?: (url: URL) => { rows: unknown[]; total: number | null };
   permissions?: string[];
+  personId?: string;
   profileReady?: Promise<void>;
   preview?: (init: RequestInit) => Response | Promise<Response>;
   create?: (init: RequestInit) => Response;
-  save?: (init: RequestInit) => Response;
+  save?: (init: RequestInit) => Response | Promise<Response>;
 }
 
 function json(
@@ -95,8 +102,14 @@ function stubApi(api: Api = {}) {
       if (path.endsWith('/auth/users/me')) {
         if (api.profileReady) await api.profileReady;
         return json({
-          id: 'user-1',
-          permissions: api.permissions ?? ['view_flows', 'edit_flows'],
+          id: 'p',
+          account_id: 'a',
+          person_id: api.personId,
+          permissions: api.permissions ?? [
+            'view_flows',
+            'edit_flows',
+            'view_cost',
+          ],
         });
       }
       if (path === '/api/v1/flows/executions') {
@@ -1163,6 +1176,176 @@ describe('FlowView flow editors', () => {
     );
     return q(view, 'preloop-flow-form') as PreloopFlowForm;
   }
+
+  it('vetoes a Classic submit before the new profile has rendered', async () => {
+    setNewConsoleForTest(false);
+    const save = sinon.stub().returns(json({}, 403));
+    const api: Api = { flow: { ...FLOW, account_id: 'a' }, save };
+    fetch = stubApi(api);
+    await getUserProfile();
+    // Run before the view's listener. The old button is still in the DOM.
+    let form: PreloopFlowForm;
+    let attempted = false;
+    const stop = onUserProfileRead(() => {
+      attempted = form.isConnected;
+      form.dispatchEvent(
+        new CustomEvent('flow-submit', { detail: { flow: form.flow } })
+      );
+    });
+    try {
+      const view = await mount('?edit=true');
+      form = await classicForm(view);
+      change(form, '[data-field=name]', 'Pending change');
+      const leaving = form.confirmLeave();
+      await waitUntil(
+        () => !!q(document.querySelector('confirm-dialog')!, 'sl-dialog[open]')
+      );
+      api.permissions = ['view_flows', 'view_cost'];
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await view.updateComplete;
+      expect(attempted).true;
+      expect(save.callCount).to.equal(0);
+      expect(form.isConnected).false;
+      expect(await leaving).false;
+      expect(q(document.querySelector('confirm-dialog')!, 'sl-dialog[open]'))
+        .null;
+    } finally {
+      stop();
+    }
+  });
+
+  it('drops a delayed Classic detail when edit is lost without a session', async () => {
+    setNewConsoleForTest(false);
+    let release!: (response: Response) => void;
+    const api: Api = {
+      flow: () => new Promise<Response>((resolve) => (release = resolve)),
+    };
+    fetch = stubApi(api);
+    await getUserProfile();
+    const view = await mount('?edit=true');
+    await waitUntil(() => !!release);
+    api.permissions = ['view_flows', 'view_cost'];
+    invalidateUserProfileCache();
+    await getUserProfile();
+    release(json({ ...FLOW, account_id: 'a' }));
+    await nextFrame();
+    expect(q(view, 'preloop-flow-form')).null;
+    expect(text(view.shadowRoot!)).not.to.contain(FLOW.name);
+    expect(
+      fetch.getCalls().some(({ args }) => String(args[0]).includes('/agents'))
+    ).false;
+  });
+
+  it('keeps the permitted Classic detail without obsolete edit actions', async () => {
+    setNewConsoleForTest(false);
+    const api: Api = { flow: { ...FLOW, account_id: 'a' } };
+    fetch = stubApi(api);
+    const view = await mount();
+    const actions = () =>
+      view
+        .shadowRoot!.querySelector('resource-actions')!
+        .actions.map(({ id }) => id);
+    await waitUntil(() => !!q(view, '[data-flow-details]'));
+    expect(actions()).to.include.members(['edit', 'pause']);
+    api.permissions = ['view_flows', 'view_cost'];
+    invalidateUserProfileCache();
+    await getUserProfile();
+    await view.updateComplete;
+    expect(q(view, '[data-flow-details]')).to.exist;
+    expect(actions()).not.to.include('edit');
+    expect(actions()).not.to.include('pause');
+  });
+
+  for (const changeOfAccess of ['login', 'view grant', 'other grants']) {
+    it(`drops the sessionless Classic draft after a change of ${changeOfAccess}`, async () => {
+      setNewConsoleForTest(false);
+      const api: Api = { flow: { ...FLOW, account_id: 'a' } };
+      fetch = stubApi(api);
+      const view = await mount('?edit=true');
+      const form = await classicForm(view);
+      change(form, '[data-field=name]', 'Pending change');
+      if (changeOfAccess === 'login') {
+        localStorage.setItem('accessToken', 'other-reader');
+        invalidateApiCaches('refresh');
+      } else {
+        api.permissions =
+          changeOfAccess === 'view grant'
+            ? ['edit_flows', 'view_cost']
+            : ['view_flows', 'edit_flows', 'view_cost', 'execute_flows'];
+        invalidateUserProfileCache();
+        await getUserProfile();
+      }
+      await view.updateComplete;
+      expect(form.isConnected).false;
+      expect(q(view, 'preloop-flow-form')).null;
+      expect(
+        fetch
+          .getCalls()
+          .every(({ args }) => (args[1]?.method ?? 'GET') === 'GET')
+      ).true;
+    });
+  }
+
+  it('keeps a Classic draft dirty and never replays a submit during renewal', async () => {
+    setNewConsoleForTest(false);
+    const save = sinon.stub().returns(json({}, 412));
+    const api: Api = { flow: { ...FLOW, account_id: 'a' }, save };
+    fetch = stubApi(api);
+    const view = await mount('?edit=true');
+    const form = await classicForm(view);
+    change(form, '[data-field=name]', 'Pending change');
+    let release!: () => void;
+    api.profileReady = new Promise((resolve) => (release = resolve));
+    api.permissions = ['view_flows', 'edit_flows'];
+    invalidateApiCaches('refresh');
+    const renewed = getUserProfile();
+    const submit = q(form, 'sl-button[type=submit]')!;
+    submit.click();
+    await nextFrame();
+    expect(form.isDirty).true;
+    expect(save.callCount).to.equal(0);
+    release();
+    await renewed;
+    await nextFrame();
+    expect(form.isConnected && form.isDirty).true;
+    expect(save.callCount).to.equal(0);
+    submit.click();
+    await waitUntil(() => !!q(form, '[data-reload-latest]'));
+    expect(save.callCount).to.equal(1);
+    expect(
+      new Headers(save.firstCall.args[0].headers).get('If-Match')
+    ).to.equal('"4"');
+  });
+
+  it('ignores a late Classic save after the profile changes person', async () => {
+    setNewConsoleForTest(false);
+    const go = sinon.stub(Router, 'go');
+    let release!: (response: Response) => void;
+    const api: Api = {
+      flow: { ...FLOW, account_id: 'a' },
+      save: () => new Promise<Response>((resolve) => (release = resolve)),
+    };
+    fetch = stubApi(api);
+    try {
+      const view = await mount('?edit=true');
+      const form = await classicForm(view);
+      change(form, '[data-field=name]', 'Pending change');
+      const markSaved = sinon.spy(form, 'markSaved');
+      q(form, 'sl-button[type=submit]')!.click();
+      await waitUntil(() => !!release);
+      api.personId = 'another';
+      invalidateUserProfileCache();
+      await getUserProfile();
+      release(json({ ...FLOW, revision: 5 }));
+      await nextFrame();
+      expect(form.isConnected).false;
+      expect(markSaved.called).false;
+      expect(go.called).false;
+    } finally {
+      go.restore();
+    }
+  });
 
   it('lets Classic readers check the limit without offering a writable form by URL', async () => {
     setNewConsoleForTest(false);
