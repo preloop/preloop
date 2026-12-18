@@ -142,6 +142,14 @@ hints require approval. On servers without read-only hints, Preloop checks
 destructive hints and tool names. Write verbs take priority over read verbs,
 and unknown tools require approval.
 
+For simple requests that name tools, such as "Allow pay and send_money on
+Demo MCP", Preloop checks each decision against the preview without another
+model call. A notice above the preview lists differences, missing tools and
+decisions omitted from the summary. Choose **Apply requested decisions** to
+revise the affected tools for every call, or **Keep draft**. A tool missing
+from the server cannot be added this way. Review any write warnings and
+confirm the scope before saving.
+
 Review the tool list before saving. It includes every tool on each targeted
 server, with the configured server name and any tool prefix. **Disabled**
 tools stay disabled. The decision shown applies when you enable them.
