@@ -4,7 +4,12 @@ import sinon from 'sinon';
 import './agent-detail-view.ts';
 import type { UpstreamConnections } from '../../components/upstream-connections';
 import type { AgentDetailView } from './agent-detail-view';
-import { invalidateApiCaches } from '../../api';
+import { invalidateApiCaches, invalidateUserProfileCache } from '../../api';
+import {
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+  writeConsoleSnapshot,
+} from '../../utils/console-snapshot';
 import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
@@ -2113,26 +2118,178 @@ describe('AgentDetailView', () => {
       return element;
     }
 
+    function gatewayCall(
+      element: AgentDetailView,
+      price: unknown,
+      withheld?: boolean
+    ): void {
+      element['handleGatewayActivity']({
+        type: 'model_gateway_call',
+        payload: {
+          managed_agent_id: 'agent-1',
+          estimated_cost: price,
+          total_tokens: 4,
+          ...(withheld === undefined ? {} : { cost_withheld: withheld }),
+        },
+      });
+    }
+
+    it('keeps money out of a cold detail on a failed profile read', async () => {
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) =>
+          String(input) === '/api/v1/auth/users/me'
+            ? new Response('{}', { status: 503 })
+            : defaultFetch(input, init)
+      );
+      const element = await mount();
+      await waitUntil(() => !element['spendLoading']);
+      await element['loadUsageByModel'](true);
+      gatewayCall(element, 7);
+      await element.updateComplete;
+      expect(element['agent']?.estimated_cost).to.equal(null);
+      expect(element['aggregate']).to.equal(null);
+      expect(element['usageByModel']).to.be.empty;
+      expect(
+        element.shadowRoot!.querySelector('.strip-value')!.textContent
+      ).not.to.contain('$');
+    });
+
+    it('removes old agent money from detail without a frame on profile revocation', async () => {
+      const element = await mount();
+      await waitUntil(() => !element['spendLoading']);
+      expect(element.shadowRoot!.textContent).to.contain('$0.57');
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) =>
+          String(input) === '/api/v1/auth/users/me'
+            ? Response.json({
+                id: 'member',
+                account_id: 'example',
+                permissions: ['view_agents'],
+              })
+            : defaultFetch(input, init)
+      );
+      invalidateApiCaches('refresh');
+      await element.updateComplete;
+      expect(element.shadowRoot!.textContent).not.to.contain('$0.57');
+      await element['loadSpend']();
+      await element['loadUsageByModel'](true);
+      gatewayCall(element, 7);
+      await element.updateComplete;
+      expect(element.shadowRoot!.textContent).to.contain('Withheld');
+      expect(element['aggregate']).to.equal(null);
+      expect(element['usageByModel']).to.be.empty;
+      expect(element['agent']?.estimated_cost).to.equal(null);
+    });
+
+    it('keeps unknown history out of live spend and subscription estimates', async () => {
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const response = await defaultFetch(input, init);
+          if (!String(input).includes('include=aggregate')) return response;
+          const data = await response.json();
+          Object.assign(data.aggregate, {
+            estimated_cost: null,
+            unpriced_requests: 0,
+            subscription_usage: {
+              request_count: 1,
+              covered_requests: 1,
+              api_equivalent_cost: 2,
+            },
+          });
+          return Response.json(data);
+        }
+      );
+      const element = await mount();
+      await waitUntil(() => !!element['aggregate']);
+      const original = element['aggregate']!;
+      const root = element.shadowRoot!;
+      const value = (): string =>
+        root.querySelector('.strip-value')!.textContent!.trim();
+      expect(value()).to.equal('—');
+      for (const price of [1.25, 0]) {
+        gatewayCall(element, price, false);
+        await element.updateComplete;
+        expect(element['aggregate']!.estimated_cost).to.equal(null);
+        expect(value()).to.equal('—');
+        expect(root.querySelector('.strip-estimate')).to.equal(null);
+      }
+      expect(element['aggregate']!.total_requests).to.equal(
+        original.total_requests + 2
+      );
+      expect(element['aggregate']!.token_usage.total_tokens).to.equal(428);
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) => String(call.args[0]).includes('/console/me'))
+      ).to.be.false;
+
+      for (const [amount, coverage, price, expected, estimate] of [
+        [null, 1, 1, 'Unpriced', null],
+        [null, null, 0, 'Unchecked', null],
+        [0, null, 0, 'Unchecked', null],
+        [0.25, null, 1, '≥ $1.25', null],
+        [0.25, 1, 1, '≥ $1.25', null],
+        [0, 0, 0, '$0.00', '$2.00'],
+        [0, undefined, 1, '$1.00', '$3.00'],
+      ] as const) {
+        element['aggregate'] = {
+          ...original,
+          estimated_cost: amount,
+          unpriced_requests: coverage,
+        };
+        gatewayCall(element, price);
+        await element.updateComplete;
+        expect(element['aggregate']!.unpriced_requests).to.equal(coverage);
+        expect(value()).to.equal(expected);
+        const line = root.querySelector('.strip-estimate');
+        if (estimate) expect(line?.textContent).to.contain(estimate);
+        else expect(line).to.equal(null);
+      }
+    });
+
+    it('does not coerce missing or invalid live prices into a complete total', async () => {
+      const element = await mount();
+      await waitUntil(() => !!element['aggregate']);
+      const original = element['aggregate']!;
+      for (const price of [null, undefined, '1.25', false, Infinity, NaN]) {
+        element['aggregate'] = original;
+        gatewayCall(element, price);
+        await element.updateComplete;
+        expect(element['aggregate']!.estimated_cost).to.equal(0.57);
+        expect(
+          element.shadowRoot!.querySelector('.strip-value')!.textContent
+        ).to.contain('≥ $0.57');
+      }
+    });
+
     it('never infers free model use from a missing row or incomplete coverage', async () => {
       const element = await mount();
-      const view = element as any;
-      view.activeTab = 'models';
-      await view.loadActiveTabData();
-      await waitUntil(() => view.editorContextReady);
-      const original = view.usageByModel[0];
+      element['activeTab'] = 'models';
+      await element['loadActiveTabData']();
+      await waitUntil(() => element['editorContextReady']);
+      const original = element['usageByModel'][0];
       const text = () =>
         element.shadowRoot!.querySelector('.stat-card')!.textContent!;
       for (const [properties, expected] of [
+        [{ estimated_cost: null, unpriced_request_count: 0 }, '—'],
+        [{ estimated_cost: null, unpriced_request_count: 1 }, 'Unpriced'],
+        [{ estimated_cost: 0 }, '$0.00'],
         [{ estimated_cost: 0, unpriced_request_count: 0 }, '$0.00'],
         [{ estimated_cost: 0, unpriced_request_count: 1 }, 'Unpriced'],
+        [{ estimated_cost: 0, unpriced_request_count: null }, 'Unchecked'],
         [{ estimated_cost: 0, subscription_request_count: null }, 'Unchecked'],
+        [{ estimated_cost: 0.25, unpriced_request_count: null }, '≥ $0.25'],
         [{ estimated_cost: 0.25, unpriced_request_count: 1 }, '≥ $0.25'],
       ] as const) {
-        view.usageByModel = [{ ...original, ...properties }];
+        element['usageByModel'] = [{ ...original, ...properties }];
         await element.updateComplete;
         expect(text()).to.contain(expected);
+        if (!expected.includes('$')) {
+          expect(text()).not.to.contain('$0.00');
+          expect(text()).not.to.contain('spent');
+        }
       }
-      view.usageByModel = [];
+      element['usageByModel'] = [];
       await element.updateComplete;
       expect(text()).not.to.contain('$0.00');
     });

@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy import ColumnElement, and_, case, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
@@ -433,12 +433,24 @@ def turn_window(
         .subquery()
     )
     i = intervals.c
+    unit = case(
+        (
+            usage.estimated_cost.is_not(None),
+            func.upper(func.coalesce(usage.currency, "USD")),
+        )
+    )
     metrics = (
         select(
             i.id,
             usage.model_alias,
             func.sum(usage.total_tokens).over(partition_by=i.id).label("tokens"),
             func.sum(usage.estimated_cost).over(partition_by=i.id).label("cost"),
+            func.min(unit).over(partition_by=i.id).label("low"),
+            func.max(unit).over(partition_by=i.id).label("high"),
+            func.count()
+            .filter(usage.estimated_cost.is_(None))
+            .over(partition_by=i.id)
+            .label("unpriced"),
         )
         .select_from(intervals)
         .join(usage, usage.flow_execution_id == i.execution_id)
@@ -454,13 +466,13 @@ def turn_window(
         .order_by(i.id, usage.timestamp.desc(), usage.id.desc())
     )
     measured = {metric.id: metric for metric in db.execute(metrics)}
-    result["items"] = [
-        Turn(
-            model=measured[item.id].model_alias if item.id in measured else None,
-            total_tokens=measured[item.id].tokens if item.id in measured else None,
-            estimated_cost=measured[item.id].cost
-            if costs and item.id in measured
-            else None,
+    turns = []
+    for item in rows:
+        metric = measured.get(item.id)
+        turn = Turn(
+            model=metric.model_alias if metric else None,
+            total_tokens=metric.tokens if metric else None,
+            estimated_cost=None,
             id=item.id,
             turn=item.turn,
             status=item.status,
@@ -470,6 +482,12 @@ def turn_window(
             answer=redact_text(item.answer)[0][:1024],
             truncated=len(item.prompt) > 512 or len(item.answer) > 1024,
         )
-        for item in rows
-    ]
+        if costs and metric:
+            turn.unpriced_requests = metric.unpriced
+            turn.currency = (
+                (metric.low or "USD") if metric.low == metric.high else "MIXED"
+            )
+            turn.estimated_cost = metric.cost if metric.low == metric.high else None
+        turns.append(turn)
+    result["items"] = turns
     return result

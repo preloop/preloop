@@ -185,6 +185,7 @@ export class PreloopExecutionTree extends LitElement {
   @property({ type: String, attribute: 'execution-id' }) executionId = '';
 
   @property({ type: Boolean }) hideCost = false;
+  @property({ type: Boolean }) hideTokens = false;
 
   @state() private tree: ExecutionTree | null = null;
   @state() private loading = false;
@@ -234,10 +235,12 @@ export class PreloopExecutionTree extends LitElement {
     this.loading = true;
     try {
       const tree = await getExecutionTree(executionId);
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || executionId !== this.executionId)
+        return;
       if (
         tree.execution_id !== executionId ||
-        tree.execution.id !== executionId
+        tree.execution.id !== executionId ||
+        !tree.rollup
       )
         throw new Error('Unexpected execution tree');
       this.childIndex = indexByParent(tree.executions);
@@ -442,9 +445,16 @@ export class PreloopExecutionTree extends LitElement {
                     subtree cost</span
                   >`
             }
-            <span class="figure" data-testid="execution-tree-subtree-tokens"
-              ><b>${formatTokenCount(rollup.total_tokens)}</b> tokens</span
-            >
+            ${
+              !this.hideTokens && Number.isFinite(rollup.total_tokens)
+                ? html`<span
+                    class="figure"
+                    data-testid="execution-tree-subtree-tokens"
+                    ><b>${formatTokenCount(rollup.total_tokens)}</b>
+                    tokens</span
+                  >`
+                : nothing
+            }
             ${
               this.hideCost || this.tree.execution.cost_withheld
                 ? nothing

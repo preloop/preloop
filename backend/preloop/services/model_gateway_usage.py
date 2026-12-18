@@ -12,7 +12,6 @@ from preloop.models.crud import (
     crud_gateway_usage_search_document,
     crud_managed_agent,
 )
-from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud.gateway_usage_search_document import without_model_charges
 from preloop.models.models.account import Account
 from preloop.models.models.ai_model import AIModel
@@ -215,9 +214,13 @@ def _model_usage(row: dict[str, Any], allowed: bool) -> dict[str, Any]:
 def _model_interaction_metadata(meta: dict[str, Any]) -> dict[str, Any]:
     """Keep tariffs, budget decisions and provenance without recorded charges."""
     filtered: dict[str, Any] = without_model_charges(meta)
-    snapshot = meta.get("pricing_snapshot")
-    if isinstance(snapshot, dict):
-        filtered["pricing_snapshot"] = without_model_charges(snapshot)
+    filtered.pop("previous_estimated_cost", None)
+    for key in ("pricing_snapshot", "provider_cost_lookup"):
+        details = meta.get(key)
+        if isinstance(details, dict):
+            projected = without_model_charges(details)
+            projected.pop("total_cost", None)
+            filtered[key] = projected
     budget = meta.get("budget")
     if isinstance(budget, dict):
         filtered["budget"] = {
@@ -554,7 +557,6 @@ class ModelGatewayUsageService:
         *,
         ai_model: AIModel,
         can_view_cost: bool,
-        session_scope: ModelSessionScope | None = None,
         account_id: Optional[UUID | str] = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
@@ -565,7 +567,6 @@ class ModelGatewayUsageService:
         Args:
             ai_model: The model to report on.
             can_view_cost: Effective permission for this membership and account.
-            session_scope: Which linked sessions may contribute detail rows.
             account_id: Requesting account for usage of a shared built-in.
             start_date: Inclusive lower bound, naive values read as UTC.
             end_date: Exclusive upper bound, naive values read as UTC.
@@ -594,17 +595,14 @@ class ModelGatewayUsageService:
             start_date=start_date,
             end_date=end_date,
         )
-        usage_by_session = []
-        if session_scope is None or session_scope.allowed:
-            usage_by_session = crud_api_usage.get_gateway_usage_by_session(
-                self.db,
-                account_id=str(account_id),
-                ai_model_id=str(ai_model.id),
-                require_complete_cost=True,
-                start_date=start_date,
-                end_date=end_date,
-                session_scope=session_scope,
-            )
+        usage_by_session = crud_api_usage.get_gateway_usage_by_session(
+            self.db,
+            account_id=str(account_id),
+            ai_model_id=str(ai_model.id),
+            require_complete_cost=True,
+            start_date=start_date,
+            end_date=end_date,
+        )
         requests_by_day = crud_api_usage.get_gateway_usage_timeseries(
             self.db,
             account_id=str(account_id),
@@ -649,9 +647,13 @@ class ModelGatewayUsageService:
                 failure_groups, asked_since=failed_since is not None
             ),
             token_usage=GatewayTokenUsage.from_row(totals),
-            unpriced_requests=totals.get("unpriced_requests", 0),
-            estimated_cost=totals["estimated_cost"],
-            requests_by_day=[GatewayUsageByDay(**row) for row in requests_by_day],
+            cost_withheld=not can_view_cost,
+            estimated_cost=totals.get("estimated_cost") if can_view_cost else None,
+            unpriced_request_count=totals.get("unpriced_requests", 0),
+            requests_by_day=[
+                AIModelUsageDay.model_validate(_model_usage(row, can_view_cost))
+                for row in requests_by_day
+            ],
             usage_by_session=[
                 AIModelUsageSession(
                     **_model_usage(row, can_view_cost),
@@ -741,7 +743,7 @@ class ModelGatewayUsageService:
         limit: int = 20,
         offset: int = 0,
         include_total: bool = True,
-        result: Optional[str] = None,
+        model_cost_visible: bool | None = None,
     ) -> AccountGatewayUsageSearchResponse:
         """Search or list indexed gateway interactions for one account."""
         start_date, end_date = self._normalize_period(start_date, end_date)
@@ -772,7 +774,6 @@ class ModelGatewayUsageService:
                 self.db,
                 account_id=str(account.id),
                 withhold_cost=model_cost_visible is False,
-                session_scope=session_scope,
                 ai_model_id=str(ai_model_id),
                 start_date=start_date,
                 end_date=end_date,
@@ -784,7 +785,6 @@ class ModelGatewayUsageService:
                 self.db,
                 account_id=str(account.id),
                 withhold_cost=model_cost_visible is False,
-                session_scope=session_scope,
                 start_date=start_date,
                 end_date=end_date,
                 query=query,

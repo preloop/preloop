@@ -675,7 +675,6 @@ def search_sessions(
     *,
     account_id: Any,
     request: SessionSearchRequest,
-    owner_user_id: UUID | None = None,
     withhold_gateway_cost: bool = False,
     provider: Optional[EmbeddingProvider] = None,
     now: Optional[Any] = None,
@@ -687,7 +686,6 @@ def search_sessions(
         account_id: The caller's account. Passed to every CRUD query, which
             binds it in SQL; nothing downstream filters by account.
         request: The validated request body.
-        owner_user_id: Limit ranking to work owned by this member.
         withhold_gateway_cost: Exclude generated gateway prices from keyword matches
             and displayed snippets. This is a server-side reader decision.
         provider: Injected embedding provider for the query vector. Built
@@ -708,7 +706,6 @@ def search_sessions(
     reasons = list(plan.reasons)
 
     filters = _to_crud_filters(request)
-    filters.owner_user_id = owner_user_id
     filters.withhold_gateway_cost = withhold_gateway_cost
     if effective_mode == "keyword":
         results, total = _keyword_only(

@@ -151,6 +151,30 @@ def test_hosted_alias_and_delta(
     assert len(window["items"]) == 1
     assert window["items"][0]["total_tokens"] == 10
     assert window["items"][0]["estimated_cost"] == 0.01
+    assert window["cost_withheld"] is False
+    assert client.get(url, params={"count_only": True}).json()["cost_withheld"] is False
+    for amount, unit in [(None, "USD"), (0.02, "USD"), (0.03, "EUR")]:
+        crud_api_usage.log_gateway_request(
+            db_session,
+            endpoint="/example",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            account_id=str(thread.account_id),
+            user_id=str(thread.owner_user_id),
+            flow_id=str(thread.flow_id),
+            flow_execution_id=str(thread.execution_id),
+            model_alias="example",
+            total_tokens=0,
+            estimated_cost=amount,
+            currency=unit,
+        )
+        turn = client.get(url).json()["items"][0]
+        assert turn["unpriced_requests"] == 1 and turn["total_tokens"] == 10
+        if unit == "EUR":
+            assert turn["estimated_cost"] is None and turn["currency"] == "MIXED"
+        else:
+            assert turn["estimated_cost"] == pytest.approx(0.01 + (amount or 0))
     flow_conversation.runtime_turn(
         db_session, thread, turn=1, answer="Part", finished=False, error=False
     )
@@ -490,6 +514,30 @@ def test_model_metering_focus_and_deleted_anchor(
         and turn["total_tokens"] == 127
         and turn["estimated_cost"] == 3
     )
+    assert not page["cost_withheld"]
+    assert turn["currency"] == "USD" and turn["unpriced_requests"] == 0
+    from preloop.models.crud.base import CRUDBase
+
+    activity = CRUDBase(models.RuntimeSessionActivity)
+
+    def append_receipt(meta: dict[str, object]) -> None:
+        activity.create(
+            db_session,
+            obj_in={
+                "account_id": test_user.account_id,
+                "runtime_session_id": runtime.id,
+                "activity_type": "model_gateway_call",
+                "timestamp": now + timedelta(seconds=2.5),
+                "metadata_": meta,
+            },
+        )
+
+    append_receipt({"total_tokens": 7})
+    partial = client.get(url).json()["items"][0]
+    assert partial["estimated_cost"] == 3 and partial["unpriced_requests"] == 1
+    append_receipt({"estimated_cost": 1, "currency": "EUR"})
+    mixed = client.get(url).json()["items"][0]
+    assert mixed["estimated_cost"] is None and mixed["currency"] == "MIXED"
     assert client.get(url, params={"after": page["next_after"]}).json()["items"][0][
         "id"
     ] == str(rows[-1].id)

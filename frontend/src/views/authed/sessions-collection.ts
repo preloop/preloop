@@ -104,6 +104,7 @@ export class SessionsCollection extends LitElement {
   private saved = false;
   private missing = false;
   private pager?: ConsolePager<SessionRow>;
+  @state() private confirmed = false;
   private sourceRows?: SessionRow[];
   private rows: SessionRow[] = [];
   private previous: SessionRow[] = [];
@@ -249,6 +250,7 @@ export class SessionsCollection extends LitElement {
     clearTimeout(this.timer);
     this.pager?.disconnect();
     this.pager = undefined;
+    this.confirmed = false;
     this.sourceRows = undefined;
     this.runnerRead?.abort();
     this.starting = false;
@@ -328,6 +330,15 @@ export class SessionsCollection extends LitElement {
     const view = this.modified ? undefined : this.selected;
     this.newer = this.missing = this.partial = false;
     const key = queryKey(criteria);
+    this.confirmed = false;
+    let refused = false;
+    const check = (page: SessionPage) => {
+      if (this.pager !== pager || refused) return;
+      if (page.cost_withheld === true) {
+        refused = true;
+        this.confirmed = false;
+      }
+    };
     const pager: ConsolePager<SessionRow> = new ConsolePager(
       cache,
       view ? { ...key, filters: { ...key.filters, view: view.id } } : key,
@@ -368,12 +379,22 @@ export class SessionsCollection extends LitElement {
           } else
             page = await querySessions({ ...query, cursor, limit }, signal);
           signal.throwIfAborted();
+          check(page);
+          if (!refused && this.pager === pager)
+            this.confirmed = page.cost_withheld === false;
           this.partial = page.coverage === 'names_only';
           return project(page);
         },
         count: async (signal) => {
-          const count = async (value: Criteria): Promise<number> =>
-            (await querySessions({ ...value, count_only: true }, signal)).total;
+          const count = async (value: Criteria): Promise<number> => {
+            const page = await querySessions(
+              { ...value, count_only: true },
+              signal
+            );
+            signal.throwIfAborted();
+            check(page);
+            return page.total;
+          };
           const [matched, total] = await Promise.all([
             count(query),
             filtered ? count(all) : undefined,
@@ -447,6 +468,7 @@ export class SessionsCollection extends LitElement {
     this.previous = local.length ? local : displayed;
     this.pager?.disconnect();
     this.pager = undefined;
+    this.confirmed = false;
     this.criteria = { ...this.criteria, query };
     this.pending = true;
     this.saved = this.partial = false;
@@ -563,6 +585,7 @@ export class SessionsCollection extends LitElement {
             : html`<session-table
                 .account=${this.session.cache.scope.account}
                 .sort=${filters.sort || 'live'}
+                .confirmed=${this.confirmed && !error && !pager?.loading}
                 .costs=${hasPermission(this.session.permissions, 'view_cost')}
                 .warm=${this.warm}
                 .rows=${rows}
@@ -690,6 +713,7 @@ export class SessionsCollection extends LitElement {
         this.session.cache,
         html`<session-views
           .session=${this.session}
+          .confirmed=${this.confirmed && !this.pager?.loading && !this.pager?.pageFailed && !this.pager?.countFailed}
           .criteria=${this.criteria}
           .selected=${this.selected}
           .rows=${this.rows}

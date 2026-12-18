@@ -136,7 +136,10 @@ interface RefreshResult {
   // session must be preserved so a deploy blip does not log the user out.
   terminal: boolean;
 }
-let refreshPromise: Promise<RefreshResult> | null = null;
+let refreshPromise: {
+  current: () => boolean;
+  request: Promise<RefreshResult>;
+} | null = null;
 let sessionEpoch = 0;
 
 // Short-TTL in-memory caches with single-flight dedupe for hot auth/bootstrap
@@ -160,25 +163,6 @@ let userProfileCache: ProfileEntry | null = null;
 let userProfileInflight: Promise<UserProfile> | null = null;
 let userProfileEpoch = 0;
 let userProfileIdentity: string | null = null;
-const profileReaders = new Set<(profile: UserProfile) => void>();
-
-/** Observe accepted profile replies without starting another read or retry. */
-export function onUserProfileRead(
-  reader: (profile: UserProfile) => void
-): () => void {
-  profileReaders.add(reader);
-  return () => profileReaders.delete(reader);
-}
-
-/** Only the current login's unexpired result can update a mounted reader. */
-export function currentUserProfile(): UserProfile | null {
-  return userProfileCache &&
-    userProfileCache.expiresAt > Date.now() &&
-    userProfileIdentity &&
-    userProfileIdentity === getConsoleReaderIdentity()
-    ? userProfileCache.data
-    : null;
-}
 
 /**
  * GETs that are in the air right now, keyed by URL.
@@ -394,6 +378,10 @@ if (typeof window !== 'undefined') {
     }
   });
   window.addEventListener('auth-change', (event) => {
+    if (!isTokenRefresh(event)) {
+      sessionEpoch++;
+      refreshPromise = null;
+    }
     invalidateApiCaches(isTokenRefresh(event) ? 'refresh' : undefined);
   });
   // A plan change moves every limit the nudges measure.
@@ -485,26 +473,15 @@ async function refreshToken(
     return { token: null, terminal: true };
   }
 
-  const refreshTokenValue = localStorage.getItem('refreshToken');
-  if (!refreshTokenValue) {
-    endSessionAndRedirect();
-    return { token: null, terminal: true };
-  }
-
   // A reply belongs to the session that requested it, including a success
   // that arrives after sign-out or a switch to another account.
   const session = sessionEpoch;
-  const accessToken = localStorage.getItem('accessToken');
-  refreshPromise = (async (): Promise<RefreshResult> => {
+  const current = (): boolean =>
+    session === sessionEpoch &&
+    localStorage.getItem('accessToken') === accessToken &&
+    localStorage.getItem('refreshToken') === refreshTokenValue;
+  const request = (async (): Promise<RefreshResult> => {
     try {
-      const previous = localStorage.getItem('accessToken');
-      const refreshTokenValue = localStorage.getItem('refreshToken');
-      if (!refreshTokenValue) {
-        console.error('No refresh token available');
-        endSessionAndRedirect();
-        return { token: null, terminal: true };
-      }
-
       let response: Response | null = null;
       try {
         response = await attemptRefresh(refreshTokenValue);
@@ -544,18 +521,12 @@ async function refreshToken(
       }
 
       const data = await response.json();
-      // A newer sign-in or logout can win while reading the response body.
-      if (
-        localStorage.getItem('accessToken') !== previous ||
-        localStorage.getItem('refreshToken') !== refreshTokenValue
-      ) {
-        return { token: null, terminal: false };
-      }
+      if (!current()) return { token: null, terminal: false };
       localStorage.setItem('accessToken', data.access_token);
       localStorage.setItem('refreshToken', data.refresh_token);
 
       if (typeof window !== 'undefined') {
-        notifyTokenChange(previous, data.access_token);
+        notifyTokenChange(accessToken, data.access_token);
       }
 
       return { token: data.access_token, terminal: false };
@@ -564,9 +535,6 @@ async function refreshToken(
       // broken deploy cannot log everyone out.
       console.error('Error refreshing token:', error);
       return { token: null, terminal: false };
-    } finally {
-      // Clear the refresh promise so future requests can refresh again
-      if (session === sessionEpoch) refreshPromise = null;
     }
   })().finally(() => {
     if (refreshPromise?.request === request) refreshPromise = null;
@@ -785,7 +753,6 @@ export async function fetchWithAuth(
     !options.body &&
     !options.signal &&
     !options.isCurrent &&
-    !options.verifySession &&
     options.retryAuth !== false &&
     !options.headers &&
     options.cache !== 'reload' &&
@@ -803,7 +770,7 @@ export async function fetchWithAuth(
     if (pending?.token === token) {
       return (await pending.request).clone();
     }
-    const request = performFetchWithAuth(url, options).finally(() => {
+    const request = performFetchWithAuth(url, options, token).finally(() => {
       if (inFlightGets.get(key)?.request === request) {
         inFlightGets.delete(key);
       }
@@ -865,12 +832,13 @@ async function performFetchWithAuth(
     ...options
   } = requested;
   const passive = isPassive === true;
+  const session = sessionEpoch;
   // A response can arrive before abort while its body is still being parsed.
   const current = (): boolean =>
     session === sessionEpoch &&
     !options.signal?.aborted &&
     (!isCurrent || isCurrent());
-  const accessToken = localStorage.getItem('accessToken');
+  const originalRefresh = localStorage.getItem('refreshToken');
 
   if (!accessToken) {
     // This case should ideally not be hit if the app is correctly protecting routes
@@ -916,24 +884,27 @@ async function performFetchWithAuth(
       .catch(() => null);
     if (!current()) return response;
 
-    // Storage can change before the corresponding event. Pin the renewed
-    // membership through any asynchronous role or principal check.
+    // Storage can change before the corresponding event. Recheck the
+    // original membership and the exact token before any replay.
     const retryWith = async (token: string | null): Promise<Response> => {
-      if (!token || !current() || !sameTokenMembership(accessToken, token))
-        return response;
-      if (verifySession && !(await verifySession())) return response;
-      if (!current() || localStorage.getItem('accessToken') !== token)
+      if (
+        !token ||
+        !current() ||
+        !sameTokenMembership(accessToken, token) ||
+        localStorage.getItem('accessToken') !== token
+      )
         return response;
       headers.set('Authorization', `Bearer ${token}`);
       // A second refusal goes to the caller without another retry.
       return fetch(url, options);
     };
     if (errorData?.detail?.code === 'step_up_required') {
-      if (passive || localStorage.getItem('accessToken') !== accessToken)
-        return response;
+      const unchanged = (): boolean =>
+        localStorage.getItem('accessToken') === accessToken &&
+        localStorage.getItem('refreshToken') === originalRefresh;
+      if (passive || !unchanged()) return response;
       const { requestStepUp } = await import('./components/step-up-dialog');
-      if (!current() || localStorage.getItem('accessToken') !== accessToken)
-        return response;
+      if (!current() || !unchanged()) return response;
       if (!(await requestStepUp(errorData.detail.methods || ['enroll'])))
         return response;
       return retryWith(localStorage.getItem('accessToken'));
@@ -951,7 +922,9 @@ async function performFetchWithAuth(
       return response;
     if (currentToken !== accessToken) return retryWith(currentToken);
 
-    const refreshResult = await refreshToken();
+    if (localStorage.getItem('refreshToken') !== originalRefresh)
+      return response;
+    const refreshResult = await refreshToken(accessToken, originalRefresh);
     if (refreshResult.token && current()) {
       response = await retryWith(refreshResult.token);
     } else if (refreshResult.terminal) {
@@ -5335,7 +5308,7 @@ export async function deleteAvatar(): Promise<AvatarResponse> {
 // Account
 export async function getUserProfile(): Promise<UserProfile> {
   // A second tab may have switched memberships before its storage event.
-  const identity = getConsoleReaderIdentity();
+  const identity = getConsoleAuthIdentity();
   if (identity !== userProfileIdentity) {
     if (userProfileCache || userProfileInflight) invalidateUserProfileCache();
     userProfileIdentity = identity;
@@ -5411,7 +5384,8 @@ function takeBootAccount(): AccountOrganization | undefined {
     first.pathname === location.pathname &&
     userProfileCache &&
     userProfileCache.expiresAt > Date.now() &&
-    localStorage.getItem('accessToken')
+    userProfileIdentity &&
+    userProfileIdentity === getConsoleAuthIdentity()
   )
     return first.details;
 }

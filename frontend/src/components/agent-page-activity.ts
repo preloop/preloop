@@ -29,7 +29,7 @@ import {
   type AgentSessionFilter,
 } from '../utils/agent-page';
 import { formatAbsoluteTime, formatRelativeTime } from '../utils/date';
-import { formatUsd } from '../utils/money';
+import { sessionPrice } from './session-table';
 import { sessionTitle } from '../utils/session-title';
 import {
   openSessionWindow,
@@ -102,7 +102,8 @@ export class AgentPageActivity extends LitElement {
       changed.has('agentId') ||
       changed.has('range') ||
       changed.has('status') ||
-      changed.has('canSeeSessions')
+      changed.has('canSeeSessions') ||
+      changed.has('canSeeCost')
     ) {
       if (changed.has('agentId')) this.page = null;
       void this.loadSessions();
@@ -129,7 +130,7 @@ export class AgentPageActivity extends LitElement {
       this.status || null,
       controller.signal
     );
-    if (read.hit) this.page = read.hit.value;
+    if (read.hit) this.page = { ...read.hit.value, cost_withheld: true };
     this.sessionsLoading = true;
     try {
       const page = await read.refresh;
@@ -278,9 +279,13 @@ export class AgentPageActivity extends LitElement {
           >
           · ${calls} ${calls === 1 ? 'request' : 'requests'}
           ${
-            row.estimated_cost !== null && row.estimated_cost !== undefined
-              ? html`· ${formatUsd(row.estimated_cost)} est.`
-              : html`· Cost not metered`
+            !this.canSeeCost
+              ? nothing
+              : this.sessionsLoading ||
+                  this.sessionsError ||
+                  this.page?.cost_withheld !== false
+                ? nothing
+                : html`· ${sessionPrice(row)}`
           }
         </div>
       </div>

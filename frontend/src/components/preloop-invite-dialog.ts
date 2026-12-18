@@ -2,7 +2,7 @@ import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
   ApiError,
-  getTeams,
+  fetchWithAuth,
   getUserProfile,
   hasPermission,
   onApiCachesInvalidated,
@@ -11,6 +11,7 @@ import {
   getFeatures,
   createInvitation,
 } from '../api';
+import { REST_API_PREFIX } from '../api-path';
 import { visibleHost } from '../controllers/invitation-access';
 import {
   canInvite,
@@ -366,19 +367,38 @@ export class PreloopInviteDialog extends LitElement {
     }
     this.owner = profile;
     const advanced = features.features.rbac === true;
-    const [teamsRes, rolesRes] = await Promise.all([
+    const [teams, rolesRes] = await Promise.all([
       hasPermission(profile.permissions, 'view_teams')
-        ? getTeams(0, 100, current)
-        : { teams: [] },
+        ? readTeamOptions(current)
+        : [],
       advanced ? getRoles(current) : { roles: [] },
     ]);
     if (!current()) return;
+    // Keep saved choices intact until the required options can be verified.
     if (
-      !Array.isArray(teamsRes.teams) ||
+      teams === null &&
+      (this.selectedTeamIds.length ||
+        this.teamRequired ||
+        typeof features.features.rbac !== 'boolean')
+    )
+      throw new Error('Could not verify access options.');
+    if (
       !Array.isArray(rolesRes.roles) ||
       (advanced && !rolesRes.roles.length) ||
-      teamsRes.teams.some(
-        (team) => team.account_id && team.account_id !== profile.account_id
+      rolesRes.roles.some(
+        (role) =>
+          !role.id?.trim() ||
+          !role.name?.trim() ||
+          ('account_id' in role &&
+            role.account_id !== profile.account_id &&
+            !(role.account_id === null && role.is_system_role === true))
+      ) ||
+      teams?.some(
+        (team) =>
+          !team.id?.trim() ||
+          !team.name?.trim() ||
+          (team.account_id !== undefined &&
+            team.account_id !== profile.account_id)
       )
     )
       throw new Error('Could not verify access options.');
@@ -394,16 +414,14 @@ export class PreloopInviteDialog extends LitElement {
               JSON.stringify(permissionNames(after).sort()))
         );
       }) ||
-      this.selectedTeamIds.some(
-        (id) => !teamsRes.teams.some((team) => team.id === id)
-      );
+      this.selectedTeamIds.some((id) => !teams?.some((team) => team.id === id));
     if (changed) {
       this.selectedRoleIds = [];
       this.selectedTeamIds = [];
       this.reviewAccess = true;
     }
     this.advancedRolesEnabled = advanced;
-    this.teams = teamsRes.teams;
+    this.teams = teams;
     this.roles = rolesRes.roles;
   }
 
@@ -807,29 +825,44 @@ export class PreloopInviteDialog extends LitElement {
                 `
               : ''
           }
-
-          <sl-select
-            label="Teams (optional)"
-            placeholder="Select teams for the invited users"
-            multiple
-            clearable
-            .value=${this.selectedTeamIds}
-            @sl-change=${(e: any) => {
-              if (!locked) this.selectedTeamIds = e.target.value;
-            }}
-            ?disabled=${locked || this.teams.length === 0}
-          >
-            ${
-              this.isLoading || this.loadFailed
-                ? ''
-                : this.teams.map(
-                    (team) => html`
-                      <sl-option .value=${team.id}>${team.name}</sl-option>
-                    `
-                  )
-            }
-          </sl-select>
-
+          ${
+            this.teams === null && !this.isLoading && !this.loadFailed
+              ? html`<div class="role-hint team-status">
+                  <span role="status"
+                    >Team options are unavailable. You can invite people without
+                    a team.</span
+                  >
+                  <sl-button
+                    size="small"
+                    ?disabled=${locked}
+                    @click=${this.loadData}
+                    >Reload teams</sl-button
+                  >
+                </div>`
+              : html`<sl-select
+                  label="Teams (optional)"
+                  placeholder="Select teams for the invited users"
+                  multiple
+                  clearable
+                  .value=${this.selectedTeamIds}
+                  @sl-change=${(e: any) => {
+                    if (!locked) this.selectedTeamIds = e.target.value;
+                  }}
+                  ?disabled=${locked || !this.teams?.length}
+                >
+                  ${
+                    this.isLoading || this.loadFailed
+                      ? ''
+                      : this.teams?.map(
+                          (team) => html`
+                            <sl-option .value=${team.id}
+                              >${team.name}</sl-option
+                            >
+                          `
+                        )
+                  }
+                </sl-select>`
+          }
           ${
             this.successMessage
               ? html`

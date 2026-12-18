@@ -2,6 +2,8 @@ import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import { invalidateApiCaches } from '../api';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import { memberToken } from '../test-helpers/member-token';
 import { takeInviteDraft } from './invitation-checkout';
 import './preloop-invite-dialog';
@@ -335,6 +337,30 @@ describe('PreloopInviteDialog', () => {
         ]);
       });
     }
+
+    it('keeps the empty Teams exception on the explicitly disabled frame', async () => {
+      setConsoleSession({
+        enabled: false,
+        permissions: manager.permissions,
+        cache: new ConsoleReadCache({
+          person: 'owner',
+          effectivePerson: 'owner',
+          account: 'one',
+          scope: 'own',
+          accessRevision: 'one',
+        }),
+      });
+      try {
+        const dialog = await openDialog();
+        fillEmail(dialog);
+        chooseViewer(dialog);
+        await dialog.handleSendInvitations();
+        expectOnlyRequest({ email, role_ids: [viewer.id] });
+        expect(fetchStub.withArgs(teams).called).to.equal(true);
+      } finally {
+        setConsoleSession(null);
+      }
+    });
 
     it('keeps Roles mandatory even when the inviter cannot read Teams', async () => {
       reply(profile, { ...manager, permissions: ['invite_users'] });

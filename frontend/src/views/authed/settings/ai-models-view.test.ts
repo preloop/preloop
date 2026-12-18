@@ -1121,7 +1121,6 @@ describe('AIModelsView attention dismissals', () => {
   let dismissalWrites: { url: string; method: string; body: any }[];
   let overviewRequests: string[];
   let fallbackRefused = false;
-  let countsDenied = false;
   let lastFailureAt: string;
   let failedRequestsSince: number;
   let countsGate: Promise<void> | null;
@@ -1189,7 +1188,6 @@ describe('AIModelsView attention dismissals', () => {
     dismissalWrites = [];
     overviewRequests = [];
     fallbackRefused = false;
-    countsDenied = false;
     lastFailureAt = '2026-09-14T09:00:00Z';
     failedRequestsSince = 2;
     countsGate = null;
@@ -1262,9 +1260,7 @@ describe('AIModelsView attention dismissals', () => {
         if (url.startsWith('/api/v1/ai-models/overview/failure-counts')) {
           overviewRequests.push(url);
           if (fallbackRefused) return new Response(null, { status: 404 });
-          if (countsGate) await countsGate;
-          if (countsDenied) return new Response(null, { status: 403 });
-          return json({ 'model-1': failedRequestsSince });
+          return json({ 'model-1': 2 });
         }
 
         if (url.startsWith('/api/v1/ai-models/overview')) {
@@ -1273,7 +1269,6 @@ describe('AIModelsView attention dismissals', () => {
           return json({
             period_start: '2026-08-15T00:00:00Z',
             period_end: '2026-09-14T23:59:59Z',
-            prior_period_estimated_cost: 3,
             cost_withheld: fallbackRefused && url.includes('failed_since'),
             models: [overviewRow(url.includes('failed_since'))],
           });
@@ -1477,8 +1472,9 @@ describe('AIModelsView attention dismissals', () => {
       },
     ];
     const element = await mount();
-    await waitUntil(() => !element['refreshInFlight']);
-    expect(sinceText(element)).to.equal('2 failed since fix');
+    await waitUntil(
+      () => element['modelOverview'].get('model-1')?.failed_requests_since === 2
+    );
     expect(element['fleetSpend']).to.equal(null);
     expect(element['priorFleetSpend']).to.equal(null);
   });

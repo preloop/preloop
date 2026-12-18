@@ -583,4 +583,6 @@ def conversation_turns(
         )
     except LookupError as exc:
         raise HTTPException(404, "Turn not found") from exc
-    return TurnWindow.model_validate({**page, "control": summary.control})
+    return TurnWindow.model_validate(
+        {**page, "control": summary.control, "cost_withheld": not scope.costs}
+    )

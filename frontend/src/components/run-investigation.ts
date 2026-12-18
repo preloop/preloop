@@ -289,7 +289,10 @@ export class RunInvestigation extends LitElement {
     const spend = this.spend;
     if (
       this.hideCost ||
-      spend.has(id) ||
+      !this.costs.allowed ||
+      sessionCostWithheld(row) ||
+      this.refused.has(row) ||
+      spend.has(row) ||
       !hasPermission(this.permissions, 'view_cost') ||
       !/^[a-zA-Z0-9_-]+$/.test(id)
     )
@@ -436,26 +439,16 @@ export class RunInvestigation extends LitElement {
         >Artifacts${count ? ' (' + count + ')' : ''}</a
       >
       ${
-        !this.hideCost && hasPermission(this.permissions, 'view_cost')
-          ? html`<details
-              @toggle=${(event: Event) => {
-                if ((event.currentTarget as HTMLDetailsElement).open) {
-                  void this.loadSpend(row.id);
-                  this.requestUpdate();
-                }
-              }}
-            >
-              <summary>
-                Spend ·
-                ${row.cost_is_known === false || !Number.isFinite(row.estimated_cost) ? 'Unknown' : formatCost(row.estimated_cost) + ' est.'}
-              </summary>
-              Estimated session usage · ${row.total_requests ?? 'Unknown'}
-              requests · ${row.failed_requests ?? 'Unknown'} failed
-              ${this.modelSpend(row.id)}
-              <a
-                @click=${this.rememberLink}
-                href=${consoleHref('/console/cost/spend?tab=sessions')}
-                >All session spend</a
+        showSpend
+          ? sessionCostWithheld(row) || this.refused.has(row)
+            ? html`${requests}<span>Spend · Withheld</span>`
+            : html`<details
+                @toggle=${(event: Event) => {
+                  if ((event.currentTarget as HTMLDetailsElement).open) {
+                    void this.loadSpend(row);
+                    this.requestUpdate();
+                  }
+                }}
               >
                 <summary>
                   Spend ·

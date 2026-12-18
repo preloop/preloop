@@ -23,12 +23,10 @@ from .base import CRUDBase
 _USAGE_AMOUNTS = {
     "estimated_cost",
     "estimated_cost_usd",
-    "previous_estimated_cost",
     "api_equivalent_cost",
     "api_equivalent_cost_usd",
     "cost",
     "cost_usd",
-    "total_cost",
     "cost_details",
     "upstream_inference_cost",
     "estimated_request_cost_usd",
@@ -38,23 +36,15 @@ _USAGE_AMOUNTS = {
     "current_spend_usd",
 }
 _USAGE_ENVELOPES = {
-    "meta_data",
     "usage",
     "usage_details",
     "provider_usage",
-    "provider_cost_lookup",
     "token_usage",
     "usage_metadata",
     "usageMetadata",
-    "prompt_tokens_details",
-    "completion_tokens_details",
-    "input_tokens_details",
-    "output_tokens_details",
-    "cache_creation",
     "response_payload",
     "response",
     "stream_events",
-    "choices",
     "delta",
     "message",
     "data",
@@ -214,7 +204,6 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
         result: Optional[str] = None,
         usage_meta_keys: Optional[Sequence[str]] = None,
         withhold_cost: bool = False,
-        session_scope: ModelSessionScope | None = None,
     ) -> Dict[str, Any]:
         """Return account-scoped gateway interaction search hits.
 
@@ -436,9 +425,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
                     "api_key_id": str(usage.api_key_id) if usage.api_key_id else None,
                     "api_key_name": row.api_key_name,
                     "estimated_cost": float(usage.estimated_cost or 0.0),
-                    "rate_source": usage.cost_source,
-                    "unpriced": usage.estimated_cost is None
-                    and int(usage.total_tokens or 0) > 0,
+                    "cost_is_known": usage.estimated_cost is not None,
                     "prompt_tokens": int(usage.prompt_tokens or 0),
                     "completion_tokens": int(usage.completion_tokens or 0),
                     "total_tokens": int(usage.total_tokens or 0),
@@ -476,7 +463,6 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
         limit: int = 20,
         offset: int = 0,
         withhold_cost: bool = False,
-        session_scope: ModelSessionScope | None = None,
     ) -> Dict[str, Any]:
         """Newest indexed interactions for one model, without counting them.
 
@@ -551,7 +537,6 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             include_total=False,
             api_usage_ids=usage_ids,
             withhold_cost=withhold_cost,
-            session_scope=session_scope,
         )
         total = None if has_more else offset + len(hydrated["items"])
         return {

@@ -64,6 +64,7 @@ export class SessionViews extends LitElement {
   @property({ attribute: false }) criteria!: Criteria;
   @property({ attribute: false }) selected?: SavedSessionView;
   @property({ attribute: false }) rows: SessionRow[] = [];
+  @property({ type: Boolean }) confirmed = false;
   @state() private panel?: Panel;
   @state() private error = '';
   @state() private loading = false;
@@ -623,7 +624,15 @@ export class SessionViews extends LitElement {
         return html`<strong>${this.name}</strong>Removes this view for its
           readers.`;
       case 'details':
-        return sessionFacts(this.row!, this.extra, this.can('view_cost'));
+        return sessionFacts(
+          this.row!,
+          this.extra,
+          this.confirmed &&
+            !this.loading &&
+            !this.error &&
+            this.rows.includes(this.row!) &&
+            this.can('view_cost')
+        );
       case 'matches':
         return html`<strong class="words"
             >${this.editing?.query ?? this.criteria.query}</strong

@@ -2055,11 +2055,17 @@ export class FlowExecutionsView extends AuthedElement {
     const resumeOf = exec.resume_of;
     const totals = this.canViewCost ? exec.resume_totals : null;
     if (!resumeOf && !totals) return nothing;
-    const chain =
-      totals != null
-        ? html` ·
-          ${formatTokenCount(totals.total_tokens)}${exec.cost_withheld ? nothing : html` · ${formatEstimatedCost(totals.estimated_cost)}`}`
-        : nothing;
+    const chain = totals
+      ? html`${
+          Number.isFinite(totals.total_tokens)
+            ? html` · ${formatTokenCount(totals.total_tokens)}`
+            : nothing
+        }${
+          !exec.cost_withheld
+            ? html` · ${formatEstimatedCost(totals.estimated_cost)}`
+            : nothing
+        }`
+      : nothing;
     if (resumeOf) {
       const href = router.urlForPath(
         consoleHref(`/console/flows/executions/${resumeOf}`)

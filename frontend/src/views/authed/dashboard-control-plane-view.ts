@@ -1963,7 +1963,13 @@ export class DashboardView extends AuthedElement {
       this.ownerEmail = '';
       ++this.ownerRequest;
       this.snapshots = {};
-      this.resetAttention();
+      ++this.modelUsageRequest;
+      ++this.modelBreakdownRequest;
+      this.fetchingModelUsage = false;
+      this.modelSpendWithheld = true;
+      this.modelBreakdown = 'pending';
+      this.aiModelOverview = [];
+      this.modelUsageRange = null;
       const previous = this.snapshotScope;
       // The API first finishes dropping its coalesced profile. A token refresh
       // can then resume this view's cache if the verified owner still agrees.

@@ -1,5 +1,4 @@
-import { Router } from '../../router';
-import { SessionsRoute } from './sessions-route';
+import { SessionCostAccess } from '../../controllers/session-cost-access';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import { takeSessionSearch } from '../../utils/session-search-context';

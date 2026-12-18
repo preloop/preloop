@@ -508,19 +508,25 @@ class _PageRow:
         self.__dict__.update(values)
 
 
-def _usage_total_columns(*, index_only: bool = False) -> list[Any]:
-    """Return the summed columns of one agent usage aggregate.
+def _unpriced_requests() -> Any:
+    """Count token-bearing calls missing a price on the existing aggregate scan."""
+    return func.count().filter(
+        ApiUsage.total_tokens > 0, ApiUsage.estimated_cost.is_(None)
+    )
 
-    Args:
-        index_only: Count NULL-cost requests with tokens as
-            ``null_cost_requests`` instead of ``unpriced_requests``. Every
-            column then comes from ``ix_api_usage_principal_totals``, which
-            does not carry ``cost_source``; the caller subtracts the
-            subscription-covered part (see :func:`_covered_null_cost_column`).
 
-    Returns:
-        The labelled aggregate columns.
-    """
+def _priced_cost(aggregate: dict[str, Any]) -> float | None:
+    """Keep priced subtotals without turning absent pricing into a measured zero."""
+    amount = aggregate.get("estimated_cost")
+    if amount is None:
+        return None
+    if not amount and aggregate.get("unpriced_requests") != 0:
+        return None
+    return float(amount)
+
+
+def _usage_total_columns() -> list[Any]:
+    """Return the summed columns of one agent usage aggregate."""
     return [
         func.count(ApiUsage.id).label("request_count"),
         func.coalesce(
@@ -535,7 +541,7 @@ def _usage_total_columns(*, index_only: bool = False) -> list[Any]:
         ),
         func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
         func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label("estimated_cost"),
-        _null_cost_count_column() if index_only else _unpriced_count_column(),
+        _unpriced_requests().label("unpriced_requests"),
         *cache_split_columns(),
     ]
 
@@ -613,15 +619,13 @@ def _add_usage_totals(aggregate: dict[str, Any], row: Any) -> None:
     aggregate["completion_tokens"] += int(row.completion_tokens or 0)
     aggregate["total_tokens"] += int(row.total_tokens or 0)
     aggregate["estimated_cost"] += float(row.estimated_cost or 0.0)
-    # None (not counted) is sticky: an unknown part makes the whole unknown.
-    if aggregate.get("unpriced_requests", 0) is None or int(
-        getattr(row, "unpriced_unknown", 0) or 0
-    ):
-        aggregate["unpriced_requests"] = None
-    else:
-        aggregate["unpriced_requests"] = int(
-            aggregate.get("unpriced_requests") or 0
-        ) + int(getattr(row, "unpriced_requests", 0) or 0)
+    # The compact all-time counters do not record missing prices. Never
+    # rescan request history or infer coverage from a stored sum of zero.
+    if aggregate["unpriced_requests"] is not None:
+        if hasattr(row, "unpriced_requests"):
+            aggregate["unpriced_requests"] += int(row.unpriced_requests)
+        elif row.total_tokens:
+            aggregate["unpriced_requests"] = None
     for key, value in cache_split_from_row(row).items():
         aggregate[key] = int(aggregate.get(key) or 0) + value
 
@@ -2718,7 +2722,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             summary["successful_requests"] = aggregate["successful_requests"]
             summary["failed_requests"] = aggregate["failed_requests"]
             summary["token_usage"] = _token_usage_from_aggregate(aggregate)
-            summary["estimated_cost"] = priced_cost(aggregate)
+            summary["estimated_cost"] = _priced_cost(aggregate)
             summary["cost_unpriced_requests"] = aggregate["unpriced_requests"]
             summary["subscription_usage"] = aggregate["subscription_usage"]
             summary["subscription_usage_computed"] = bool(
@@ -2973,7 +2977,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         summary["successful_requests"] = aggregate["successful_requests"]
         summary["failed_requests"] = aggregate["failed_requests"]
         summary["token_usage"] = _token_usage_from_aggregate(aggregate)
-        summary["estimated_cost"] = priced_cost(aggregate)
+        summary["estimated_cost"] = _priced_cost(aggregate)
         summary["cost_unpriced_requests"] = aggregate["unpriced_requests"]
         summary["subscription_usage"] = aggregate["subscription_usage"]
         summary["subscription_usage_computed"] = True
@@ -3011,6 +3015,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             ),
         )
 
+        aggregate["estimated_cost"] = _priced_cost(aggregate)
         return _with_mcp_usage(
             aggregate,
             _mcp_usage(db, account_id, [agent_id], start_date, end_date).get(agent_id),
@@ -3124,18 +3129,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 "completion_tokens"
             ),
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                "estimated_cost"
-            ),
-            func.coalesce(func.sum(case((unpriced, 1), else_=0)), 0).label(
-                "unpriced_request_count"
-            ),
-            func.coalesce(func.sum(case((zero_priced, 1), else_=0)), 0).label(
-                "zero_priced_request_count"
-            ),
-            func.coalesce(func.sum(case((subscription, 1), else_=0)), 0).label(
-                "subscription_request_count"
-            ),
+            func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
+            _unpriced_requests().label("unpriced_request_count"),
             func.max(ApiUsage.timestamp).label("last_request_at"),
         ).filter(
             ApiUsage.account_id == account_id,
@@ -3196,12 +3191,10 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 "prompt_tokens": int(row.prompt_tokens or 0),
                 "completion_tokens": int(row.completion_tokens or 0),
                 "total_tokens": int(row.total_tokens or 0),
-                "estimated_cost": float(row.estimated_cost or 0.0),
-                "unpriced_request_count": int(row.unpriced_request_count or 0),
-                "zero_priced_request_count": int(row.zero_priced_request_count or 0),
-                "subscription_request_count": int(
-                    row.subscription_request_count or 0
-                ),
+                "estimated_cost": float(row.estimated_cost)
+                if row.estimated_cost is not None
+                else None,
+                "unpriced_request_count": int(row.unpriced_request_count),
                 "last_request_at": row.last_request_at,
             }
             for row in rows

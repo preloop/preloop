@@ -950,18 +950,34 @@ export class AIModelsView extends LitElement {
         }
       );
       if (!isCurrent()) return;
+      // Merge rather than replace: the rest of the page is already painted
+      // from the first answer, and the two windows are the same.
+      const merged = new Map(this.modelOverview);
+      for (const [modelId, failedSince] of Object.entries(counts)) {
+        const item = merged.get(modelId);
+        if (item && typeof failedSince === 'number') {
+          merged.set(modelId, {
+            ...item,
+            failed_requests_since: failedSince,
+          });
+        }
+      );
+      if (!isCurrent()) return;
       const next = new Map<string, number>();
       for (const [modelId, key] of keys) {
         const count = counts[modelId];
         if (typeof count === 'number') next.set(key, count);
       }
-      this.markerCounts = next;
+      this.modelOverview = merged;
     } catch (error) {
-      if (!isCurrent()) return;
-      // Keep Attention, but drop the unconfirmed count and any refused spend.
-      this.markerCounts = new Map();
-      if (error instanceof ApiError && [401, 403].includes(error.status))
+      if (
+        isCurrent() &&
+        error instanceof ApiError &&
+        [401, 403].includes(error.status)
+      )
         this.clearSpend();
+      // A missing split is not worth a banner: the row still says Attention,
+      // it just cannot add "N failed since fix".
     }
   }
 
