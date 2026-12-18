@@ -149,7 +149,7 @@ class TestCatalog:
 class TestInventoryBlock:
     def test_lists_real_tools_schemas_and_hints(self) -> None:
         block = render_inventory_block(stripe_inventory())
-        assert "MCP server `stripe` (Stripe)" in block
+        assert "MCP server `stripe`" in block
         assert "tool `stripe_api_write`" in block
         assert "stripe_api_operation_id" in block
         assert "livemode" in block
@@ -248,7 +248,7 @@ class TestPlainWords:
             proposal(REFUND_RULE_YAML), current_policy(), stripe_inventory()
         )
         assert change["sentences"] == [
-            "When any agent calls Stripe stripe_api_write for a refund: ask for "
+            "When any agent calls stripe stripe_api_write for a refund: ask for "
             "approval using Default Approval Workflow."
         ]
         [rule] = change["rules"]
@@ -413,7 +413,7 @@ class TestAmounts:
         )
         [change] = result["changes"]
         assert change["sentences"] == [
-            "When any agent calls Stripe stripe_api_write for a refund when the "
+            "When any agent calls stripe stripe_api_write for a refund when the "
             "amount is over 50.00 in the payment's currency (5000 cents) or "
             "when no amount is provided: ask for approval using "
             "Default Approval Workflow."

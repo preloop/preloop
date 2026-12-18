@@ -10265,6 +10265,9 @@ export interface PolicyExampleCheck {
 }
 
 export interface PolicyToolMatch {
+  enabled?: boolean;
+  shadowed?: boolean;
+  conditional?: boolean;
   server: string;
   tool: string;
   action: string;
