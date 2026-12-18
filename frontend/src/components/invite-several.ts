@@ -6,6 +6,17 @@ import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
+import {
+  InvitationSession,
+  sessionOwner,
+} from '../controllers/invitation-session';
+import type { ReviewedDraft } from './invitation-checkout';
+import { currentConsoleSession } from '../console-session';
+import {
+  ACCESS_UNAVAILABLE,
+  InviteAccessError,
+  readInviteAccess,
+} from '../services/invite-access';
 import { EMAIL } from './invite-person';
 import './invite-person';
 
@@ -68,6 +79,20 @@ const STATE_LABEL: Record<Exclude<DraftState, 'removed'>, string> = {
 @customElement('invite-several')
 export class InviteSeveral extends LitElement {
   @property({ type: Boolean, reflect: true }) open = false;
+  @property({ attribute: false }) resumed?: ReviewedDraft;
+  private reader?: AbortController;
+  @state() private verified = false;
+  @state() private accessError = '';
+  private readonly renewal = new InvitationSession(
+    this,
+    () => (this.open ? sessionOwner() : undefined),
+    () => {
+      if (this.open) {
+        this.open = false;
+        this.close();
+      }
+    }
+  );
   @state() private text = '';
   @state() private phase: 'entry' | 'list' = 'entry';
   @state() private drafts: Draft[] = [];
@@ -129,7 +154,39 @@ export class InviteSeveral extends LitElement {
   ];
 
   protected willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('open') && !this.open) this.reset();
+    if (!changed.has('open')) return;
+    this.reset();
+    if (this.open) void this.checkAccess();
+  }
+
+  private async checkAccess(): Promise<void> {
+    this.reader?.abort();
+    this.reader = new AbortController();
+    const { signal } = this.reader;
+    this.accessError = '';
+    try {
+      await readInviteAccess(currentConsoleSession(), signal, true);
+      if (!(await this.renewal.verified()) || signal.aborted || !this.open)
+        return;
+    } catch (error) {
+      if (!signal.aborted)
+        this.accessError =
+          error instanceof InviteAccessError
+            ? error.message
+            : ACCESS_UNAVAILABLE;
+      return;
+    }
+    this.verified = true;
+    this.dispatchEvent(new CustomEvent('invite-access-verified'));
+    if (this.resumed) {
+      const { emails, person } = this.resumed;
+      this.drafts = [emails, ...(person.remaining ?? [])].map((email) => ({
+        email,
+        state: 'draft',
+      }));
+      this.phase = 'list';
+      this.review(this.drafts[0]!);
+    } else await this.focusIn('textarea');
   }
 
   disconnectedCallback(): void {
@@ -139,6 +196,9 @@ export class InviteSeveral extends LitElement {
 
   /** Forget every address and outcome. */
   reset(): void {
+    this.reader?.abort();
+    this.verified = false;
+    this.accessError = '';
     this.text = '';
     this.phase = 'entry';
     this.drafts = [];
@@ -428,6 +488,7 @@ export class InviteSeveral extends LitElement {
   render() {
     const reviewing = this.current;
     return html`<sl-dialog
+        data-console-form
         ?open=${this.open && !reviewing}
         @sl-initial-focus=${(e: Event) => {
           const target =
@@ -444,8 +505,19 @@ export class InviteSeveral extends LitElement {
         <span slot="label"
           ><span class="title">Invite several people</span></span
         >
-        ${this.phase === 'entry' ? this.renderEntry() : this.renderList()}
-        ${this.renderFoot()}
+        ${
+          this.accessError
+            ? html`<p role="alert">
+                ${this.accessError}
+                <sl-button @click=${this.checkAccess}>Retry</sl-button>
+              </p>`
+            : !this.verified
+              ? html`<p role="status">Checking invitation access…</p>`
+              : this.phase === 'entry'
+                ? this.renderEntry()
+                : this.renderList()
+        }
+        ${this.verified ? this.renderFoot() : nothing}
       </sl-dialog>
       <invite-person
         queued

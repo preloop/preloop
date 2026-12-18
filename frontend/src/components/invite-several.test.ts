@@ -76,7 +76,12 @@ function stubApi(
     if (url.includes('/effective-access/schema'))
       return json({ fields: [], revision: 's', additional: false });
     if (url.includes('/effective-access/samples')) return json({ samples: [] });
-    if (url.includes('/features')) return json({ features: { rbac: true } });
+    if (url.includes('/features'))
+      return json({
+        features: { user_management: true, team_management: true, rbac: true },
+      });
+    if (url.endsWith('/tool-sets/mine'))
+      return json({ can_manage: true, assignments: [] });
     if (url.includes('/roles')) return json({ roles, total: 1 });
     if (url.includes('/teams'))
       return json({ teams: [{ id: 't-1', name: 'Support' }], total: 1 });
@@ -96,6 +101,7 @@ const primaryOf = (r: ShadowRoot) =>
 const text = (r: ShadowRoot) => r.textContent!.replace(/\s+/g, ' ');
 
 async function enter(el: InviteSeveral, value: string): Promise<void> {
+  await waitUntil(() => root(el).querySelector('textarea'));
   const area = root(el).querySelector('textarea')!;
   area.value = value;
   area.dispatchEvent(new Event('input'));
@@ -136,6 +142,7 @@ async function sendOne(el: InviteSeveral): Promise<void> {
 }
 
 describe('invite-several', () => {
+  beforeEach(beginSession);
   afterEach(() => {
     sinon.restore();
     localStorage.removeItem('accessToken');
@@ -209,12 +216,11 @@ describe('invite-several', () => {
 
   for (const change of ['none', 'person', 'membership', 'account', 'grants']) {
     it(`revalidates the queue on renewal during Send with changed ${change}`, async () => {
-      beginSession();
       let release!: (r: Response) => void;
       let confirm!: (r: Response) => void;
       const posts = stubApi(
         () => new Promise((r) => (release = r)),
-        () => new Promise((r) => (confirm = r))
+        () => (posts.length ? new Promise((r) => (confirm = r)) : json(profile))
       );
       const el = await fixture<InviteSeveral>(
         html`<invite-several open></invite-several>`
@@ -265,7 +271,6 @@ describe('invite-several', () => {
 
   for (const billing of [true, false]) {
     it(`checks Team billing (${billing}) before saving only remaining reviews`, async () => {
-      beginSession();
       const requests: unknown[] = [];
       let draft;
       const posts = stubApi(
@@ -273,7 +278,10 @@ describe('invite-several', () => {
         () =>
           json({
             ...profile,
-            permissions: billing ? permissions : ['invite_users', 'view_users'],
+            permissions:
+              billing || !posts.length
+                ? permissions
+                : ['invite_users', 'view_users'],
           }),
         (request) => {
           requests.push(JSON.parse(request.body as string));
@@ -397,7 +405,7 @@ describe('invite-several', () => {
     el.open = false;
     await el.updateComplete;
     el.open = true;
-    await el.updateComplete;
+    await waitUntil(() => root(el).querySelector('textarea'));
     expect(root(el).querySelector('textarea')!.value).to.equal('');
   });
 
@@ -434,7 +442,7 @@ describe('invite-several', () => {
     release(new Response());
     await new Promise((r) => setTimeout(r, 50));
     el.open = true;
-    await el.updateComplete;
+    await waitUntil(() => root(el).querySelector('textarea'));
     expect(root(el).querySelector('textarea')).to.exist;
     expect(root(el).querySelector('ul.drafts')).to.equal(null);
   });
