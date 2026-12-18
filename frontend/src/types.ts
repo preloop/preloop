@@ -2286,6 +2286,11 @@ export interface FlowGatewayUsageSummaryResponse {
   usage_by_execution: GatewayUsageByExecution[];
 }
 
+type ModelUsage<T> = Omit<T, 'estimated_cost'> & {
+  estimated_cost: number | null;
+  cost_withheld?: boolean;
+};
+
 export interface AIModelGatewayUsageSummaryResponse {
   ai_model_id: string;
   model_name: string;
@@ -2308,9 +2313,11 @@ export interface AIModelGatewayUsageSummaryResponse {
    */
   alias_failures?: AIModelAliasFailure[];
   token_usage: GatewayTokenUsage;
-  estimated_cost: number;
-  requests_by_day: GatewayUsageByDay[];
-  usage_by_session: GatewayUsageBySession[];
+  estimated_cost: number | null;
+  cost_withheld?: boolean;
+  unpriced_request_count?: number;
+  requests_by_day: ModelUsage<GatewayUsageByDay>[];
+  usage_by_session: ModelUsage<GatewayUsageBySession>[];
 }
 
 export interface AIModelAliasFailure {
@@ -2327,12 +2334,14 @@ export interface AIModelUsageOverviewItem {
   ai_model_id: string;
   total_requests: number;
   token_usage: GatewayTokenUsage;
-  estimated_cost: number;
+  estimated_cost: number | null;
+  cost_withheld?: boolean;
 }
 
 export interface AIModelsUsageOverviewResponse {
   period_start: string;
   period_end: string;
+  cost_withheld?: boolean;
   models: AIModelUsageOverviewItem[];
 }
 
@@ -2347,7 +2356,8 @@ export interface AIModelOverviewItem {
   successful_requests: number;
   failed_requests: number;
   token_usage: GatewayTokenUsage;
-  estimated_cost: number;
+  estimated_cost: number | null;
+  cost_withheld?: boolean;
   unpriced_request_count: number;
   active_session_count: number;
   last_request_at: string | null;
@@ -2368,6 +2378,7 @@ export interface AIModelOverviewItem {
 export interface AIModelsOverviewResponse {
   period_start: string;
   period_end: string;
+  cost_withheld?: boolean;
   models: AIModelOverviewItem[];
   /** Spend of the equal window just before; only with include_prior_period. */
   prior_period_estimated_cost?: number | null;
@@ -2432,8 +2443,13 @@ export interface FlowModelHealth {
 export type AIModelRuntimeSessionListResponse =
   AccountRuntimeSessionListResponse;
 
-export type AIModelGatewayUsageSearchResponse =
-  AccountGatewayUsageSearchResponse;
+export type AIModelGatewayUsageSearchResponse = Omit<
+  AccountGatewayUsageSearchResponse,
+  'items'
+> & {
+  cost_withheld?: boolean;
+  items: ModelUsage<GatewayUsageSearchResultItem>[];
+};
 
 export interface FetchIssuesListParams {
   query?: string;

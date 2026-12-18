@@ -10,7 +10,13 @@ import {
 } from '../../../utils/model-health';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { tableScrollStyles } from '../../../styles/table-scroll';
-import { formatUsd, formatUsdExact } from '../../../utils/money';
+import {
+  canReadModelSpend,
+  knownModelSpend,
+  modelSpendRefused,
+  renderModelSpend,
+  withoutModelSpend,
+} from '../../../utils/model-spend';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { EditPermissions } from '../../../controllers/edit-permissions';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
@@ -234,6 +240,7 @@ export class AIModelsView extends LitElement {
   @state() private initialLoad = true;
   @state() private catalogueFromSnapshot = false;
   @state() private usageFromSnapshot = false;
+  @state() private spendWithheld = true;
   @state() private usageReady = false;
   @state() private usageUnavailable = false;
   private fetchGeneration = 0;
@@ -288,11 +295,7 @@ export class AIModelsView extends LitElement {
   @state()
   private dismissError: string | null = null;
 
-  /**
-   * Fleet spend in the window before this one. Loaded after first paint so a
-   * slower second call never holds up the numbers the page is for, and null
-   * while it is missing so the delta line simply does not render.
-   */
+  /** Only compare windows while both have complete, visible spend. */
   @state()
   private priorFleetSpend: number | null = null;
 
@@ -566,6 +569,7 @@ export class AIModelsView extends LitElement {
     });
     this.narrowViewport = this.narrowViewportSubscription.matches;
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
+      this.clearSpend();
       const generation = ++this.fetchGeneration;
       if (!localStorage.getItem('accessToken')) {
         this.resetIdentity();
@@ -590,6 +594,15 @@ export class AIModelsView extends LitElement {
     });
     void this.fetchModels();
     this.connectRealtime();
+  }
+
+  private clearSpend(): void {
+    this.spendWithheld = true;
+    this.priorFleetSpend = null;
+    this.priorFleetSpendWindow = null;
+    this.modelOverview = new Map(
+      [...this.modelOverview].map(([id, row]) => [id, withoutModelSpend(row)])
+    );
   }
 
   private resetIdentity(): void {
@@ -617,6 +630,7 @@ export class AIModelsView extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.unsubscribeSnapshotReset?.();
+    this.clearSpend();
     ++this.fetchGeneration;
     this.refreshInFlight = false;
     this.narrowViewportSubscription?.disconnect();
@@ -676,6 +690,10 @@ export class AIModelsView extends LitElement {
       this.isConnected && generation === this.fetchGeneration;
     this.lastLoadStartedAt = Date.now();
 
+    const permission = canReadModelSpend().then((allowed) => {
+      if (!allowed && isCurrent()) this.clearSpend();
+      return allowed;
+    });
     const scope = getConsoleSnapshotScope(['view_ai_models']);
     this.snapshotScope = scope;
     const priorWindow = this.getOverviewParams(1).startDate.slice(0, 10);
@@ -720,7 +738,7 @@ export class AIModelsView extends LitElement {
         );
         if (Array.isArray(usage)) {
           this.modelOverview = new Map(
-            usage.map((row) => [row.ai_model_id, row])
+            usage.map((row) => [row.ai_model_id, withoutModelSpend(row)])
           );
           this.usageFromSnapshot = true;
           this.usageReady = true;
@@ -760,25 +778,45 @@ export class AIModelsView extends LitElement {
       ...overviewParams,
       includePriorPeriod: wantPrior,
     })
-      .then((result) => {
+      .then(async (result) => {
         usageAnswered = true;
         if (!isCurrent() || accessDenied) return;
+        const refused = modelSpendRefused(result, result.models);
+        if (refused) this.clearSpend();
+        const allowed = !refused && (await permission);
+        if (!isCurrent() || accessDenied) return;
+        this.spendWithheld = !allowed;
+        const counters = result.models.map(withoutModelSpend);
         this.modelOverview = new Map(
-          result.models.map((row) => [row.ai_model_id, row])
+          result.models.map((row, index) => [
+            row.ai_model_id,
+            allowed
+              ? { ...row, estimated_cost: knownModelSpend(row) }
+              : counters[index],
+          ])
         );
         this.usageReady = true;
         this.usageFromSnapshot = false;
         this.usageUnavailable = false;
         if (
+          allowed &&
           wantPrior &&
-          typeof result.prior_period_estimated_cost === 'number'
+          typeof result.prior_period_estimated_cost === 'number' &&
+          Number.isFinite(result.prior_period_estimated_cost)
         ) {
           this.priorFleetSpendWindow = priorWindow;
           this.priorFleetSpend = result.prior_period_estimated_cost;
+        } else if (
+          !allowed ||
+          wantPrior ||
+          this.priorFleetSpendWindow !== priorWindow
+        ) {
+          this.priorFleetSpendWindow = null;
+          this.priorFleetSpend = null;
         }
         void scope.then((identity) => {
           if (isCurrent() && !accessDenied)
-            writeConsoleSnapshot(identity, MODEL_USAGE_KEY, result.models);
+            writeConsoleSnapshot(identity, MODEL_USAGE_KEY, counters);
         });
       })
       .catch((error: unknown) => {
@@ -858,21 +896,32 @@ export class AIModelsView extends LitElement {
       return;
     }
     try {
-      const counts = await getAIModelsFailureCounts({
-        ...params,
-        failedSinceByModel: pairs,
-      });
+      const counts = await getAIModelsFailureCounts(
+        {
+          ...params,
+          failedSinceByModel: pairs,
+        },
+        (overview) => {
+          if (isCurrent() && modelSpendRefused(overview, overview.models))
+            this.clearSpend();
+        }
+      );
       if (!isCurrent()) return;
       const next = new Map<string, number>();
       for (const [modelId, key] of keys) {
         const count = counts[modelId];
         if (typeof count === 'number') next.set(key, count);
       }
-      this.markerCounts = next;
-    } catch {
-      // A failed read cannot confirm the current count. Keep the Attention
-      // badge and omit the number until the next successful read.
-      if (isCurrent()) this.markerCounts = new Map();
+      this.modelOverview = merged;
+    } catch (error) {
+      if (
+        isCurrent() &&
+        error instanceof ApiError &&
+        [401, 403].includes(error.status)
+      )
+        this.clearSpend();
+      // A missing split is not worth a banner: the row still says Attention,
+      // it just cannot add "N failed since fix".
     }
   }
 
@@ -956,11 +1005,15 @@ export class AIModelsView extends LitElement {
     );
   }
 
-  private get fleetSpend(): number {
-    return [...this.modelOverview.values()].reduce(
-      (total, item) => total + item.estimated_cost,
-      0
-    );
+  private get fleetSpend(): number | null {
+    if (this.spendWithheld || !this.modelOverview.size) return null;
+    let total = 0;
+    for (const { estimated_cost } of this.modelOverview.values()) {
+      if (estimated_cost == null || !Number.isFinite(estimated_cost))
+        return null;
+      total += estimated_cost;
+    }
+    return total;
   }
 
   private get activeFleetSessions(): number {
@@ -1055,10 +1108,11 @@ export class AIModelsView extends LitElement {
    */
   private get fleetSpendDelta(): string | null {
     const prior = this.priorFleetSpend;
-    if (prior === null || prior <= 0) {
+    const total = this.fleetSpend;
+    if (total === null || prior === null || prior <= 0) {
       return null;
     }
-    const change = ((this.fleetSpend - prior) / prior) * 100;
+    const change = ((total - prior) / prior) * 100;
     const rounded = Math.round(change);
     if (rounded === 0) {
       return `No change vs prior ${AIModelsView.FLEET_WINDOW_DAYS}d`;
@@ -1265,9 +1319,11 @@ export class AIModelsView extends LitElement {
         <sl-card class="summary-card">
           <div class="metric-label">$ est. · ${this.windowSuffix}</div>
           <div class="metric-value">
-            ${html`<span title=${formatUsdExact(this.fleetSpend)}>${formatUsd(this.fleetSpend)}</span>`}
+            ${renderModelSpend(this.fleetSpend, this.spendWithheld)}
           </div>
-          <div class="metric-subtext">${delta ?? `estimated, not billed`}</div>
+          <div class="metric-subtext">
+            ${this.spendWithheld ? 'Spend withheld' : this.fleetSpend === null ? 'Spend unavailable' : (delta ?? 'estimated, not billed')}
+          </div>
         </sl-card>
       </div>
     `;
@@ -2019,8 +2075,7 @@ export class AIModelsView extends LitElement {
             .usage=${overview?.token_usage || null}
           ></token-figures>
           ·
-          ${html`<span title=${formatUsdExact(overview?.estimated_cost)}>${formatUsd(overview?.estimated_cost)}</span>`}
-          est.
+          ${renderModelSpend(overview?.estimated_cost, this.spendWithheld, true)}
         </div>
         ${
           this.getLastRequestLabel(model.id)
@@ -2126,10 +2181,7 @@ export class AIModelsView extends LitElement {
               ? html` <div class="cell-secondary">
                   ${this.formatCompactNumber(overview.total_requests)} requests
                   ·
-                  <span title=${formatUsdExact(overview.estimated_cost)}
-                    >${formatUsd(overview.estimated_cost)}</span
-                  >
-                  est.
+                  ${renderModelSpend(overview.estimated_cost, this.spendWithheld, true)}
                 </div>`
               : nothing
           }
