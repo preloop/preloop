@@ -9,6 +9,8 @@ import {
   consoleSessionReady,
   currentConsoleSession,
 } from '../../console-session';
+import { EditorSession } from '../../utils/editor-session';
+import { editorIdentity } from '../../utils/rule-editor-review';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import {
@@ -838,7 +840,6 @@ export class ToolsView extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    window.addEventListener('auth-change', this._clearPreset);
     const entry = new URL(location.href);
     this._readMcpSetupLocation();
     this._tabFrame = isNewConsole();
@@ -960,7 +961,8 @@ export class ToolsView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    window.removeEventListener('auth-change', this._clearPreset);
+    this._unsubscribeFrame?.();
+    this._unsubscribeFrame = undefined;
     this._clearPreset();
     window.removeEventListener('popstate', this._onFilterPopState);
     window.removeEventListener('keydown', this._onSlashKey);
@@ -1069,10 +1071,115 @@ export class ToolsView extends LitElement {
     return request;
   }
 
-  private _clearPreset = (): void => {
-    this.presetReady = false;
+  /** Older inventories omit member state. An explicit null stays unavailable. */
+  private async loadLegacyMemberStates(
+    servers: MCPServer[],
+    signal?: AbortSignal
+  ): Promise<void> {
+    try {
+      const response = await fetchWithAuth(
+        REST_API_PREFIX + '/upstream-connections',
+        { cache: 'no-store', passive: true, signal }
+      );
+      if (!response.ok) return;
+      const rows: {
+        server_id: string;
+        state: ConnectionState;
+        sign_in_error?: string | null;
+      }[] = await response.json();
+      const states = new Map(rows.map((row) => [row.server_id, row]));
+      for (const server of servers) {
+        const row = states.get(server.id);
+        server.member_connection_state = knownState(row?.state)
+          ? row.state
+          : null;
+        server.member_sign_in_error = signInError(
+          row?.state,
+          row?.sign_in_error
+        );
+      }
+    } catch {
+      // Discovery alone cannot confirm a personal connection.
+    }
+  }
+
+  private clearTools(): void {
+    this._clearPreset();
+    this.lostToolSet ||= !!this.selectedToolSet || !!this.assignments.length;
+    this.selectedToolSet = null;
+    this.showSetupDialog = false;
+    this.currentUser = null;
+    this.memberAccess = null;
+    this.fullCatalogue = false;
+    this.hasLoadedTools = false;
+    this.tools = [];
+    this.mcpServers = [];
+    this.mcpSetupInventoryReady = false;
+    this.mcpSetupComplete = false;
+    this.mcpSetupServer = '';
+    this.importAgents = [];
+    this.toolUsageStats = [];
+    this.approvalPolicies = [];
+    this.isAddingMCPServer = false;
+    this.editingMCPServer = null;
+    this.editingWithKey = false;
+    this.accessServer = null;
+    this.bulkServer = null;
+    this.suggestRulesFor = null;
+    this.starterNotice = null;
+    this.shellPreset = null;
+    this.oauthRecovery = null;
+    this.oauthAlert = null;
+    this.showPolicyDialog = false;
+    this.editingPolicy = null;
+  }
+
+  private review?: EditorSession;
+
+  private _watchReview(server: MCPServer): void {
+    this.review?.dispose();
+    const member = this.currentUser;
+    this.review = new EditorSession(async (review) => {
+      const [profile, servers] = await Promise.all([
+        getUserProfile(),
+        getMCPServers({ cache: 'no-store' }),
+      ]);
+      const matches = servers.filter((row) => row.id === server.id);
+      const current: MCPServer = matches[0];
+      return (
+        !!member &&
+        review.matches(profile) &&
+        editorIdentity(member) === editorIdentity(profile) &&
+        canWriteToolRules(profile.permissions) &&
+        matches.length === 1 &&
+        !current.is_shared &&
+        !current.read_only &&
+        (!current.account_id || current.account_id === profile.account_id) &&
+        current.account_id === server.account_id &&
+        current.name === server.name &&
+        current.url === server.url &&
+        current.updated_at === server.updated_at &&
+        current.last_scan_at === server.last_scan_at &&
+        current.owner_user_id === server.owner_user_id &&
+        current.grant_revision === server.grant_revision &&
+        current.connection_mode === server.connection_mode &&
+        current.auth_type === server.auth_type &&
+        current.status === server.status &&
+        current.connection_state === server.connection_state
+      );
+    }, this._clearPreset);
+  }
+
+  private _endReview(): void {
+    this.review?.dispose();
+    this.review = undefined;
     this.accessServer = null;
     this.suggestRulesFor = null;
+  }
+
+  private _clearPreset = (): void => {
+    this._endReview();
+    this.presetReady = false;
     this.accessError = '';
   };
 
@@ -1567,6 +1674,7 @@ export class ToolsView extends LitElement {
     if (!server) return;
     this.accessError = '';
     this.presetSaved = null;
+    this._watchReview(server);
     this.suggestRulesFor = { server, waitSeconds: 45, authoring: true };
   }
 
@@ -1581,7 +1689,7 @@ export class ToolsView extends LitElement {
 
   private _openBulkRule(server: MCPServer) {
     this.bulkServer = server;
-    this.suggestRulesFor = null;
+    this._endReview();
     this.bulkSelected = new Set();
     this.bulkFilter = '';
     this.bulkAction = 'require_approval';
@@ -1606,6 +1714,7 @@ export class ToolsView extends LitElement {
     this.accessError = '';
     this.presetOnly = entry === 'preset';
     this.presetSaved = null;
+    this._watchReview(server);
     this.accessServer = server;
     this.codeModeServerId = null;
     if (this.presetOnly) {
@@ -1740,6 +1849,9 @@ export class ToolsView extends LitElement {
       this.currentUser?.account_id,
       this.currentUser?.id,
       server.id,
+      server.account_id,
+      server.owner_user_id,
+      server.grant_revision,
       server.name,
       server.url,
       server.updated_at,
@@ -1876,8 +1988,7 @@ export class ToolsView extends LitElement {
 
   private async _closePreset(): Promise<void> {
     const id = this.presetOnly && this.accessServer?.id;
-    this.accessServer = null;
-    this.suggestRulesFor = null;
+    this._endReview();
     if (!id) return;
     await this.updateComplete;
     this.shadowRoot
@@ -1891,8 +2002,12 @@ export class ToolsView extends LitElement {
   /** After a successful write, retry only the read until the rules are visible. */
   private async _reloadPreset(server: MCPServer): Promise<void> {
     const saved = this.presetSaved;
-    await this.loadData('preset');
+    const review = this.review;
+    if (!review) return;
+    const generation = await this._readInventory(review);
     if (
+      review !== this.review ||
+      generation !== this.toolsLoadGeneration ||
       !saved ||
       saved !== this.presetSaved ||
       !this.presetReady ||
@@ -1919,13 +2034,24 @@ export class ToolsView extends LitElement {
     await this._closePreset();
   }
 
+  private _readInventory(review: EditorSession): Promise<number | undefined> {
+    return review.read(async () => {
+      const check = this.loadData(undefined, true);
+      const load = this.toolsLoadGeneration;
+      await check;
+      return load;
+    });
+  }
+
   private async _applyReadPreset(
     server: MCPServer,
     snapshot: string,
     reviewer: string | null
   ): Promise<void> {
     const target = this.accessServer ?? this.suggestRulesFor?.server;
+    const review = this.review;
     if (
+      !review ||
       target?.id !== server.id ||
       this.accessSaving ||
       this.checkingPreset ||
@@ -1937,10 +2063,15 @@ export class ToolsView extends LitElement {
     const stillOpen = (): boolean => {
       if (
         !this.isConnected ||
+        review !== this.review ||
         target !== (this.accessServer ?? this.suggestRulesFor?.server)
       )
         return false;
-      if (!reviewer || reviewer !== getConsoleAuthIdentity()) {
+      if (
+        !review.current ||
+        !reviewer ||
+        reviewer !== getConsoleAuthIdentity()
+      ) {
         this._clearPreset();
         return false;
       }
@@ -1950,9 +2081,7 @@ export class ToolsView extends LitElement {
     this.checkingPreset = true;
     this.accessError = '';
     try {
-      const check = this.loadData('preset');
-      const generation = this.toolsLoadGeneration;
-      await check;
+      const generation = await this._readInventory(review);
       if (!stillOpen() || generation !== this.toolsLoadGeneration) return;
       const current = this.mcpServers.find((row) => row.id === server.id);
       const tools = current ? this._presetTools(current) : [];
@@ -1975,6 +2104,7 @@ export class ToolsView extends LitElement {
         this._expectedRules(tools),
         true
       );
+      await review.verified();
       if (!stillOpen()) return;
       const actions = new Map(
         results.map((result) => [result.tool, result.action])
@@ -2007,21 +2137,30 @@ export class ToolsView extends LitElement {
     tools: ToolWithRules[],
     action: 'allow' | 'require_approval'
   ): Promise<void> {
-    if (!tools.length || this.accessSaving) return;
+    const review = this.review;
+    if (!review || !tools.length || this.accessSaving) return;
     this.accessSaving = true;
     this.accessError = '';
     try {
+      if (!(await review.verified()) || this.accessServer?.id !== server.id)
+        return;
       await saveSuggestedRules(
         server.id,
-        tools.map((tool) => ({ tool: tool.name, action }))
+        tools.map((tool) => ({ tool: tool.name, action })),
+        undefined,
+        undefined,
+        { retryAuth: false }
       );
-      this.accessServer = null;
+      if (!(await review.verified()) || this.accessServer?.id !== server.id)
+        return;
+      this._endReview();
       showToast(
         `Saved ${action === 'allow' ? 'allow' : 'approval'} rules for ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}.`,
         'success'
       );
       await this.loadData();
     } catch (error) {
+      if (!review.current || this.accessServer?.id !== server.id) return;
       const detail = error instanceof Error ? error.message : '';
       this.accessError = `Preloop could not confirm the rules were saved. ${detail} Try again.`;
     } finally {
@@ -2069,7 +2208,7 @@ export class ToolsView extends LitElement {
       @sl-request-close=${(event: CustomEvent) => {
         if (event.target !== event.currentTarget) return;
         if (this.accessSaving) event.preventDefault();
-        else this.accessServer = null;
+        else this._endReview();
       }}
     >
       ${
@@ -2086,7 +2225,7 @@ export class ToolsView extends LitElement {
                       .serverId=${server.id}
                       .toolName=${tool.name}
                       @code-rules-added=${(event: CustomEvent) => {
-                        this.accessServer = null;
+                        this._endReview();
                         if (
                           this._reportSavedRules(event.detail.results, server)
                         )
@@ -2117,7 +2256,7 @@ export class ToolsView extends LitElement {
             ? html`<sl-button
                 variant="primary"
                 @click=${() => {
-                  this.accessServer = null;
+                  this._endReview();
                   void this._handleServerEdit(
                     new CustomEvent('edit-server', { detail: server })
                   );
@@ -2149,8 +2288,15 @@ export class ToolsView extends LitElement {
             : html` <sl-button
                   ?disabled=${this.accessSaving}
                   variant="primary"
-                  @click=${() => {
-                    this.accessServer = null;
+                  @click=${async () => {
+                    const review = this.review;
+                    if (
+                      !review ||
+                      !(await review.verified()) ||
+                      review !== this.review
+                    )
+                      return;
+                    this._endReview();
                     this._openRuleSuggestions(server.id);
                   }}
                   >Add rules</sl-button
@@ -2302,9 +2448,17 @@ export class ToolsView extends LitElement {
     </sl-dialog>`;
   }
 
-  private _closeRuleSuggestions(results: SavedSuggestedRule[] = []) {
+  private async _closeRuleSuggestions(
+    results: SavedSuggestedRule[] = []
+  ): Promise<void> {
     const server = this.suggestRulesFor?.server;
-    this.suggestRulesFor = null;
+    const review = this.review;
+    if (
+      results.length &&
+      (!review || !(await review.verified()) || review !== this.review)
+    )
+      return;
+    this._endReview();
     if (this._reportSavedRules(results, server)) void this.loadData();
   }
 
