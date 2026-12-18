@@ -1047,7 +1047,8 @@ describe('FlowExecutionView in the new console', () => {
     ): void {
       recoveries = 0;
       opened = [];
-      recoverReply = async () => json({ id: 'exec-9', status: 'PENDING' });
+      recoverReply = async () =>
+        json({ id: 'exec-9', flow_id: 'flow-1', status: 'PENDING' });
       stubFetch(exec, data, undefined, permissions, (url) => {
         if (url.endsWith('/recover-native-review')) {
           recoveries++;
@@ -1181,7 +1182,7 @@ describe('FlowExecutionView in the new console', () => {
       const gate = new Promise<void>((resolve) => (release = resolve));
       recoverReply = async () => {
         await gate;
-        return json({ id: 'exec-9', status: 'PENDING' });
+        return json({ id: 'exec-9', flow_id: 'flow-1', status: 'PENDING' });
       };
       await answer(true);
       await waitUntil(() => recoveries === 1);

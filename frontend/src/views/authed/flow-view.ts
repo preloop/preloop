@@ -352,6 +352,10 @@ export class FlowView extends LitElement {
          instead of a long repo name widening the whole table. */
         .executions-table {
           table-layout: fixed;
+          /* On a phone the three fixed columns alone fill the card, which
+           left the subject zero pixels. The floor keeps 160px for it; the
+           table then scrolls inside .table-scroll, not the page. */
+          min-width: 568px;
         }
         /* Fixed layout with no widths split the table in four equal
          columns, so the subject truncated beside hundreds of empty pixels.
