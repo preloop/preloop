@@ -47,6 +47,7 @@ import type { FormRequest } from '../../services/console-form';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import {
+  FLOW_SNAPSHOT_PREFIX,
   getConsoleSnapshotScope,
   readConsoleSnapshot,
   removeConsoleSnapshot,
@@ -56,7 +57,7 @@ import {
 } from '../../utils/console-snapshot';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
-import { formatUsd, formatUsdExact } from '../../utils/money';
+import { flowAmount, flowPrice } from './flow-price';
 import {
   LitElement,
   html,
@@ -204,7 +205,6 @@ function flowSummaryRow(summary: FlowSummary): FlowListItem {
 }
 
 const FLOW_SNAPSHOT_LIMIT = 30;
-const FLOW_SNAPSHOT_PREFIX = 'flows-summary-v1:';
 
 interface FlowSnapshot {
   rows: FlowListItem[];
@@ -375,6 +375,7 @@ export interface FlowListRow {
    */
   tokenUsage: GatewayTokenUsage | null;
   cost: number | null;
+  unpricedRequests?: number | null;
   /** True when runs, failed and cost all come from the server's window. */
   countsFromServer: boolean;
   source: FlowListItem;
@@ -483,6 +484,8 @@ export function sortFlowListRows(
       const unavailable = Number(a.runs === null) - Number(b.runs === null);
       if (unavailable) return unavailable;
     }
+    if (key === 'cost' && (a.cost === null) !== (b.cost === null))
+      return a.cost === null ? 1 : -1;
     const result = compareFlowRowsByKey(a, b, key);
     // Same value: fall back to the name so the order never shuffles between
     // renders of the same data.
@@ -1917,8 +1920,10 @@ export class FlowsView extends LitElement {
   }
 
   private async refreshSummaryStats(): Promise<void> {
-    if (this.renewing) return;
-    const stats = this.statsLoadGeneration;
+    // The timer can outlive the rows that scheduled it. Once dispatched,
+    // each refresh supersedes older answers, including their snapshot writes.
+    if (this.renewing || !this.countsFromServer) return;
+    const stats = ++this.statsLoadGeneration;
     const lifecycle = this.flowsLoadGeneration;
     const range = this.range;
     const scope = getConsoleSnapshotScope(['view_flows']);
@@ -1932,17 +1937,17 @@ export class FlowsView extends LitElement {
         statsSince: this.rangeStartDate(),
         signal: this.summaryReads.signal,
       });
-      if (
-        stats !== this.statsLoadGeneration ||
-        lifecycle !== this.flowsLoadGeneration ||
-        range !== this.range
-      )
-        return;
-      if (Array.isArray(flows))
+      if (isCurrent() && Array.isArray(flows))
         this.acceptFlowRows(flows, scope, range, isCurrent);
     } catch (error) {
-      if (isCurrent() && this.clearRefusedFlowSnapshot(error, scope))
+      if (!isCurrent()) return;
+      if (this.clearRefusedFlowSnapshot(error, scope)) {
         this.loadError = 'Access to flows is unavailable.';
+      } else if (this.showingFlowSnapshot || this.flowRowsRange !== range) {
+        // Settle the notice if this refresh overtook a saved list or range
+        // change. Leave an already current list and its selection alone.
+        this.loadError = 'Could not refresh the flow statistics.';
+      }
       console.error('Failed to refresh flow stats:', error);
     }
   }
@@ -2107,18 +2112,8 @@ export class FlowsView extends LitElement {
       const rowFailed = countsFromServer
         ? Number(stats?.failed || 0)
         : entry?.failed || 0;
-      // An absent measurement stays unknown, even for an idle row.
-      const rowCost =
-        !this.canViewCost || !countsFromServer || stats?.cost == null
-          ? null
-          : rowRuns > 0
-            ? stats.cost
-            : 0;
-      // The same rule for tokens: only a measured window can state them.
-      const rowTokens =
-        this.canViewCost && countsFromServer && rowRuns > 0
-          ? stats?.token_usage || null
-          : null;
+      // Never use a lifetime figure or a sample to fill a missing window.
+      const showUsage = this.canViewCost && countsFromServer && rowRuns > 0;
       const trigger =
         this.paged && flow.trigger_event_source === 'manual'
           ? { label: 'Manual', title: 'This flow runs when someone starts it.' }
@@ -2154,8 +2149,9 @@ export class FlowsView extends LitElement {
           null,
         runs: stats === null ? null : rowRuns,
         failed: stats === null ? null : rowFailed,
-        tokenUsage: rowTokens,
-        cost: rowCost,
+        tokenUsage: showUsage ? (stats?.token_usage ?? null) : null,
+        cost: showUsage ? flowAmount(stats?.cost) : null,
+        unpricedRequests: showUsage ? stats?.window_unpriced_requests : null,
         countsFromServer,
         source: flow,
       };
@@ -3829,17 +3825,13 @@ export class FlowsView extends LitElement {
         pickerLabel: 'Estimated cost',
         numeric: true,
         sort: 'number',
-        value: (row) => row.cost,
+        value: (row) => row.cost ?? undefined,
+        sortUndefined: 'last',
         searchText: () => '',
         cellTitle: () => `Estimated spend, last ${this.rangeLabel}`,
         cell: (row) =>
-          this.canViewCost &&
-          row.cost != null &&
-          row.countsFromServer &&
-          (row.runs ?? 0) > 0
-            ? html`<span title=${formatUsdExact(row.cost)}
-                >${formatUsd(row.cost)}</span
-              >`
+          this.canViewCost && (row.cost !== null || row.unpricedRequests)
+            ? flowPrice(row.cost, row.unpricedRequests, true)
             : html`<span class="muted-cell">-</span>`,
       },
     ];
@@ -4011,13 +4003,9 @@ export class FlowsView extends LitElement {
                 </span>`
           }
           ${
-            this.canViewCost &&
-            row.cost != null &&
-            row.countsFromServer &&
-            (row.runs ?? 0) > 0
+            this.canViewCost && (row.cost !== null || row.unpricedRequests)
               ? html`<span class="stat-item"
-                  >${html`<span title=${formatUsdExact(row.cost)}>${formatUsd(row.cost)}</span>`}
-                  est.</span
+                  >${flowPrice(row.cost, row.unpricedRequests)}</span
                 >`
               : nothing
           }

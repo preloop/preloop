@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import {
   getUserProfile,
   invalidateApiCaches,
+  invalidateUserProfileCache,
   type UserProfile,
   onUserProfileRead,
 } from '../../api';
@@ -12,6 +13,7 @@ import { setConsoleReader, setConsoleSession } from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
   getConsoleSnapshotScope,
+  readConsoleSnapshot,
   writeConsoleSnapshot,
 } from '../../utils/console-snapshot';
 import {
@@ -20,8 +22,7 @@ import {
   resetConsolePreferencesForTest,
   setConsoleFramesAvailable,
 } from '../../utils/console-preferences';
-import { sortFlowListRows, type FlowsView } from './flows-view';
-import './flows-view';
+import { FlowsView, sortFlowListRows } from './flows-view';
 
 type Frame = 'Classic' | 'unset' | 'off' | 'New';
 const granted = ['view_flows', 'view_cost'];
@@ -67,7 +68,14 @@ describe('Flow list usage', () => {
     reads = [];
     active = undefined;
     total = 1;
-    page = async () => reply([summary({ cost: 1.25, token_usage: usage })]);
+    page = async () =>
+      reply([
+        summary({
+          cost: 1.25,
+          window_unpriced_requests: 1,
+          token_usage: usage,
+        }),
+      ]);
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       expect(init?.method || 'GET').to.equal('GET');
@@ -304,6 +312,22 @@ describe('Flow list usage', () => {
       expect(view.rows.every((row) => row.failed === 1)).to.be.true;
     });
 
+    it(`${frame} keeps unpriced requests separate from private history`, async () => {
+      page = async () =>
+        reply([
+          summary({ cost: null, window_unpriced_requests: 1 }),
+          { ...summary({}), id: 'private', execution_stats: null },
+        ]);
+      const view = await mount(frame);
+      await waitUntil(() => view.rows.length === 2);
+      const [unpriced, hidden] = view.rows;
+      expect(unpriced.unpricedRequests).to.equal(1);
+      expect(unpriced.cost).to.equal(null);
+      expect(hidden.runs).to.equal(null);
+      expect(hidden.cost).to.equal(null);
+      expect(hidden.unpricedRequests).to.equal(null);
+    });
+
     it(`${frame} makes no list read without view access`, async () => {
       permissions = [];
       const view = await mount(frame);
@@ -319,6 +343,7 @@ describe('Flow list usage', () => {
     it(`${frame} retires a held read across reduction and a fresh grant`, async () => {
       const view = await mount(frame);
       await waitUntil(() => view.rows[0]?.cost === 1.25);
+      expect(view.rows[0].unpricedRequests).to.equal(1);
       view.table.setSorting([
         { id: 'runs', desc: true },
         { id: 'cost', desc: false },
@@ -336,13 +361,24 @@ describe('Flow list usage', () => {
         permissions = viewer;
         reads = [];
         page = async () =>
-          reply([summary({ runs: 5, cost: 9, token_usage: usage })]);
+          reply([
+            summary({
+              runs: 5,
+              cost: 9,
+              window_unpriced_requests: 2,
+              token_usage: usage,
+            }),
+          ]);
         invalidateApiCaches('refresh');
         await view.updateComplete;
         expect(view.rows[0]).to.include({ cost: null, tokenUsage: null });
+        expect(view.rows[0].source.execution_stats?.window_unpriced_requests)
+          .not.to.exist;
         await getUserProfile();
         await waitUntil(() => view.rows[0]?.runs === 5);
         expect(view.rows[0]).to.include({ cost: null, tokenUsage: null });
+        expect(view.rows[0].source.execution_stats?.window_unpriced_requests)
+          .not.to.exist;
         expect(view.table.sorting).to.deep.equal([{ id: 'runs', desc: true }]);
         const columns = view.table.pickerColumns.map((column) => column.id);
         expect(columns).not.to.include('tokens');
@@ -355,19 +391,122 @@ describe('Flow list usage', () => {
         expect(location.search).not.to.match(/cost|tokens/);
         if (frame === 'New') expect(reads).to.deep.equal([['-runs']]);
         permissions = granted;
-        page = async () => reply([summary({ cost: 0, token_usage: usage })]);
+        page = async () =>
+          reply([
+            summary({
+              cost: 0,
+              window_unpriced_requests: 0,
+              token_usage: usage,
+            }),
+          ]);
         invalidateApiCaches('refresh');
         await getUserProfile();
         await waitUntil(() => view.rows[0]?.cost === 0);
       } finally {
-        release(reply([summary({ cost: 8, token_usage: usage })]));
+        release(
+          reply([
+            summary({
+              cost: 8,
+              window_unpriced_requests: 3,
+              token_usage: usage,
+            }),
+          ])
+        );
         await pending;
       }
       await nextFrame();
       expect(view.rows[0].cost).to.equal(0);
+      expect(view.rows[0].unpricedRequests).to.equal(0);
       expect(view.rows[0].tokenUsage).to.deep.equal(usage);
     });
   }
+
+  for (const status of [200, 403]) {
+    it(`keeps the newer Classic ${status} after a late focus refresh`, async () => {
+      sinon.replace(FlowsView, 'summaryRefreshDelayMs', 0);
+      const view = await mount('Classic');
+      await waitUntil(() => view.rows[0]?.cost === 1.25);
+      const scope = await getConsoleSnapshotScope(viewer);
+      const saved = () =>
+        readConsoleSnapshot<{ rows: { execution_stats: { runs: number } }[] }>(
+          scope,
+          'flows-summary-v1:month'
+        );
+      let release!: (response: Response) => void;
+      page = () => new Promise((resolve) => (release = resolve));
+      window.dispatchEvent(new Event('focus'));
+      await waitUntil(() => !!release);
+      // Separate rolling windows, as on two returns to the tab.
+      await nextFrame();
+      page = async () =>
+        status === 403
+          ? reply({ detail: 'Access denied' }, status)
+          : reply([summary({ runs: 5, cost: null, token_usage: null })]);
+      window.dispatchEvent(new Event('focus'));
+      await waitUntil(() =>
+        status === 403 ? !view.rows.length : view.rows[0]?.runs === 5
+      );
+      release(reply([summary({ cost: 9, token_usage: usage })]));
+      await nextFrame();
+      expect(reads).to.have.length(3);
+      if (status === 403) {
+        expect(view.rows).to.be.empty;
+        expect(saved()).to.be.null;
+        expect(view.shadowRoot!.textContent).to.include(
+          'Access to flows is unavailable'
+        );
+      } else {
+        expect(view.rows[0].runs).to.equal(5);
+        expect(view.rows[0].cost).to.be.null;
+        expect(view.rows[0].tokenUsage).to.be.null;
+        expect(saved()?.rows[0].execution_stats.runs).to.equal(5);
+      }
+    });
+  }
+
+  it('does not share an identical Classic window across profiles', async () => {
+    sinon.useFakeTimers({ toFake: ['Date'] });
+    let release!: (response: Response) => void;
+    page = () => new Promise((resolve) => (release = resolve));
+    const original = await mount('Classic');
+    await waitUntil(() => !!release);
+    original.remove();
+    stop?.();
+    permissions = viewer;
+    invalidateUserProfileCache();
+    page = async () => reply({ detail: 'Access denied' }, 403);
+    const view = await mount('Classic');
+    release(reply([summary({ cost: 9, token_usage: usage })]));
+    await nextFrame();
+    expect(reads).to.have.length(2);
+    expect(view.rows).to.be.empty;
+    expect(view.shadowRoot!.textContent).to.include(
+      'Could not load your flows'
+    );
+  });
+
+  it('offers retry when a focus refresh overtakes a saved Classic list read and both fail', async () => {
+    sinon.replace(FlowsView, 'summaryRefreshDelayMs', 0);
+    const first = await mount('Classic');
+    await waitUntil(() => first.rows[0]?.cost === 1.25);
+    first.remove();
+    stop?.();
+    let release!: (response: Response) => void;
+    page = () => new Promise((resolve) => (release = resolve));
+    const view = await mount('Classic');
+    await waitUntil(() => !!release && view.rows[0]?.runs === 2);
+    page = async () => reply({}, 503);
+    window.dispatchEvent(new Event('focus'));
+    await waitUntil(() => reads.length === 3);
+    release(reply({}, 503));
+    await nextFrame();
+    expect(view.rows[0].runs).to.equal(2);
+    expect(view.rows[0].cost).to.be.null;
+    expect(view.shadowRoot!.textContent).to.include(
+      'Showing saved flows. Refresh failed.'
+    );
+    expect(view.shadowRoot!.textContent).to.include('Try again');
+  });
 
   it('keeps the Classic sample fallback only for legacy omissions', async () => {
     localStorage.setItem('preloop.flows.view_mode', 'cards');
@@ -397,7 +536,9 @@ describe('Flow list usage', () => {
   it('restores only counts from a Classic snapshot predating usage checks', async () => {
     const scope = await getConsoleSnapshotScope(['view_flows']);
     writeConsoleSnapshot(scope, 'flows-summary-v1:month', {
-      rows: [summary({ cost: 9, token_usage: usage })],
+      rows: [
+        summary({ cost: 9, window_unpriced_requests: 1, token_usage: usage }),
+      ],
       total: 1,
     });
     let release!: (response: Response) => void;
@@ -410,6 +551,7 @@ describe('Flow list usage', () => {
         tokenUsage: null,
         failed: 1,
       });
+      expect(view.rows[0].unpricedRequests).not.to.exist;
     } finally {
       release(reply([summary({ cost: 2, token_usage: usage })]));
     }

@@ -83,6 +83,8 @@ export function withholdFlowUsage(rows: FlowListItem[]): void {
     const stats = row.execution_stats;
     if (!stats) continue;
     stats.cost = null;
+    stats.window_unpriced_requests = null;
+    stats.unpriced_requests = null;
     stats.estimated_cost = null;
     stats.token_usage = null;
   }
@@ -113,6 +115,9 @@ function project(summary: FlowSummary, usage: boolean): FlowListItem {
           runs: stats.runs,
           failed: stats.failed,
           cost: usage ? stats.cost : null,
+          window_unpriced_requests: usage
+            ? stats.window_unpriced_requests
+            : null,
           token_usage: usage ? stats.token_usage : null,
           total_execs: stats.total_execs,
           running_execs: stats.running_execs,

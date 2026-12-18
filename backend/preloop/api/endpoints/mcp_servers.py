@@ -1406,7 +1406,16 @@ def update_mcp_server(
                 409, "Server settings or assignments changed. Check the server again."
             )
     revision = update_data.pop("expected_grant_revision", None)
-    if revision is not None and revision != server.grant_revision:
+    # Older forms echo the header even on a rename. Without a revision,
+    # a changed echo is ambiguous. Keep targeted header-only edits available.
+    ambiguous_header = (
+        revision is None
+        and update_data.get("connection_mode") == "per_member"
+        and update_data.get("auth_type") == "oauth"
+        and "agent_key_header" in update_data
+        and update_data["agent_key_header"] != server.agent_key_header
+    )
+    if ambiguous_header or (revision is not None and revision != server.grant_revision):
         raise HTTPException(409, "Server settings changed. Review them again.")
     review = update_data.pop("expected_connection_review", None)
     if review is not None:

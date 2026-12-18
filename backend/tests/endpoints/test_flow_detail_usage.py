@@ -129,7 +129,7 @@ def test_flow_detail_usage(
             "has_ci_health": True,
             "first_execution_id": None if idle else first.return_value,
             "estimated_cost": cost if allowed else None,
-            "unpriced_requests": int(not idle and cost is None) if allowed else None,
+            "unpriced_requests": int(cost is None) if allowed and not idle else None,
             "token_usage": usage if allowed and not idle else None,
         }
         lookup.assert_called_with(db=db, id=flow.id, account_id=user.account_id)

@@ -32,9 +32,11 @@ import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
 import {
+  FLOW_SNAPSHOT_PREFIX,
   getConsoleSnapshotScope,
   readConsoleSnapshot,
   removeConsoleSnapshot,
+  removeConsoleSnapshots,
   writeConsoleSnapshot,
 } from '../../utils/console-snapshot';
 import { clearOnboardingStep } from '../../utils/cli-install';
@@ -49,6 +51,7 @@ import {
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
+import { flowPrice } from './flow-price';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import {
   agentSpendOf,
@@ -131,6 +134,7 @@ import type {
   ManagedAgentSummary,
   AccountGatewayUsageSummaryResponse,
   AIModel,
+  Flow,
   GatewayTokenUsage,
 } from '../../types';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -271,6 +275,22 @@ export interface AgentListRow {
   lastSeen: string | null;
   /** The original API item, so row actions keep working on the real object. */
   source: any;
+}
+
+/** Flow sums include measured zero even when other receipts lack a price. */
+function flowSpendOf(
+  flow: Flow & { cost_withheld?: boolean },
+  allowed: boolean
+): AgentSpend {
+  const stats = flow.execution_stats;
+  const spend = agentSpendOf(
+    stats,
+    allowed && !flow.cost_withheld && !flow.is_shared
+  );
+  const missing = stats?.unpriced_requests;
+  if (spend.kind === 'withheld' || missing == null) return spend;
+  if (spend.kind === 'amount') return { ...spend, unpriced: missing };
+  return missing > 0 ? { kind: 'unpriced', count: missing } : spend;
 }
 
 const CANVAS_LAYOUT_VERSION = 'polygon-rings-v1';
@@ -2017,7 +2037,7 @@ export class AgentsView extends LitElement {
     }
     // We handle the 'flows' display separately in frontend
     const includeFlows = this.agentKinds.includes('flows');
-    const previousCanvasItems = this.getCanvasItems({ includeExiting: false });
+    let previousCanvasItems = this.getCanvasItems({ includeExiting: false });
 
     if (this.lastSeenAfter !== 'all') {
       const now = Date.now();
@@ -2099,8 +2119,38 @@ export class AgentsView extends LitElement {
         ? params.agentKind || 'all'
         : null;
     const snapshotKey = filter && AGENT_SNAPSHOT_PREFIX + filter;
+    const previousScope = this.access?.scope;
+    const flowCache = currentConsoleSession()?.cache;
     const access = this.checkAccess(generation);
     const isCurrent = () => generation === this.agentsLoadGeneration;
+
+    const onFlowError = async (error: unknown): Promise<FlowSummary[]> => {
+      if (!isCurrent()) return [];
+      if (!(error instanceof ApiError) || ![401, 403].includes(error.status))
+        return this.flows;
+
+      // The managed page may still be pending. Drop refused Flows from both
+      // the running exits and the items that could start exiting on its return.
+      this.flows = [];
+      previousCanvasItems = previousCanvasItems.filter(
+        (item) => 'display_name' in item
+      );
+      for (const [id, item] of this.exitingCanvasItems) {
+        if (!('display_name' in item)) this.exitingCanvasItems.delete(id);
+      }
+      this.agentTable.data = this.agentTable.data.filter((row) => !row.isFlow);
+      this.initializeNodePositions(false);
+
+      // Returning to Flows must not paint a refused page while it refreshes.
+      flowCache?.invalidateList('flows');
+
+      // A verified scope can retire saved ranges during a profile refresh.
+      // On first load wait for the scope of this read and recheck its generation.
+      const scope = previousScope ?? (await access).scope;
+      if (isCurrent()) removeConsoleSnapshots(scope, FLOW_SNAPSHOT_PREFIX);
+      return [];
+    };
+
     let received = false;
     if (snapshotKey)
       void access.then(({ scope, canList, canSpend }) => {
@@ -2196,7 +2246,7 @@ export class AgentsView extends LitElement {
           return data;
         }),
         includeFlows
-          ? getFlowSummaries({ includeStats: true }).catch(() => this.flows)
+          ? getFlowSummaries({ includeStats: true }).catch(onFlowError)
           : Promise.resolve([]),
       ]);
       if (generation !== this.agentsLoadGeneration) return;
@@ -4018,7 +4068,9 @@ export class AgentsView extends LitElement {
    * price), "Unpriced" when none has, or a dash for nothing measured or a
    * figure this reader may not see. Never a stand-in $0.00.
    */
-  private renderSpend(spend: AgentSpend) {
+  private renderSpend(spend: AgentSpend, isFlow = false) {
+    if (isFlow && spend.kind === 'amount')
+      return flowPrice(spend.value, spend.unpriced, true);
     if (spend.kind === 'amount') {
       const exact = formatUsdExact(spend.value);
       if (typeof spend.unpriced === 'number' && spend.unpriced > 0) {
@@ -4397,6 +4449,7 @@ export class AgentsView extends LitElement {
         'flow_status' in item || ('name' in item && !('display_name' in item));
       if (isFlow) {
         const stats = item.execution_stats || {};
+        const spend = flowSpendOf(item, costVisible);
         return {
           id: item.id,
           isFlow: true,
@@ -4418,8 +4471,9 @@ export class AgentsView extends LitElement {
           modelId: item.ai_model_id || null,
           modelGated: Boolean(item.ai_model_id),
           requests: stats.total_execs || 0,
-          tokenUsage: stats.token_usage || null,
-          spend: agentSpendOf(stats, costVisible),
+          tokenUsage:
+            spend.kind === 'withheld' ? null : stats.token_usage || null,
+          spend,
           withoutSubscriptions: null,
           lastSeen: stats.last_seen_at || null,
           source: item,
@@ -4634,9 +4688,13 @@ export class AgentsView extends LitElement {
         width: 110,
         headerTitle: 'Estimated spend, all time',
         headerLabel: 'Estimated spend, all time',
-        value: (row) => agentSpendSortValue(row.spend),
+        value: (row) =>
+          row.isFlow && row.spend.kind !== 'amount'
+            ? undefined
+            : agentSpendSortValue(row.spend),
+        sortUndefined: 'last',
         searchText: () => '',
-        cell: (row) => this.renderSpend(row.spend),
+        cell: (row) => this.renderSpend(row.spend, row.isFlow),
       },
       {
         id: 'without_subscriptions',
@@ -4783,10 +4841,9 @@ export class AgentsView extends LitElement {
       : agent && agentUsageRead(agent)
         ? agent.total_requests
         : null;
-    const estimatedCost = agentSpendOf(
-      isFlow ? flowNode?.execution_stats : agent,
-      this.costVisible()
-    );
+    const estimatedCost = isFlow
+      ? flowSpendOf(flowNode, this.costVisible())
+      : agentSpendOf(agent, this.costVisible());
     const costWithheld = estimatedCost.kind === 'withheld';
     const model = agent
       ? this.getAgentModelPresentation(agent)
@@ -5056,7 +5113,7 @@ export class AgentsView extends LitElement {
               : html`<div class="metric-row" data-testid="card-spend">
                   <span class="label">Estimated spend</span>
                   <span class="value numeric"
-                    >${this.renderSpend(estimatedCost)}</span
+                    >${this.renderSpend(estimatedCost, isFlow)}</span
                   >
                 </div>`
           }
@@ -5253,10 +5310,9 @@ export class AgentsView extends LitElement {
                   const totalExecs = isFlow
                     ? item.execution_stats?.total_execs || 0
                     : 0;
-                  const totalSpend = agentSpendOf(
-                    isFlow ? item.execution_stats : agent,
-                    this.costVisible()
-                  );
+                  const totalSpend = isFlow
+                    ? flowSpendOf(item, this.costVisible())
+                    : agentSpendOf(agent, this.costVisible());
                   const spendWithheld = totalSpend.kind === 'withheld';
                   const lastSeenFlow = isFlow
                     ? item.execution_stats?.last_seen_at
@@ -5608,7 +5664,7 @@ export class AgentsView extends LitElement {
                                       >Spend</span
                                     >
                                     <strong
-                                      >${this.renderSpend(totalSpend)}</strong
+                                      >${this.renderSpend(totalSpend, isFlow)}</strong
                                     >
                                   </div>`
                             }

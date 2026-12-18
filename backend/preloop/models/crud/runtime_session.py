@@ -1559,6 +1559,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         prompt_since: Optional[datetime] = None,
         include_opening_prompts: bool = True,
         owner_user_id: uuid.UUID | None = None,
+        include_source_only: bool = False,
         usage_start_date: Optional[datetime] = None,
         usage_end_date: Optional[datetime] = None,
         workspace_id: Optional[str] = None,
@@ -1572,6 +1573,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         either as an empty list matches nothing, which is how a filter that
         resolved to no agent stays a filter instead of widening to the whole
         account.
+
+        ``include_source_only`` lets the finder include owned legacy rows
+        without a principal when no agent filter was requested.
 
         ``active_within`` keeps open sessions whose last activity (or start,
         before the first activity) is no older than the window.
@@ -1611,6 +1615,13 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 self._principal_condition(principal_type, principal_id)
                 for principal_type, principal_id in (principals or [])
             ]
+            if owner_user_id is not None and include_source_only and principals:
+                alternatives.append(
+                    and_(
+                        self.model.runtime_principal_type.is_(None),
+                        self.model.runtime_principal_id.is_(None),
+                    )
+                )
             if source_types:
                 alternatives.append(self.model.session_source_type.in_(source_types))
             session_query = session_query.filter(

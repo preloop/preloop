@@ -104,14 +104,15 @@ export function withholdAgentCost<T extends object>(agent: T): T {
 }
 
 /**
- * Copy a flow summary without spend in its run stats, marked withheld.
+ * Copy a flow summary without spend or tokens in its run stats, marked withheld.
  *
  * Returns the same object when there is nothing to remove.
  */
 export function withholdFlowCost<T extends object>(flow: T): T {
   const record = flow as Record<string, unknown>;
   const stats = record.execution_stats as Record<string, unknown> | undefined;
-  const statsCarry = !!stats && carriesCost(stats);
+  const statsCarry =
+    !!stats && (carriesCost(stats) || stats.token_usage != null);
   if (record.cost_withheld === true && !statsCarry && !carriesCost(record))
     return flow;
   const copy: Record<string, unknown> = {};
@@ -120,7 +121,7 @@ export function withholdFlowCost<T extends object>(flow: T): T {
   if (stats) {
     const kept: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(stats))
-      if (!COST_KEY.test(key)) kept[key] = value;
+      if (key !== 'token_usage' && !COST_KEY.test(key)) kept[key] = value;
     copy.execution_stats = kept;
   }
   copy.cost_withheld = true;

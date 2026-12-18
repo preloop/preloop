@@ -268,12 +268,14 @@ def find_runtime_sessions(
 
     A plain handler so FastAPI runs it, and its session, on the threadpool.
     """
+    if getattr(current_user, "account_id", None) != account.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Active membership required")
+    session_reader.require_active_member(db, current_user)
     actor = session_search_audit.user_actor(
         current_user,
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
-    session_reader.require_active_member(db, current_user)
     can_view_cost = require_session_reader(db, current_user, response)
     if payload.sort == "cost" and not can_view_cost:
         payload = payload.model_copy(update={"sort": "last_activity"})

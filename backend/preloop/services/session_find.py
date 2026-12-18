@@ -138,6 +138,9 @@ def find_sessions(
                 offset=payload.offset,
                 limit=payload.limit,
                 include_related=True,
+                include_source_only=not (
+                    (payload.agent or "").strip() or (payload.agent_kind or "").strip()
+                ),
             )
     except SQLAlchemyError:
         if not query:
