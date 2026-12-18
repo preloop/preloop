@@ -1,6 +1,5 @@
 import type { ReactiveController, ReactiveControllerHost } from 'lit';
 import {
-  ApiError,
   currentUserProfile,
   getUserProfile,
   onApiCachesInvalidated,
@@ -58,16 +57,13 @@ export class ClassicReportAccess implements ReactiveController {
   private closed = false;
   private verification?: AbortController;
   private checking?: Promise<void>;
-  private unavailable = false;
-  private resumeRead?: () => void;
   // A grant can unlock a new read, never an old response.
   private revision = 0;
 
   constructor(
     private readonly host: ReactiveControllerHost,
     private readonly withhold: () => void,
-    private readonly deny: (error: PermissionError) => void,
-    private readonly verified?: () => void
+    private readonly deny: (error: PermissionError) => void
   ) {
     const stopProfile = onUserProfileRead((profile) => this.accept(profile));
     const stopFrame = subscribeConsolePreferences((reason) => {
@@ -115,7 +111,6 @@ export class ClassicReportAccess implements ReactiveController {
     this.request?.abort();
     this.verification?.abort();
     this.checking = undefined;
-    this.resumeRead = undefined;
     this.stopCache?.();
     this.detach();
   }
@@ -154,16 +149,11 @@ export class ClassicReportAccess implements ReactiveController {
     return !this.closed;
   }
 
-  get needsRetry(): boolean {
-    return this.active && this.unavailable;
-  }
-
   private get current(): boolean {
     return (
       !this.closed &&
       !!this.token &&
-      this.token === localStorage.getItem('accessToken') &&
-      this.login === getConsoleReaderIdentity()
+      this.token === localStorage.getItem('accessToken')
     );
   }
 
@@ -199,10 +189,7 @@ export class ClassicReportAccess implements ReactiveController {
       this.revision++;
       this.withhold();
     }
-    this.unavailable = false;
-    this.verified?.();
     this.host.requestUpdate();
-    this.resumeRead?.();
   }
 
   /** Share the shell's profile read. An older unresolved check must not
@@ -217,27 +204,9 @@ export class ClassicReportAccess implements ReactiveController {
     const read = Promise.resolve().then(async () => {
       if (signal.aborted) return;
       if (!this.current) return this.expire();
-      try {
-        await getUserProfile();
-      } catch (error) {
-        if (signal.aborted) return;
-        if (!this.current) return this.expire();
-        if (!currentUserProfile()) {
-          const transient =
-            error instanceof TypeError ||
-            (error instanceof ApiError && error.status >= 500);
-          if (!transient) return this.expire();
-          // Keep the pinned reader and any mounted draft, never the grants.
-          this.profile = undefined;
-          this.unavailable = true;
-          this.revision++;
-          this.host.requestUpdate();
-          return;
-        }
-      }
+      const profile = await getUserProfile().catch(() => null);
       if (signal.aborted) return;
-      const profile = currentUserProfile();
-      if (!profile) this.expire();
+      if (!profile || profile !== currentUserProfile()) this.expire();
       else if (
         profile !== this.profile ||
         this.cache !== currentConsoleSession()?.cache
@@ -262,34 +231,23 @@ export class ClassicReportAccess implements ReactiveController {
   ): Promise<void> {
     if (!this.current) return this.expire();
     this.request?.abort();
-    this.resumeRead = undefined;
     this.request = new AbortController();
     const { signal } = this.request;
-    const ready = (): boolean => {
-      if (signal.aborted) return false;
-      if (this.current && this.unavailable) {
-        // A fresh profile (including the shell's retry) can resume only
-        // the latest GET. Never retain a reply or resubmit a write.
-        this.resumeRead = () => void this.read(fetchReport, show, failed);
-        return false;
-      }
-      if (this.can('view_flows')) return true;
-      this.expire();
-      return false;
-    };
     await consoleSessionReady();
     if (signal.aborted) return;
     await this.verify();
     while (this.checking) await this.checking;
-    if (!ready()) return;
+    if (signal.aborted) return;
+    if (!this.can('view_flows')) return this.expire();
     const priced = this.can('view_cost');
     const revision = this.revision;
     try {
       const value = await fetchReport(signal);
       if (signal.aborted) return;
-      if (!currentUserProfile() && !this.unavailable) await this.verify();
+      if (!currentUserProfile()) await this.verify();
       while (this.checking) await this.checking;
-      if (!ready()) return;
+      if (signal.aborted) return;
+      if (!this.can('view_flows')) return this.expire();
       show(
         value,
         priced && revision === this.revision && this.can('view_cost')

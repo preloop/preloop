@@ -300,6 +300,53 @@ describe('Execution tree', () => {
     }
   }
 
+  it('keeps expansion but rejects a delayed tree across usage revisions', async () => {
+    const element = await mount();
+    const toggle = find(element, 'execution-tree-toggle') as HTMLElement;
+    toggle.click();
+    await element.updateComplete;
+    const stale = Response.json(answer);
+    let release!: (response: Response) => void;
+    fetchStub.callsFake(async (url) => {
+      if (!String(url).endsWith('/tree')) return Response.json({});
+      return new Promise<Response>((resolve) => (release = resolve));
+    });
+    const pending = element.load();
+    await waitUntil(() => !!release);
+    const previous = release;
+    element.usageRevision++;
+    await element.updateComplete;
+    expect(text(element, 'execution-tree')).not.to.match(/\$|tokens/);
+    expect(rows(element)).to.have.length(4);
+    previous(stale);
+    await pending;
+    await waitUntil(() => previous !== release);
+    expect(text(element, 'execution-tree')).not.to.match(/\$|tokens/);
+    answer.execution.estimated_cost = 0.27;
+    answer.rollup.total_tokens = 234;
+    release(Response.json(answer));
+    await waitUntil(() => text(element, 'execution-tree').includes('$0.27'));
+    expect(text(element, 'execution-tree')).to.include('234 tokens');
+    expect(rows(element)).to.have.length(4);
+  });
+
+  it('uses the parent measurement only for its own matching zero', async () => {
+    answer.execution.estimated_cost = 0;
+    answer.rollup.total_estimated_cost = 0;
+    for (const child of answer.executions) child.estimated_cost = 0;
+    const element = await mount();
+    expect(text(element, 'execution-tree')).not.to.include('$0.00');
+    element.measuredZeroTokens = 4000;
+    await element.updateComplete;
+    expect(text(element, 'execution-tree-own-cost')).to.equal('$0.00 this run');
+    expect(text(element, 'execution-tree-subtree-cost')).not.to.include('$');
+    for (const child of rows(element))
+      expect(child.textContent).not.to.include('$');
+    element.hideCost = true;
+    await element.updateComplete;
+    expect(text(element, 'execution-tree')).not.to.include('$');
+  });
+
   it('retires old totals on a restricted reread and a failed read', async () => {
     const element = await mount();
     expect(text(element, 'execution-tree-subtree-tokens')).to.equal(

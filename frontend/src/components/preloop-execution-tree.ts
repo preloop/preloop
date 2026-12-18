@@ -186,6 +186,8 @@ export class PreloopExecutionTree extends LitElement {
 
   @property({ type: Boolean }) hideCost = false;
   @property({ type: Boolean }) hideTokens = false;
+  @property({ attribute: false }) usageRevision = 0;
+  @property({ attribute: false }) measuredZeroTokens?: number;
 
   @state() private tree: ExecutionTree | null = null;
   @state() private loading = false;
@@ -234,8 +236,18 @@ export class PreloopExecutionTree extends LitElement {
     const revision = this.usageRevision;
     this.loading = true;
     try {
-      const tree = await getExecutionTree(executionId);
-      if (generation !== this.generation || executionId !== this.executionId)
+      // Plain GETs for the same URL can share a response. Never join a
+      // previous reader's request when restoring access.
+      if (this.pending && revision !== this.loadedRevision) {
+        await this.pending.catch(() => undefined);
+        if (generation !== this.generation) return;
+      }
+      const tree = await (this.pending = getExecutionTree(executionId));
+      if (
+        generation !== this.generation ||
+        executionId !== this.executionId ||
+        revision !== this.usageRevision
+      )
         return;
       if (
         tree.execution_id !== executionId ||
@@ -385,7 +397,7 @@ export class PreloopExecutionTree extends LitElement {
           ${formatLocalTime(node.start_time)}${duration ? ` · ${duration}` : ''}
         </span>
         <span class="cost" data-testid="execution-tree-row-cost">
-          ${refused || this.hideCost || this.tree?.execution.cost_withheld || node.cost_withheld ? '—' : formatEstimatedCost(node.estimated_cost)}
+          ${refused || !this.costVisible || node.cost_withheld ? '—' : formatEstimatedCost(node.estimated_cost)}
         </span>
       </div>
       ${open ? children.map((child) => this.renderRow(child, depth + 1)) : nothing}
@@ -436,7 +448,7 @@ export class PreloopExecutionTree extends LitElement {
               ><b>${this.countOf(REFUSED_STATUS)}</b> refused</span
             >
             ${
-              this.hideCost || this.tree.execution.cost_withheld
+              !this.costVisible
                 ? nothing
                 : html`<span
                     class="figure"
@@ -446,7 +458,9 @@ export class PreloopExecutionTree extends LitElement {
                   >`
             }
             ${
-              !this.hideTokens && Number.isFinite(rollup.total_tokens)
+              !this.hideTokens &&
+              this.loadedRevision === this.usageRevision &&
+              Number.isFinite(rollup.total_tokens)
                 ? html`<span
                     class="figure"
                     data-testid="execution-tree-subtree-tokens"
@@ -456,15 +470,12 @@ export class PreloopExecutionTree extends LitElement {
                 : nothing
             }
             ${
-              this.hideCost || this.tree.execution.cost_withheld
+              !this.costVisible
                 ? nothing
                 : html`<span
                     class="figure own-cost"
                     data-testid="execution-tree-own-cost"
-                    ><b
-                      >${formatEstimatedCost(this.tree.execution.estimated_cost)}</b
-                    >
-                    this run</span
+                    ><b>${this.ownCost(this.tree.execution)}</b> this run</span
                   >`
             }
           </span>
