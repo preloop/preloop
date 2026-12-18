@@ -1,6 +1,7 @@
 import { fixture, expect } from '@open-wc/testing';
 import sinon from 'sinon';
 import type { LitElement } from 'lit';
+import type { ToolsEditorComponent } from '../../components/tools-editor-component';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { invalidateApiCaches } from '../../api';
 import {
@@ -252,18 +253,18 @@ describe('List filter navigation', () => {
           return new Promise<Response>((resolve) => {
             release = resolve;
           });
-        const body = url.includes('/tools/summary')
-          ? initialEmpty
-            ? []
-            : [tool]
-          : url.includes('/features')
-            ? { features: {} }
-            : url.includes('/auth/users/me')
-              ? { permissions: null }
-              : [];
-        return new Response(JSON.stringify(body), {
-          headers: { 'Content-Type': 'application/json' },
-        });
+        if (url.includes('/tools/summary'))
+          return Response.json(initialEmpty ? [] : [tool]);
+        if (url.includes('/features')) return Response.json({ features: {} });
+        if (url.includes('/auth/users/me'))
+          return Response.json({
+            id: 'member',
+            account_id: 'account',
+            permissions: null,
+          });
+        if (url.includes('/tool-sets/mine'))
+          return Response.json({ can_manage: false, assignments: [] });
+        return Response.json([]);
       });
       const element = (await fixture<LitElement>(
         document.createElement('tools-view')
@@ -272,6 +273,12 @@ describe('List filter navigation', () => {
       await waitUntil(() => !element.loading && !element.toolsContextLoading);
       const tabs = element.shadowRoot.querySelector('sl-tab-group');
       expect(tabs).to.exist;
+      const editor = tabs.querySelector(
+        'tools-editor-component'
+      ) as ToolsEditorComponent;
+      expect(editor).to.exist;
+      const initialNames = initialEmpty ? [] : [tool.name];
+      expect(editor.tools.map((row) => row.name)).to.deep.equal(initialNames);
       const column = element.shadowRoot.querySelector(
         '.main-column'
       ) as HTMLElement;
@@ -281,24 +288,28 @@ describe('List filter navigation', () => {
       column.scrollTop = 25;
       const scroll = column.scrollTop;
       expect(scroll).to.be.greaterThan(0);
+      const expectMounted = (names: string[]): void => {
+        expect(element.shadowRoot.querySelector('sl-tab-group')).to.equal(tabs);
+        expect(tabs.querySelector('tools-editor-component')).to.equal(editor);
+        expect(editor.tools.map((row) => row.name)).to.deep.equal(names);
+        expect(element.shadowRoot.querySelector('.main-column')).to.equal(
+          column
+        );
+        expect(column.scrollTop).to.equal(scroll);
+      };
       refresh = true;
       const pending = element.loadData();
       await waitUntil(() => !!release);
       await element.updateComplete;
       expect(element.loading).to.equal(false);
       expect(element.refreshing).to.equal(true);
-      expect(element.shadowRoot.querySelector('sl-tab-group')).to.equal(tabs);
-      expect(column.scrollTop).to.equal(scroll);
+      expectMounted(initialNames);
       expect(element.shadowRoot.textContent).to.contain('Refreshing tools');
-      release!(
-        new Response(JSON.stringify([tool]), {
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
+      release!(Response.json([{ ...tool, name: 'refreshed_tool' }]));
       await pending;
       await element.updateComplete;
       expect(element.refreshing).to.equal(false);
-      expect(element.shadowRoot.querySelector('sl-tab-group')).to.equal(tabs);
+      expectMounted(['refreshed_tool']);
     });
   }
 });
