@@ -1,10 +1,10 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
-import { Router, router } from '../router';
+import { Router, router, warmDestination } from '../router';
 import { navigationTree } from './console-navigation';
-import { purposes, type Sidebar } from './navigation-growth';
-import { warmDestination } from './navigation-more';
+import { revealableEntries } from '../utils/console-preferences';
+import type { Sidebar } from './navigation-growth';
 import './console-navigation';
 import './navigation-more';
 import type { NavigationMore } from './navigation-more';
@@ -21,7 +21,8 @@ const tree = navigationTree({
 function dormant(revealed: string[] = []): Sidebar['dormant'] {
   return tree.filter(
     (entry): entry is Sidebar['dormant'][number] =>
-      entry.id in purposes && !revealed.includes(entry.id)
+      revealableEntries.some((id) => id === entry.id) &&
+      !revealed.includes(entry.id)
   );
 }
 
