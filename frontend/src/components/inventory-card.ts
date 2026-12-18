@@ -1,3 +1,4 @@
+import { renderModelSpend } from '../utils/model-spend';
 import { tableScrollStyles } from '../styles/table-scroll';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import {
@@ -95,7 +96,8 @@ export interface InventoryModelRow {
   requests: number;
   tokens: number;
   tokenUsage?: GatewayTokenUsage | null;
-  cost: number;
+  cost: number | null;
+  costWithheld?: boolean;
 }
 
 /*
@@ -1134,6 +1136,10 @@ export class InventoryCard extends LitElement {
     return rows;
   }
 
+  private get modelSpendWithheld(): boolean {
+    return this.modelRows.some((row) => row.costWithheld);
+  }
+
   private get sortedModels(): InventoryModelRow[] {
     const rows = [...this.modelRows];
     if (this.isUsageLoading('models')) {
@@ -1141,10 +1147,13 @@ export class InventoryCard extends LitElement {
       return rows;
     }
     const sort = this.sorts.models;
-    if (sort === 'requests') {
+    if (sort === 'requests' || this.modelSpendWithheld) {
       rows.sort((a, b) => b.requests - a.requests);
     } else {
-      rows.sort((a, b) => b.cost - a.cost);
+      rows.sort((a, b) => {
+        if (a.cost == null) return b.cost == null ? 0 : 1;
+        return b.cost == null ? -1 : b.cost - a.cost;
+      });
     }
     return rows;
   }
@@ -1190,7 +1199,10 @@ export class InventoryCard extends LitElement {
   }
 
   private renderHeader() {
-    const options = SORT_OPTIONS[this.activeTab];
+    const hideSpend = this.activeTab === 'models' && this.modelSpendWithheld;
+    const options = SORT_OPTIONS[this.activeTab].filter(
+      (option) => !hideSpend || option.value !== 'spend'
+    );
     const sortHeld =
       this.activeTab === 'flows'
         ? this.isUsageLoading('flows') || this.isFlowCostLoading()
@@ -1215,7 +1227,7 @@ export class InventoryCard extends LitElement {
                 ? 'Sort is held until usage arrives'
                 : `Sort ${TAB_LABELS[this.activeTab].toLowerCase()} by`
             }
-            value=${this.sorts[this.activeTab]}
+            value=${hideSpend ? 'requests' : this.sorts[this.activeTab]}
             @sl-change=${(event: Event) => {
               const select = event.target as HTMLElement & { value: string };
               this.setSort(select.value);
@@ -1645,6 +1657,7 @@ export class InventoryCard extends LitElement {
 
   private renderModels() {
     const rows = this.sortedModels.slice(0, this.rowLimit);
+    const withheld = this.modelSpendWithheld;
     return html`
       <div class="table-scroll">
         <table class="inventory-table">
@@ -1725,9 +1738,7 @@ export class InventoryCard extends LitElement {
                           </td>
                           <td class="num" data-label="Spend">
                             ${this.renderUsageCell(
-                              html`<span title=${formatUsdExact(row.cost)}
-                                >${formatUsd(row.cost)}</span
-                              >`,
+                              renderModelSpend(row.cost, withheld),
                               this.isUsageLoading('models')
                             )}
                           </td>

@@ -177,14 +177,14 @@ def test_shared_flag_cannot_exempt_private_usage(
     db_session: Any, test_user: Any, no_cost_grant: None
 ) -> None:
     """A malformed projection must fail closed even with a shared marker."""
-    from preloop.api.endpoints.account import _withhold_restricted_cost
+    from preloop.services.agent_visibility import AgentAccess
 
     row = SharedResourceRead(
         id=uuid4(), resource_type="managed_agent", name="Shared", owner_name="Parent"
     ).model_dump(mode="json")
     row["estimated_cost"] = 0.25
     with pytest.raises(ValidationError) as exc:
-        _withhold_restricted_cost(db_session, test_user, [row])
+        AgentAccess.for_reader(db_session, test_user).list_item(row)
     assert exc.value.errors()[0]["loc"] == ("estimated_cost",)
 
 
@@ -192,12 +192,13 @@ def test_own_work_scope_withholds_others_spend(
     client: Any, priced_agent: str, test_user: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Outside the reader's own-work scope spend is withheld, as on detail."""
-    from preloop.api.endpoints import account
+    from preloop.services import agent_visibility
 
-    monkeypatch.setattr(account, "own_work_user_id", lambda db, user: uuid4())
+    monkeypatch.setattr(agent_visibility, "own_work_user_id", lambda db, user: uuid4())
     _assert_withheld(_listed(client, priced_agent))
+    _assert_withheld(_directory(client, priced_agent))
     owner = _listed(client, priced_agent)["owner_user_id"]
-    monkeypatch.setattr(account, "own_work_user_id", lambda db, user: owner)
+    monkeypatch.setattr(agent_visibility, "own_work_user_id", lambda db, user: owner)
     assert _listed(client, priced_agent)["estimated_cost"] == pytest.approx(0.12)
 
 

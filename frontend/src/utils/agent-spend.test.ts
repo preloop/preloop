@@ -163,7 +163,7 @@ describe('agent spend', () => {
         fmt,
         fmt
       );
-      expect(some.text).to.equal('$0.30');
+      expect(some.text).to.equal('≥ $0.30');
       expect(some.note).to.equal('price coverage not checked');
     });
 

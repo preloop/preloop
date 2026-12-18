@@ -292,6 +292,35 @@ describe('SessionReplayPanel', () => {
     expect(text).to.include('SECOND_USER_MESSAGE');
   });
 
+  it('does not total an unknown request as zero or reuse a price after refusal', async () => {
+    const event = previewEvent(
+      'one',
+      '2026-06-07T12:00:00Z',
+      [{ role: 'user', text: 'A request about $20' }],
+      { estimated_cost: null }
+    );
+    const panel = await fixture<SessionReplayPanel>(
+      html` <session-replay-panel
+        replayMode="timeline"
+        .session=${SESSION}
+        .events=${[event]}
+      ></session-replay-panel>`
+    );
+    const root = panel.shadowRoot!;
+    expect(root.querySelector('.chat-summary-bar')!.textContent).to.contain(
+      'Unknown'
+    );
+    expect(root.textContent).not.to.contain('$0.00');
+    panel.session = { ...panel.session!, raw: { cost_withheld: true } };
+    panel.events = [
+      { ...event, payload: { ...event.payload, estimated_cost: 8.76 } },
+    ];
+    await panel.updateComplete;
+    expect(root.textContent).not.to.contain('$8.76');
+    expect(root.textContent).to.contain('A request about $20');
+    expect(root.querySelector('option[value="costliest"]')).not.to.exist;
+  });
+
   it('renders a per-turn cost/token/tool header for every turn', async () => {
     const events: FlowGatewayEvent[] = [
       previewEvent('e1', '2026-06-07T12:00:00Z', [

@@ -181,11 +181,15 @@ export async function registerPasskey(name?: string): Promise<PasskeySummary> {
  */
 export async function signInWithPasskey(
   accountId?: string,
-  stepUp = false
+  stepUp = false,
+  isCurrent?: () => boolean
 ): Promise<{
   access_token: string;
   refresh_token: string;
 }> {
+  const authorization: Record<string, string> = stepUp
+    ? { Authorization: `Bearer ${localStorage.getItem('accessToken')}` }
+    : {};
   const optionsResponse = await fetch(
     REST_API_PREFIX + '/auth/webauthn/authenticate/options',
     {
@@ -194,11 +198,7 @@ export async function signInWithPasskey(
         ? {
             headers: {
               'Content-Type': 'application/json',
-              ...(stepUp
-                ? {
-                    Authorization: `Bearer ${localStorage.getItem('accessToken')}`,
-                  }
-                : {}),
+              ...authorization,
             },
             body: JSON.stringify({
               account_id: accountId,
@@ -212,10 +212,12 @@ export async function signInWithPasskey(
     throw new Error('Failed to start passkey sign-in');
   }
   const { options, challenge_token } = await optionsResponse.json();
+  if (isCurrent && !isCurrent()) throw new Error('Passkey session changed');
 
   const credential = (await navigator.credentials
     .get({ publicKey: prepareRequestOptions(options) })
     .catch(explainSecurityError)) as PublicKeyCredential | null;
+  if (isCurrent && !isCurrent()) throw new Error('Passkey session changed');
   if (!credential) {
     throw new Error('Passkey sign-in was cancelled');
   }
@@ -226,9 +228,7 @@ export async function signInWithPasskey(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(stepUp
-          ? { Authorization: `Bearer ${localStorage.getItem('accessToken')}` }
-          : {}),
+        ...authorization,
       },
       body: JSON.stringify({
         step_up: stepUp,

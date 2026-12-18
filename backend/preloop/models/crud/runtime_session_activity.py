@@ -1943,6 +1943,8 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         meta = event.metadata_
         tokens = meta["total_tokens"].astext
         cost = meta["estimated_cost"].astext
+        priced = and_(gateway, cost.op("~")(r"^[0-9]{1,15}(\.[0-9]{1,18})?$"))
+        unit = case((priced, func.upper(func.coalesce(meta["currency"].astext, "USD"))))
         ranked = (
             select(
                 b.id.label("turn_id"),
@@ -1962,18 +1964,15 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 )
                 .over(partition_by=b.id)
                 .label("tokens"),
-                func.sum(
-                    case(
-                        (
-                            and_(
-                                gateway, cost.op("~")(r"^[0-9]{1,15}(\.[0-9]{1,18})?$")
-                            ),
-                            cast(cost, Float),
-                        )
-                    )
-                )
+                func.sum(case((priced, cast(cost, Float))))
                 .over(partition_by=b.id)
                 .label("cost"),
+                func.min(unit).over(partition_by=b.id).label("low"),
+                func.max(unit).over(partition_by=b.id).label("high"),
+                func.count()
+                .filter(gateway, priced.is_not(True))
+                .over(partition_by=b.id)
+                .label("unpriced"),
             )
             .select_from(bounds)
             .join(event, within)
@@ -2050,7 +2049,12 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 turn.total_tokens = (
                     int(item.tokens) if item.tokens is not None else None
                 )
-                turn.estimated_cost = item.cost if costs else None
+                if costs:
+                    turn.unpriced_requests = item.unpriced
+                    turn.currency = (
+                        (item.low or "USD") if item.low == item.high else "MIXED"
+                    )
+                    turn.estimated_cost = item.cost if item.low == item.high else None
             elif item.preview:
                 preview = redact_text(item.preview)[0][:512]
                 turn.truncated |= len(item.preview) > 512
@@ -2663,6 +2667,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         account_id: str,
         runtime_principal_type: str,
         runtime_principal_id: str,
+        session_ids: Sequence[str] | None = None,
         limit: int = 10,
     ) -> list[dict[str, Any]]:
         """Aggregate tool-call activity by server for one durable runtime principal."""
@@ -2685,6 +2690,11 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .join(RuntimeSession, self.model.runtime_session_id == RuntimeSession.id)
             .filter(
                 self.model.account_id == account_id,
+                RuntimeSession.account_id == account_id,
+                flow_visibility.ordinary_session_id(RuntimeSession.id, account_id),
+                RuntimeSession.id.in_(session_ids)
+                if session_ids is not None
+                else true(),
                 RuntimeSession.runtime_principal_type == runtime_principal_type,
                 RuntimeSession.runtime_principal_id == runtime_principal_id,
                 self.model.activity_type == "tool_call",
@@ -2714,6 +2724,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         account_id: str,
         runtime_principal_type: str,
         runtime_principal_id: str,
+        session_ids: Sequence[str] | None = None,
         limit: int = 20,
     ) -> list[dict[str, Any]]:
         """Aggregate tool-call activity by server/tool for one durable runtime principal."""
@@ -2737,6 +2748,11 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .join(RuntimeSession, self.model.runtime_session_id == RuntimeSession.id)
             .filter(
                 self.model.account_id == account_id,
+                RuntimeSession.account_id == account_id,
+                flow_visibility.ordinary_session_id(RuntimeSession.id, account_id),
+                RuntimeSession.id.in_(session_ids)
+                if session_ids is not None
+                else true(),
                 RuntimeSession.runtime_principal_type == runtime_principal_type,
                 RuntimeSession.runtime_principal_id == runtime_principal_id,
                 self.model.activity_type == "tool_call",

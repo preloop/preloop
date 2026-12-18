@@ -44,7 +44,9 @@ from preloop.services.model_credentials import (
     check_reasoning_model_empty_content,
 )
 from preloop.schemas.gateway_usage import (
-    AccountGatewayUsageSearchResponse,
+    RuntimeSessionInteraction,
+    RuntimeSessionInteractions,
+    RuntimeSessionUsageByModel,
     AccountRuntimeSessionDetailResponse,
     AccountRuntimeSessionListResponse,
     GatewayTokenUsage,
@@ -55,6 +57,7 @@ from preloop.schemas.gateway_usage import (
     RuntimeSessionSummary,
 )
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
+from preloop.services.runtime_session_visibility import gateway_metadata
 from preloop.utils.agent_kind import (
     AGENT_KIND_SHAPE_ERROR,
     is_valid_agent_kind,
@@ -746,6 +749,7 @@ class RuntimeSessionExplorerService:
         self,
         *,
         account: Account,
+        can_view_cost: bool,
         runtime_session_id: str,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
@@ -779,6 +783,7 @@ class RuntimeSessionExplorerService:
             flow_execution_id=flow_execution_id,
             start_date=start_date,
             end_date=end_date,
+            include_zero_priced_count=can_view_cost,
             limit=20,
         )
 
@@ -807,13 +812,28 @@ class RuntimeSessionExplorerService:
             end_date=end_date,
         )
         return AccountRuntimeSessionDetailResponse(
-            related_sessions=related,
+            related_sessions=[
+                row.with_cost_visibility(can_view_cost=can_view_cost) for row in related
+            ],
             related_truncated=truncated,
             period_start=start_date,
             period_end=end_date,
-            session=session,
+            session=session.with_cost_visibility(can_view_cost=can_view_cost),
             usage_by_model=[
-                ModelGatewayUsageService._model_row_to_schema(row)
+                RuntimeSessionUsageByModel.model_validate(
+                    {
+                        **row,
+                        "token_usage": GatewayTokenUsage.from_row(row),
+                        "estimated_cost": row["estimated_cost"]
+                        if can_view_cost and row.get("cost_is_known", True)
+                        else None,
+                        "zero_priced_request_count": row.get(
+                            "zero_priced_request_count"
+                        )
+                        if can_view_cost
+                        else None,
+                    }
+                )
                 for row in usage_by_model
             ],
         )
@@ -822,13 +842,14 @@ class RuntimeSessionExplorerService:
         self,
         *,
         account: Account,
+        can_view_cost: bool,
         runtime_session_id: str,
         interaction_query: Optional[str] = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         interaction_limit: int = 50,
         interaction_offset: int = 0,
-    ) -> AccountGatewayUsageSearchResponse:
+    ) -> RuntimeSessionInteractions:
         history_window = resolve_history_window(self.db, account=account)
         start_date, end_date = restrict_history_window(
             self.db,
@@ -859,15 +880,15 @@ class RuntimeSessionExplorerService:
             runtime_session_id=runtime_session_id,
             flow_execution_id=flow_execution_id,
             query=interaction_query,
+            withhold_cost=not can_view_cost,
             limit=interaction_limit,
             offset=interaction_offset,
         )
-        interaction_items = [
-            ModelGatewayUsageService._search_row_to_schema(item)
-            for item in interactions["items"]
-        ]
-
-        return AccountGatewayUsageSearchResponse(
+        interaction_items = self._interaction_items(
+            interactions["items"], can_view_cost
+        )
+        return RuntimeSessionInteractions(
+            cost_withheld=not can_view_cost,
             period_start=start_date,
             period_end=end_date,
             query=interaction_query,
@@ -878,10 +899,34 @@ class RuntimeSessionExplorerService:
             items=interaction_items,
         )
 
+    @staticmethod
+    def _interaction_items(
+        rows: list[dict[str, Any]], can_view_cost: bool
+    ) -> list[RuntimeSessionInteraction]:
+        """Retain the gateway's validated transport and token projections."""
+        items = []
+        for row in rows:
+            hit = ModelGatewayUsageService._search_row_to_schema(row)
+            items.append(
+                RuntimeSessionInteraction.model_validate(
+                    {
+                        **hit.model_dump(exclude={"meta_data"}),
+                        "estimated_cost": hit.estimated_cost
+                        if can_view_cost and row.get("cost_is_known", True)
+                        else None,
+                        "meta_data": gateway_metadata(
+                            hit.meta_data, can_view_cost=can_view_cost
+                        ),
+                    }
+                )
+            )
+        return items
+
     def get_account_session_activity_timeline(
         self,
         *,
         account: Account,
+        can_view_cost: bool,
         runtime_session_id: str,
         interaction_limit: int = 100,
         operator_note_id: Optional[str] = None,
@@ -946,10 +991,9 @@ class RuntimeSessionExplorerService:
             include_total=False,
             usage_meta_keys=TIMELINE_USAGE_META_KEYS,
         )
-        interaction_items = [
-            ModelGatewayUsageService._search_row_to_schema(item)
-            for item in interactions["items"]
-        ]
+        interaction_items = self._interaction_items(
+            interactions["items"], can_view_cost
+        )
 
         items = self._build_activity_timeline(
             summary_row=summary_row,
@@ -964,7 +1008,13 @@ class RuntimeSessionExplorerService:
                 for item in items
                 if self._normalize_timestamp(item.timestamp) >= cutoff
             ]
+        if not can_view_cost:
+            for item in items:
+                item.estimated_cost = None
+                if item.activity_type == "model_gateway_call":
+                    item.metadata = gateway_metadata(item.metadata, can_view_cost=False)
         return RuntimeSessionActivityListResponse(
+            cost_withheld=not can_view_cost,
             items=items,
             has_more=page["has_more"] if page else False,
             next_before=page["next_before"] if page else None,
@@ -977,6 +1027,7 @@ class RuntimeSessionExplorerService:
         self,
         *,
         account: Account,
+        can_view_cost: bool,
         runtime_session_id: str,
     ) -> RuntimeSessionSummaryInsight:
         """Return a lightweight summary with default-fast-model metadata.
@@ -998,12 +1049,18 @@ class RuntimeSessionExplorerService:
         require_session_history(
             self.db, account=account, summary=summary_row, history_window=history_window
         )
-        summary = self._summary_row_to_schema(summary_row)
+        summary = self._summary_row_to_schema(summary_row).with_cost_visibility(
+            can_view_cost=can_view_cost
+        )
         fast_model = crud_ai_model.get_default_active_model(
             self.db, account_id=str(account.id)
         )
         risk_level = "high" if summary.failed_requests else "low"
-        if summary.estimated_cost > 1 and risk_level == "low":
+        if (
+            summary.estimated_cost is not None
+            and summary.estimated_cost > 1
+            and risk_level == "low"
+        ):
             risk_level = "medium"
         highlights = [f"{summary.token_usage.total_tokens} total tokens"]
         if summary.total_requests is not None:
@@ -1012,7 +1069,7 @@ class RuntimeSessionExplorerService:
                 f"{summary.total_requests} model request"
                 f"{'' if summary.total_requests == 1 else 's'}",
             )
-        if summary.cost_is_known:
+        if summary.estimated_cost is not None:
             highlights.append(f"${summary.estimated_cost:.4f} estimated spend")
         if summary.latest_model_alias:
             highlights.append(f"Latest model: {summary.latest_model_alias}")
@@ -1038,7 +1095,8 @@ class RuntimeSessionExplorerService:
             ),
             generated_by="local",
             fast_model_name=fast_model.name if fast_model else None,
-            estimated_summary_cost=0.0,
+            estimated_summary_cost=0.0 if can_view_cost else None,
+            cost_withheld=not can_view_cost,
         )
 
     async def summarize_account_runtime_session_interaction(
@@ -1402,6 +1460,7 @@ class RuntimeSessionExplorerService:
             total_requests=row["total_requests"],
             usage_source=row.get("usage_source", "gateway"),
             cost_is_known=row.get("cost_is_known", True),
+            cost_withheld=row.get("cost_withheld", False),
             successful_requests=row["successful_requests"],
             failed_requests=row["failed_requests"],
             token_usage=GatewayTokenUsage.from_row(row),

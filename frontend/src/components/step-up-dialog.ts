@@ -21,6 +21,10 @@ export class StepUpDialog extends LitElement {
   private generation = 0;
   private activeSession?: () => boolean;
 
+  get sessionCurrent(): boolean {
+    return !!this.activeSession?.();
+  }
+
   static styles = [
     consoleDialogStyles,
     css`
@@ -86,7 +90,7 @@ export class StepUpDialog extends LitElement {
 
   private async verify(method: 'totp' | 'passkey'): Promise<void> {
     if (this.busy) return;
-    if (!this.activeSession?.()) return this.finish(false);
+    if (!this.sessionCurrent) return this.finish(false);
     this.busy = true;
     this.error = '';
     const generation = this.generation;
@@ -102,13 +106,17 @@ export class StepUpDialog extends LitElement {
           throw new Error('Could not read the current account.');
         const user = await response.json();
         if (generation !== this.generation) return;
-        if (!this.activeSession?.()) return this.finish(false);
-        data = await signInWithPasskey(user.account_id, true);
+        if (!this.sessionCurrent) return this.finish(false);
+        data = await signInWithPasskey(
+          user.account_id,
+          true,
+          () => generation === this.generation && this.sessionCurrent
+        );
       }
       if (generation !== this.generation) return;
       // A late proof must never restore a signed-out or superseded session.
       if (
-        !this.activeSession?.() ||
+        !this.sessionCurrent ||
         !sameTokenMembership(
           localStorage.getItem('accessToken'),
           data.access_token
@@ -118,7 +126,9 @@ export class StepUpDialog extends LitElement {
       storeMfaTokens(data);
       this.finish(true);
     } catch (error) {
-      if (generation === this.generation) this.error = mfaMessage(error);
+      if (generation !== this.generation) return;
+      if (!this.sessionCurrent) return this.finish(false);
+      this.error = mfaMessage(error);
     } finally {
       this.busy = false;
       this.code = '';
@@ -126,6 +136,7 @@ export class StepUpDialog extends LitElement {
   }
 
   private sso(): void {
+    if (!this.sessionCurrent) return this.finish(false);
     const token = localStorage.getItem('accessToken');
     try {
       const claims = JSON.parse(
@@ -226,8 +237,8 @@ let pending: Promise<boolean> | null = null;
 
 /** One shared prompt; callers retry their own request once after it succeeds. */
 export function requestStepUp(methods: string[]): Promise<boolean> {
-  if (pending) return pending;
   let dialog = document.querySelector<StepUpDialog>('step-up-dialog');
+  if (pending) return dialog?.sessionCurrent ? pending : Promise.resolve(false);
   if (!dialog) {
     dialog = document.createElement('step-up-dialog') as StepUpDialog;
     document.body.append(dialog);

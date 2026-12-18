@@ -66,8 +66,13 @@ from preloop.schemas.session_similarity import (
 from preloop.schemas.gateway_usage import AccountRuntimeSessionListResponse
 from preloop.schemas.session_find import SessionFindRequest
 from preloop.services.session_find import find_sessions
-from preloop.services import session_search_audit, session_similarity
+from preloop.services.runtime_session_visibility import (
+    project_session_list,
+    require_session_reader,
+)
+from preloop.services import session_search, session_search_audit, session_similarity
 from preloop.services.member_scope import (
+    own_work_user_id,
     restrict_search_results,
     scope_search_request,
     restrict_session_list,
@@ -85,6 +90,7 @@ router = APIRouter()
 )
 @require_permission("view_runtime_sessions")
 async def search_runtime_sessions(
+    response: Response,
     payload: SessionSearchRequest,
     account: Annotated[Account, Depends(get_account_for_user)],
     request: Request,
@@ -108,20 +114,29 @@ async def search_runtime_sessions(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
-    # A member kept to their own work searches their own sessions only, in
-    # the query itself, so the total and paging stay right.
-    await run_db_off_loop(lambda: scope_search_request(db, current_user, payload))
-    response = await run_db_off_loop(
-        lambda: session_search_audit.audited_search(
+
+    def _query() -> SessionSearchResponse:
+        # Keep the query, including the cost decision, inside the audit.
+        scope_search_request(db, current_user, payload)
+        found = session_search_audit.audited_search(
             db,
             account_id=account.id,
             request=payload,
             actor=actor,
+            run=lambda: session_search.search_sessions(
+                db,
+                account_id=account.id,
+                request=payload,
+                withhold_gateway_cost=not require_session_reader(
+                    db, current_user, response
+                ),
+            ),
         )
-    )
-    return await run_db_off_loop(
-        lambda: restrict_search_results(db, current_user, response)
-    )
+        return SessionSearchResponse.model_validate(
+            restrict_search_results(db, current_user, found)
+        )
+
+    return await run_db_off_loop(_query)
 
 
 @router.get(
@@ -131,6 +146,7 @@ async def search_runtime_sessions(
 )
 @require_permission("view_runtime_sessions")
 async def similar_runtime_sessions(
+    response: Response,
     runtime_session_id: UUID,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: User = Depends(get_current_active_user),
@@ -203,6 +219,9 @@ async def similar_runtime_sessions(
             max_matches_per_session=max_matches_per_session,
             window_days=window_days,
             include_match_text=include_match_text,
+            withhold_gateway_cost=not require_session_reader(
+                db, current_user, response
+            ),
         )
     )
     visible = await run_db_off_loop(
@@ -224,6 +243,7 @@ async def similar_runtime_sessions(
 )
 @require_permission("view_runtime_sessions")
 def find_runtime_sessions(
+    response: Response,
     payload: SessionFindRequest,
     account: Annotated[Account, Depends(get_account_for_user)],
     request: Request,
@@ -239,8 +259,28 @@ def find_runtime_sessions(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
-    found = find_sessions(db, account=account, payload=payload, actor=actor)
-    return restrict_session_list(db, current_user, found)
+    allowed = require_session_reader(db, current_user, response)
+    if payload.sort == "cost" and not allowed:
+        payload = payload.model_copy(update={"sort": "last_activity"})
+    owner = own_work_user_id(db, current_user)
+    found = find_sessions(
+        db,
+        account=account,
+        payload=payload,
+        actor=actor,
+        owner_user_id=str(owner) if owner else None,
+        withhold_gateway_cost=not allowed,
+    )
+    if owner is not None:
+        restrict_session_list(db, current_user, found)
+        if found.content_search:
+            visible = {row.id for row in found.items}
+            found.content_search["results"] = [
+                result
+                for result in found.content_search["results"]
+                if result["runtime_session_id"] in visible
+            ]
+    return project_session_list(found, can_view_cost=allowed)
 
 
 @router.post("/sessions/query")

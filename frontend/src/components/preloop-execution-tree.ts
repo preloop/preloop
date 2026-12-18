@@ -239,12 +239,24 @@ export class PreloopExecutionTree extends LitElement {
       if (
         tree.execution_id !== executionId ||
         tree.execution.id !== executionId ||
-        (this.flowId && tree.execution.flow_id !== this.flowId)
+        (this.flowId && tree.execution.flow_id !== this.flowId) ||
+        !tree.rollup
       )
         throw new Error('Unexpected execution tree');
       this.childIndex = indexByParent(tree.executions);
       this.tree = tree;
       this.error = '';
+      // The tree can be the first read to see a change in access.
+      if (tree.execution.cost_withheld) {
+        this.dispatchEvent(
+          new CustomEvent('execution-cost-withheld', {
+            detail: {
+              executionId,
+              flowId: tree.execution.flow_id,
+            },
+          })
+        );
+      }
     } catch (error) {
       if (generation !== this.generation || executionId !== this.executionId)
         return;

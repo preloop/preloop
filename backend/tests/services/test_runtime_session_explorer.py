@@ -95,6 +95,15 @@ def test_summary_row_to_schema_maps_token_usage():
     assert summary.latest_model_alias == "gpt-5"
 
 
+def test_summary_keeps_an_upstream_cost_refusal() -> None:
+    """A later grant cannot restore a refused source amount."""
+    summary = RuntimeSessionExplorerService._summary_row_to_schema(
+        _make_summary_row(cost_withheld=True)
+    ).with_cost_visibility(can_view_cost=True)
+    assert summary.cost_withheld and not summary.cost_is_known
+    assert summary.estimated_cost is None
+
+
 def test_summary_row_to_schema_surfaces_the_legal_hold():
     """A held session has to read as held in the API response (#650)."""
     held = RuntimeSessionExplorerService._summary_row_to_schema(
@@ -538,7 +547,9 @@ def test_get_account_session_detail_raises_404(service):
     ):
         with pytest.raises(HTTPException) as exc:
             service.get_account_session_detail(
-                account=_make_account(), runtime_session_id="missing"
+                can_view_cost=True,
+                account=_make_account(),
+                runtime_session_id="missing",
             )
     assert exc.value.status_code == 404
 
@@ -556,7 +567,7 @@ def test_get_account_session_detail_returns_response(service):
         ),
     ):
         response = service.get_account_session_detail(
-            account=_make_account(), runtime_session_id=row["id"]
+            can_view_cost=True, account=_make_account(), runtime_session_id=row["id"]
         )
     assert response.session.id == row["id"]
     assert response.usage_by_model == []
@@ -583,7 +594,7 @@ def test_session_detail_attaches_pending_approvals_like_the_list(service):
         ) as attached,
     ):
         response = service.get_account_session_detail(
-            account=_make_account(), runtime_session_id=row["id"]
+            can_view_cost=True, account=_make_account(), runtime_session_id=row["id"]
         )
     attached.assert_called_once()
     assert response.session.pending_approval_count == 1
@@ -597,7 +608,9 @@ def test_get_account_session_interactions_raises_404(service):
     ):
         with pytest.raises(HTTPException) as exc:
             service.get_account_session_interactions(
-                account=_make_account(), runtime_session_id="missing"
+                can_view_cost=True,
+                account=_make_account(),
+                runtime_session_id="missing",
             )
     assert exc.value.status_code == 404
 
@@ -618,7 +631,7 @@ def test_summary_insight_low_risk(service):
         ),
     ):
         insight = service.get_account_session_summary_insight(
-            account=_make_account(), runtime_session_id=row["id"]
+            can_view_cost=True, account=_make_account(), runtime_session_id=row["id"]
         )
     assert insight.risk_level == "low"
     assert insight.generated_by == "local"
@@ -640,7 +653,7 @@ def test_summary_insight_high_risk_on_failures(service):
         ),
     ):
         insight = service.get_account_session_summary_insight(
-            account=_make_account(), runtime_session_id=row["id"]
+            can_view_cost=True, account=_make_account(), runtime_session_id=row["id"]
         )
     assert insight.risk_level == "high"
     assert insight.fast_model_name == "fast-model"
@@ -660,7 +673,7 @@ def test_summary_insight_medium_risk_on_high_cost(service):
         ),
     ):
         insight = service.get_account_session_summary_insight(
-            account=_make_account(), runtime_session_id=row["id"]
+            can_view_cost=True, account=_make_account(), runtime_session_id=row["id"]
         )
     assert insight.risk_level == "medium"
 
@@ -673,7 +686,9 @@ def test_summary_insight_raises_404(service):
     ):
         with pytest.raises(HTTPException) as exc:
             service.get_account_session_summary_insight(
-                account=_make_account(), runtime_session_id="missing"
+                can_view_cost=True,
+                account=_make_account(),
+                runtime_session_id="missing",
             )
     assert exc.value.status_code == 404
 
@@ -1019,6 +1034,7 @@ def test_history_policy_is_resolved_once_per_request_and_not_cached(
     account = _make_account()
     kwargs = {"account": account}
     if method != "list_account_sessions":
+        kwargs["can_view_cost"] = True
         kwargs["runtime_session_id"] = row["id"]
     read = getattr(service, method)
 
@@ -1098,7 +1114,7 @@ def test_session_detail_links_its_managed_principal_and_flow(
         ),
     ):
         detail = service.get_account_session_detail(
-            account=_make_account(), runtime_session_id=row["id"]
+            can_view_cost=True, account=_make_account(), runtime_session_id=row["id"]
         )
     assert detail.session.agent_id == agent_id
     assert detail.session.agent_href == f"/console/agents/{agent_id}"
@@ -1197,7 +1213,7 @@ def test_summary_insight_omits_unknown_imported_measurements(
         ),
     ):
         insight = service.get_account_session_summary_insight(
-            account=_make_account(), runtime_session_id=row["id"]
+            can_view_cost=True, account=_make_account(), runtime_session_id=row["id"]
         )
     assert not any("request" in item or "spend" in item for item in insight.highlights)
 

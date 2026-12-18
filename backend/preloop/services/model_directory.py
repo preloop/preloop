@@ -85,7 +85,8 @@ def can_view_directory_cost(db: Session, user: models.User) -> bool:
 
     context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
     return (
-        user_holds_permission(db, user, "view_cost")
+        user.is_active
+        and user_holds_permission(db, user, "view_cost")
         and authorize(context, "view_cost").allowed
         and own_work_user_id(db, user) is None
     )

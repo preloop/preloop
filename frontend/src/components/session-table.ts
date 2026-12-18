@@ -4,6 +4,7 @@ import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { ConsoleWindowedList, type ConsoleRow } from './console-windowed-list';
 import { pressConsoleLink } from '../console-transition';
+import { formatEstimate } from '../work-case-api';
 import type { SessionRow } from '../session-reader-api';
 import { sessionTitle } from '../utils/session-title';
 import {
@@ -30,10 +31,28 @@ export function duration(seconds: number): string {
       : seconds + 's';
 }
 
-export function cost(amount: number | null): string {
-  return amount == null
-    ? 'Not metered'
-    : 'est. $' + amount.toFixed(amount > 0 && amount < 0.01 ? 4 : 2);
+export function cost(amount: number | null, currency = 'USD'): string {
+  if (amount == null || !Number.isFinite(amount)) return 'Price unknown';
+  return currency === 'USD'
+    ? 'est. $' + amount.toFixed(amount > 0 && amount < 0.01 ? 4 : 2)
+    : 'est. ' + formatEstimate(amount, currency);
+}
+
+export function sessionPrice(row: SessionRow): string {
+  if (row.cost_withheld === true) return 'Withheld';
+  if (row.cost_withheld !== false) return 'Unknown';
+  if (!row.request_count) return 'Not metered';
+  if (row.currency === 'MIXED') return 'Multiple currencies';
+  if (
+    !row.currency ||
+    row.unpriced_requests == null ||
+    !Number.isFinite(row.estimated_cost)
+  )
+    return 'Price unknown';
+  return (
+    cost(row.estimated_cost, row.currency) +
+    (row.unpriced_requests ? ' (partial)' : '')
+  );
 }
 
 export function agent(row: SessionRow): string {
@@ -92,6 +111,7 @@ const narrow = css`
 export class SessionTable extends ConsoleWindowedList<SessionRow> {
   @property() account = '';
   @property({ type: Boolean }) costs = false;
+  @property({ type: Boolean }) confirmed = false;
   @property({ attribute: false }) warm?: (row: SessionRow) => void;
 
   constructor() {
@@ -153,7 +173,7 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
       <td class="wide" title=${model}>${model}</td>
       <td class="wide num">${turns}</td>
       <td class="wide num">${elapsed}</td>
-      ${this.costs ? html`<td class="wide num cost">${cost(row.estimated_cost)}</td>` : nothing}
+      ${this.costs ? html`<td class="wide num cost">${this.confirmed ? sessionPrice(row) : '—'}</td>` : nothing}
       <td class="action">
         <a
           class="window"

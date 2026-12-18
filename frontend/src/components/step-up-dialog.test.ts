@@ -1,8 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { memberToken } from '../test-helpers/member-token';
-import './step-up-dialog';
-import type { StepUpDialog } from './step-up-dialog';
+import { StepUpDialog, requestStepUp } from './step-up-dialog';
 import { fetchWithAuth } from '../api';
 import { Router } from '../router';
 
@@ -171,6 +170,87 @@ describe('Shared step-up', () => {
       );
     });
   }
+
+  it('does not send a passkey proof after the account changes during the prompt', async () => {
+    const other = memberToken(2, 'member', 'other');
+    let verifications = 0;
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/auth/users/me'))
+        return json({ account_id: 'account' });
+      if (url.endsWith('/authenticate/options'))
+        return json({
+          options: { challenge: 'YQ' },
+          challenge_token: 'synthetic',
+        });
+      if (url.endsWith('/authenticate/verify')) {
+        verifications++;
+        return json({ access_token: memberToken(3), refresh_token: 'next' });
+      }
+      return json({ features: {} });
+    });
+    const prompt = sinon
+      .stub(navigator.credentials, 'get')
+      .callsFake(async () => {
+        localStorage.setItem('accessToken', other);
+        return {
+          id: 'key',
+          rawId: new ArrayBuffer(1),
+          type: 'public-key',
+          response: {
+            clientDataJSON: new ArrayBuffer(1),
+            authenticatorData: new ArrayBuffer(1),
+            signature: new ArrayBuffer(1),
+            userHandle: null,
+          },
+          getClientExtensionResults: () => ({}),
+        } as unknown as PublicKeyCredential;
+      });
+    const dialog = await fixture<StepUpDialog>(
+      html`<step-up-dialog></step-up-dialog>`
+    );
+    const result = dialog.ask(['passkey']);
+    await dialog.updateComplete;
+    dialog.shadowRoot!.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => prompt.calledOnce && !dialog['busy']);
+    expect(verifications).to.equal(0);
+    expect(await result).to.equal(false);
+    expect(localStorage.getItem('accessToken')).to.equal(other);
+  });
+
+  it('shares one prompt only within the session that opened it', async () => {
+    sinon.stub(window, 'fetch').callsFake(async () => json({ features: {} }));
+    const first = requestStepUp(['totp']);
+    const same = requestStepUp(['totp']);
+    localStorage.setItem('accessToken', memberToken(2, 'other'));
+    const other = requestStepUp(['totp']);
+    const dialog = document.querySelector<StepUpDialog>('step-up-dialog')!;
+    await dialog.updateComplete;
+    dialog
+      .shadowRoot!.querySelector<HTMLElement>('sl-button[slot="footer"]')!
+      .click();
+    expect(await first).to.be.false;
+    expect(same === first).to.be.true;
+    expect(other === first).to.be.false;
+    expect(await other).to.be.false;
+    expect(document.querySelectorAll('step-up-dialog').length).to.equal(1);
+  });
+
+  it('does not prompt for a challenge from a replaced session', async () => {
+    const fetchStub = sinon.stub(window, 'fetch').callsFake(async () => {
+      localStorage.setItem('refreshToken', 'changed');
+      return json(
+        { detail: { code: 'step_up_required', methods: ['totp'] } },
+        401
+      );
+    });
+    const ask = sinon.stub(StepUpDialog.prototype, 'ask').resolves(false);
+    expect(
+      (await fetchWithAuth('/api/v1/sensitive', { method: 'PUT' })).status
+    ).to.equal(401);
+    expect(ask.called).to.be.false;
+    expect(fetchStub.calledOnce).to.be.true;
+  });
 
   // protects=cancel never executes the action again; fails_when=cancel retries;
   // no_claim=server responses are stubbed.

@@ -725,10 +725,11 @@ export interface RuntimeSessionSummary {
   total_requests: number | null;
   usage_source?: string;
   cost_is_known?: boolean;
+  cost_withheld?: boolean;
   successful_requests: number;
   failed_requests: number;
   token_usage: GatewayTokenUsage;
-  estimated_cost: number;
+  estimated_cost: number | null;
   last_request_at: string | null;
   optimization_waste_score?: number | null;
   optimization_potential_savings_tokens?: number | null;
@@ -748,6 +749,7 @@ export interface RuntimeSessionSummary {
 }
 
 export interface AccountRuntimeSessionListResponse {
+  cost_withheld?: boolean;
   period_start: string;
   period_end: string;
   query: string | null;
@@ -768,13 +770,21 @@ export interface AccountRuntimeSessionListResponse {
   next_offset?: number | null;
 }
 
+/** Session detail can retain a model's usage when its price is unavailable. */
+export type RuntimeSessionModelUsage = Omit<
+  GatewayUsageByModel,
+  'estimated_cost'
+> & {
+  estimated_cost: number | null;
+};
+
 export interface AccountRuntimeSessionDetailResponse {
   period_start: string;
   period_end: string;
   session: RuntimeSessionSummary;
   related_sessions?: RuntimeSessionSummary[];
   related_truncated?: boolean;
-  usage_by_model: GatewayUsageByModel[];
+  usage_by_model: RuntimeSessionModelUsage[];
   interactions: AccountGatewayUsageSearchResponse;
   activity_timeline: RuntimeSessionActivityItem[];
 }
@@ -1153,14 +1163,24 @@ export interface ManagedAgentUsageAggregate {
   successful_requests: number;
   failed_requests: number;
   token_usage: GatewayTokenUsage;
-  estimated_cost: number;
-  /** Requests with tokens and no price, left out of `estimated_cost`. */
+  /** Priced subtotal, or null when no price could be established. */
+  estimated_cost: number | null;
+  /** Older servers omit this count. Null means coverage was not checked. */
   unpriced_requests?: number | null;
   latest_model_alias: string | null;
   latest_provider_name: string | null;
   last_request_at: string | null;
   /** Subscription-routed requests: $0 spend, an API-equivalent estimate. */
   subscription_usage?: SubscriptionUsageSummary | null;
+}
+
+/** Agent detail can return model traffic without a priced subtotal. */
+export interface ManagedAgentUsageByModel extends Omit<
+  GatewayUsageByModel,
+  'estimated_cost' | 'unpriced_request_count'
+> {
+  estimated_cost: number | null;
+  unpriced_request_count?: number | null;
 }
 
 export interface ManagedAgentServerActivitySummary {
@@ -1193,8 +1213,10 @@ export interface AccountManagedAgentListResponse {
 
 export interface ManagedAgentDetailResponse {
   agent: ManagedAgentSummary;
+  /** A runtime access refusal applies to previously loaded pages too. */
+  sessions_withheld?: boolean;
   aggregate: ManagedAgentUsageAggregate | null;
-  usage_by_model: GatewayUsageByModel[];
+  usage_by_model: ManagedAgentUsageByModel[];
   activity_by_server: ManagedAgentServerActivitySummary[];
   activity_by_tool: ManagedAgentToolActivitySummary[];
   sessions: RuntimeSessionSummary[];
@@ -1512,7 +1534,7 @@ export interface RuntimeSessionRequestItem {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
-  estimated_cost: number;
+  estimated_cost: number | null;
   /** Subscription request only: estimate at API prices, not billed (#2592). */
   api_equivalent_cost?: number | null;
   endpoint: string | null;
@@ -2301,6 +2323,11 @@ export interface FlowGatewayUsageSummaryResponse {
   usage_by_execution: GatewayUsageByExecution[];
 }
 
+type ModelUsage<T> = Omit<T, 'estimated_cost'> & {
+  estimated_cost: number | null;
+  cost_withheld?: boolean;
+};
+
 export interface AIModelGatewayUsageSummaryResponse {
   unpriced_requests?: number;
   review_runs?: number | null;
@@ -2326,9 +2353,11 @@ export interface AIModelGatewayUsageSummaryResponse {
    */
   alias_failures?: AIModelAliasFailure[];
   token_usage: GatewayTokenUsage;
-  estimated_cost: number;
-  requests_by_day: GatewayUsageByDay[];
-  usage_by_session: GatewayUsageBySession[];
+  estimated_cost: number | null;
+  cost_withheld?: boolean;
+  unpriced_request_count?: number;
+  requests_by_day: ModelUsage<GatewayUsageByDay>[];
+  usage_by_session: ModelUsage<GatewayUsageBySession>[];
 }
 
 export interface AIModelAliasFailure {
@@ -2345,12 +2374,14 @@ export interface AIModelUsageOverviewItem {
   ai_model_id: string;
   total_requests: number;
   token_usage: GatewayTokenUsage;
-  estimated_cost: number;
+  estimated_cost: number | null;
+  cost_withheld?: boolean;
 }
 
 export interface AIModelsUsageOverviewResponse {
   period_start: string;
   period_end: string;
+  cost_withheld?: boolean;
   models: AIModelUsageOverviewItem[];
 }
 
@@ -2365,7 +2396,8 @@ export interface AIModelOverviewItem {
   successful_requests: number;
   failed_requests: number;
   token_usage: GatewayTokenUsage;
-  estimated_cost: number;
+  estimated_cost: number | null;
+  cost_withheld?: boolean;
   unpriced_request_count: number;
   active_session_count: number;
   last_request_at: string | null;
@@ -2386,6 +2418,7 @@ export interface AIModelOverviewItem {
 export interface AIModelsOverviewResponse {
   period_start: string;
   period_end: string;
+  cost_withheld?: boolean;
   models: AIModelOverviewItem[];
   /** Spend of the equal window just before; only with include_prior_period. */
   prior_period_estimated_cost?: number | null;
@@ -2450,8 +2483,13 @@ export interface FlowModelHealth {
 export type AIModelRuntimeSessionListResponse =
   AccountRuntimeSessionListResponse;
 
-export type AIModelGatewayUsageSearchResponse =
-  AccountGatewayUsageSearchResponse;
+export type AIModelGatewayUsageSearchResponse = Omit<
+  AccountGatewayUsageSearchResponse,
+  'items'
+> & {
+  cost_withheld?: boolean;
+  items: ModelUsage<GatewayUsageSearchResultItem>[];
+};
 
 export interface FetchIssuesListParams {
   query?: string;

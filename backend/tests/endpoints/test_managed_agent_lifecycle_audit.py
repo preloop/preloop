@@ -236,28 +236,37 @@ async def test_lifecycle_change_persists_actor_and_previous_state(
     )
     seen_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
-    def detail(*args: Any, **kwargs: Any) -> SimpleNamespace:
-        return SimpleNamespace(
-            agent=ManagedAgentSummary(
-                id=str(agent.id),
-                display_name=agent.display_name,
-                session_source_type=agent.session_source_type,
-                session_source_id=agent.session_source_id,
-                enrolled_via="runtime_session",
-                lifecycle_state=agent.lifecycle_state,
-                lifecycle_reason=agent.lifecycle_reason,
-                last_seen_at=seen_at,
-                total_requests=4,
-                successful_requests=3,
-                failed_requests=1,
-                estimated_cost=1.25,
-                cost_unpriced_requests=0,
-            )
-        )
+    def summary(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return ManagedAgentSummary(
+            id=str(agent.id),
+            display_name=agent.display_name,
+            session_source_type=agent.session_source_type,
+            session_source_id=agent.session_source_id,
+            enrolled_via="runtime_session",
+            lifecycle_state=agent.lifecycle_state,
+            lifecycle_reason=agent.lifecycle_reason,
+            last_seen_at=seen_at,
+            total_requests=4,
+            successful_requests=3,
+            failed_requests=1,
+            estimated_cost=1.25,
+            cost_unpriced_requests=0,
+        ).model_dump()
 
-    monkeypatch.setattr(endpoints, "_build_managed_agent_detail_response", detail)
-    monkeypatch.setattr(endpoints, "_agent_fact_allowed", lambda *a, **k: may_view_cost)
-    monkeypatch.setattr(endpoints, "own_work_user_id", lambda *a, **k: None)
+    monkeypatch.setattr(
+        endpoints.crud_managed_agent, "get_summary_for_account", summary
+    )
+    monkeypatch.setattr(
+        endpoints, "_enrich_managed_agent_summary", lambda *a, summary, **k: summary
+    )
+    from preloop.services import agent_visibility
+
+    monkeypatch.setattr(
+        agent_visibility,
+        "agent_fact_allowed",
+        lambda db, user, permission: permission != "view_cost" or may_view_cost,
+    )
+    monkeypatch.setattr(agent_visibility, "own_work_user_id", lambda *a, **k: None)
     events: list[Any] = []
     monkeypatch.setattr(endpoints, "emit_account_event", events.append)
     audit = MagicMock()

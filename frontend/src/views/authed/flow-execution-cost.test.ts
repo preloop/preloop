@@ -34,6 +34,10 @@ describe('execution cost access', () => {
   let refused: boolean;
   let refusedPath: string;
   let metrics: () => Promise<Response>;
+  let gateway: () => Promise<Response>;
+  let detail: () => Promise<Response>;
+  let lifecycle: () => Promise<Response>;
+  let treeWithheld: boolean;
   let profile: () => Promise<Response>;
   let element: FlowExecutionView | FlowExecutionsView;
 
@@ -62,6 +66,21 @@ describe('execution cost access', () => {
     evidence = async () => Response.json({}, { status: 404 });
     invalidateApiCaches();
     row = { ...run };
+    treeWithheld = false;
+    lifecycle = async () => Response.json({}, { status: 404 });
+    detail = async () => Response.json(row);
+    gateway = async () =>
+      Response.json({
+        logs: [
+          {
+            id: 'event',
+            timestamp: run.start_time,
+            execution_id: 'run',
+            type: 'model_gateway_call',
+            payload: { estimated_cost: 0.31, total_tokens: 110 },
+          },
+        ],
+      });
     profile = async () => Response.json({ permissions: full });
     metrics = async () =>
       Response.json({
@@ -71,6 +90,7 @@ describe('execution cost access', () => {
         token_usage: { total_tokens: 110 },
       });
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
+    sinon.stub(unifiedWebSocketManager, 'onStateChange').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const path = new URL(String(input), location.origin).pathname;
       reads.push(path);
@@ -81,10 +101,9 @@ describe('execution cost access', () => {
       if (path.endsWith('/users/me')) return profile();
       if (path.endsWith('/executions')) return Response.json([row]);
       if (path.endsWith('/executions/run'))
-        return refused
-          ? Response.json({}, { status: 403 })
-          : Response.json(row);
+        return refused ? Response.json({}, { status: 403 }) : detail();
       if (path.endsWith('/evidence-status')) return evidence();
+      if (path.endsWith('/lifecycle')) return lifecycle();
       if (path.endsWith('/flows/flow'))
         return Response.json({
           id: flowId,
@@ -95,7 +114,9 @@ describe('execution cost access', () => {
         return Response.json({
           execution_id: run.id,
           root_execution_id: run.id,
-          execution: run,
+          execution: treeWithheld
+            ? { ...run, cost_withheld: true, total_tokens: null }
+            : run,
           executions: [
             {
               ...run,
@@ -108,25 +129,14 @@ describe('execution cost access', () => {
           rollup: {
             total: 1,
             by_status: { STOPPED: 1 },
-            total_tokens: 110,
+            total_tokens: treeWithheld ? undefined : 110,
             total_estimated_cost: 0.36,
           },
         });
       if (path.endsWith('/metrics')) return metrics();
       if (path.endsWith('/flows/summary')) return Response.json([]);
       if (path.endsWith('/logs')) return Response.json({ logs });
-      if (path.endsWith('/gateway-events'))
-        return Response.json({
-          logs: [
-            {
-              id: 'event',
-              timestamp: run.start_time,
-              execution_id: 'run',
-              type: 'model_gateway_call',
-              payload: { estimated_cost: 0.31, total_tokens: 110 },
-            },
-          ],
-        });
+      if (path.endsWith('/gateway-events')) return gateway();
       return Response.json({}, { status: 404 });
     });
   });
@@ -153,14 +163,25 @@ describe('execution cost access', () => {
       element.executionId = 'run';
     }
     document.body.append(element);
-    await waitUntil(() =>
-      element.shadowRoot!.querySelector('[data-testid="resume-of-link"]')
+    await waitUntil(
+      () =>
+        !!element.shadowRoot!.querySelector('[data-testid="resume-of-link"]')
     );
     await element.updateComplete;
   }
 
   for (const list of [false, true]) {
     const name = list ? 'list' : 'detail';
+    it(`keeps the ${name} continuation link without inventing a missing count`, async () => {
+      session(full);
+      row.resume_totals = { estimated_cost: 0.68 };
+      await mount(list);
+      const line = element.shadowRoot!.querySelector(
+        '[data-testid="resume-line"]'
+      )!;
+      expect(line.textContent).to.include('$0.68');
+      expect(line.textContent).not.to.match(/·\s*0\s*·/);
+    });
     for (const withheld of [false, true]) {
       it(`keeps ${name} links without usage on ${withheld ? 'server refusal' : 'legacy priced rows'}`, async () => {
         session(withheld ? full : ['view_flows']);
@@ -186,6 +207,7 @@ describe('execution cost access', () => {
           );
           expect(event).to.exist;
           expect(event!.shadowRoot!.textContent).not.to.include('$0.31');
+          expect(event!.shadowRoot!.textContent).not.to.include('110 tokens');
           const tree = element.shadowRoot!.querySelector(
             'preloop-execution-tree'
           )!.shadowRoot!;
@@ -351,6 +373,246 @@ describe('execution cost access', () => {
         expect(text()).not.to.include('$0.42');
       }
     );
+  }
+
+  const split = { total_tokens: 110, input_tokens: 80, output_tokens: 30 };
+  const strip = (field: string): HTMLElement | null =>
+    element.shadowRoot!.querySelector(`[data-testid="strip-${field}"]`);
+
+  function expectWithdrawn(): void {
+    expect(strip('cost')).not.to.exist;
+    expect(strip('token-figures')).not.to.exist;
+    expect(strip('tokens')?.title ?? '').not.to.match(/\d/);
+    expect(strip('tools')?.textContent?.trim()).to.equal('3');
+    expect(text()).not.to.match(/\$0\.42|\$0\.68|220/);
+    expect(element.shadowRoot!.querySelector('[data-testid="resume-of-link"]'))
+      .to.exist;
+    const tree = element.shadowRoot!.querySelector(
+      'preloop-execution-tree'
+    )!.shadowRoot!;
+    expect(tree.textContent).to.include('Delegated');
+    expect(tree.textContent).not.to.match(/tokens|\$/);
+    for (const card of element.shadowRoot!.querySelectorAll(
+      'preloop-gateway-event'
+    )) {
+      expect(card.shadowRoot!.textContent).not.to.match(/\d+ tokens|\$/);
+    }
+  }
+
+  it('withdraws the mounted tree and strip on automatic lifecycle recovery', async () => {
+    session(full);
+    row = { ...run, status: 'RUNNING', end_time: null, token_usage: split };
+    let release!: (response: Response) => void;
+    lifecycle = () => new Promise((resolve) => (release = resolve));
+    await mount();
+    await waitUntil(() => !!release);
+    const tree = element.shadowRoot!.querySelector('preloop-execution-tree')!;
+    expect(tree.shadowRoot!.textContent).to.match(/110\s+tokens/);
+    expect(strip('tokens')?.title).to.include('80 input');
+    row = {
+      ...row,
+      estimated_cost: null,
+      total_tokens: null,
+      token_usage: null,
+      resume_totals: null,
+      cost_withheld: true,
+    };
+    release(Response.json({ execution_id: run.id, seq: 1, status: 'RUNNING' }));
+    await waitUntil(() => !strip('cost'));
+    expectWithdrawn();
+    expect(
+      element.shadowRoot!.querySelector('preloop-execution-tree')
+    ).to.equal(tree);
+    expect(reads.filter((path) => path.endsWith('/tree'))).to.have.length(1);
+    expect(
+      reads.filter((path) => path.endsWith('/executions/run'))
+    ).to.have.length(2);
+    expect(count()).to.equal(1);
+  });
+
+  it('honors a delayed refusal without rolling back newer status or accepting old usage', async () => {
+    session(full);
+    row.token_usage = split;
+    await mount();
+    const view = element as FlowExecutionView;
+    let release!: (response: Response) => void;
+    detail = () => new Promise((resolve) => (release = resolve));
+    const pending = view['refreshExecutionMetadata']();
+    await waitUntil(() => !!release);
+    view['handleWebSocketMessage']({
+      type: 'snapshot',
+      execution_id: run.id,
+      seq: 1,
+      status: 'FAILED',
+    });
+    release(
+      Response.json({
+        id: run.id,
+        flow_id: run.flow_id,
+        status: 'RUNNING',
+        cost_withheld: true,
+      })
+    );
+    await pending;
+    await view.updateComplete;
+    expect(view['execution']?.status).to.equal('FAILED');
+    expectWithdrawn();
+    detail = async () => Response.json(run);
+    await view['refreshExecutionMetadata']();
+    await view.updateComplete;
+    expectWithdrawn();
+  });
+
+  it('ignores a late gateway page from the previous read of the same run', async () => {
+    session(full);
+    const previous = gateway;
+    let release!: (response: Response) => void;
+    gateway = () => new Promise((resolve) => (release = resolve));
+    await mount();
+    await waitUntil(() => !!release);
+    row = { ...run, total_tokens: undefined, estimated_cost: undefined };
+    gateway = async () => Response.json({ logs: [] });
+    metrics = async () => Response.json({});
+    await (element as FlowExecutionView).fetchExecution();
+    release(await previous());
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(strip('tokens')?.title).not.to.match(/\d/);
+    expect(strip('cost')?.textContent).not.to.include('$0.31');
+    expect(strip('tools')?.textContent?.trim()).to.equal('3');
+  });
+
+  it('clears the previous strip when the same run returns unknown usage', async () => {
+    session(full);
+    row.token_usage = split;
+    await mount();
+    expect(strip('tokens')?.title).to.include('80 input');
+    expect(strip('cost')?.textContent).to.include('$0.42');
+    row = { ...run, total_tokens: null, estimated_cost: null };
+    gateway = async () => Response.json({ logs: [] });
+    metrics = async () => Response.json({}, { status: 503 });
+    await (element as FlowExecutionView).fetchExecution();
+    await element.updateComplete;
+    expect(strip('token-figures')).not.to.exist;
+    expect(strip('tokens')?.title).not.to.match(/\d/);
+    expect(strip('cost')?.textContent).not.to.include('$0.42');
+    expect(strip('tools')?.textContent?.trim()).to.equal('3');
+  });
+
+  it('updates the strip on an unpriced metadata refresh with no gateway totals', async () => {
+    session(full);
+    row.token_usage = split;
+    gateway = async () => Response.json({ logs: [] });
+    await mount();
+    expect(strip('cost')?.textContent).to.include('$0.42');
+    row = { ...run, total_tokens: 47, estimated_cost: null };
+    const view = element as FlowExecutionView;
+    await view['refreshExecutionMetadata']();
+    await view.updateComplete;
+    expect(strip('tokens')?.title).to.equal('47 tokens');
+    expect(strip('cost')?.textContent).to.include('Not priced');
+    row = { ...run, total_tokens: 0, estimated_cost: 0 };
+    await view['refreshExecutionMetadata']();
+    await view.updateComplete;
+    expect(strip('tokens')?.textContent?.trim()).to.equal('-');
+    expect(strip('cost')?.textContent).not.to.include('$0.42');
+  });
+
+  for (const status of [403, 404, 503]) {
+    it(`does not display the previous strip after a failed full read (${status})`, async () => {
+      session(full);
+      await mount();
+      detail = async () => Response.json({}, { status });
+      await (element as FlowExecutionView).fetchExecution();
+      await element.updateComplete;
+      expect(strip('cost')).not.to.exist;
+      expect(strip('tokens')).not.to.exist;
+      expect(text()).to.include(
+        status === 503
+          ? 'Failed to fetch flow execution'
+          : 'Your access changed.'
+      );
+      expect(count()).to.equal(1);
+    });
+  }
+
+  it('withholds even a reported count on a cost-only refusal', async () => {
+    session(full);
+    row.token_usage = split;
+    await mount();
+    row = { ...run, cost_withheld: true, total_tokens: 47 };
+    await (element as FlowExecutionView).fetchExecution();
+    await element.updateComplete;
+    expect(strip('tokens')).not.to.exist;
+    expect(strip('token-figures')).not.to.exist;
+    expect(strip('cost')).not.to.exist;
+    expect(text()).not.to.include('220');
+    expect(count()).to.equal(1);
+  });
+
+  for (const source of ['detail', 'metadata', 'tree', 'status', 'metrics']) {
+    it(`retires usage on ${source} refusal despite late metrics and old events`, async () => {
+      session(full);
+      row.token_usage = split;
+      let release!: (response: Response) => void;
+      metrics = () => new Promise((resolve) => (release = resolve));
+      await mount();
+      const view = element as FlowExecutionView;
+      const tree = view.shadowRoot!.querySelector('preloop-execution-tree')!;
+      await waitUntil(() => !!tree.shadowRoot!.querySelector('.totals'));
+      expect(strip('tokens')?.title).to.include('80 input');
+      expect(strip('cost')?.textContent).to.include('$0.42');
+      row = {
+        ...run,
+        cost_withheld: true,
+        total_tokens: null,
+        resume_totals: null,
+      };
+      if (source === 'detail') await view.fetchExecution();
+      if (source === 'metadata') await view['refreshExecutionMetadata']();
+      if (source === 'tree') {
+        treeWithheld = true;
+        await tree.load();
+      }
+      if (source === 'status') {
+        view['handleWebSocketMessage']({
+          type: 'status_update',
+          execution_id: run.id,
+          payload: { cost_withheld: true },
+        });
+      }
+      release(
+        source === 'metrics'
+          ? Response.json({}, { status: 403 })
+          : Response.json({
+              tool_calls: 3,
+              token_usage: split,
+              estimated_cost: 0.42,
+              has_pricing: true,
+            })
+      );
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      if (source === 'metrics') await waitUntil(() => !strip('cost'));
+      expectWithdrawn();
+      for (const type of [
+        'token_usage_update',
+        'model_gateway_call',
+        'budget_update',
+      ]) {
+        view['handleWebSocketMessage']({
+          type,
+          execution_id: run.id,
+          timestamp: run.end_time,
+          payload: {
+            total_tokens: 987,
+            estimated_cost: 1.23,
+            budget_used: 1.23,
+          },
+        });
+      }
+      await view.updateComplete;
+      expectWithdrawn();
+      expect(count()).to.equal(1);
+    });
   }
 
   it('does not turn a failed profile into unrestricted access', async () => {
