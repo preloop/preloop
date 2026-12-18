@@ -174,6 +174,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+// Match the feedback controller's snapshot only at the result root.
+function removeFeedbackCost(result: Record<string, unknown>): void {
+  const { continuation } = result;
+  if (
+    isRecord(continuation) &&
+    typeof continuation.estimated_cost === 'number' &&
+    typeof continuation.thread_id === 'string' &&
+    typeof continuation.state === 'string' &&
+    'stop_reason' in continuation &&
+    Number.isInteger(continuation.repair_turns) &&
+    Number.isInteger(continuation.max_turns) &&
+    Number.isInteger(continuation.pending_feedback) &&
+    'head_sha' in continuation &&
+    typeof continuation.expires_at === 'string'
+  ) {
+    const copy = { ...continuation };
+    delete copy.estimated_cost;
+    result.continuation = copy;
+  }
+}
+
 function withoutResultCost(value: unknown, field = ''): unknown {
   if (Array.isArray(value))
     return value.map((item) => withoutResultCost(item, field));
@@ -199,6 +220,7 @@ function withoutResultCost(value: unknown, field = ''): unknown {
       result[key] = withoutResultCost(item, key);
     }
   }
+  if (!field) removeFeedbackCost(result);
   if (
     !field &&
     result.schema === 'preloop.delivery_report/v1' &&
@@ -230,6 +252,7 @@ export function visibleDeliveryReport<
   if (withheld) copy.cost_withheld = true;
   if (row.report) {
     const report = { ...row.report };
+    removeFeedbackCost(report);
     removeReportCost(report);
     copy.report = report;
   }
