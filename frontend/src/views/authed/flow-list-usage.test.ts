@@ -9,8 +9,11 @@ import {
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleReader, setConsoleSession } from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
-import { type FlowsView } from './flows-view';
-import './flows-view';
+import {
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+} from '../../utils/console-snapshot';
+import { FlowsView } from './flows-view';
 
 const granted = ['view_flows', 'view_cost'];
 const viewer = ['view_flows'];
@@ -213,6 +216,91 @@ describe('Flow list usage', () => {
       );
     });
   }
+
+  for (const status of [200, 403]) {
+    it(`keeps the newer Classic ${status} after a late focus refresh`, async () => {
+      sinon.replace(FlowsView, 'summaryRefreshDelayMs', 0);
+      const view = await mount(false);
+      await waitUntil(() => view.rows[0]?.cost === 1.25);
+      const scope = await getConsoleSnapshotScope(viewer);
+      const saved = () =>
+        readConsoleSnapshot<{ rows: { execution_stats: { runs: number } }[] }>(
+          scope,
+          'flows-summary-v1:month'
+        );
+      let release!: (response: Response) => void;
+      page = () => new Promise((resolve) => (release = resolve));
+      window.dispatchEvent(new Event('focus'));
+      await waitUntil(() => !!release);
+      // Separate rolling windows, as on two returns to the tab.
+      await nextFrame();
+      page = async () =>
+        status === 403
+          ? reply({ detail: 'Access denied' }, status)
+          : reply([summary({ runs: 5, cost: null, token_usage: null })]);
+      window.dispatchEvent(new Event('focus'));
+      await waitUntil(() =>
+        status === 403 ? !view.rows.length : view.rows[0]?.runs === 5
+      );
+      release(reply([summary({ cost: 9, token_usage: usage })]));
+      await nextFrame();
+      expect(reads).to.have.length(3);
+      if (status === 403) {
+        expect(view.rows).to.be.empty;
+        expect(saved()).to.be.null;
+        expect(view.shadowRoot!.textContent).to.include(
+          'Access to flows is unavailable'
+        );
+      } else {
+        expect(view.rows[0].runs).to.equal(5);
+        expect(view.rows[0].cost).to.be.null;
+        expect(view.rows[0].tokenUsage).to.be.null;
+        expect(saved()?.rows[0].execution_stats.runs).to.equal(5);
+      }
+    });
+  }
+
+  it('does not share an identical Classic window across profiles', async () => {
+    sinon.useFakeTimers({ toFake: ['Date'] });
+    let release!: (response: Response) => void;
+    page = () => new Promise((resolve) => (release = resolve));
+    const original = await mount(false);
+    await waitUntil(() => !!release);
+    original.remove();
+    permissions = viewer;
+    invalidateUserProfileCache();
+    page = async () => reply({ detail: 'Access denied' }, 403);
+    const view = await mount(false);
+    release(reply([summary({ cost: 9, token_usage: usage })]));
+    await nextFrame();
+    expect(reads).to.have.length(2);
+    expect(view.rows).to.be.empty;
+    expect(view.shadowRoot!.textContent).to.include(
+      'Could not load your flows'
+    );
+  });
+
+  it('offers retry when a focus refresh overtakes a saved Classic list read and both fail', async () => {
+    sinon.replace(FlowsView, 'summaryRefreshDelayMs', 0);
+    const first = await mount(false);
+    await waitUntil(() => first.rows[0]?.cost === 1.25);
+    first.remove();
+    let release!: (response: Response) => void;
+    page = () => new Promise((resolve) => (release = resolve));
+    const view = await mount(false);
+    await waitUntil(() => !!release && view.rows[0]?.runs === 2);
+    page = async () => reply({}, 503);
+    window.dispatchEvent(new Event('focus'));
+    await waitUntil(() => reads.length === 3);
+    release(reply({}, 503));
+    await nextFrame();
+    expect(view.rows[0].runs).to.equal(2);
+    expect(view.rows[0].cost).to.be.null;
+    expect(view.shadowRoot!.textContent).to.include(
+      'Showing saved flows. Refresh failed.'
+    );
+    expect(view.shadowRoot!.textContent).to.include('Try again');
+  });
 
   it('does not save Classic usage or restore a held reply on a later grant', async () => {
     const view = await mount(false);

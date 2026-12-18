@@ -20,6 +20,7 @@ import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
+import { guard } from 'lit/directives/guard.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
 import { Router, type RouterCommands, type RouterLocation } from '../../router';
@@ -2579,12 +2580,14 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   }
 
   renderForm() {
+    // The form edits its own copy. A profile update must not reassign the
+    // same loaded definition over that draft.
     return repeat(
       this.flowReady ? [this._formInstanceId] : [],
       (instanceId) => instanceId,
       () => html`
         <preloop-flow-form
-          .flow=${this.flow}
+          .flow=${guard([this.flow], () => this.flow)}
           .loadFlows=${this.loadEditorFlows}
           .prefetchedAgents=${this.agentsLoaded ? this.longRunningAgents : null}
           @flow-submit=${(e: CustomEvent) => {
