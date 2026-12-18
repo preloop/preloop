@@ -538,6 +538,9 @@ type OnboardingInput =
  */
 type TrackedRead = OnboardingInput | 'models' | 'users';
 
+/** Budget limits require a policy read. Delivery reports have a separate input. */
+const BUDGET_GUIDE_STEPS = new Set(['setup-budget', 'fix-budget']);
+
 /** The permission each tracked read's endpoint requires. */
 const TRACKED_READ_PERMISSION: Record<TrackedRead, string> = {
   agents: 'view_agents',
@@ -780,6 +783,8 @@ export class DashboardView extends AuthedElement {
   @state() private ownerEmail = '';
 
   @state() private budgetPolicies: BudgetPolicy[] = [];
+  /** Only a successful read can establish that no limits are configured. */
+  @state() private budgetPoliciesReadable = false;
   /**
    * Fleet activity, Delivery and the period half of Compliance, for
    * `pulseRange`. Null while the range on screen has not answered.
@@ -2383,6 +2388,13 @@ export class DashboardView extends AuthedElement {
     });
   }
 
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    super.willUpdate(changed);
+    if (!this.canGuideBudgets) {
+      for (const id of BUDGET_GUIDE_STEPS) this.pinnedSteps.delete(id);
+    }
+  }
+
   protected updated(changed: Map<PropertyKey, unknown>): void {
     super.updated?.(changed);
     if (this.shadowRoot?.querySelector('next-steps-card')) {
@@ -2813,14 +2825,26 @@ export class DashboardView extends AuthedElement {
           : getFeatures().catch(() => null),
       ]);
 
-      const policies = await this.readOnboardingInput(
+      const policies = await this.readOnboardingInput<BudgetPolicy[] | null>(
         'budget',
         getBudgetPolicies(),
-        [] as BudgetPolicy[]
+        null
       );
 
+      // Keep the last answer on a transient refresh failure. A refusal
+      // invalidates it even if the profile still grants cost access.
       if (policies !== undefined) {
-        this.budgetPolicies = Array.isArray(policies) ? policies : [];
+        if (Array.isArray(policies)) {
+          this.budgetPolicies = policies;
+          this.budgetPoliciesReadable = true;
+        } else {
+          this.budgetPolicies = [];
+          this.budgetPoliciesReadable = false;
+          // With a grant but no answer, still hold the first checklist.
+          if (hasPermission(this.permissions, 'view_cost')) {
+            this.setInputAnswered('budget', false);
+          }
+        }
       }
       this.budgetAgents = budgetAgents.items || [];
     } finally {
@@ -2848,9 +2872,8 @@ export class DashboardView extends AuthedElement {
    * Read one onboarding input. A refusal for a reader without the
    * permission answers "nothing this reader can see" with `forbidden`; any
    * other failure answers nothing at all: the input is marked unanswered and
-   * `undefined` tells the caller to keep what it has. The API helpers throw
-   * without a status code, so a refusal is recognised by the reader's
-   * permissions once the profile has answered.
+   * `undefined` tells the caller to keep what it has. For helpers that omit
+   * the status code, use the permissions once the profile has answered.
    */
   private async readOnboardingInput<T>(
     input: TrackedRead,
@@ -4520,15 +4543,26 @@ export class DashboardView extends AuthedElement {
     };
   }
 
+  private get canGuideBudgets(): boolean {
+    return (
+      this.budgetPoliciesReadable &&
+      hasPermission(this.permissions, 'view_cost') &&
+      hasPermission(this.permissions, 'manage_budgets')
+    );
+  }
+
   /** Every applicable step, ranked, with this user's skips applied. */
   private get guideSteps(): ResolvedStep[] {
-    return retainPinnedSteps(
+    const steps = retainPinnedSteps(
       resolveGuideSteps(
         this.guideInputs,
         this.guidePreference?.skipped_steps ?? {}
       ),
       this.pinnedSteps
     );
+    return this.canGuideBudgets
+      ? steps
+      : steps.filter((step) => !BUDGET_GUIDE_STEPS.has(step.id));
   }
 
   /**
@@ -4559,7 +4593,8 @@ export class DashboardView extends AuthedElement {
 
   private openGuideTarget(target: GuideTarget): void {
     if (!('action' in target)) return;
-    if (target.action === 'open-budget-limits') this.showBudgetDialog = true;
+    if (target.action === 'open-budget-limits' && this.canGuideBudgets)
+      this.showBudgetDialog = true;
     if (target.action === 'open-invite') this.isInviteDialogOpen = true;
   }
 
