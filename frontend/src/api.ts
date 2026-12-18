@@ -6649,8 +6649,12 @@ export async function updateFlow(
   return response.json();
 }
 
-export async function deleteFlow(flowId: string) {
+export async function deleteFlow(
+  flowId: string,
+  request: Pick<AuthFetchOptions, 'isCurrent' | 'noReplay'> = {}
+) {
   const response = await fetchWithAuth(`${REST_API_PREFIX}/flows/${flowId}`, {
+    ...request,
     method: 'DELETE',
   });
   if (!response.ok) {
@@ -7203,11 +7207,13 @@ export async function getFlowExecutionGatewayEvent(
 
 export async function triggerFlowExecution(
   flowId: string,
-  triggerEventData?: Record<string, any>
+  triggerEventData?: Record<string, any>,
+  request: Pick<AuthFetchOptions, 'isCurrent' | 'noReplay'> = {}
 ): Promise<any> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/${flowId}/trigger`,
     {
+      ...request,
       method: 'POST',
       headers: triggerEventData
         ? { 'Content-Type': 'application/json' }
