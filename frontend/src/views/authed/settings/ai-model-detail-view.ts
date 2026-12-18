@@ -26,6 +26,7 @@ import {
   sameModelId,
 } from '../model-data';
 import { ModelActivity } from '../model-activity';
+import { ModelDetailSpend } from '../model-detail-spend';
 import '../model-history';
 import '../../../components/console-windowed-list';
 import '@shoelace-style/shoelace/dist/components/divider/divider.js';
@@ -214,6 +215,38 @@ export function pinsUpstreamProvider(routing: unknown): boolean {
   );
 }
 
+// The New cache keeps the counters, never a placeholder monetary value.
+type UsageDay = Omit<GatewayUsageByDay, 'estimated_cost'> & {
+  estimated_cost?: number | null;
+};
+type UsageSummary = Omit<
+  AIModelGatewayUsageSummaryResponse,
+  'estimated_cost' | 'requests_by_day'
+> & {
+  estimated_cost?: number | null;
+  requests_by_day: UsageDay[];
+};
+type RecentRequest = Pick<
+  GatewayUsageSearchResultItem,
+  | 'flow_name'
+  | 'endpoint'
+  | 'outcome'
+  | 'timestamp'
+  | 'unpriced'
+  | 'flow_execution_id'
+  | 'runtime_session_id'
+>;
+type RecentSession = Pick<
+  RuntimeSessionSummary,
+  | 'id'
+  | 'agent_id'
+  | 'agent_name'
+  | 'agent_href'
+  | 'flow_id'
+  | 'flow_name'
+  | 'flow_href'
+> & { name: string };
+
 @customElement('ai-model-detail-view')
 export class AIModelDetailView extends LitElement {
   private readonly sessionCosts = new SessionCostAccess(this);
@@ -226,17 +259,7 @@ export class AIModelDetailView extends LitElement {
   private model: AIModel | null = null;
 
   @state()
-  private summary: AIModelGatewayUsageSummaryResponse | null = null;
-  @state() private spendWithheld = true;
-  private unsubscribeModelUsage?: () => void;
-
-  private resetModelUsage(): void {
-    ++this.loadGeneration;
-    ++this.interactionsRequestId;
-    this.spendWithheld = true;
-    this.summary = null;
-    this.interactions = null;
-  }
+  private summary: UsageSummary | null = null;
 
   /**
    * Failures this account has acknowledged, read with the same call the
@@ -1001,6 +1024,9 @@ export class AIModelDetailView extends LitElement {
   @state() private denied = false;
   private activity?: ModelActivity;
   private requests?: ModelActivity;
+  private detailSpend?: ModelDetailSpend;
+  @state() private recentRequests: RecentRequest[] = [];
+  @state() private recentSessions: RecentSession[] = [];
   private controller?: AbortController;
   private release?: () => void;
   private unsubscribePreferences?: () => void;
@@ -1018,6 +1044,11 @@ export class AIModelDetailView extends LitElement {
     this.activity?.disconnect();
     this.requests?.disconnect();
     this.activity = this.requests = undefined;
+    this.detailSpend = undefined;
+    this.recentRequests = [];
+    this.recentSessions = [];
+    clearTimeout(this.interactionSearchDebounce);
+    this.interactionSearchDebounce = undefined;
     this.model =
       this.summary =
       this.pricing =
@@ -1073,7 +1104,8 @@ export class AIModelDetailView extends LitElement {
         this.selectedRange,
         dates,
         sessions ? '' : this.interactionQuery.trim(),
-        () => this.requestUpdate()
+        () => this.requestUpdate(),
+        this.detailSpend
       );
     if (this.allowed('view_runtime_sessions')) this.activity = list(true);
     if (this.allowed('view_others_work')) this.requests = list(false);
@@ -1097,7 +1129,7 @@ export class AIModelDetailView extends LitElement {
     return model;
   }
 
-  /** Cache only the title, prices and aggregate usage. Credentials stay on the page. */
+  /** Cache only the title, tariffs and counters. No spend or captured text. */
   private async loadDetail(): Promise<void> {
     const cache = currentConsoleSession()?.cache;
     if (!cache || !this.allowed('view_ai_models')) {
@@ -1108,6 +1140,9 @@ export class AIModelDetailView extends LitElement {
     const generation = ++this.loadGeneration;
     const current = () => generation === this.loadGeneration && !cache.disposed;
     this.controller?.abort();
+    const spend = new ModelDetailSpend(cache, () => this.requestUpdate());
+    this.detailSpend = spend;
+    this.showActivity();
     this.controller = new AbortController();
     const signal = this.controller.signal;
     this.lastLoadStartedAt = Date.now();
@@ -1146,13 +1181,53 @@ export class AIModelDetailView extends LitElement {
     if (price.hit && sameModelId(price.hit.value.ai_model_id, id))
       this.pricing = price.hit.value;
     const summary = cache.read(
-      { resource: 'model.usage', filters: { id }, range: this.selectedRange },
+      {
+        resource: 'model.usage',
+        filters: { id, projection: 2 },
+        range: this.selectedRange,
+      },
       async (s) => {
         const value = await readModel<AIModelGatewayUsageSummaryResponse>(
           path + '/summary?' + params,
           s
         );
-        return { ...value, usage_by_session: [] };
+        s.throwIfAborted();
+        spend.observe(value, [
+          ...value.requests_by_day,
+          ...(value.usage_by_session ?? []),
+        ]);
+        const snapshot: UsageSummary = {
+          ai_model_id: value.ai_model_id,
+          model_name: value.model_name,
+          provider_name: value.provider_name,
+          model_identifier: value.model_identifier,
+          period_start: value.period_start,
+          period_end: value.period_end,
+          total_requests: value.total_requests,
+          successful_requests: value.successful_requests,
+          failed_requests: value.failed_requests,
+          failed_requests_since: value.failed_requests_since,
+          last_failure_at: value.last_failure_at,
+          last_failure_alias: value.last_failure_alias,
+          alias_failures: value.alias_failures,
+          token_usage: value.token_usage,
+          unpriced_requests: value.unpriced_requests,
+          review_runs: value.review_runs,
+          usage_by_session: [],
+          requests_by_day: value.requests_by_day.map((day) => {
+            const counters = {
+              date: day.date,
+              request_count: day.request_count,
+              total_tokens: day.total_tokens,
+            };
+            spend.record(counters, day, value);
+            return counters;
+          }),
+        };
+        // The failure-count refresh replaces the summary object but has no
+        // review data. Bind period amounts to this load of the detail view.
+        spend.record(this, value, value);
+        return snapshot;
       },
       signal
     );
@@ -1175,7 +1250,6 @@ export class AIModelDetailView extends LitElement {
         }
         if (!current()) return;
         this.loading = false;
-        this.showActivity();
         void this.loadUsedBy(id);
         void this.loadOwnerFlowUse(id);
       })
@@ -1246,12 +1320,26 @@ export class AIModelDetailView extends LitElement {
         this.dismissalsSupported = d !== DISMISSALS_UNSUPPORTED;
         this.dismissals = d === DISMISSALS_UNSUPPORTED ? [] : d;
       });
-    this.interactions = null;
-    this.sessions = null;
+    this.recentRequests = [];
+    this.recentSessions = [];
     if (this.allowed('view_others_work'))
       void getAIModelGatewayUsageSearch(id, { ...dates, limit: 3 })
         .then((r) => {
-          if (current()) this.interactions = r;
+          if (!current()) return;
+          spend.observe(r, r.items);
+          this.recentRequests = r.items.slice(0, 3).map((row) => {
+            const item = {
+              flow_name: row.flow_name,
+              endpoint: row.endpoint,
+              outcome: row.outcome,
+              timestamp: row.timestamp,
+              unpriced: row.unpriced,
+              flow_execution_id: row.flow_execution_id,
+              runtime_session_id: row.runtime_session_id,
+            };
+            spend.record(item, row, r);
+            return item;
+          });
         })
         .catch(() => {
           if (current())
@@ -1260,7 +1348,18 @@ export class AIModelDetailView extends LitElement {
     if (this.allowed('view_runtime_sessions'))
       void getAIModelRuntimeSessions(id, { ...dates, limit: 10, status: 'all' })
         .then((r) => {
-          if (current()) this.sessions = r;
+          if (!current()) return;
+          spend.observe(r, r.items);
+          this.recentSessions = r.items.map((row) => ({
+            id: row.id,
+            name: sessionTitle(row),
+            agent_id: row.agent_id,
+            agent_name: row.agent_name,
+            agent_href: row.agent_href,
+            flow_id: row.flow_id,
+            flow_name: row.flow_name,
+            flow_href: row.flow_href,
+          }));
         })
         .catch(() => {
           if (current()) this.sessionsError = 'Recent sessions unavailable.';
@@ -1327,6 +1426,7 @@ export class AIModelDetailView extends LitElement {
               html`<div class="line">
                 <model-price-history
                   .since=${this.repriceSince}
+                  .hideCost=${this.detailSpend?.withheld ?? true}
                   @history-updated=${() => {
                     this.invalidate();
                     void this.loadData();
@@ -1348,7 +1448,12 @@ export class AIModelDetailView extends LitElement {
       : s?.successful_requests
         ? 'Healthy'
         : 'Unverified';
-    const review = s?.cost_per_review;
+    const amount = s && this.detailSpend?.get(this)?.review;
+    const review = this.detailSpend?.withheld
+      ? 'Withheld'
+      : amount == null
+        ? 'Unknown'
+        : formatUsdExact(amount);
     const check = new URLSearchParams(location.search).has('check');
     const budget =
       '/console/spend/budgets?subject_type=ai_model&subject_id=' +
@@ -1435,7 +1540,7 @@ export class AIModelDetailView extends LitElement {
                         ${s?.review_runs == null ? 'Review totals unavailable' : s.review_runs + (s.review_runs === 1 ? ' review run' : ' review runs') + ' in this period'}
                       </div>
                     </div>
-                    ${review == null ? 'Unknown' : formatUsdExact(review)}
+                    ${review}
                   </div>
                   ${s?.unpriced_requests ? html`<div class="line">${formatCount(s.unpriced_requests)} unpriced requests excluded from estimates.</div>` : nothing}
                   <div class="panel">${this.renderSummarySection()}</div>
@@ -1479,8 +1584,7 @@ export class AIModelDetailView extends LitElement {
                                   <div class="muted">
                                     ${s.review_runs}
                                     ${s.review_runs === 1 ? 'review' : 'reviews'}
-                                    ·
-                                    ${review == null ? 'Unknown' : formatUsdExact(review)}
+                                    · ${review}
                                   </div>
                                 </div>
                                 <a href=${this.tabLink('usage')}
@@ -1489,7 +1593,7 @@ export class AIModelDetailView extends LitElement {
                               </div>`
                             : nothing
                         }
-                        ${this.interactions?.items.slice(0, 3).map(
+                        ${this.recentRequests.map(
                           (item) =>
                             html`<div class="line">
                               <div>
@@ -1497,7 +1601,7 @@ export class AIModelDetailView extends LitElement {
                                 <div class="muted">
                                   ${item.outcome === 'error' ? 'Failed' : 'Succeeded'}
                                   · ${this.formatDateTime(item.timestamp)} ·
-                                  ${item.unpriced ? 'Unpriced' : formatUsd(item.estimated_cost) + ' est.'}
+                                  ${this.detailSpend?.label(item, item.unpriced)}
                                 </div>
                               </div>
                               <a
@@ -1506,12 +1610,10 @@ export class AIModelDetailView extends LitElement {
                               >
                             </div>`
                         )}
-                        ${this.sessions?.items.slice(0, 2).map(
+                        ${this.recentSessions.slice(0, 2).map(
                           (row) =>
                             html`<div class="line">
-                              <a href=${sessionHref(row.id)}
-                                >${sessionTitle(row)}</a
-                              >
+                              <a href=${sessionHref(row.id)}>${row.name}</a>
                               <a
                                 href=${sessionHref(row.id)}
                                 @click=${(e: MouseEvent) => openSessionWindow(e, currentConsoleSession()!.cache.scope.account, row.id)}
@@ -1519,7 +1621,7 @@ export class AIModelDetailView extends LitElement {
                               >
                             </div>`
                         )}
-                        ${!s?.review_runs && !this.sessions?.items.length && !this.interactions?.items.length ? html`<div class="line muted">${this.sessionsError || this.interactionsError || 'No visible cases in this period.'}</div>` : nothing}
+                        ${!s?.review_runs && !this.recentSessions.length && !this.recentRequests.length ? html`<div class="line muted">${this.sessionsError || this.interactionsError || 'No visible cases in this period.'}</div>` : nothing}
                       </section>
                       <section class="sheet">
                         <details>
@@ -1678,7 +1780,7 @@ export class AIModelDetailView extends LitElement {
       return true;
     }
     return (
-      this.sessions?.items?.some(
+      this.visibleSessions?.some(
         (session) => session.id === runtimeSessionId
       ) ?? false
     );
@@ -1932,6 +2034,8 @@ export class AIModelDetailView extends LitElement {
     // nothing rather than guessing.
     if (!this.pricing) return 0;
     if (this.pricing.source === 'none') return requests;
+    // A missing spend decision says nothing about price coverage.
+    if (this.redesigned) return 0;
     const price = this.pricing.price || {};
     const priced = [
       price.input_per_1m,
@@ -1952,6 +2056,7 @@ export class AIModelDetailView extends LitElement {
    * usual load keeps the requests it already made.
    */
   private async loadFailuresSinceMarker(): Promise<void> {
+    const spend = this.detailSpend;
     const state = this.attentionState;
     if (!this.modelId || state.status !== 'failing' || !state.markerFailureAt) {
       return;
@@ -1962,14 +2067,8 @@ export class AIModelDetailView extends LitElement {
         ...this.buildSummaryParams(),
         failedSince: state.markerFailureAt,
       });
-      if (generation !== this.loadGeneration) return;
-      if (
-        modelSpendRefused(split, [
-          ...(split.requests_by_day ?? []),
-          ...(split.usage_by_session ?? []),
-        ])
-      )
-        this.spendWithheld = true;
+      if (spend !== this.detailSpend) return;
+      spend?.observe(split, split.requests_by_day);
       if (typeof split.failed_requests_since === 'number' && this.summary) {
         this.summary = {
           ...this.summary,
@@ -2075,6 +2174,11 @@ export class AIModelDetailView extends LitElement {
     }
   }
 
+  private get visibleSessions():
+    readonly (RecentSession | RuntimeSessionSummary)[] | undefined {
+    return this.redesigned ? this.recentSessions : this.sessions?.items;
+  }
+
   /**
    * Agents and flows seen calling this model in the loaded sessions that are
    * not configured to use it. Traffic is evidence of use, not of
@@ -2103,7 +2207,7 @@ export class AIModelDetailView extends LitElement {
       if (!configured.has(key) && !seen.has(key))
         seen.set(key, { key, kind, name, href });
     };
-    for (const session of this.sessions?.items || []) {
+    for (const session of this.visibleSessions || []) {
       if (session.agent_id)
         add(
           `agent:${session.agent_id}`,
@@ -2125,7 +2229,7 @@ export class AIModelDetailView extends LitElement {
   }
 
   private observedCaption(): string {
-    const count = this.sessions?.items.length ?? 0;
+    const count = this.visibleSessions?.length ?? 0;
     const sessions =
       count === 1
         ? 'the most recent session'
@@ -3516,9 +3620,15 @@ export class AIModelDetailView extends LitElement {
     return `${days} days · ${this.formatDate(this.summary.period_start)} to ${this.formatDate(this.summary.period_end)}`;
   }
 
-  private renderDailyUsage(
-    days: AIModelGatewayUsageSummaryResponse['requests_by_day']
-  ) {
+  private usageAmount(day?: UsageDay): string | ReturnType<typeof html> {
+    const amount = this.detailSpend?.get(day ?? this)?.amount;
+    if (this.detailSpend?.withheld) return 'Withheld';
+    return amount == null
+      ? 'Unknown'
+      : html`<span title=${formatUsdExact(amount)}>${formatUsd(amount)}</span>`;
+  }
+
+  private renderDailyUsage(days: UsageDay[]) {
     if (days.length === 0) {
       return html`
         <div class="empty-state">
@@ -3546,7 +3656,7 @@ export class AIModelDetailView extends LitElement {
                 ${this.formatNumber(day.request_count)} req
               </div>
               <div class="cell-numeric">
-                ${renderModelSpend(day.estimated_cost, this.spendWithheld)}
+                ${this.redesigned ? this.usageAmount(day) : html`<span title=${formatUsdExact(day.estimated_cost)}>${formatUsd(day.estimated_cost)}</span>`}
               </div>
             </div>
           `
@@ -4051,10 +4161,8 @@ export class AIModelDetailView extends LitElement {
           )}
           ${this.renderStat(
             '$ est.',
-            this.redesigned &&
-              this.summary.unpriced_requests &&
-              this.summary.unpriced_requests === this.summary.total_requests
-              ? 'Unknown'
+            this.redesigned
+              ? this.usageAmount()
               : html`<span title=${formatUsdExact(this.summary.estimated_cost)}
                   >${formatUsd(this.summary.estimated_cost)}</span
                 >`,
