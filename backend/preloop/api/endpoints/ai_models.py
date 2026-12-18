@@ -25,6 +25,7 @@ from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.utils.audit import log_config_change
 from preloop.models import models
 from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
+from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud import (
     crud_account,
     crud_flow,
@@ -255,6 +256,18 @@ def _can_view_model_cost(db: Session, user: models.User) -> bool:
     return (
         has_permission(user, "view_cost", db)
         and authorize(context, "view_cost").allowed
+    )
+
+
+def _model_session_scope(db: Session, user: models.User) -> ModelSessionScope:
+    """Resolve linked session access independently of model totals and spend."""
+    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    allowed = (
+        has_permission(user, "view_runtime_sessions", db)
+        and authorize(context, "view_runtime_sessions").allowed
+    )
+    return ModelSessionScope(
+        allowed=allowed, owner_user_id=own_work_user_id(db, user) if allowed else None
     )
 
 
@@ -984,6 +997,7 @@ def get_ai_model_usage_summary(
     return ModelGatewayUsageService(db).get_ai_model_summary(
         ai_model=db_model,
         can_view_cost=can_view_cost,
+        session_scope=_model_session_scope(db, current_user),
         account_id=current_user.account_id,
         start_date=start_date,
         end_date=end_date,
@@ -1088,6 +1102,7 @@ def list_ai_model_interactions(
     page = ModelGatewayUsageService(db).search_account_interactions(
         account=account,
         model_cost_visible=can_view_cost,
+        session_scope=_model_session_scope(db, current_user),
         query=query,
         start_date=start_date,
         end_date=end_date,
