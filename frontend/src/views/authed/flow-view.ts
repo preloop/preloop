@@ -127,6 +127,7 @@ import {
 } from '../../flow-edit-api';
 import {
   readStatus,
+  sameScope,
   SectionRefused,
   type ConsoleReadCache,
 } from '../../console-read-cache';
@@ -269,6 +270,15 @@ const TERMINAL_EXECUTION_STATUSES = new Set([
   'SKIPPED',
 ]);
 
+interface DraftCheck {
+  previous: ConsoleReadCache;
+  enabled: boolean;
+  generation: number;
+  discard: () => void;
+  waiting: boolean;
+  successor?: ConsoleReadCache | null;
+}
+
 @customElement('flow-view')
 export class FlowView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -297,6 +307,11 @@ export class FlowView extends LitElement {
     this.isEditing = nextIsEditing;
 
     if (this.initialized && changed) {
+      if (this.checkingDraft) {
+        this.checkingDraft.discard();
+        this.requestUpdate();
+        return;
+      }
       void this.loadFlowData();
     } else {
       this.requestUpdate();
@@ -314,6 +329,9 @@ export class FlowView extends LitElement {
          (styles/console-styles.css, "The page box"). */
         :host {
           display: block;
+        }
+        :host([inert]) {
+          visibility: hidden;
         }
         /* Named for a screen reader where a heading already says what it is. */
         .sr-label::part(form-control-label) {
@@ -671,14 +689,34 @@ export class FlowView extends LitElement {
   }
 
   protected willUpdate(): void {
-    const scope = currentConsoleSession()?.cache;
+    if (!this.isConnected) return;
+    const session = currentConsoleSession();
+    const scope = session?.cache;
+    const draft = this.checkingDraft;
+    if (draft) {
+      if (draft.waiting) return;
+      this.checkingDraft = undefined;
+      this.inert = false;
+      if (
+        draft.generation === this.flowLoadGeneration &&
+        (!session ||
+          session.enabled !== draft.enabled ||
+          (draft.successor !== undefined && scope !== draft.successor) ||
+          !this.keepDraft(draft.previous, !!draft.successor))
+      )
+        draft.discard();
+    }
     if (scope && this.costScope !== scope) {
       // Disposal clears the Classic verification profile along with its draft.
       // The resulting access error still needs a read in the replacement scope.
       const replaced =
         this.costScope?.disposed &&
         (this.sessionBoundFlow || this.loadProblem === 'no-access');
-      if (replaced) {
+      if (
+        replaced &&
+        hasPermission(session.permissions, 'view_flows') &&
+        (!this.isEditing || hasPermission(session.permissions, 'edit_flows'))
+      ) {
         this.permissionsKnown = false;
         this.readPermissions();
         void this.loadFlowData();
@@ -687,7 +725,8 @@ export class FlowView extends LitElement {
       this.costScope = scope;
       this.removeCostListener = scope.onDispose(() => {
         this.withdrawCost();
-        if (this.sessionBoundFlow) {
+        if (!this.sessionBoundFlow) return;
+        const discard = () => {
           this.flowLoadGeneration++;
           this.verificationRead = undefined;
           this.verificationReceipt = undefined;
@@ -720,10 +759,95 @@ export class FlowView extends LitElement {
           this.loadError = 'This flow is outside your access.';
           this.accessibilityStatus.announce(this.loadError);
           this.flowReady = this.permissionsKnown = true;
-        }
+        };
+        if (
+          !this.inert &&
+          this.isEditing &&
+          this.canEditFlows &&
+          this.flowReady &&
+          this.verificationRead?.confirmed &&
+          this.editStep !== 3 &&
+          !this.editSaving
+        ) {
+          // The shell publishes the new scope just after disposal. Keep
+          // only an unfinished form, never a pending review or save.
+          if (this.editStep === 2) {
+            this.editRead?.abort();
+            this.editReview = null;
+            this.editBusy = false;
+            this.editStep = 1;
+          }
+          this.inert = true;
+          const draft: DraftCheck = {
+            previous: scope,
+            enabled: session.enabled,
+            generation: this.flowLoadGeneration,
+            discard,
+            waiting: !!scope.permissionCheck,
+          };
+          this.checkingDraft = draft;
+          void scope.permissionCheck?.then((successor) => {
+            if (this.checkingDraft !== draft) return;
+            draft.waiting = false;
+            draft.successor = successor ?? null;
+            this.requestUpdate();
+          });
+        } else discard();
       });
     }
   }
+
+  private checkingDraft?: DraftCheck;
+
+  /** Follow only a verified cost change or its navigation recheck. */
+  private keepDraft(previous: ConsoleReadCache, rechecked: boolean): boolean {
+    const next = currentConsoleSession();
+    const profile = currentUserProfile();
+    const read = this.verificationRead;
+    const before = read?.reader;
+    const grants = (permissions: string[]) =>
+      JSON.stringify(permissions.filter((p) => p !== 'view_cost').sort());
+    const scope = previous.scope;
+    if (
+      next &&
+      next.enabled === isNewConsole() &&
+      sameScope(scope, {
+        ...next.cache.scope,
+        accessRevision: scope.accessRevision,
+      }) &&
+      read?.confirmed &&
+      read.cache === previous &&
+      read.id === this.flowId &&
+      this.flow.id === read.id &&
+      this.flow.account_id === scope.account &&
+      !!this.flowLogin &&
+      this.flowLogin === getConsoleReaderIdentity() &&
+      profile &&
+      matchesConsoleReader(profile) &&
+      before?.permissions &&
+      before.id === profile.id &&
+      before.account_id === profile.account_id &&
+      (before.person_id ?? before.id) === (profile.person_id ?? profile.id) &&
+      profile.permissions &&
+      before.is_superuser === profile.is_superuser &&
+      before.is_account_owner === profile.is_account_owner &&
+      JSON.stringify(before.team_ids) === JSON.stringify(profile.team_ids) &&
+      profile.permissions.includes('view_flows') &&
+      profile.permissions.includes('edit_flows') &&
+      (rechecked ||
+        before.permissions.includes('view_cost') !==
+          profile.permissions.includes('view_cost')) &&
+      grants(before.permissions) === grants(profile.permissions) &&
+      next.permissions === profile.permissions
+    ) {
+      read.cache = next.cache;
+      read.reader = profile;
+      this.costScope = undefined;
+      return true;
+    }
+    return false;
+  }
+
   @state() private editChanged = false;
 
   /** The caller's rights are read; until then the primary keeps its place. */
@@ -846,6 +970,7 @@ export class FlowView extends LitElement {
     this.stopReset?.();
     this.costRevision++;
     this.removeCostListener?.();
+    this.removeCostListener = undefined;
     this.caseScroller?.removeEventListener('scroll', this.measureCases);
     window.removeEventListener('scroll', this.measureCases);
     this.caseResize?.disconnect();
@@ -853,6 +978,16 @@ export class FlowView extends LitElement {
     this.headingAnnounced = false;
     if (this.consolePage && document.title === this.flowDocumentTitle)
       document.title = pageTitle('Console');
+    if (this.checkingDraft) {
+      this.checkingDraft = undefined;
+      this.inert = false;
+    }
+    if (this.isEditing) {
+      this.initialized = false;
+      this.flowReady = false;
+      this.resetEdit();
+      this.flow = { name: '', agent_type: 'codex' };
+    }
     this.costScope = undefined;
     this.verificationRead = undefined;
     this.verificationReceipt = undefined;
@@ -4572,6 +4707,11 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           @flow-submit=${(e: CustomEvent) => {
             // Hand the save back so the form's button stays busy until the
             // request settles; a double click must not create two flows.
+            if (
+              !this.isConnected ||
+              e.target !== this.renderRoot.querySelector('preloop-flow-form')
+            )
+              return;
             const save = this.saveFlowFromForm(e);
             e.detail.waitUntil?.(save);
           }}
@@ -4586,6 +4726,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   }
 
   private async saveFlowFromForm(e: CustomEvent): Promise<void> {
+    if (this.checkingDraft || this.costScope?.disposed) return;
     if (this.consolePage && !this.isNew) {
       // New console: fields, then a review of what the save changes, then
       // the save itself (renderConsoleEdit). The form stays mounted, so
@@ -4593,6 +4734,9 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       this.reviewEdit(e);
       return;
     }
+    if (this.editSaving) return;
+    const generation = this.flowLoadGeneration;
+    if (!this.isNew) this.editSaving = true;
     const payload = e.detail.flow;
     // Read the form now: once dispatch ends, a target inside this view's
     // shadow root is cleared, so a later server error had nowhere to go.
@@ -4618,6 +4762,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
         await updateFlow(this.flowId!, payload, {
           revision: this.flow?.revision,
         });
+        if (generation !== this.flowLoadGeneration) return;
         if (e.detail.markSaved) e.detail.markSaved();
         Router.go(`/console/flows/${this.flowId}`);
       }
@@ -4627,6 +4772,8 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
         form.formError =
           error?.message || 'Failed to save flow. Please try again.';
       }
+    } finally {
+      if (generation === this.flowLoadGeneration) this.editSaving = false;
     }
   }
 

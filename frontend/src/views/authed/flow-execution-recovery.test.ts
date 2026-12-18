@@ -8,7 +8,10 @@ import {
 } from '../../api';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { ConsoleReadCache } from '../../console-read-cache';
-import { setConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  setConsoleSession,
+} from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
   isNewConsole,
@@ -908,6 +911,108 @@ describe('Review recovery', () => {
     await enter();
     expect(view.shadowRoot!.querySelector('work-case')?.heading).to.be.ok;
   }
+
+  /** Retire the frame and hold its navigation permission check. */
+  function retire(): () => Promise<void> {
+    const previous = currentConsoleSession()!.cache;
+    let finish!: (cache: ConsoleReadCache) => void;
+    previous.permissionCheck = new Promise((resolve) => (finish = resolve));
+    setConsoleSession(null);
+    invalidateUserProfileCache();
+    return async () => {
+      const profile = await getUserProfile();
+      permissions = profile.permissions ?? null;
+      publish('scope');
+      finish(currentConsoleSession()!.cache);
+      await view.updateComplete;
+    };
+  }
+
+  it('keeps an interrupted recovery private and never resends it after rechecking', async () => {
+    await enterCase();
+    await submit();
+    const release = await holdDetail();
+    const finish = retire();
+    reply(Response.json(child));
+    await settled();
+    expect(recover()).not.to.exist;
+    await finish();
+    await waitUntil(() => !!view.shadowRoot!.querySelector('.recovery-notice'));
+    await release({ native_review_recoverable: true });
+    const warning = view.shadowRoot!.querySelector('.recovery-notice')!;
+    expect(warning.textContent).to.include('request was sent');
+    expect(warning.querySelector('a')?.pathname).to.equal('/console/runs');
+    expect(recover()).not.to.exist;
+    expect(checkAccess()).not.to.exist;
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  for (const change of ['login', 'visit', 'read grant']) {
+    it(`cannot restore the old run after a changed ${change} during recheck`, async () => {
+      await enterCase();
+      const finish = retire();
+      const read = sinon.spy(view, 'fetchExecution');
+      if (change === 'login')
+        localStorage.setItem('accessToken', 'other-reader');
+      if (change === 'visit') {
+        view.onBeforeEnter({ params: { executionId: 'run-b' } });
+        view.onBeforeEnter({ params: { executionId: 'run-a' } });
+      }
+      if (change === 'read grant') permissions = [];
+      await finish();
+      await view.updateComplete;
+      expect(read.callCount).to.equal(0);
+      expect(recover()).not.to.exist;
+      expect(view.shadowRoot!.querySelector('work-case[heading]')).not.to.exist;
+    });
+  }
+
+  it('drops the renewed detail if a login changes before its storage event', async () => {
+    await enterCase();
+    const finish = retire();
+    const held = deferRead();
+    nextDetail = held.pending;
+    const read = sinon.spy(view, 'fetchExecution');
+    await finish();
+    await waitUntil(() => !nextDetail);
+    localStorage.setItem('accessToken', 'other-reader');
+    held.resolve(
+      Response.json({
+        id: 'run-a',
+        flow_id: 'flow',
+        status,
+        native_review_recoverable: true,
+      })
+    );
+    await read.lastCall.returnValue;
+    await view.updateComplete;
+    expect(view.shadowRoot!.querySelector('work-case[heading]')).not.to.exist;
+    expect(view['execution']).to.equal(null);
+    expect(read.callCount).to.equal(1);
+  });
+
+  it('checks the flow of a renewed detail and ignores a retired response', async () => {
+    await enterCase();
+    const release = await holdDetail();
+    const finish = retire();
+    nextDetail = Promise.resolve(
+      Response.json({
+        id: 'run-a',
+        flow_id: 'other-flow',
+        status,
+        native_review_recoverable: true,
+      })
+    );
+    await finish();
+    await waitUntil(() => !nextDetail);
+    await release();
+    await waitUntil(
+      () => !!view.shadowRoot!.querySelector('work-case[error]:not([error=""])')
+    );
+    expect(recover()).not.to.exist;
+    expect(requests).to.be.empty;
+  });
 
   const alertText = () => document.querySelector('sl-alert')?.textContent ?? '';
   const notice = () => checkAccess()?.closest('sl-alert')?.textContent ?? '';

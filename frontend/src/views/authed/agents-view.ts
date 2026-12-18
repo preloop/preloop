@@ -56,6 +56,8 @@ import { formatUsd, formatUsdExact } from '../../utils/money';
 import {
   agentSpendOf,
   agentSpendSortValue,
+  hasLegacyZero,
+  spendWords,
   withholdAgentCost,
   withholdFlowCost,
   type AgentSpend,
@@ -1933,6 +1935,7 @@ export class AgentsView extends LitElement {
     return (
       this.costVisible() &&
       agentUsageRead(agent) &&
+      !hasLegacyZero(agent) &&
       agent.cost_unpriced_requests !== null &&
       !agent.cost_unpriced_requests &&
       agent.cost_withheld !== true &&
@@ -1989,6 +1992,7 @@ export class AgentsView extends LitElement {
       if (
         !agentUsageRead(agent) ||
         agent.cost_withheld ||
+        hasLegacyZero(agent) ||
         (agent.cost_unpriced_requests !== undefined &&
           agent.cost_unpriced_requests !== 0) ||
         agent.estimated_cost == null
@@ -4069,6 +4073,16 @@ export class AgentsView extends LitElement {
    * figure this reader may not see. Never a stand-in $0.00.
    */
   private renderSpend(spend: AgentSpend, isFlow = false) {
+    if (
+      spend.kind === 'amount' &&
+      spend.value === 0 &&
+      spend.unpriced === null
+    ) {
+      const { text, title } = spendWords(spend, formatUsd, formatUsdExact);
+      return html`<span style="white-space: normal" title=${title}
+        >${text}</span
+      >`;
+    }
     if (isFlow && spend.kind === 'amount')
       return flowPrice(spend.value, spend.unpriced, true);
     if (spend.kind === 'amount') {
@@ -4513,7 +4527,10 @@ export class AgentsView extends LitElement {
         tokenUsage: measured ? (agent.token_usage ?? null) : null,
         spend: agentSpendOf(agent, costVisible),
         withoutSubscriptions:
-          !costVisible || agent.cost_withheld || !measured
+          !costVisible ||
+          agent.cost_withheld ||
+          !measured ||
+          hasLegacyZero(agent)
             ? null
             : this.hasSubscriptionEstimate(agent)
               ? subscriptionEstimate(
