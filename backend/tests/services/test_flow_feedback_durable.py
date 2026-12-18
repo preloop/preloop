@@ -1845,6 +1845,8 @@ async def test_cancelled_publisher_or_repair_stops_subscription(
     "limits, reason",
     [
         ({"turns": 5}, "turn_budget_exhausted"),
+        ({"turns": 5, "cost": 100}, "cost_budget_exhausted"),
+        ({"turns": 5, "no_progress": 2}, "no_progress"),
         ({"cost": 100}, "cost_budget_exhausted"),
         ({"no_progress": 2}, "no_progress"),
         ({"expires_at": NOW}, "subscription_expired"),
@@ -2622,7 +2624,7 @@ async def test_started_repair_without_checkpoint_does_not_repeat_same_review(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("turns", [1, 5])
+@pytest.mark.parametrize("turns", [1, 2, 5])
 async def test_manual_retry_reserves_once_and_preserves_automatic_turns(
     database: Engine,
     turns: int,
@@ -2692,7 +2694,10 @@ async def test_manual_retry_reserves_once_and_preserves_automatic_turns(
         state.feedback = []
         with pytest.raises(RepairRetryConflictError):
             await prepare()
-        state.feedback = [event("review")]
+        # Only a signal would have arrived while this thread was stopped.
+        late = event("after-stop")
+        late["payload"] = {"body": "new inline finding"}
+        state.feedback = [event("review"), late]
         plan, details = await prepare()
         thread.cost = 100
         db.commit()
@@ -2724,6 +2729,11 @@ async def test_manual_retry_reserves_once_and_preserves_automatic_turns(
         assert retry is not None
         assert retry.trigger_event_details["triggered_by"] == "Jane Doe"
         assert "stale" not in retry.trigger_event_details["_feedback_prompt"]
+        assert retry.trigger_event_details["_thread_id"] == str(thread.id)
+        assert retry.trigger_event_details["_session_thread_id"] == str(thread.id)
+        assert [
+            item["body"] for item in retry.trigger_event_details["_feedback"]["items"]
+        ] == ["fix test", "new inline finding"]
         assert retry.retry_of_execution_id == failed.id
         assert retry.trigger_event_details["_resume"]["execution_id"] == str(failed.id)
         assert retry.trigger_event_details["_resume"]["source_branch"] == thread.branch
@@ -2736,6 +2746,54 @@ async def test_manual_retry_reserves_once_and_preserves_automatic_turns(
         with pytest.raises(RepairRetryConflictError):
             crud_flow_feedback.reserve_manual_retry(db, plan=plan, event_data=details)
         db.rollback()
+        if turns == 2:
+            from preloop.config import settings
+            from preloop.services.flow_artifacts import (
+                artifact_reference,
+                artifact_thread_id,
+            )
+            from preloop.services.flow_feedback import resolve_native_checkpoint
+
+            artifact = models.FlowArtifact(
+                account_id=flow.account_id,
+                flow_id=flow.id,
+                execution_id=retry.id,
+                thread_id=artifact_thread_id(retry.trigger_event_details, retry.id),
+                kind="native_session",
+                manifest={},
+                manifest_sha256="b" * 64,
+                ciphertext=b"encrypted",
+                expires_at=datetime.now(UTC) + timedelta(days=1),
+            )
+            db.add(artifact)
+            db.flush()
+            retry.cli_session = {
+                "agent_type": "codex",
+                "session_id": str(uuid.uuid4()),
+                "thread_id": artifact.thread_id,
+                "artifact_reference": artifact_reference(artifact).model_dump(
+                    mode="json"
+                ),
+            }
+            retry.status = "SUCCEEDED"
+            state.feedback = [event("following-review")]
+            db.commit()
+            await run_feedback_tick(db, now=now + timedelta(seconds=90))
+            db.refresh(thread)
+            following = db.get(models.FlowExecution, thread.active_execution_id)
+            assert following is not None and thread.turns == turns + 1
+            with patch.object(settings, "flow_artifact_direct_upload", True):
+                assert (
+                    resolve_native_checkpoint(
+                        db,
+                        account_id=flow.account_id,
+                        flow_id=flow.id,
+                        execution_id=following.id,
+                        resume=following.trigger_event_details["_resume"],
+                    )
+                    == retry.cli_session
+                )
+            return
         if turns == 5:
             retry.status = "SUCCEEDED"
             state.feedback = [event("new-review")]
@@ -2754,5 +2812,5 @@ async def test_manual_retry_reserves_once_and_preserves_automatic_turns(
         assert thread.state == "stopped" and thread.turns == turns
         assert thread.cost == pytest.approx(0.25)
         assert thread.stop_reason == "repair_runtime_failed"
-        assert len(crud_flow_feedback.pending(db, thread.id)) == 1
+        assert len(crud_flow_feedback.pending(db, thread.id)) == 2
         dispatch.assert_awaited_once()

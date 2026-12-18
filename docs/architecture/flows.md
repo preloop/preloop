@@ -476,7 +476,14 @@ publication must use a separate controller/runner-host verifier that observes
 command completion outside that sandbox on an immutable commit artifact. Never
 promote `PRELOOP_VERIFICATION` JSON directly to trusted publication authorization.
 
-Controller-owned native continuations cannot use the generic execution retry endpoint: it returns 409 before creating a run, and the console omits that retry action. Open the original publishing execution's **Manage PR follow-up** preview instead. After the flow is enabled, an explicitly confirmed recovery can wake an existing native thread stopped specifically because the flow was disabled. Recovery requires current provider head confirmation, valid unexpired saved state, the same account/flow/source/PR/branch, remaining limits, and no running repair. A failed active attempt can be released only when it has no runtime reference, native session, tokens, tools, or cost. A runtime reference fails closed even if logs suggest initialization failed; zero counters alone cannot prove that no agent work occurred. It retains the thread's identity, expiry, usage and limits. The scheduler then reads current provider feedback and atomically reserves a repair only if work remains; recovery itself does not create an execution.
+The execution retry endpoint routes the latest failed or timed-out repair of
+a thread stopped for a runtime failure or exhausted turn budget through the
+feedback controller. It verifies the open PR, branch, head, current actionable
+feedback and remaining limits. A locked reservation binds the retry to the
+same thread without consuming or granting automatic turns. A failed manual
+launch stops again with feedback pending.
+
+For a disabled flow, use the publishing execution's **Manage PR follow-up** preview. After the flow is enabled, an explicitly confirmed recovery can wake an existing native thread stopped specifically because the flow was disabled. Recovery requires current provider head confirmation, valid unexpired saved state, the same account/flow/source/PR/branch, remaining limits, and no running repair. A failed active attempt can be released only when it has no runtime reference, native session, tokens, tools, or cost. A runtime reference fails closed even if logs suggest initialization failed; zero counters alone cannot prove that no agent work occurred. It retains the thread's identity, expiry, usage and limits. The scheduler then reads current provider feedback and atomically reserves a repair only if work remains; recovery itself does not create an execution.
 
 Bitbucket preview and feedback reconciliation resolve abbreviated PR hashes through the bound repository's commit API before comparing full hashes. Adoption still requires exact full-SHA confirmation and detects a head change during preflight.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -35,7 +36,7 @@ class ManualRepair:
     revision: int
     original_id: uuid.UUID
     head_sha: str
-    event_keys: frozenset[str]
+    events: tuple[dict[str, Any], ...]
 
 
 class CRUDFlowFeedback:
@@ -228,6 +229,13 @@ class CRUDFlowFeedback:
         events: list[dict[str, Any]],
         now: datetime,
     ) -> None:
+        self._upsert_events(db, thread_id, events)
+        # Preserve the existing due time; repeated delivery cannot starve dispatch.
+        db.commit()
+
+    def _upsert_events(
+        self, db: Session, thread_id: uuid.UUID, events: Iterable[dict[str, Any]]
+    ) -> None:
         for event in events:
             statement = insert(models.FlowFeedback).values(
                 id=uuid.uuid4(), thread_id=thread_id, **event
@@ -242,8 +250,6 @@ class CRUDFlowFeedback:
                     where=models.FlowFeedback.consumed_by.is_(None),
                 )
             )
-        # Preserve the existing due time; repeated delivery cannot starve dispatch.
-        db.commit()
 
     def stopped_for_no_progress(
         self, db: Session, *, limit: int = 20
@@ -490,25 +496,21 @@ class CRUDFlowFeedback:
         )
         db.commit()
 
-    def retry_feedback(
+    def handled_before_retry(
         self,
         db: Session,
         thread_id: uuid.UUID,
         original_id: uuid.UUID,
-        *,
-        lock: bool = False,
-    ) -> list[models.FlowFeedback]:
-        """Include receipts consumed by this failure, never an earlier repair."""
-        query = select(models.FlowFeedback).where(
-            models.FlowFeedback.thread_id == thread_id,
-            or_(
-                models.FlowFeedback.consumed_by.is_(None),
-                models.FlowFeedback.consumed_by == original_id,
-            ),
+    ) -> set[str]:
+        """Exclude only feedback consumed by a different execution."""
+        return set(
+            db.execute(
+                select(models.FlowFeedback.event_key).where(
+                    models.FlowFeedback.thread_id == thread_id,
+                    models.FlowFeedback.consumed_by != original_id,
+                )
+            ).scalars()
         )
-        if lock:
-            query = query.with_for_update()
-        return list(db.execute(query).scalars())
 
     def reserve_manual_retry(
         self, db: Session, *, plan: ManualRepair, event_data: dict[str, Any]
@@ -559,12 +561,25 @@ class CRUDFlowFeedback:
             raise RepairRetryConflictError(
                 "This repair is no longer eligible. Refresh the execution."
             )
-        receipts = [
-            item
-            for item in self.retry_feedback(db, thread.id, plan.original_id, lock=True)
-            if item.event_key in plan.event_keys
-        ]
-        if not receipts or len(receipts) != len(plan.event_keys):
+        # Ingest only once we own the thread. Duplicate clicks and denied
+        # retries never change the inbox. Preserve concurrent signal deliveries.
+        self._upsert_events(db, thread.id, plan.events)
+        keys = [event["event_key"] for event in plan.events]
+        receipts = list(
+            db.execute(
+                select(models.FlowFeedback)
+                .where(
+                    models.FlowFeedback.thread_id == thread.id,
+                    models.FlowFeedback.event_key.in_(keys),
+                    or_(
+                        models.FlowFeedback.consumed_by.is_(None),
+                        models.FlowFeedback.consumed_by == plan.original_id,
+                    ),
+                )
+                .with_for_update()
+            ).scalars()
+        )
+        if not receipts or len(receipts) != len(keys):
             raise RepairRetryConflictError(
                 "The feedback changed. Refresh the execution."
             )

@@ -768,12 +768,13 @@ def decide(
         if attempts > int(thread.policy.get("max_ci_infra_retries", 3)):
             return "blocked", reason
         return "waiting", f"{reason}_retry"
-    if not manual_retry and thread.turns >= int(thread.policy.get("max_turns", 5)):
-        return "stopped", "turn_budget_exhausted"
+    # Report limits a manual retry must also respect before the automatic one.
     if thread.cost >= float(thread.policy.get("max_cost", 100)):
         return "stopped", "cost_budget_exhausted"
     if thread.no_progress >= int(thread.policy.get("max_no_progress", 2)):
         return "stopped", "no_progress"
+    if not manual_retry and thread.turns >= int(thread.policy.get("max_turns", 5)):
+        return "stopped", "turn_budget_exhausted"
     if actionable:
         return "repair", None
     if requirements_unknown:
@@ -964,17 +965,17 @@ async def prepare_manual_retry(
         raise RepairRetryConflictError(
             "The pull request closed or its branch or commit changed."
         )
-    keys = {
-        item.event_key
-        for item in crud_flow_feedback.retry_feedback(db, thread.id, original.id)
-    }
-    current = [
-        models.FlowFeedback(**event)
+    # Stopped threads only collect webhook signals. Include new provider
+    # findings, excluding receipts already handled by an earlier repair.
+    handled = crud_flow_feedback.handled_before_retry(db, thread.id, original.id)
+    events = {
+        event["event_key"]: event
         for event in state.feedback
-        if event["event_key"] in keys
+        if event["event_key"] not in handled
         and event["kind"] != "signal"
         and (not event.get("head_sha") or event["head_sha"] == state.head_sha)
-    ]
+    }
+    current = [models.FlowFeedback(**event) for event in events.values()]
     outcome, reason = decide(
         thread,
         state,
@@ -997,7 +998,7 @@ async def prepare_manual_retry(
         revision=revision,
         original_id=original.id,
         head_sha=state.head_sha,
-        event_keys=frozenset(item.event_key for item in current),
+        events=tuple(events.values()),
     ), event_data
 
 

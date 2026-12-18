@@ -3882,10 +3882,15 @@ class FlowTriggerService:
         trigger_details = _make_json_serializable(trigger_details)
         from preloop.services.flow_feedback import feedback_policy
 
-        trigger_details.pop("_session_thread_id", None)
-        trigger_details.pop("_thread_id", None)
-        if feedback_policy(flow):
-            trigger_details["_session_thread_id"] = str(uuid.uuid4())
+        # Only the controller can bind an execution to a repair thread.
+        if repair_plan is not None:
+            trigger_details["_thread_id"] = str(repair_plan.thread_id)
+            trigger_details["_session_thread_id"] = str(repair_plan.thread_id)
+        else:
+            trigger_details.pop("_session_thread_id", None)
+            trigger_details.pop("_thread_id", None)
+            if feedback_policy(flow):
+                trigger_details["_session_thread_id"] = str(uuid.uuid4())
         conversation = None
         if conversation_id is not None:
             from preloop.models.crud import flow_conversation as conversations
