@@ -1221,6 +1221,21 @@ def test_service_document_retry_keeps_the_reviewed_assignment(
         monkeypatch.setattr(
             "preloop.plugins.account_hooks.filter_viewable", lambda *_: []
         )
+    elif change == "reassigned":
+        # A legacy reconnect cannot replace the pending authorization. Only
+        # a reviewed replacement should invalidate the second consent.
+        assert client.put(path, json={"mode": "service"}).status_code == 409
+        assert client.get(path).json() == pending
+        replacement = client.put(
+            path,
+            json={
+                "mode": "service",
+                "expected_assignment_id": pending["id"],
+                "expected_grant_revision": str(server.grant_revision),
+            },
+        )
+        assert replacement.status_code == 204
+        assert replacement.headers["X-Assignment-Id"] != pending["id"]
     elif change != "none":
         assert (
             assign(
