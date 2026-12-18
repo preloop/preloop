@@ -270,13 +270,15 @@ class ModelGatewayUsageService:
         breakdowns: Optional[set[str]] = None,
         session_limit: Optional[int] = None,
         session_offset: int = 0,
+        session_scope: ModelSessionScope | None = None,
     ) -> AccountGatewayUsageSummaryResponse:
         """Totals and the selected breakdowns of the account's gateway usage.
 
         ``session_limit`` pages the session breakdown by session (every model
         slice of ``session_limit`` sessions from ``session_offset``) and fills
         ``total_sessions`` on the first page. Without it the breakdown keeps
-        its historical 250 most recent slices.
+        its historical 250 most recent slices. Session visibility applies
+        only to this breakdown and its count, leaving ledger totals intact.
         """
         start_date, end_date = self._normalize_period(start_date, end_date)
         start_date, end_date = restrict_history_window(
@@ -327,6 +329,7 @@ class ModelGatewayUsageService:
                 breakdowns=breakdowns,
                 session_limit=session_limit,
                 session_offset=session_offset,
+                session_scope=session_scope,
             ),
         )
 
@@ -341,6 +344,7 @@ class ModelGatewayUsageService:
         breakdowns: Optional[set[str]],
         session_limit: Optional[int],
         session_offset: int,
+        session_scope: ModelSessionScope | None = None,
     ) -> dict[str, Any]:
         """Read selected groups for an already history-restricted window."""
         # None preserves the historical full response. An explicit selection
@@ -377,38 +381,31 @@ class ModelGatewayUsageService:
             )
         else:
             usage_by_flow = []
-        total_sessions: Optional[int] = None
-        if "sessions" in selected and session_limit is not None:
+        usage_by_session = []
+        first_page = (
+            "sessions" in selected and session_limit is not None and session_offset == 0
+        )
+        total_sessions: Optional[int] = 0 if first_page else None
+        if "sessions" in selected and (session_scope is None or session_scope.allowed):
             session_filters: dict[str, Any] = {
                 "account_id": str(account.id),
                 "start_date": start_date,
                 "end_date": end_date,
                 "runtime_principal_id": runtime_principal_id,
+                "session_scope": session_scope,
             }
+            # Unpaged reads keep the historical cap on recent model slices.
             usage_by_session = crud_api_usage.get_gateway_usage_by_session(
                 self.db,
-                limit=session_limit,
-                session_offset=session_offset,
+                limit=session_limit if session_limit is not None else 250,
+                session_offset=session_offset if session_limit is not None else None,
                 **session_filters,
             )
             # Counted once per filter: later pages keep the first answer.
-            if session_offset == 0:
+            if first_page:
                 total_sessions = crud_api_usage.count_gateway_sessions(
                     self.db, **session_filters
                 )
-        elif "sessions" in selected:
-            usage_by_session = crud_api_usage.get_gateway_usage_by_session(
-                self.db,
-                account_id=str(account.id),
-                start_date=start_date,
-                end_date=end_date,
-                runtime_principal_id=runtime_principal_id,
-                # Recent session detail stays bounded. Flow totals above must
-                # not be reconstructed by summing this truncated activity list.
-                limit=250,
-            )
-        else:
-            usage_by_session = []
         tool_invocations_truncated = None
         if "tools" in selected:
             usage_by_tool = ToolUsageStatsService(self.db).get_account_usage_by_tool(

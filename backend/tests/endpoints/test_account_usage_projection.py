@@ -15,7 +15,9 @@ from preloop.services import model_gateway_usage as usage
 @pytest.fixture
 def projection_client(mocker: Any) -> tuple[TestClient, dict[str, Any]]:
     owner = SimpleNamespace(id=uuid4(), meta_data={})
-    user = SimpleNamespace(id=uuid4(), account_id=owner.id)
+    user = SimpleNamespace(
+        id=uuid4(), account_id=owner.id, person_id=uuid4(), is_active=True
+    )
     mocker.patch.object(
         usage,
         "restrict_history_window",
