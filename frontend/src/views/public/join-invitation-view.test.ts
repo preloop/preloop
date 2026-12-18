@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { memberToken } from '../../test-helpers/member-token';
 import { invalidateApiCaches } from '../../api';
 import './join-invitation-view';
 import type { JoinInvitationView } from './join-invitation-view';
@@ -55,13 +56,17 @@ describe('Joining with an existing account', () => {
     return view.shadowRoot!;
   }
   function renewOn(path: string): sinon.SinonStub {
-    localStorage.setItem('accessToken', 'current');
+    localStorage.setItem(
+      'accessToken',
+      memberToken(1, member.id, member.account_id)
+    );
     localStorage.setItem('refreshToken', 'original');
-    requests
-      .withArgs('/api/v1/auth/refresh')
-      .callsFake(async () =>
-        Response.json({ access_token: 'renewed', refresh_token: 'next' })
-      );
+    requests.withArgs('/api/v1/auth/refresh').callsFake(async () =>
+      Response.json({
+        access_token: memberToken(2, member.id, member.account_id),
+        refresh_token: 'next',
+      })
+    );
     const call = requests.withArgs('/api/v1/' + path);
     call.onFirstCall().resolves(new Response(null, { status: 401 }));
     return call;

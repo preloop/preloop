@@ -4516,6 +4516,23 @@ describe('ToolsView – suggested rules', () => {
     return accessDialog(el)!;
   }
 
+  it('discards a checked preset before the storage signal', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    let finish!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/approval-workflows')
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => el['checkingPreset']);
+    localStorage.setItem('accessToken', 'other');
+    finish(Response.json([]));
+    await waitUntil(() => !el['checkingPreset']);
+    expect(suggestionCalls().length).to.equal(0);
+    expect(!!accessDialog(el)).to.be.false;
+  });
+
   it('checks the current workflow and inventory again before applying a preset', async () => {
     customInventory();
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
