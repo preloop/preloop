@@ -1055,6 +1055,22 @@ export class ServerInventory extends LitElement {
       actions: this.serverActions(row),
     };
   }
+  private disconnectLabel(row: ServerSummary): string {
+    if (row.connection_mode !== 'per_member') return 'Disconnect';
+    return this.discovery === 'connecting'
+      ? 'Cancel discovery sign-in'
+      : 'Disconnect discovery';
+  }
+  /** Return to the visible entry point after the client dialog closes. */
+  focusAgentAction(): void {
+    const trigger = this.list ? '[data-connect-agent]' : '[slot="trigger"]';
+    this.renderRoot.querySelector<HTMLElement>('header ' + trigger)?.focus();
+  }
+
+  private toolsAction(action: string): void {
+    this.dispatchEvent(new CustomEvent('tools-action', { detail: action }));
+  }
+
   private more(): unknown {
     const row = this.row;
     return html`<sl-dropdown placement="bottom-end" hoist>
@@ -1069,9 +1085,7 @@ export class ServerInventory extends LitElement {
                 : root + '?editor=advanced' + (row ? '&server=' + row.id : '')
             );
           else if (['import', 'export', 'agent'].includes(action))
-            this.dispatchEvent(
-              new CustomEvent('tools-action', { detail: action })
-            );
+            this.toolsAction(action);
           else if (row) void this.act(row, action);
         }}
       >
@@ -1090,7 +1104,7 @@ export class ServerInventory extends LitElement {
               }`
             : nothing
         }
-        <sl-menu-item value="agent">Connect an agent</sl-menu-item>
+        ${this.list ? nothing : html`<sl-menu-item value="agent">Connect an agent</sl-menu-item>`}
         <sl-menu-item value="setup">Connection setup</sl-menu-item>
         <sl-menu-item value="advanced">Bulk actions and usage</sl-menu-item>
         ${canConfigureTool(this.session.permissions) ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
@@ -1550,6 +1564,16 @@ export class ServerInventory extends LitElement {
           </div>
           <div class="actions">
             ${this.more()}
+            ${
+              this.list
+                ? html`<sl-button
+                    size="small"
+                    data-connect-agent
+                    @click=${() => this.toolsAction('agent')}
+                    >Connect an agent</sl-button
+                  >`
+                : nothing
+            }
             ${row && !this.scanned ? this.presetAction(row) : nothing}
             ${this.server && !row && canWrite && !missing ? html`<sl-skeleton class="reserve primary" effect="none"></sl-skeleton>` : nothing}
             ${
