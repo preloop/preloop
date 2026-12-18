@@ -9,6 +9,7 @@ import { modelStyles } from '../../styles/model-console';
 export class ModelPriceHistory extends LitElement {
   static styles = modelStyles;
   @property() since = '';
+  @property({ type: Boolean }) hideCost = false;
   @state() private preview?: RepricePreview;
   @state() private busy = false;
   @state() private error = '';
@@ -67,6 +68,18 @@ export class ModelPriceHistory extends LitElement {
     }
   }
 
+  protected willUpdate(): void {
+    const p = this.preview;
+    if (
+      p &&
+      (this.hideCost || ('cost_withheld' in p && p.cost_withheld === true))
+    ) {
+      // The reviewed write checks this object's identity. Keep its counts and
+      // token, but a later permission change must not revive this comparison.
+      p.cost_before = p.cost_after = null;
+    }
+  }
+
   render() {
     const p = this.preview;
     if (this.result) return html`<p role="status">${this.result}</p>`;
@@ -83,10 +96,15 @@ export class ModelPriceHistory extends LitElement {
               </p>
               <p>
                 ${p.rows_updated} of ${p.rows_examined ?? 'unknown'} requests
-                would change. Estimated cost ${formatUsdExact(p.cost_before)} →
-                ${formatUsdExact(p.cost_after)} (change
-                ${formatUsdExact(p.cost_after! - p.cost_before!)}). This cannot
-                be undone.
+                would change.
+                ${
+                  p.cost_before == null || p.cost_after == null
+                    ? 'Cost withheld.'
+                    : html`Estimated cost ${formatUsdExact(p.cost_before)} →
+                      ${formatUsdExact(p.cost_after)} (change
+                      ${formatUsdExact(p.cost_after - p.cost_before)}).`
+                }
+                This cannot be undone.
               </p>
               <sl-button
                 ?disabled=${this.busy || !p.rows_updated}
