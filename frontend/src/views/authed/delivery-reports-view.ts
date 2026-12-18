@@ -464,6 +464,7 @@ export class DeliveryReportsView extends LitElement {
   }
 
   private renderBody() {
+    if (this.access?.needsRetry && !this.rows.length) return nothing;
     if (this.loading && this.rows.length === 0) {
       return html`<div class="empty">Loading…</div>`;
     }
@@ -562,6 +563,19 @@ export class DeliveryReportsView extends LitElement {
       ></view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          ${
+            this.access?.needsRetry
+              ? html`<div role="alert">
+                  Could not verify report access.
+                  <sl-button
+                    size="small"
+                    data-testid="retry-report"
+                    @click=${() => void this.load()}
+                    >Retry</sl-button
+                  >
+                </div>`
+              : nothing
+          }
           ${this.renderFailing()}
           <div class="filter-bar">
             <sl-input

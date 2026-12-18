@@ -4,6 +4,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
   actOnDeliveryReport,
+  DeliveryReportActionError,
   getDeliveryReport,
   getReviewerWeek,
   type ClosedIssue,
@@ -16,7 +17,8 @@ import {
   type ShippedChange,
 } from '../../delivery-reports-api';
 import { PermissionError } from '../../permissions';
-import { triggerFlowExecution } from '../../api';
+import { fetchWithAuth } from '../../api';
+import { REST_API_PREFIX } from '../../api-path';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import {
   collectionFailed,
@@ -54,6 +56,18 @@ export function decisionLabel(decision: ProposalDecision): string {
   if (decision.status === 'unconfirmed')
     return 'Not confirmed by the tracker: check it, then dismiss';
   return decision.kind === 'reopen' ? 'Reopened' : 'Issue opened';
+}
+
+type Outcome =
+  | { status: 'confirmed'; execution?: string }
+  | { status: 'refused'; message: string }
+  | { status: 'uncertain' };
+
+interface Submission {
+  key: string;
+  permission: string;
+  outcome?: Outcome;
+  withdrawn?: boolean;
 }
 
 /** An anchor id for a project or area name. */
@@ -328,16 +342,13 @@ export class DeliveryReportView extends LitElement {
   @state() private error: string | null = null;
   @state() private permissionError: PermissionError | null = null;
   @state() private expanded = new Set<string>();
-  /** The proposal whose action is in flight. */
-  @state() private busyKey: string | null = null;
+  /** Hold the write lock until a subsequent report read succeeds. */
+  @state() private submitting?: Submission;
+  private readonly outcomes = new Map<string, Submission>();
   /** The proposal whose Dismiss form is open, and its reason. */
   @state() private dismissKey: string | null = null;
   @state() private dismissReason = '';
-  @state() private actionError: { key: string; message: string } | null = null;
   @state() private rerunProject = '';
-  @state() private rerunning = false;
-  @state() private rerunError: string | null = null;
-  @state() private rerunExecution: string | null = null;
 
   /** Vaadin Router hands the route params over before the view connects. */
   onBeforeEnter(location: { params: Record<string, unknown> }): void {
@@ -360,7 +371,8 @@ export class DeliveryReportView extends LitElement {
       (error) => {
         this.clearReport();
         this.permissionError = error;
-      }
+      },
+      () => this.checkActionPermissions()
     );
     void this.load();
   }
@@ -394,12 +406,9 @@ export class DeliveryReportView extends LitElement {
     this.expanded = new Set();
     this.dismissReason = '';
     this.dismissKey = null;
-    this.busyKey = null;
-    this.actionError = null;
+    this.submitting = undefined;
+    this.outcomes.clear();
     this.rerunProject = '';
-    this.rerunError = null;
-    this.rerunExecution = null;
-    this.rerunning = false;
     this.assessmentError = '';
     this.downloadingAssessment = false;
     this.loading = false;
@@ -424,6 +433,7 @@ export class DeliveryReportView extends LitElement {
         if (id !== this.reportId) return;
         if (detail.id !== id) throw new Error('Unexpected delivery report.');
         this.detail = projectReport(detail, priced);
+        this.reconcileSubmission(this.detail);
         if (!this.detail.rerun_projects?.includes(this.rerunProject))
           this.rerunProject = this.detail.rerun_projects?.[0] ?? '';
         this.loading = false;
@@ -440,6 +450,16 @@ export class DeliveryReportView extends LitElement {
           this.detail
         ) {
           this.withhold();
+          if (this.submitting?.outcome)
+            this.error = 'Could not refresh the report.';
+          return;
+        }
+        if (
+          !(error instanceof PermissionError) &&
+          this.detail &&
+          (this.submitting?.outcome || this.outcomes.size)
+        ) {
+          this.error = 'Could not refresh the report.';
           return;
         }
         this.clearReport();
@@ -452,6 +472,7 @@ export class DeliveryReportView extends LitElement {
   private get mayDownload(): boolean {
     return (
       !this.loading &&
+      !this.error &&
       !!this.detail &&
       !this.detail.cost_withheld &&
       !!this.access?.can('view_cost') &&
@@ -496,61 +517,133 @@ export class DeliveryReportView extends LitElement {
     }
   }
 
-  private async rerun(): Promise<void> {
-    const access = this.access;
-    if (
-      !this.detail ||
-      !this.rerunProject ||
-      this.rerunning ||
-      !access?.can('view_flows') ||
-      !access.can('execute_flows')
-    )
-      return;
-    const current = access.checkpoint();
-    this.rerunning = true;
-    this.rerunError = null;
-    this.rerunExecution = null;
-    try {
-      const execution = await triggerFlowExecution(this.detail.flow_id, {
-        delivery_report_project: this.rerunProject,
-        payload: { window: this.detail.window },
-      });
-      if (current()) this.rerunExecution = execution.id;
-    } catch (error) {
-      if (!current()) return;
-      this.rerunError =
-        error instanceof Error ? error.message : 'Could not start the report.';
-    } finally {
-      if (access === this.access) this.rerunning = false;
+  private get rerunKey(): string {
+    return `rerun:${this.rerunProject}`;
+  }
+
+  private locked(key: string): boolean {
+    const result = this.outcomes.get(key)?.outcome;
+    return (
+      this.loading ||
+      !!this.error ||
+      !!this.submitting ||
+      (!!result && result.status !== 'refused')
+    );
+  }
+
+  /** A later grant cannot release an old execution link or error message. */
+  private checkActionPermissions(): void {
+    for (const action of [this.submitting, ...this.outcomes.values()]) {
+      if (!action || this.access?.can(action.permission)) continue;
+      action.withdrawn = true;
+      if (action.outcome) action.outcome = { status: 'uncertain' };
     }
   }
 
+  private reconcileSubmission(detail: DeliveryReportDetail): void {
+    const pending = this.submitting;
+    if (pending?.outcome) {
+      this.submitting = undefined;
+      this.outcomes.set(pending.key, pending);
+    }
+    // A fresh decision supersedes even a lost POST response. In particular,
+    // a pending or unconfirmed tracker operation can still be dismissed.
+    const decisions = detail.report.proposal_actions ?? {};
+    if (this.dismissKey) {
+      const decision = decisions[this.dismissKey];
+      if (
+        decision?.status === 'applied' ||
+        decision?.status === 'dismissed' ||
+        this.outcomes.get(this.dismissKey)?.outcome?.status === 'confirmed'
+      ) {
+        this.dismissKey = null;
+        this.dismissReason = '';
+      }
+    }
+    for (const key of this.outcomes.keys()) {
+      if (decisions[key]) this.outcomes.delete(key);
+    }
+  }
+
+  /** Only the GET goes through renewed verification. The POST runs once. */
+  private async submit(
+    key: string,
+    permission: string,
+    send: () => Promise<Outcome>
+  ): Promise<void> {
+    const id = this.reportId;
+    if (
+      this.detail?.id !== id ||
+      this.locked(key) ||
+      !this.access?.can('view_flows') ||
+      !this.access.can(permission)
+    )
+      return;
+    const pending: Submission = { key, permission };
+    this.submitting = pending;
+    this.outcomes.delete(key);
+    try {
+      pending.outcome = await send();
+    } catch (error) {
+      pending.outcome =
+        error instanceof DeliveryReportActionError &&
+        error.code &&
+        error.code !== 'tracker_error'
+          ? { status: 'refused', message: error.message }
+          : { status: 'uncertain' };
+    }
+    // Removal, access loss or a different routed report retires this write.
+    if (this.submitting !== pending || this.reportId !== id) return;
+    if (pending.withdrawn) pending.outcome = { status: 'uncertain' };
+    await this.load();
+  }
+
+  private async rerun(): Promise<void> {
+    const detail = this.detail;
+    const project = this.rerunProject;
+    if (!project || !detail?.rerun_projects?.includes(project)) return;
+    await this.submit(this.rerunKey, 'execute_flows', async () => {
+      // The shared manual trigger retries a POST on 401. This report must
+      // never start a second execution while reconciling the first.
+      const response = await fetchWithAuth(
+        `${REST_API_PREFIX}/flows/${encodeURIComponent(detail.flow_id)}/trigger`,
+        {
+          method: 'POST',
+          retryAuth: false,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            delivery_report_project: project,
+            payload: { window: detail.window },
+          }),
+        }
+      );
+      if (!response.ok) {
+        return response.status >= 500
+          ? { status: 'uncertain' }
+          : { status: 'refused', message: 'Could not start the report.' };
+      }
+      const execution = (await response.json()).id;
+      return typeof execution === 'string' && execution
+        ? { status: 'confirmed', execution }
+        : { status: 'uncertain' };
+    });
+  }
+
   private async act(key: string, action: DeliveryReportAction): Promise<void> {
-    const access = this.access;
+    if (!this.detail?.actions[action.kind]) return;
+    const decision = this.detail.report.proposal_actions?.[key];
+    if (
+      decision &&
+      (action.kind !== 'dismiss' ||
+        (decision.status !== 'pending' && decision.status !== 'unconfirmed'))
+    )
+      return;
     const permission =
       action.kind === 'open_issue' ? 'create_issues' : 'edit_issues';
-    if (!this.detail || !access?.can('view_flows') || !access.can(permission))
-      return;
-    const current = access.checkpoint();
-    this.busyKey = key;
-    this.actionError = null;
-    try {
+    await this.submit(key, permission, async () => {
       await actOnDeliveryReport(this.reportId, action);
-      if (!current()) return;
-      this.dismissKey = null;
-      this.dismissReason = '';
-    } catch (error) {
-      if (!current()) return;
-      this.actionError = {
-        key,
-        message: error instanceof Error ? error.message : String(error),
-      };
-    } finally {
-      if (access === this.access) this.busyKey = null;
-    }
-    // Reload either way: a refusal (stale, already decided) is shown from
-    // the current state of the report.
-    await this.load();
+      return { status: 'confirmed' };
+    });
   }
 
   private toggle(key: string): void {
@@ -638,6 +731,7 @@ export class DeliveryReportView extends LitElement {
   }
 
   private actionButton(
+    key: string,
     label: string,
     enabled: boolean,
     variant = 'default',
@@ -647,7 +741,7 @@ export class DeliveryReportView extends LitElement {
     return html`<sl-button
       size="small"
       variant=${variant}
-      ?disabled=${!enabled || this.busyKey !== null}
+      ?disabled=${!enabled || this.locked(key)}
       title=${enabled ? label : disabledTitle}
       data-testid="action-${label.toLowerCase().replace(/\s+/g, '-')}"
       @click=${() => onClick?.()}
@@ -687,7 +781,7 @@ export class DeliveryReportView extends LitElement {
         }
         ${
           unconfirmed || decision.status === 'pending'
-            ? this.actionButton('Dismiss', dismiss, 'default', () => {
+            ? this.actionButton(key, 'Dismiss', dismiss, 'default', () => {
                 this.dismissKey = key;
                 this.dismissReason = '';
               })
@@ -697,27 +791,74 @@ export class DeliveryReportView extends LitElement {
     }
     return html`<span class="proposal-actions">
       ${this.actionButton(
+        key,
         primary.label,
         primary.enabled,
         'primary',
         primary.run,
         primary.title
       )}
-      ${this.actionButton('Dismiss', dismiss, 'default', () => {
+      ${this.actionButton(key, 'Dismiss', dismiss, 'default', () => {
         this.dismissKey = key;
         this.dismissReason = '';
       })}
     </span>`;
   }
 
+  private outcomeFor(key: string): Outcome | undefined {
+    const result = this.outcomes.get(key);
+    return result && this.access?.can(result.permission)
+      ? result.outcome
+      : undefined;
+  }
+
+  private retryButton() {
+    return html`<sl-button
+      size="small"
+      data-testid="retry-report"
+      @click=${() => void this.load()}
+      >Refresh report</sl-button
+    >`;
+  }
+
+  private refreshError() {
+    if (this.access?.needsRetry)
+      return html`<div class="notice" role="alert">
+        Could not verify report access. ${this.retryButton()}
+      </div>`;
+    if (!this.error) return nothing;
+    const pending = this.submitting;
+    const outcome =
+      pending && this.access?.can(pending.permission)
+        ? pending.outcome
+        : undefined;
+    return html`<div class="notice" role="alert">
+      ${
+        outcome?.status === 'confirmed'
+          ? 'Action completed.'
+          : outcome?.status === 'uncertain'
+            ? 'Could not confirm the action.'
+            : outcome?.message
+      }
+      ${this.error} ${this.reportId ? this.retryButton() : nothing}
+    </div>`;
+  }
+
   /** The inline Dismiss form and any refusal for one proposal. */
   private proposalFooter(key: string) {
-    const error =
-      this.actionError?.key === key
-        ? html`<div class="meta" role="alert" data-testid="action-error">
-            ${this.actionError.message}
-          </div>`
-        : nothing;
+    const result = this.outcomeFor(key);
+    const error = result
+      ? html`<div class="meta" role="alert" data-testid="action-error">
+          ${
+            result.status === 'refused'
+              ? result.message
+              : html`
+                  ${result.status === 'confirmed' ? 'Action completed.' : 'Could not confirm the action.'}
+                  ${this.retryButton()}
+                `
+          }
+        </div>`
+      : nothing;
     if (this.dismissKey !== key) return error;
     return html`${error}
       <form
@@ -743,7 +884,7 @@ export class DeliveryReportView extends LitElement {
         <sl-button
           size="small"
           type="submit"
-          ?disabled=${!this.dismissReason.trim() || this.busyKey !== null || !this.access?.can('edit_issues')}
+          ?disabled=${!this.dismissReason.trim() || this.locked(key) || !this.detail?.actions.dismiss || !this.access?.can('edit_issues')}
           data-testid="dismiss-confirm"
           >Dismiss</sl-button
         >
@@ -1278,7 +1419,8 @@ export class DeliveryReportView extends LitElement {
         </div>`;
     }
     const detail =
-      this.detail && (this.loading || !this.access?.can('view_cost'))
+      this.detail &&
+      (this.loading || this.error || !this.access?.can('view_cost'))
         ? projectReport(this.detail, false)
         : this.detail;
     if (!detail) {
@@ -1286,11 +1428,18 @@ export class DeliveryReportView extends LitElement {
         <a class="back" href=${consoleHref('/console/delivery-reports')}
           ><sl-icon name="arrow-left"></sl-icon>All delivery reports</a
         >
-        <div class="empty" role=${this.error ? 'alert' : 'status'}>
-          ${this.error ?? 'Loading…'}
-        </div>
+        ${
+          this.error || this.access?.needsRetry
+            ? this.refreshError()
+            : html`<div class="empty" role="status">Loading…</div>`
+        }
       </div>`;
     }
+    const rerun = this.outcomeFor(this.rerunKey);
+    const rerunning =
+      !this.error &&
+      !this.access?.needsRetry &&
+      this.submitting?.key === this.rerunKey;
     const projects = detail.projects.join(', ');
     const title = `Delivery report · ${periodLabel(detail.window)}${projects ? ` · ${projects}` : ''}`;
     const failed = collectionFailed(detail);
@@ -1316,7 +1465,7 @@ export class DeliveryReportView extends LitElement {
                     size="small"
                     label="Project"
                     .value=${this.rerunProject}
-                    ?disabled=${this.rerunning}
+                    ?disabled=${rerunning}
                     @sl-change=${(event: Event) => {
                       this.rerunProject = (
                         event.target as HTMLSelectElement
@@ -1329,16 +1478,33 @@ export class DeliveryReportView extends LitElement {
                     size="small"
                     variant="primary"
                     data-testid="rerun"
-                    ?loading=${this.rerunning}
-                    ?disabled=${!this.rerunProject || this.rerunning}
+                    ?loading=${rerunning}
+                    ?disabled=${!this.rerunProject || this.locked(this.rerunKey)}
                     @click=${() => void this.rerun()}
                     >Re-run project</sl-button
                   >
                 `
               : nothing
           }
-          ${this.rerunExecution ? html`<a data-testid="rerun-execution" href=${consoleHref(`/console/flows/executions/${encodeURIComponent(this.rerunExecution)}`)}>Open new execution</a>` : nothing}
-          ${this.rerunError ? html`<span role="alert">${this.rerunError}</span>` : nothing}
+          ${
+            rerun?.status === 'confirmed' && rerun.execution
+              ? html`<a
+                  data-testid="rerun-execution"
+                  href=${consoleHref(`/console/flows/executions/${encodeURIComponent(rerun.execution)}`)}
+                  >Open new execution</a
+                >`
+              : nothing
+          }
+          ${
+            rerun?.status === 'refused'
+              ? html`<span role="alert">${rerun.message}</span>`
+              : rerun?.status === 'uncertain'
+                ? html`<span role="alert"
+                    >Could not confirm the run. Check the flow’s
+                    executions.</span
+                  >`
+                : nothing
+          }
           <sl-button size="small" href="/console/flows/${detail.flow_id}"
             >Open flow</sl-button
           >
@@ -1351,6 +1517,7 @@ export class DeliveryReportView extends LitElement {
       </view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          ${this.refreshError()}
           ${
             failed
               ? html`<div class="notice" role="status">
