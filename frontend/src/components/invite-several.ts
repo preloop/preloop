@@ -499,7 +499,9 @@ export class InviteSeveral extends LitElement {
           void this.focusIn(target, '.primary-action');
         }}
         @sl-after-hide=${(e: Event) => {
-          if (e.target === this.dialog && !this.current) this.close();
+          // A hide that ends after a reopen must not reset the new list.
+          if (e.target === this.dialog && !this.dialog.open && !this.current)
+            this.close();
         }}
       >
         <span slot="label"

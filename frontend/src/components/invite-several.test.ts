@@ -414,6 +414,26 @@ describe('invite-several', () => {
     expect(root(el).querySelector('textarea')!.value).to.equal('');
   });
 
+  it('keeps a reopened list when the earlier hide finishes late', async () => {
+    localStorage.setItem('accessToken', 'local');
+    stubApi();
+    const el = await fixture<InviteSeveral>(
+      html`<invite-several open></invite-several>`
+    );
+    await waitUntil(() => root(el).querySelector('textarea'));
+    el.open = false;
+    await el.updateComplete;
+    el.open = true;
+    await waitUntil(() => root(el).querySelector('textarea'));
+    const dialog = root(el).querySelector('sl-dialog')!;
+    // The hide animation of the earlier close ends after the reopen.
+    dialog.dispatchEvent(new CustomEvent('sl-after-hide'));
+    await el.updateComplete;
+    expect(el.open).to.equal(true);
+    expect(root(el).querySelector('textarea')).to.exist;
+    expect(text(root(el))).not.to.include('Checking invitation access');
+  });
+
   it('ignores a send that resolves after the list was closed', async () => {
     localStorage.setItem('accessToken', 'local');
     let release!: (r: Response) => void;
