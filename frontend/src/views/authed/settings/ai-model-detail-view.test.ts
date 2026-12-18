@@ -937,6 +937,43 @@ describe('AIModelDetailView', () => {
     ).to.not.equal(0);
   });
 
+  it('keeps request facts in model sessions when the server withholds cost', async () => {
+    fetchStub
+      .withArgs(sinon.match(/ai-models\/model-1\/runtime-sessions/))
+      .callsFake(
+        async () =>
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'session-one',
+                  title: 'Review',
+                  total_requests: 3,
+                  token_usage: {
+                    prompt_tokens: 80,
+                    completion_tokens: 20,
+                    total_tokens: 100,
+                  },
+                  estimated_cost: 1.25,
+                  cost_withheld: true,
+                },
+              ],
+            })
+          )
+      );
+    const el = await fixture<AIModelDetailView>(
+      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
+    );
+    const metrics = (): string =>
+      el
+        .shadowRoot!.querySelector('preloop-session-observer')
+        ?.shadowRoot?.querySelector('session-list-panel')
+        ?.shadowRoot?.querySelector('.metric-row')?.textContent ?? '';
+    await waitUntil(() => metrics().includes('3 requests'));
+    expect(metrics()).to.contain('Withheld');
+    expect(metrics()).not.to.contain('$');
+  });
+
   it('renders model observability summary, sessions, and interactions', async () => {
     const element = (await fixture(
       html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
