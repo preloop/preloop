@@ -5,7 +5,12 @@ import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
-import { visibleEvent, visibleExecution } from './execution-cost';
+import {
+  visibleDeliveryReport,
+  visibleEvent,
+  visibleExecution,
+} from './execution-cost';
+import { detail as reportDetail } from './test-delivery-report';
 import './flow-execution-view';
 import './flow-executions-view';
 import type { FlowExecutionView } from './flow-execution-view';
@@ -684,6 +689,93 @@ describe('execution cost access', () => {
       expect(result.spend.cost_usd).to.equal(0);
     });
   }
+
+  const feedback = {
+    thread_id: '00000000-0000-4000-8000-000000000001',
+    state: 'stopped',
+    stop_reason: 'repair_runtime_failed',
+    repair_turns: 2,
+    max_turns: 5,
+    pending_feedback: 1,
+    head_sha: null,
+    expires_at: '2026-01-02T00:00:00',
+  };
+
+  for (const allowed of [false, true]) {
+    it(`projects legacy feedback on detail and status updates (cost access=${allowed})`, async () => {
+      session(allowed ? full : ['view_flows']);
+      const limited = {
+        continuation: feedback,
+        resume_count: 1,
+        data: { continuation: { ...feedback, estimated_cost: 23 } },
+      };
+      const result = {
+        ...limited,
+        continuation: { ...feedback, estimated_cost: 4.625 },
+      };
+      const event = {
+        type: 'status_update',
+        execution_id: run.id,
+        timestamp: run.end_time,
+        payload: { result },
+      };
+      row.result = result;
+      row.retry_of_execution_id = 'prior';
+      logs = [event];
+      await mount();
+      const view = element as FlowExecutionView;
+      await waitUntil(() => view['logs'].length === 1);
+      const output = view.shadowRoot!.querySelector(
+        'sl-tab-panel[name="output"] json-tree'
+      ) as HTMLElement & { data: unknown };
+      expect(output.data).to.deep.equal(allowed ? result : limited);
+      expect(view['logs'][0].payload.result).to.deep.equal(
+        allowed ? result : limited
+      );
+      if (allowed) {
+        view['handleWebSocketMessage']({
+          ...event,
+          seq: 1,
+          payload: { cost_withheld: true },
+        });
+        await view.updateComplete;
+        expect(output.data).to.deep.equal(limited);
+        expect(view['logs'][0].payload.result).to.deep.equal(limited);
+      }
+      view['handleWebSocketMessage']({ ...event, seq: allowed ? 2 : 1 });
+      await view.updateComplete;
+      expect(output.data).to.deep.equal(limited);
+      expect(view['logs'].at(-1)?.payload.result).to.deep.equal(limited);
+      expect(view['execution']).to.have.property(
+        'retry_of_execution_id',
+        'prior'
+      );
+      expect(result.continuation.estimated_cost).to.equal(4.625);
+    });
+  }
+
+  it('distinguishes measured zero from refusal and application estimates', () => {
+    const result = { continuation: { ...feedback, estimated_cost: 0 } };
+    expect(visibleExecution({ result }, true).result).to.deep.equal(result);
+    expect(
+      visibleExecution({ result, cost_withheld: true }, true).result
+    ).to.deep.equal({ continuation: feedback });
+    const stored = reportDetail();
+    const report = { ...stored.report, ...result };
+    const copy = visibleDeliveryReport({
+      ...stored,
+      report,
+      cost_withheld: true,
+    });
+    expect(copy.report.continuation).to.deep.equal(feedback);
+    expect(report.continuation.estimated_cost).to.equal(0);
+    const application = {
+      continuation: { thread_id: 'invoice', state: 'open', estimated_cost: 23 },
+    };
+    expect(
+      visibleExecution({ result: application }, false).result
+    ).to.deep.equal(application);
+  });
 
   for (const access of ['viewer', 'refused', 'allowed']) {
     it(`projects portfolio detail and result-only status for ${access}`, async () => {

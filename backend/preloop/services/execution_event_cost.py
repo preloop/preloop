@@ -251,6 +251,23 @@ def without_result_cost(
         A copy without the reader's restricted amounts.
     """
     public: dict[str, Any] = _result_value(result, "")
+    # Flow feedback writes this snapshot on the publisher as well as repairs.
+    # Only the complete top-level shape distinguishes it from application data.
+    continuation = result.get("continuation")
+    if (
+        isinstance(continuation, dict)
+        and type(continuation.get("estimated_cost")) in (int, float)
+        and isinstance(continuation.get("thread_id"), str)
+        and isinstance(continuation.get("state"), str)
+        and "stop_reason" in continuation
+        and type(continuation.get("repair_turns")) is int
+        and type(continuation.get("max_turns")) is int
+        and type(continuation.get("pending_feedback")) is int
+        and "head_sha" in continuation
+        and isinstance(continuation.get("expires_at"), str)
+    ):
+        public["continuation"] = continuation.copy()
+        del public["continuation"]["estimated_cost"]
     spend = result.get("spend")
     if delivery_report or (
         result.get("schema") == REPORT_SCHEMA
