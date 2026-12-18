@@ -6,19 +6,23 @@ repository that actually triggered the execution, not on
 the execution rather than swallowed into a server log line.
 """
 
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import pytest
 from sqlalchemy.orm import Session
 
 from preloop.models.crud import (
     crud_account,
     crud_flow,
+    crud_flow_execution_log,
     crud_organization,
     crud_project,
     crud_tracker,
     crud_user,
+    execution_realtime,
+    realtime_visibility,
 )
 from preloop.models.models import Account, Flow
 from preloop.models.models.user import User
@@ -48,7 +52,6 @@ def account_user(db_session: Session, account: Account) -> User:
             "full_name": "Commit Status User",
             "is_active": True,
             "email_verified": True,
-            "hashed_password": "test_password",
             "user_source": "local",
         },
     )
@@ -57,15 +60,16 @@ def account_user(db_session: Session, account: Account) -> User:
 
 
 @pytest.fixture
-def github_projects(db_session: Session, account: Account, account_user: User):
+def github_projects(
+    db_session: Session, account: Account, account_user: User
+) -> dict[str, Any]:
     """A GitHub tracker with one org and two repos, mirroring a real setup."""
     tracker = crud_tracker.create(
         db_session,
         obj_in={
             "name": "GitHub",
             "tracker_type": "github",
-            "url": "https://github.com",
-            "api_key": "test_key",
+            "url": "https://example.com",
             "account_id": str(account.id),
             "is_active": True,
         },
@@ -129,11 +133,27 @@ def multi_repo_flow(db_session: Session, account: Account, github_projects) -> F
 
 
 @pytest.fixture
-def mock_nats_client():
+def nats_sink(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Capture updates without allocating a database cursor for a fake run."""
+    monkeypatch.setattr(
+        execution_realtime, "allocate_sequence", MagicMock(return_value=(1, 0))
+    )
     client = AsyncMock()
     client.is_connected = True
     client.publish = AsyncMock()
     return client
+
+
+@pytest.fixture
+def mock_nats_client(
+    nats_sink: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> AsyncMock:
+    """Simulate permitted delivery for an execution with no stored row."""
+    monkeypatch.setattr(
+        "preloop.services.realtime_visibility.event_visible",
+        AsyncMock(return_value=True),
+    )
+    return nats_sink
 
 
 def _pull_request_event(account: Account, tracker_id: str, repo_full_name: str):
@@ -165,7 +185,7 @@ def _make_orchestrator(db_session, flow, event_data, nats_client):
         nats_client=nats_client,
     )
     orchestrator._get_flow_details()
-    orchestrator.execution_log = MagicMock(id=uuid4())
+    orchestrator.execution_log = MagicMock(id=uuid4(), flow_id=flow.id)
     return orchestrator
 
 
@@ -404,10 +424,26 @@ class TestCommitStatusClient:
 class TestCommitStatusFailureVisibility:
     """A failed status POST must reach the execution timeline."""
 
+    @pytest.fixture
+    def failing_client(self) -> MagicMock:
+        """Simulate a tracker that rejects the target commit."""
+        client = MagicMock()
+        client.connection_details = {"owner": "acme", "repo": "mender-mcu"}
+        client.create_commit_status = AsyncMock(
+            side_effect=RuntimeError("422 - No commit found for SHA")
+        )
+        return client
+
     @pytest.mark.asyncio
     async def test_failed_post_emits_an_execution_warning(
-        self, db_session, account, github_projects, multi_repo_flow, mock_nats_client
-    ):
+        self,
+        db_session: Session,
+        account: Account,
+        github_projects: dict[str, Any],
+        multi_repo_flow: Flow,
+        mock_nats_client: AsyncMock,
+        failing_client: MagicMock,
+    ) -> None:
         """The 422 from #175 used to be invisible while the flow showed green."""
         orchestrator = _make_orchestrator(
             db_session,
@@ -418,22 +454,65 @@ class TestCommitStatusFailureVisibility:
             mock_nats_client,
         )
 
-        failing_client = MagicMock()
-        failing_client.connection_details = {"owner": "acme", "repo": "mender-mcu"}
-        failing_client.create_commit_status = AsyncMock(
-            side_effect=RuntimeError("422 - No commit found for SHA")
-        )
         orchestrator._tracker_client = failing_client
 
         # Must not raise: a status failure never fails the execution.
         await orchestrator._update_commit_status("success", "All good")
 
+        failing_client.create_commit_status.assert_awaited_once()
+        mock_nats_client.publish.assert_awaited_once_with(
+            f"flow-updates.{orchestrator.execution_log.id}", ANY
+        )
         warning = _published_warning(mock_nats_client)
         assert warning is not None
+        assert warning["account_id"] == str(account.id)
+        assert warning["flow_id"] == str(multi_repo_flow.id)
+        assert warning["execution_id"] == str(orchestrator.execution_log.id)
         message = warning["payload"]["message"]
         assert "acme/mender-mcu" in message
         assert "No commit found for SHA" in message
         assert warning["payload"]["details"]["state"] == "success"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "foreign_account", [False, True], ids=["unknown", "foreign"]
+    )
+    async def test_unverified_execution_keeps_warning_local(
+        self,
+        db_session: Session,
+        account: Account,
+        multi_repo_flow: Flow,
+        nats_sink: AsyncMock,
+        failing_client: MagicMock,
+        foreign_account: bool,
+    ) -> None:
+        """A missing or cross-account execution cannot publish even a warning."""
+        orchestrator = _make_orchestrator(
+            db_session,
+            multi_repo_flow,
+            _pull_request_event(
+                account, str(multi_repo_flow.trigger_event_source), "acme/mender-mcu"
+            ),
+            nats_sink,
+        )
+        orchestrator._tracker_client = failing_client
+        scope = (uuid4(), multi_repo_flow.id) if foreign_account else None
+        with (
+            patch.object(
+                realtime_visibility, "execution_scope", return_value=scope
+            ) as lookup,
+            patch.object(crud_flow_execution_log, "append_logs") as append_logs,
+        ):
+            await orchestrator._update_commit_status("success", "All good")
+
+        failing_client.create_commit_status.assert_awaited_once()
+        lookup.assert_called_once_with(ANY, orchestrator.execution_log.id)
+        append_logs.assert_called_once()
+        [(execution_id, warning)] = append_logs.call_args.args[1]
+        assert execution_id == str(orchestrator.execution_log.id)
+        assert warning["type"] == "execution_warning"
+        assert "No commit found for SHA" in warning["payload"]["message"]
+        nats_sink.publish.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_successful_post_emits_no_warning(
@@ -460,9 +539,15 @@ class TestCommitStatusFailureVisibility:
 
     @pytest.mark.asyncio
     async def test_repeated_failures_warn_once_per_execution(
-        self, db_session, account, github_projects, multi_repo_flow, mock_nats_client
-    ):
-        """pending + success would otherwise duplicate the same line."""
+        self,
+        db_session: Session,
+        account: Account,
+        github_projects: dict[str, Any],
+        multi_repo_flow: Flow,
+        mock_nats_client: AsyncMock,
+        failing_client: MagicMock,
+    ) -> None:
+        """Two rejected attempts must produce only one timeline warning."""
         orchestrator = _make_orchestrator(
             db_session,
             multi_repo_flow,
@@ -472,16 +557,12 @@ class TestCommitStatusFailureVisibility:
             mock_nats_client,
         )
 
-        failing_client = MagicMock()
-        failing_client.connection_details = {"owner": "acme", "repo": "mender-mcu"}
-        failing_client.create_commit_status = AsyncMock(
-            side_effect=RuntimeError("422 - No commit found for SHA")
-        )
         orchestrator._tracker_client = failing_client
 
         await orchestrator._update_commit_status("success", "All good")
         await orchestrator._update_commit_status("success", "All good")
 
+        assert failing_client.create_commit_status.await_count == 2
         assert len(_published_warnings(mock_nats_client)) == 1
 
 
