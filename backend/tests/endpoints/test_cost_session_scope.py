@@ -174,6 +174,11 @@ def test_warm_cost_session_veto(
         assert {r["conversation_id"] for r in imported["usage_by_conversation"]} == (
             {"plain"} if veto else {"plain", "peer-thread"}
         )
+        account_summary = _read(client, ACCOUNT)
+        assert account_summary["estimated_cost"] == 12.34
+        assert account_summary["usage_by_session"] == body["usage_by_session"]
+        if projection == "full":
+            assert body["estimated_cost"] == account_summary["estimated_cost"]
         assert bool(body["usage_by_session"]) is not veto
         assert (session.title in str(body)) is not veto
         assert (str(session.id) in str(body)) is not veto
@@ -562,7 +567,7 @@ def test_late_protected_session(
     assert _read(client, projection="attribution")["attribution"][0]["name"] == "Other"
 
 
-@pytest.mark.parametrize("access", ["veto", "own", "all"])
+@pytest.mark.parametrize("access", ["missing", "veto", "own", "all", "oss"])
 def test_tool_attribution(
     db_session: Session,
     monkeypatch: pytest.MonkeyPatch,
@@ -570,17 +575,27 @@ def test_tool_attribution(
 ) -> None:
     """An invocation's named principal can itself be a legacy execution ID."""
     db = db_session
-    grants = ["view_others_work"] if access != "own" else []
-    user, peer = _members(db, "view_cost", SESSIONS, *grants)
+    grants = ["view_cost"]
+    if access not in {"missing", "oss"}:
+        grants.append(SESSIONS)
+    if access in {"all", "veto"}:
+        grants.append("view_others_work")
+    user, peer = _members(db, *grants)
     client = _client(db, user, monkeypatch)
-    if access == "veto":
-        monkeypatch.setattr(
-            account_hooks,
-            "_authorizer",
-            lambda ctx, action, resource: account_hooks.Decision(
-                "deny" if action == SESSIONS else "allow"
-            ),
-        )
+    if access == "oss":
+        monkeypatch.setattr(permissions, "_plugin_require_permission", None)
+    decisions: list[str] = []
+
+    def authorize(
+        context: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        """Record independent decisions for each request."""
+        decisions.append(action)
+        if access == "veto" and action == SESSIONS:
+            return account_hooks.Decision("deny")
+        return account_hooks.ALLOW
+
+    monkeypatch.setattr(account_hooks, "_authorizer", authorize)
     mine, theirs = _session(db, user, "Mine"), _session(db, peer, "Peer")
     run = _run(db, peer.account_id, "Run", 1)
     crud.crud_runtime_session.update(
@@ -604,16 +619,28 @@ def test_tool_attribution(
                 status="succeeded",
             ),
         )
-    for projection in ("full", "sections"):
-        (tool,) = _read(client, projection=projection, breakdown="tools")[
-            "usage_by_tool"
-        ]
+    expected = set()
+    if access in {"own", "all", "oss"}:
+        expected.add(mine.runtime_principal_id)
+    if access in {"all", "oss"}:
+        expected.add(f"{run.id}:client")
+    for path, params in (
+        (COST, {"projection": "full", "breakdown": "tools"}),
+        (COST, {"projection": "sections", "breakdown": "tools"}),
+        (ACCOUNT, {"breakdown": "tools"}),
+        (ACCOUNT, {}),
+    ):
+        decisions.clear()
+        (tool,) = _read(client, path, **params)["usage_by_tool"]
         assert tool["invocation_count"] == 2
-        expected = {
-            "veto": set(),
-            "own": {mine.runtime_principal_id},
-            "all": {mine.runtime_principal_id, f"{run.id}:client"},
-        }
         assert {
             row["runtime_principal_id"] for row in tool["usage_by_agent"]
-        } == expected[access]
+        } == expected, (path, params)
+        assert decisions.count("view_cost") == 1
+        assert decisions.count(SESSIONS) == int(access != "missing")
+
+    decisions.clear()
+    (counter,) = _read(client, ACCOUNT, breakdown="tool_invocations")["usage_by_tool"]
+    assert counter["invocation_count"] == 2
+    assert not counter["usage_by_agent"]
+    assert SESSIONS not in decisions

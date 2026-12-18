@@ -63,7 +63,6 @@ from preloop.services.model_gateway_usage import (
     ModelGatewayUsageService,
     normalize_usage_period,
 )
-from preloop.services.tool_usage_stats import ToolUsageStatsService
 from preloop.services.usage_repricing import reprice_gateway_usage
 from preloop.schemas.work_item_cost import WorkItemCostReport
 from preloop.services import work_item_cost
@@ -457,30 +456,22 @@ def _cached_cost_summary(
         if not isinstance(result, CostSections):
             return result
         selected = _cost_breakdowns(projection, include_breakdown, breakdown)
-        if "sessions" in selected:
+        linked = selected & {"sessions", "tools"}
+        if linked:
             page = ModelGatewayUsageService(db).get_account_breakdowns(
                 account=account,
                 start_date=result.period_start,
                 end_date=result.period_end,
                 runtime_principal_id=runtime_principal_id,
                 include_breakdown=True,
-                breakdowns={"sessions"},
+                breakdowns=linked,
                 session_limit=session_limit,
                 session_offset=session_offset,
                 session_scope=session_scope,
             )
             result.usage_by_session = page["usage_by_session"]
             result.total_sessions = page["total_sessions"]
-        if "tools" in selected:
-            # Named invocations come from runtime sessions and can carry an
-            # execution principal. The tool totals still cover all activity.
-            result.usage_by_tool = ToolUsageStatsService(db).get_account_usage_by_tool(
-                account_id=str(account.id),
-                start_date=result.period_start,
-                end_date=result.period_end,
-                include_agents=session_scope is None or session_scope.allowed,
-                owner_user_id=session_scope.owner_user_id if session_scope else None,
-            )
+            result.usage_by_tool = page["usage_by_tool"]
         if "imported" in selected and result.imported_usage:
             result.imported_usage.usage_by_conversation = [
                 ImportedUsageByConversation(**row)

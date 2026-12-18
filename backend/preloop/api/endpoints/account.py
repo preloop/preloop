@@ -1832,7 +1832,7 @@ def get_account_gateway_usage_summary(
         account,
         current_user,
         include_sessions=include_breakdown
-        and (sections is None or "sessions" in sections),
+        and (sections is None or bool(sections & {"sessions", "tools"})),
     )
     return ModelGatewayUsageService(db).get_account_summary(
         account=account,
