@@ -471,6 +471,7 @@ describe('FlowView summary strip (F-02)', () => {
   let profileDelay: Promise<void> | undefined;
   let flowDelay: Promise<void> | undefined;
   let privateHistory: boolean;
+  let emptyFlow: 'enabled' | 'paused' | 'retired' | undefined;
   let verification: boolean;
 
   beforeEach(() => {
@@ -479,7 +480,9 @@ describe('FlowView summary strip (F-02)', () => {
     cost = 1.25;
     profileStatus = 200;
     privateHistory = false;
-    verification = false;
+    emptyFlow = undefined;
+    verification = retired = conflict = false;
+    writeDelay = undefined;
     profileDelay = flowDelay = undefined;
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -551,7 +554,15 @@ describe('FlowView summary strip (F-02)', () => {
               blockers: [],
             },
           }),
-          execution_stats: hidden ? null : stats,
+          execution_stats: hidden
+            ? null
+            : emptyFlow
+              ? { total_execs: 0, running_execs: 0 }
+              : stats,
+          ...(emptyFlow && {
+            is_enabled: emptyFlow === 'enabled',
+            retired_at: emptyFlow === 'retired' ? '2026-01-01T00:00:00Z' : null,
+          }),
           recent_commit_trigger_skips: hidden
             ? [
                 {
@@ -563,7 +574,8 @@ describe('FlowView summary strip (F-02)', () => {
             : [],
         });
       }
-      if (path.endsWith('/flows/executions'))
+      if (path.endsWith('/flows/executions')) {
+        if (emptyFlow) return Response.json([]);
         return Response.json([
           {
             id: 'run-1',
@@ -571,6 +583,7 @@ describe('FlowView summary strip (F-02)', () => {
             start_time: '2026-01-01T00:00:00Z',
           },
         ]);
+      }
       return Response.json([]);
     });
   });
@@ -760,6 +773,40 @@ describe('FlowView summary strip (F-02)', () => {
       await reply({});
     });
   });
+
+  for (const [state, grant, hint] of [
+    ['enabled', 'execute_flows', 'Run now starts one.'],
+    ['paused', 'edit_flows', 'Choose Resume before starting a run.'],
+    [
+      'retired',
+      'edit_flows',
+      'Restore it, then Resume, before starting a run.',
+    ],
+  ] as const) {
+    it(`updates empty history guidance for ${state} flows on refresh`, async () => {
+      emptyFlow = state;
+      permissions = ['view_flows', 'execute_flows', 'edit_flows'];
+      invalidateUserProfileCache();
+      await Promise.all([loadConsolePreferences(), getUserProfile()]);
+      const view = await fixture<FlowView>(
+        html`<flow-view flowId="flow-1"></flow-view>`
+      );
+      const message = () =>
+        view
+          .shadowRoot!.querySelector('[data-recent-executions] p')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim();
+      await waitUntil(() => !!message());
+      expect(message()).to.equal(`No executions yet. ${hint}`);
+
+      permissions = permissions.filter((permission) => permission !== grant);
+      invalidateApiCaches('refresh');
+      await getUserProfile();
+      await view.updateComplete;
+      expect(message()).to.equal('No executions yet.');
+      invalidateUserProfileCache();
+    });
+  }
 
   it('keeps private history distinct from an empty flow', async () => {
     privateHistory = true;
@@ -1143,24 +1190,6 @@ describe('FlowView detail page language', () => {
     }
   });
 
-  it('points to Resume when a paused flow has no executions', async () => {
-    const element = await renderDetail({
-      is_enabled: false,
-      execution_stats: undefined,
-    });
-    try {
-      element.recentExecutions = [];
-      await element.updateComplete;
-      const runs = element.shadowRoot.querySelector('[data-recent-executions]');
-      expect(runs.textContent).to.include(
-        'Choose Resume before starting a run.'
-      );
-      expect(runs.textContent).not.to.include('Run now starts one.');
-    } finally {
-      element.remove();
-    }
-  });
-
   it('points to the CI identity when a read-only review has no executions', async () => {
     const element = await renderDetail({
       git_clone_config: { publication_mode: 'read_only' },
@@ -1373,20 +1402,57 @@ describe('FlowView detail page language', () => {
     }
   });
 
-  it('shows no run limits with a hint to set one', async () => {
-    const element = await renderDetail({ effective_limits: {} });
-    try {
-      const cell = element.shadowRoot.querySelector('[data-run-limits]');
-      const text = (cell.textContent || '').replace(/\s+/g, ' ').trim();
-      expect(text).to.contain('None.');
-      expect(cell.querySelector('[data-run-limits-hint]')).to.exist;
-      // #2817: a plain label, no internal config key.
-      expect(text).to.contain('Advanced limits');
-      expect(text).not.to.contain('agent_config');
-    } finally {
-      element.remove();
-    }
-  });
+  for (const page of ['Classic', 'Setup']) {
+    it(`only suggests editing limits and native results for editable flows on ${page}`, async () => {
+      const element = await renderDetail({
+        effective_limits: {},
+        agent_config: { native_result: true },
+        result_schema: null,
+      });
+      try {
+        await waitUntil(() => element.permissionsKnown);
+        if (page === 'Setup') {
+          setNewConsoleForTest(true);
+          element.onBeforeEnter({
+            params: { flowId: 'flow-1' },
+            search: '?tab=setup',
+          });
+        }
+        const text = (selector: string): string =>
+          element.shadowRoot
+            .querySelector(selector)
+            .textContent.replace(/\s+/g, ' ')
+            .trim();
+        const limits = '[data-run-limits]';
+        const warning = '[data-native-result-error]';
+        const expectReadOnly = (): void => {
+          expect(text(limits)).to.equal('None.');
+          expect(text(warning)).to.equal(
+            'Native results require a result schema with validation enabled.'
+          );
+        };
+        element.applyPermissions({
+          permissions: ['view_flows', 'execute_flows'],
+        });
+        await element.updateComplete;
+        expectReadOnly();
+
+        element.applyPermissions({ permissions: ['view_flows', 'edit_flows'] });
+        await element.updateComplete;
+        expect(text(limits))
+          .to.contain('Advanced limits')
+          .and.not.contain('agent_config');
+        expect(text(warning)).to.contain('Edit this flow');
+
+        element.flow = { ...element.flow, retired_at: '2026-01-01T00:00:00Z' };
+        await element.updateComplete;
+        expectReadOnly();
+      } finally {
+        element.remove();
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
 
   it('shows the effective run limits and marks the defaults', async () => {
     const element = await renderDetail({

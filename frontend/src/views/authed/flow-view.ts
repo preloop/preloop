@@ -104,7 +104,7 @@ import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '../../components/icon-selector.ts';
 import '../../components/resource-actions.ts';
 import type { ResourceAction } from '../../components/resource-actions.ts';
-import { actionsFor } from '../../actions';
+import { actionsFor, offersAction } from '../../actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import { isNewConsole } from '../../utils/console-preferences';
 import { pageTitle } from '../../utils/page-title';
@@ -2034,6 +2034,27 @@ export class FlowView extends LitElement {
     }
   }
 
+  private get canSuggestFlowEdit(): boolean {
+    return this.permissionsKnown && this.canEditFlows && !this.flow.retired_at;
+  }
+
+  private renderNativeResultError() {
+    if (
+      this.flow?.agent_config?.native_result !== true ||
+      (this.flow.result_schema && this.flow.validate_result !== false)
+    )
+      return nothing;
+    const message =
+      'Native results require a result schema with validation enabled.';
+    return html`<sl-alert variant="danger" open data-native-result-error>
+      ${
+        this.canSuggestFlowEdit
+          ? `${message} Edit this flow to enable schema validation or disable native results.`
+          : message
+      }
+    </sl-alert>`;
+  }
+
   /**
    * The token, turn and USD ceilings a run of this flow is held to, with the
    * ones the flow did not set marked as defaults, so an operator can see the
@@ -2089,11 +2110,13 @@ export class FlowView extends LitElement {
                         : ''
                     }`
               )
-            : html`None.
-                <span class="meta" data-run-limits-hint
-                  >Edit the flow and set a spend or model-call limit under
-                  Advanced limits to bound each run.</span
-                >`
+            : this.canSuggestFlowEdit
+              ? html`None.
+                  <span class="meta" data-run-limits-hint
+                    >Edit the flow and set a spend or model-call limit under
+                    Advanced limits to bound each run.</span
+                  >`
+              : 'None.'
         }
       </span>
     `;
@@ -3352,21 +3375,7 @@ export class FlowView extends LitElement {
                 ? nothing
                 : html`${this.renderReferenceDataWarning()}
                   ${this.renderConfigWarnings()}
-                  ${
-                    this.flow?.agent_config?.native_result === true &&
-                    (!this.flow.result_schema ||
-                      this.flow.validate_result === false)
-                      ? html`<sl-alert
-                          variant="danger"
-                          open
-                          data-native-result-error
-                        >
-                          Native results require a result schema with validation
-                          enabled. Edit this flow to enable schema validation or
-                          disable native results.
-                        </sl-alert>`
-                      : nothing
-                  }`
+                  ${this.renderNativeResultError()}`
             }
             ${
               loading
@@ -3752,8 +3761,22 @@ export class FlowView extends LitElement {
     `;
   }
 
+  private emptyExecutionHint(actions: readonly ResourceAction[]): string {
+    if (offersAction(actions, 'restore'))
+      return 'Restore it, then Resume, before starting a run.';
+    if (offersAction(actions, 'resume'))
+      return 'Choose Resume before starting a run.';
+    if (this.flow.is_enabled && !this.flow.retired_at && this.isCiOnlyReview)
+      return 'Runs start from this flow’s CI identity.';
+    return offersAction(actions, 'run-now') ? 'Run now starts one.' : '';
+  }
+
   /** Recent executions, the ten newest runs (old console). */
-  private renderRecentExecutionsCard() {
+  private renderRecentExecutionsCard(actions: readonly ResourceAction[]) {
+    const empty =
+      this.flow.execution_stats === null
+        ? html`<p>Execution history unavailable.</p>`
+        : html`<p>No executions yet. ${this.emptyExecutionHint(actions)}</p>`;
     return html`
       <sl-card data-recent-executions>
         <div slot="header">
@@ -4179,6 +4202,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   }
 
   renderFlowDetails() {
+    const actions = this.permittedFlowActions();
     return html`
       ${this.renderFlowDialogs()}
       <view-header headerText="${this.flow.name}" width="wide">
@@ -4215,9 +4239,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
                 >`
               : nothing
           }
-          <resource-actions
-            .actions=${this.permittedFlowActions()}
-          ></resource-actions>
+          <resource-actions .actions=${actions}></resource-actions>
         </div>
       </view-header>
       <div class="column-layout wide">
@@ -4233,18 +4255,8 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           }
           ${this.renderReferenceDataWarning()} ${this.renderConfigWarnings()}
           ${this.renderSummaryStrip()}
-          ${(this.flow.agent_config?.interactive as { enabled?: boolean } | undefined)?.enabled ? html`<flow-conversation-list .flowId=${this.flowId || ''}></flow-conversation-list>` : nothing}
-          ${
-            this.flow?.agent_config?.native_result === true &&
-            (!this.flow.result_schema || this.flow.validate_result === false)
-              ? html`<sl-alert variant="danger" open data-native-result-error>
-                  Native results require a result schema with validation
-                  enabled. Edit this flow to enable schema validation or disable
-                  native results.
-                </sl-alert>`
-              : nothing
-          }
-          ${this.renderFailingSince()}
+          ${this.isInteractive && this.flow.execution_stats !== null ? html`<flow-conversation-list .flowId=${this.flowId || ''}></flow-conversation-list>` : nothing}
+          ${this.renderNativeResultError()} ${this.renderFailingSince()}
           ${
             this.historyUnavailable
               ? nothing
@@ -4254,128 +4266,8 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           }
           <!-- Recent executions come before the prompt (#1692): the runs are
                why the page is opened, the prompt is reference. -->
-          <sl-card data-recent-executions>
-            <div slot="header">
-              <sl-icon name="clock-history"></sl-icon>
-              Recent executions
-            </div>
-            ${
-              this.recentExecutions.length === 0
-                ? this.renderEmptyHistory()
-                : html`
-                    <div class="table-scroll">
-                      <table class="styled-table executions-table">
-                        <thead>
-                          <tr>
-                            <th>Subject</th>
-                            <th class="col-status">Status</th>
-                            <th class="col-started">Started</th>
-                            <th class="col-duration">Duration</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          ${this.recentExecutions.map(
-                            (exec) => html`
-                              <!-- The Started cell is the anchor to the run and
-                                 the whole row is a convenience on top of it,
-                                 as on the executions list, so the keyboard
-                                 and cmd-click keep a route the View column
-                                 used to provide. -->
-                              <tr
-                                class="execution-row"
-                                @click=${(event: MouseEvent) =>
-                                  this.openExecution(event, exec.id)}
-                              >
-                                <!-- Every row on this page is the same flow, so
-                                   the subject is the only column that says
-                                   which run is which; it keeps its link to
-                                   the pull request or issue it came from. -->
-                                <td class="subject-cell">
-                                  ${renderExecutionSubject(exec)}
-                                  ${renderPrecheckSkipLine(exec)}
-                                </td>
-                                ${
-                                  this.liveConversation(exec)
-                                    ? html`<td>
-                                        <sl-badge
-                                          class="chip"
-                                          pill
-                                          variant="neutral"
-                                          data-testid="conversation-chip"
-                                          >${`Conversation · ${conversationLabel(this.liveConversation(exec)!)}`}</sl-badge
-                                        >
-                                      </td>`
-                                    : html`<td>
-                                        <sl-badge
-                                          class="chip ${
-                                            this.getStatusVariant(
-                                              exec.status
-                                            ) === 'danger'
-                                              ? 'solid'
-                                              : ''
-                                          }"
-                                          pill
-                                          variant=${this.getStatusVariant(exec.status)}
-                                        >
-                                          ${executionStatusLabel(exec.status)}
-                                        </sl-badge>
-                                      </td>`
-                                }
-                                <!-- Relative, absolute in the title, as every
-                                   other list in the console states a time. -->
-                                <td
-                                  title=${formatLocalDateTime(exec.start_time)}
-                                >
-                                  <a
-                                    class="row-link"
-                                    href=${consoleHref(`/console/flows/executions/${exec.id}`)}
-                                    >${formatRelativeTime(exec.start_time)}</a
-                                  >
-                                </td>
-                                <td>
-                                  ${
-                                    this.liveConversation(exec)
-                                      ? html`<a
-                                          href=${`/console/flow-conversations/${this.liveConversation(exec)!.id}/talk`}
-                                          >Open Talk</a
-                                        >`
-                                      : executionDurationText(exec) || 'n/a'
-                                  }
-                                </td>
-                              </tr>
-                            `
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                    ${this.renderAllExecutionsLink()}
-                  `
-            }
-          </sl-card>
-
-          ${
-            !this.historyUnavailable &&
-            this.flow.recent_commit_trigger_skips?.length
-              ? html`<sl-card>
-                  <div slot="header">Skipped triggers</div>
-                  <ul>
-                    ${this.flow.recent_commit_trigger_skips.map(
-                      (skip) => html`
-                        <li title=${formatLocalDateTime(skip.timestamp)}>
-                          A run already exists for commit
-                          <code>${skip.commit_sha.slice(0, 8)}</code>.
-                          <a
-                            href=${consoleHref(`/console/flows/executions/${encodeURIComponent(skip.existing_execution_id)}`)}
-                            >Open existing run</a
-                          >
-                        </li>
-                      `
-                    )}
-                  </ul>
-                </sl-card>`
-              : nothing
-          }
-
+          ${this.renderRecentExecutionsCard(actions)}
+          ${this.renderSkippedTriggers()}
           <!-- #1692: the definition follows the runs. -->
           <!-- Flow Info Card -->
           ${this.renderDetailsCard()} ${this.renderPromptCards()}
