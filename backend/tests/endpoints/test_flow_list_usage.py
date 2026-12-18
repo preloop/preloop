@@ -89,6 +89,8 @@ def test_flow_list_usage(
                 runs=2,
                 failed=1,
                 estimated_cost=1.25,
+                unpriced_requests=2,
+                window_unpriced_requests=1,
                 cost=0.0,
                 token_usage=usage,
             )
@@ -117,21 +119,25 @@ def test_flow_list_usage(
             row = rows["Measured"]
             assert row["total_execs"] == 3 and row["last_run"] == run
             assert row["estimated_cost"] == (1.25 if allowed and lifetime else None)
+            assert row["unpriced_requests"] == (2 if allowed and lifetime else None)
             assert row["token_usage"] == (usage if allowed else None)
             if window:
                 assert row["runs"] == 2 and row["failed"] == 1
                 assert row["cost"] == (stats.return_value[0].cost if allowed else None)
+                assert row["window_unpriced_requests"] == (1 if allowed else None)
             else:
-                assert "cost" not in row
+                assert "cost" not in row and "window_unpriced_requests" not in row
             assert stats.call_args.kwargs["include_lifetime_usage"] == (
                 allowed and lifetime
             )
             for name in ("Empty", "Shared"):
                 assert rows[name]["total_execs"] == 0
                 assert rows[name]["token_usage"] is None
-                assert rows[name]["estimated_cost"] == (0.0 if allowed else None)
+                assert rows[name]["estimated_cost"] is None
+                assert rows[name]["unpriced_requests"] is None
                 if window:
-                    assert rows[name]["cost"] == (0.0 if allowed else None)
+                    assert rows[name]["cost"] is None
+                    assert rows[name]["window_unpriced_requests"] is None
 
     selector = client.get("/flows/summary?sort=flow&limit=1")
     assert selector.headers["X-Total-Count"] == "3"
@@ -155,7 +161,21 @@ def test_flow_list_rechecks_authority(
 ) -> None:
     """Read current authority on each request, including ordinary flow denial."""
     client = _reader(db_session, test_user)
-    _flow(db_session, test_user, "Example")
+    flow = _flow(db_session, test_user, "Example")
+    # Use a measured zero so a withdrawal differs from an empty history.
+    stats = SimpleNamespace(
+        flow_id=flow.id,
+        total_execs=1,
+        running_execs=0,
+        last_seen_at=None,
+        estimated_cost=0.0,
+        unpriced_requests=0,
+    )
+    monkeypatch.setattr(
+        flows.crud_flow_execution,
+        "get_execution_stats_for_flows",
+        Mock(return_value=[stats]),
+    )
     denied: str = ""
     monkeypatch.setattr(
         account_hooks,

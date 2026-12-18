@@ -85,6 +85,7 @@ def test_flow_detail_usage(
                     running_execs=1,
                     last_seen_at=seen,
                     estimated_cost=cost,
+                    unpriced_requests=2,
                     token_usage=usage,
                 )
             ]
@@ -102,6 +103,7 @@ def test_flow_detail_usage(
             "running_execs": 0 if idle else 1,
             "last_seen_at": None if idle else seen.isoformat(),
             "estimated_cost": cost if allowed else None,
+            "unpriced_requests": 2 if allowed and not idle else None,
             "token_usage": usage if allowed and not idle else None,
         }
         lookup.assert_called_with(db=db, id=flow.id, account_id=user.account_id)

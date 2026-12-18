@@ -281,6 +281,49 @@ def gateway_action_condition() -> Any:
     return ApiUsage.action_type == literal_column("'model_gateway'")
 
 
+def flow_price_columns() -> tuple[Any, Any]:
+    """Return matching Flow aggregates for displayed totals and SQL ordering.
+
+    Returns:
+        Nullable priced USD sum and number of requests missing a USD price.
+        A measured zero can itself be a subtotal.
+    """
+    # Match Fleet's legacy markers. A resolved source (including a
+    # subscription zero) or a positive legacy price supersedes a failed
+    # budget preflight. Never add another currency to a USD estimate.
+    missing_price = or_(
+        ApiUsage.estimated_cost.is_(None),
+        ApiUsage.cost_source.is_not_distinct_from("unpriced"),
+        func.coalesce(ApiUsage.currency, "USD") != "USD",
+        and_(
+            ApiUsage.cost_source.is_(None),
+            ApiUsage.estimated_cost == 0,
+            ApiUsage.meta_data["budget"][
+                "pricing_available"
+            ].astext.is_not_distinct_from("false"),
+        ),
+    )
+    # As on execution detail, an empty or subscription request with no
+    # charge does not make a priced total partial. An excluded non-USD
+    # charge still matters even if it has no token count.
+    unpriced = and_(
+        missing_price,
+        or_(
+            ApiUsage.estimated_cost != 0,
+            and_(
+                ApiUsage.total_tokens > 0,
+                ApiUsage.cost_source.is_distinct_from("subscription"),
+            ),
+        ),
+    )
+    return (
+        func.sum(ApiUsage.estimated_cost)
+        .filter(~missing_price)
+        .label("estimated_cost"),
+        func.count().filter(unpriced).label("unpriced_requests"),
+    )
+
+
 def zero_price_alert_condition() -> Any:
     """Identify customer zeros worth checking, independent of failure totals."""
     return and_(

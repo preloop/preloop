@@ -14,6 +14,7 @@ import {
   failureCategoryTooltip,
 } from '../../utils/failure-category';
 import { REST_API_PREFIX } from '../../api-path';
+import { flowPrice } from './flow-price';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -1964,12 +1965,11 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     if (!stats) return nothing;
     const total = Number(stats.total_execs || 0);
     const running = Number(stats.running_execs || 0);
-    const cost = stats.estimated_cost;
-    const showCost =
-      typeof cost === 'number' &&
-      Number.isFinite(cost) &&
+    const cost =
       this.summaryReadRevision === this.summaryRevision &&
-      this.canReadSummaryCost(this.flow.account_id);
+      this.canReadSummaryCost(this.flow.account_id)
+        ? flowPrice(stats.estimated_cost, stats.unpriced_requests)
+        : nothing;
     const finished = this.recentExecutions.filter((exec: any) =>
       ['SUCCEEDED', 'FAILED', 'STOPPED', 'CANCELLED', 'TIMEOUT'].includes(
         String(exec.status || '').toUpperCase()
@@ -2016,7 +2016,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
                 >`
             : nothing
         }
-        ${showCost ? html`${sep}<span title=${formatUsdExact(cost)}>${formatUsd(cost)} est.</span>` : nothing}
+        ${cost === nothing ? nothing : html`${sep}${cost}`}
         ${
           finished.length
             ? html`${sep}<span
