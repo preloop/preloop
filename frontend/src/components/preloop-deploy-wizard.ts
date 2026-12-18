@@ -1,3 +1,4 @@
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { consoleHref } from '../console-route-aliases';
 import {
   toolSetRequest,
@@ -411,6 +412,14 @@ export class PreloopDeployWizard extends LitElement {
   @state() private canManageTools = false;
   private cliGeneration = 0;
   private registrationGeneration = 0;
+  private readonly setupIdentity = getConsoleAuthIdentity();
+
+  private get sameIssuer(): boolean {
+    return (
+      !!this.setupIdentity && this.setupIdentity === getConsoleAuthIdentity()
+    );
+  }
+
   @state()
   private customPolling = false;
 
@@ -563,6 +572,10 @@ export class PreloopDeployWizard extends LitElement {
   }
 
   private activeReceipt(receipt: SetupReceipt): boolean {
+    if (!this.sameIssuer) {
+      this.retireSetup();
+      return false;
+    }
     return (
       this.isConnected &&
       this.receipt === receipt &&
@@ -892,12 +905,15 @@ export class PreloopDeployWizard extends LitElement {
   private async handleCustomRegister(): Promise<void> {
     if (
       this.customBusy ||
+      !this.sameIssuer ||
       !this.assignmentReady ||
       !this.isConnected ||
       this.customSubStep === 'result'
     )
       return;
     const generation = ++this.registrationGeneration;
+    const registrationCurrent = (): boolean =>
+      generation === this.registrationGeneration && this.sameIssuer;
     const usage = this.customUsage;
     const displayName = this.customDisplayName.trim();
     if (!displayName) {
@@ -924,7 +940,7 @@ export class PreloopDeployWizard extends LitElement {
       const set = this.assignedSet;
       const description = this.customDescription.trim();
       await this.loadCustomChoices(true);
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       if (
         !this.assignmentReady ||
         owner?.id !== this.selectedOwner?.id ||
@@ -952,7 +968,7 @@ export class PreloopDeployWizard extends LitElement {
         ...(set ? { tool_set_id: set.id } : {}),
         ...(description ? { description } : {}),
       });
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       createdAgentId = agent.id;
       this.customAgentId = agent.id;
 
@@ -975,7 +991,7 @@ export class PreloopDeployWizard extends LitElement {
           }
         );
         await replaceManagedAgentModelBindings(agent.id, { bindings });
-        if (generation !== this.registrationGeneration) return;
+        if (!registrationCurrent()) return;
         this.customModelAlias = bindings[0].gateway_alias;
       } else {
         this.customModelAlias = null;
@@ -996,11 +1012,13 @@ export class PreloopDeployWizard extends LitElement {
       // rejected at mint time (HTTP 400).
       // A user may close setup while registration is in progress. Leave
       // the agent available to resume, without issuing an unnecessary key.
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       const result = await createManagedAgentCredential(agent.id, {
         name: `${displayName} credential`,
         scopes: ['mcp:read', 'mcp:write'],
       });
+      // A late mint cannot be presented or cleaned up as a different member.
+      if (!this.sameIssuer) return;
       if (
         generation !== this.registrationGeneration ||
         this.customUsage !== usage ||
@@ -1038,10 +1056,9 @@ export class PreloopDeployWizard extends LitElement {
           detail: { agent },
         })
       );
-      if (generation === this.registrationGeneration)
-        this.startFirstDataPolling(agent.id);
+      if (registrationCurrent()) this.startFirstDataPolling(agent.id);
     } catch (error: any) {
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       if (createdAgentId) {
         await removeAccountAgent(createdAgentId, {
           detachSubscriptions: true,
@@ -1051,10 +1068,10 @@ export class PreloopDeployWizard extends LitElement {
             cleanupError
           )
         );
-        if (generation !== this.registrationGeneration) return;
+        if (!registrationCurrent()) return;
         this.customAgentId = null;
       }
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       this.customError =
         error?.message || 'Failed to connect custom agent. Please try again.';
     } finally {
