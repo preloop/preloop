@@ -187,6 +187,7 @@ describe('Flow detail action lifetime', () => {
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'inert');
+    invalidateUserProfileCache();
     api.permissions = [...grants, 'view_cost'];
     fetch = stubApi(api);
   });
@@ -281,6 +282,133 @@ describe('Flow detail action lifetime', () => {
     await renew(grants.filter((p) => p !== 'execute_flows'));
     expect(q(el, 'sl-dialog[open]')).to.equal(null);
     expect(q(el, 'sl-dialog sl-input')).to.equal(null);
+  });
+
+  describe('Run input during a navigation recheck', () => {
+    const definition = api.flow as Record<string, unknown>;
+    const input = (el: FlowView) => q(el, 'sl-dialog[open] sl-input');
+    let cache: ConsoleReadCache;
+    let scope: string;
+    let stop: () => void;
+
+    beforeEach(async () => {
+      scope = 'test';
+      stop = onUserProfileRead(({ permissions }) => {
+        cache = new ConsoleReadCache({
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          scope,
+          accessRevision: permissions!.join(','),
+        });
+        setConsoleSession({ enabled: true, permissions: permissions!, cache });
+      });
+      await getUserProfile();
+    });
+
+    afterEach(() => {
+      stop();
+      api.flow = definition;
+      invalidateUserProfileCache();
+      expect(
+        fetch.args.every(
+          ([, options]) => !options?.method || options.method === 'GET'
+        )
+      ).true;
+    });
+
+    async function typeValue(): Promise<FlowView> {
+      const el = await open('run-now', true);
+      const field = input(el)!;
+      Object.assign(field, { value: 'sample' });
+      field.dispatchEvent(new Event('sl-input'));
+      return el;
+    }
+
+    function withdraw(): () => void {
+      let finish!: (next: ConsoleReadCache) => void;
+      cache.permissionCheck = new Promise((resolve) => (finish = resolve));
+      setConsoleSession(null);
+      invalidateUserProfileCache();
+      return () => finish(cache);
+    }
+
+    it('waits for both the accepted reader and fresh definition, retiring old controls', async () => {
+      const el = await typeValue();
+      const submit = q(el, 'sl-dialog[open] sl-button[variant=primary]')!;
+      let release!: (response: Response) => void;
+      api.flow = () => new Promise<Response>((resolve) => (release = resolve));
+      const finish = withdraw();
+      submit.click();
+      await el.updateComplete;
+      expect(input(el)).null;
+      await renew(grants);
+      finish();
+      await waitUntil(() => !!release);
+      expect(input(el)).null;
+      release(json(definition));
+      await waitUntil(() => !!input(el));
+      expect(submit.isConnected).false;
+      expect(input(el)).to.have.property('value', 'sample');
+      submit.click();
+      await nextFrame();
+      expect(input(el)).to.have.property('value', 'sample');
+    });
+
+    it('keeps only the values through a Cost refresh followed by the revision', async () => {
+      const el = await typeValue();
+      const submit = q(el, 'sl-dialog[open] sl-button[variant=primary]')!;
+      await renew(grants);
+      await waitUntil(() => !!input(el));
+      expect(input(el)).to.have.property('value', 'sample');
+      const refreshed = q(el, 'sl-dialog[open] sl-button[variant=primary]')!;
+      const finish = withdraw();
+      await renew(grants);
+      finish();
+      await waitUntil(() => !!input(el));
+      refreshed.click();
+      expect(input(el)).to.have.property('value', 'sample');
+      submit.click();
+      await nextFrame();
+      expect(input(el)).to.have.property('value', 'sample');
+      q(el, 'sl-dialog[open] sl-button[variant=default]')!.click();
+      await nextFrame();
+      expect(input(el)).null;
+    });
+
+    for (const change of [
+      'login',
+      'scope',
+      'revision',
+      'execute',
+      'other grant',
+      'unchanged grants',
+    ]) {
+      it(`discards the value after a recheck with ${change}`, async () => {
+        const el = await typeValue();
+        const finish = withdraw();
+        if (change === 'login')
+          localStorage.setItem('accessToken', 'other-reader');
+        if (change === 'scope') scope = 'elsewhere';
+        if (change === 'revision') api.flow = { ...definition, revision: 5 };
+        const removed =
+          change === 'execute'
+            ? 'execute_flows'
+            : change === 'other grant'
+              ? 'edit_flows'
+              : '';
+        await renew(
+          change === 'unchanged grants'
+            ? [...grants, 'view_cost']
+            : grants.filter((p) => p !== removed)
+        );
+        finish();
+        await waitUntil(() => !!q(el, '[data-testid=flow-state]'));
+        await nextFrame();
+        expect(input(el)).null;
+        expect(q(el, 'sl-dialog sl-input')).null;
+      });
+    }
   });
 
   it('drops trigger values and their submit callback on Flow change', async () => {

@@ -29,6 +29,7 @@ import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { guard } from 'lit/directives/guard.js';
+import { keyed } from 'lit/directives/keyed.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
 import { Router, type RouterCommands, type RouterLocation } from '../../router';
@@ -106,8 +107,11 @@ import '../../components/resource-actions.ts';
 import type { ResourceAction } from '../../components/resource-actions.ts';
 import { actionsFor, offersAction } from '../../actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
-import { isNewConsole } from '../../utils/console-preferences';
-import { pageTitle } from '../../utils/page-title';
+import {
+  getNavigation,
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../utils/console-preferences';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import type { Flow } from '../../types';
 import { consoleDialogStyles } from '../../styles/console-dialog';
@@ -130,6 +134,7 @@ import {
   sameScope,
   SectionRefused,
   type ConsoleReadCache,
+  type ConsoleScope,
 } from '../../console-read-cache';
 import { pageTitle } from '../../utils/page-title';
 import { readableError } from '../../utils/read-error';
@@ -272,8 +277,26 @@ interface DetailAction {
   grant: 'execute_flows' | 'delete_flows' | 'edit_flows';
   reader: UserProfile;
   scope?: string;
+  costBeforeNavigation?: boolean;
   controller: AbortController;
   isCurrent: () => boolean;
+}
+
+/** Only unsent fields and their provenance can outlive a Run question. */
+interface RunDraft {
+  id: string;
+  revision: number;
+  prompt: string;
+  source: Flow['trigger_event_source'];
+  login: string;
+  reader: UserProfile;
+  scope: ConsoleScope;
+  hadCost: boolean;
+  navigation: ReturnType<typeof getNavigation>;
+  values: Record<string, string>;
+  focus: number;
+  waiting?: symbol;
+  successor?: ConsoleReadCache | null;
 }
 
 interface DraftCheck {
@@ -307,7 +330,12 @@ export class FlowView extends LitElement {
       withoutTab(this._routeSearch) !== withoutTab(nextSearch) ||
       this.isEditing !== nextIsEditing;
 
-    if (changed) this.dismissAction();
+    if (
+      changed ||
+      (this._routeSearch !== nextSearch &&
+        (this.checkingRun || this.showTestRunModal))
+    )
+      this.dismissAction();
     this.flowId = nextFlowId;
     this._routeSearch = nextSearch;
     this.isEditing = nextIsEditing;
@@ -722,11 +750,18 @@ export class FlowView extends LitElement {
       this.costScope = scope;
       this.removeCostListener = scope.onDispose(() => {
         this.withdrawCost();
-        // A Cost-only refresh replaces the cache, but the same reader can
-        // finish the question once the definition has been revalidated.
+        // The new page reloads the definition. Classic can retain its
+        // existing detail through a Cost-only profile refresh.
         const action = this.detailAction;
         const profile = currentUserProfile();
+        if (this.consolePage && this.detailHeading()?.matches(':focus'))
+          this.focusAfterRun = true;
         if (
+          (session.enabled || this.consolePage) &&
+          (action || this.checkingRun)
+        )
+          this.suspendRun(scope);
+        else if (
           action &&
           (!profile ||
             !this.sameFlowReader(action.reader, profile) ||
@@ -1058,7 +1093,12 @@ export class FlowView extends LitElement {
     super.connectedCallback();
     this.stopProfile = onUserProfileRead((profile) => {
       if (this.detailAction) {
-        if (this.actionAllowed(this.detailAction, profile))
+        if (
+          this.actionAllowed(this.detailAction, profile) &&
+          (!this.consolePage ||
+            !this.showTestRunModal ||
+            this.sameDraftAccess(this.detailAction.reader, profile))
+        )
           this.detailAction.reader = profile;
         else this.dismissAction(true);
       }
@@ -1634,6 +1674,17 @@ export class FlowView extends LitElement {
   private headingAnnounced = false;
 
   protected updated(): void {
+    this.revalidateRun();
+    if (
+      this.focusAfterRun &&
+      this.flowReady &&
+      this.permissionsKnown &&
+      !this.costScope?.permissionCheck
+    ) {
+      this.focusAfterRun = false;
+      if (document.activeElement === document.body)
+        this.detailHeading()?.focus({ preventScroll: true });
+    }
     if (
       this.detailAction &&
       this.flowReady &&
@@ -1805,6 +1856,147 @@ export class FlowView extends LitElement {
   }
 
   private detailAction?: DetailAction;
+  private checkingRun?: RunDraft;
+  private focusAfterRun = false;
+  private runFocus?: number;
+
+  private suspendRun(cache: ConsoleReadCache): void {
+    const action = this.detailAction;
+    const read = this.verificationRead;
+    const { revision, prompt_template: prompt } = this.flow;
+    const check = cache.permissionCheck;
+    // A profile change can start a reread just before navigation withdraws
+    // the same reader. Carry only the fields into that second check.
+    const pending = this.checkingRun;
+    let draft =
+      check &&
+      pending &&
+      !pending.waiting &&
+      pending.successor === undefined &&
+      !this.loadError &&
+      !read?.confirmed
+        ? pending
+        : undefined;
+    if (
+      this.consolePage &&
+      this.showTestRunModal &&
+      action?.grant === 'execute_flows' &&
+      read?.confirmed &&
+      read.cache === cache &&
+      read.reader?.permissions?.includes('execute_flows') &&
+      read.reader.permissions.includes('view_flows') &&
+      this.flowLogin &&
+      this.flowLogin === getConsoleReaderIdentity() &&
+      this.flow.id === action.id &&
+      this.flow.account_id === cache.scope.account &&
+      revision !== undefined &&
+      Number.isSafeInteger(revision) &&
+      revision === action.revision &&
+      prompt
+    ) {
+      const fields = this.renderRoot.querySelectorAll(
+        'sl-dialog[open] sl-input'
+      );
+      draft = {
+        id: action.id,
+        revision,
+        prompt,
+        source: this.flow.trigger_event_source,
+        login: this.flowLogin,
+        reader: read.reader,
+        scope: cache.scope,
+        hadCost:
+          check && action.costBeforeNavigation !== undefined
+            ? action.costBeforeNavigation
+            : read.reader.permissions.includes('view_cost'),
+        navigation: getNavigation(),
+        values: { ...this.testRunPlaceholders },
+        focus: Array.from(fields).findIndex((field) =>
+          field.matches(':focus-within')
+        ),
+      };
+    }
+    this.dismissAction(!draft);
+    if (!draft) {
+      if (pending || action?.grant === 'execute_flows')
+        this.focusAfterRun = true;
+      return;
+    }
+    this.checkingRun = draft;
+    if (check) {
+      const ticket = (draft.waiting = Symbol());
+      const finish = (next?: ConsoleReadCache) => {
+        if (this.checkingRun?.waiting !== ticket) return;
+        this.checkingRun.waiting = undefined;
+        this.checkingRun.successor = next ?? null;
+        this.requestUpdate();
+      };
+      void check.then(finish, () => finish());
+    }
+  }
+
+  private revalidateRun(): void {
+    const draft = this.checkingRun;
+    if (!draft || draft.waiting) return;
+    const next = currentConsoleSession();
+    const profile = currentUserProfile();
+    const read = this.verificationRead;
+    const authorized =
+      this.consolePage &&
+      next?.enabled &&
+      (draft.successor === undefined || draft.successor === next.cache) &&
+      sameScope(draft.scope, {
+        ...next.cache.scope,
+        accessRevision: draft.scope.accessRevision,
+      }) &&
+      draft.login === getConsoleReaderIdentity() &&
+      profile?.permissions &&
+      matchesConsoleReader(profile) &&
+      next.permissions === profile.permissions &&
+      this.sameFlowReader(draft.reader, profile) &&
+      draft.reader.person_id === profile.person_id &&
+      this.sameDraftAccess(draft.reader, profile) &&
+      draft.hadCost !== profile.permissions.includes('view_cost') &&
+      profile.permissions.includes('view_flows') &&
+      profile.permissions.includes('execute_flows') &&
+      read?.cache === next.cache &&
+      read.id === draft.id &&
+      read.reader === profile &&
+      !this.loadError;
+
+    // A warm hit can paint before the server confirms the revision.
+    if (authorized && (!read.confirmed || !this.permissionsKnown)) return;
+    this.checkingRun = undefined;
+    const matches =
+      authorized &&
+      this.flow.account_id === draft.scope.account &&
+      this.flow.revision === draft.revision &&
+      this.flow.prompt_template === draft.prompt &&
+      this.flow.trigger_event_source === draft.source &&
+      this.flow.is_enabled &&
+      !this.flow.retired_at &&
+      !this.isCiOnlyReview &&
+      this.canRunFlows;
+    const action = matches && this.beginAction('execute_flows');
+    if (!action) {
+      this.focusAfterRun = true;
+      return;
+    }
+
+    // A fast detail may finish before the navigation response for this
+    // Cost change. Only the next navigation update can complete that pair.
+    if (!draft.successor && draft.navigation === getNavigation()) {
+      action.costBeforeNavigation = draft.hadCost;
+      const stop = subscribeConsolePreferences(() => {
+        action.costBeforeNavigation = undefined;
+        stop();
+      });
+      action.controller.signal.addEventListener('abort', stop, { once: true });
+    }
+    this.testRunPlaceholders = draft.values;
+    this.showTestRunModal = true;
+    this.runFocus = Math.max(0, draft.focus);
+  }
 
   private actionAllowed(action: DetailAction, profile: UserProfile): boolean {
     const session = currentConsoleSession();
@@ -1871,6 +2063,9 @@ export class FlowView extends LitElement {
   }
 
   private dismissAction(restoreFocus = false): void {
+    this.checkingRun = undefined;
+    this.focusAfterRun = false;
+    this.runFocus = undefined;
     const action = this.detailAction;
     if (!action) return;
     this.detailAction = undefined;
@@ -3351,7 +3546,7 @@ export class FlowView extends LitElement {
     }
     const tab = this.consoleTab;
     return html`
-      ${this.renderFlowDialogs()}
+      ${keyed(this.costScope, this.renderFlowDialogs())}
       <div class="flow-page" aria-busy=${loading ? 'true' : 'false'}>
         ${this.renderConsoleHeader(loading)} ${this.renderConsoleTabs()}
         <div class="flow-grid">
@@ -3684,6 +3879,9 @@ export class FlowView extends LitElement {
 
   /** The Run now values dialog and the Start conversation dialog. */
   private renderFlowDialogs() {
+    // Removed controls must never answer a replacement question.
+    const signal = this.detailAction?.controller.signal;
+    const current = () => !!signal && !signal.aborted;
     return html`
       <!-- The dialog behind Run now: the prompt needs trigger values before
            anything can start. It used to be labelled a test, which it never
@@ -3691,7 +3889,18 @@ export class FlowView extends LitElement {
       <sl-dialog
         label="Values for the trigger event"
         .open=${this.showTestRunModal}
-        @sl-request-close=${this.cancelTestRun}
+        @sl-request-close=${() => current() && this.cancelTestRun()}
+        @sl-initial-focus=${(event: Event) => {
+          if (!current() || this.runFocus === undefined) return;
+          const field = (
+            event.currentTarget as HTMLElement
+          ).querySelectorAll<HTMLElement>('sl-input')[this.runFocus];
+          this.runFocus = undefined;
+          if (field) {
+            event.preventDefault();
+            field.focus({ preventScroll: true });
+          }
+        }}
         @sl-after-hide=${(event: Event) => {
           const active = this.shadowRoot?.activeElement;
           if (
@@ -3717,6 +3926,7 @@ export class FlowView extends LitElement {
               placeholder="Enter test value"
               .value=${this.testRunPlaceholders[placeholder]}
               @sl-input=${(e: any) =>
+                current() &&
                 this.updatePlaceholderValue(placeholder, e.target.value)}
               style="margin-bottom: 1rem;"
             ></sl-input>
@@ -3724,10 +3934,16 @@ export class FlowView extends LitElement {
         )}
 
         <div slot="footer" style="display: flex; gap: 8px;">
-          <sl-button variant="default" @click=${this.cancelTestRun}>
+          <sl-button
+            variant="default"
+            @click=${() => current() && this.cancelTestRun()}
+          >
             Cancel
           </sl-button>
-          <sl-button variant="primary" @click=${this.submitTestRun}>
+          <sl-button
+            variant="primary"
+            @click=${() => current() && this.submitTestRun()}
+          >
             Run now
           </sl-button>
         </div>
