@@ -185,7 +185,7 @@ class ManagedAgentUsageByModel(BaseModel):
         default=0,
         description=(
             "Requests that consumed tokens and recorded zero cost, excluding "
-            "subscription-covered requests."
+            "subscription-covered requests and client cancellations (HTTP 499)."
         ),
     )
     subscription_request_count: Optional[int] = Field(
@@ -1626,7 +1626,11 @@ class RuntimeSessionUsageByModel(BaseModel):
     unpriced_request_count: int = 0
     subscription_request_count: int | None = None
     zero_priced_request_count: int | None = Field(
-        default=None, description="Zero-priced requests, null when cost is withheld."
+        default=None,
+        description=(
+            "Token-bearing zero-priced requests excluding subscriptions and "
+            "client cancellations (HTTP 499), null when cost is withheld."
+        ),
     )
     failed_request_count: int = 0
     last_request_at: datetime | None = None

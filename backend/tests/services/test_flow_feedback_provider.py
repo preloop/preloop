@@ -160,8 +160,15 @@ async def test_github_reviewer_progress_and_failed_status_are_not_repairs() -> N
     original = provider.client._request.side_effect
     bot = {"id": 77, "login": "preloop[bot]", "type": "Bot"}
     reviews = [
-        {"id": i, "user": bot, "state": "COMMENTED", "body": "Starting review"}
-        for i in range(4)
+        {"id": i, "user": bot, "state": "COMMENTED", "body": body}
+        for i, body in enumerate(
+            [
+                "Starting review",
+                "Review started.",
+                "👀 Preloop review started.",
+                "Review in progress…",
+            ]
+        )
     ]
 
     async def request(method: str, path: str, data: Any = None) -> Any:

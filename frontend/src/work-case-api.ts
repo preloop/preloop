@@ -157,6 +157,8 @@ export interface RunCase {
   }[];
   publication_verified: boolean;
   can_retry: boolean;
+  retry_kind?:
+    import('./actions/flow-execution-actions').ExecutionRetryKind | null;
   can_stop: boolean;
   links: CaseLink[];
   record: CaseRecord;

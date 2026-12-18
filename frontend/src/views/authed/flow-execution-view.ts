@@ -1,3 +1,4 @@
+import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
 import { pressConsoleLink } from '../../console-transition';
 import { runtimeSessionPathRedirect } from '../../utils/runtime-session-route';
 import { openSessionWindow, sessionHref } from '../../utils/session-window';
@@ -64,7 +65,6 @@ import {
   getFlowExecutionGatewayEvents,
   getFlowExecutionHostSessions,
   getFlowExecutionGatewayEvent,
-  retryFlowExecution,
   recoverNativeReview,
 } from '../../api';
 import type { HostExecSessionsResponse } from '../../api';
@@ -84,7 +84,7 @@ import { RUNNING_STATUSES, executionDurationText } from '../../utils/execution';
 import { actionsFor } from '../../actions';
 import {
   canRetryExecution,
-  confirmRetryExecution,
+  isManualRepair,
 } from '../../actions/flow-execution-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/resource-actions.ts';
@@ -318,6 +318,8 @@ interface FlowExecutionLimits {
 }
 
 interface Flow {
+  retired_at?: string | null;
+  is_enabled?: boolean;
   git_clone_config?: GitCloneConfig | null;
   id: string;
   name: string;
@@ -808,6 +810,11 @@ export class FlowExecutionView extends LitElement {
         min-width: 0;
         gap: 8px;
         flex-wrap: wrap;
+      }
+      @media (max-width: 640px) {
+        .header-actions {
+          flex-basis: 100%;
+        }
       }
       /* The facts about the run live on one hairline row, not in five boxes:
          labels in the meta register, values in body ink. */
@@ -1642,6 +1649,7 @@ export class FlowExecutionView extends LitElement {
 
   private invalidateExecutionRequests(): void {
     this.detailRead?.abort();
+    this.isRetrying = false;
     if (
       this.access?.signal.aborted ||
       this.execution?.id !== this.executionId
@@ -1654,7 +1662,6 @@ export class FlowExecutionView extends LitElement {
       this.trackerReturn = '';
       this.evidenceStatus = null;
       this.recovery = 'idle';
-      this.isRetrying = false;
       this.liveToolActivityEvents = [];
       this.execution = null;
       this.flow = null;
@@ -1808,6 +1815,7 @@ export class FlowExecutionView extends LitElement {
   private readonly LOG_WINDOW_SIZE = 1000;
   @state() private logWindowStart = 0;
   @state() private canViewSessions = false;
+  @state() private retryAllowed = () => false;
   /** Whether the viewer may edit flows, which "Publish again" requires. */
   @state() private canEditFlows = false;
   @state() private canEditTrackers = false;
@@ -1823,6 +1831,7 @@ export class FlowExecutionView extends LitElement {
 
   private access?: AbortController;
   private detailRead?: AbortController;
+  private flowRead?: Promise<void>;
   private usageRevision = 0;
   private investigationRevision = 0;
   private awaitingUsage = false;
@@ -1833,6 +1842,7 @@ export class FlowExecutionView extends LitElement {
     this.removeScopeListener?.();
     this.invalidateExecutionRequests();
     this.hasPricing = this.canViewCost = this.canViewApprovals = false;
+    this.retryAllowed = () => false;
     this.canCheckSavedAnswer = false;
     this.canViewSessions =
       this.canEditFlows =
@@ -2005,6 +2015,7 @@ export class FlowExecutionView extends LitElement {
           this.withdrawAccess();
           return;
         }
+        this.retryAllowed = () => false;
         this.canCheckSavedAnswer = false;
         this.canEditFlows =
           this.canViewCost =
@@ -2021,6 +2032,7 @@ export class FlowExecutionView extends LitElement {
     owner?: boolean
   ): void {
     this.canViewSessions = hasPermission(permissions, 'view_runtime_sessions');
+    this.retryAllowed = bindRetryAccess(permissions);
     this.canEditFlows = hasPermission(permissions, 'edit_flows');
     this.canCheckSavedAnswer =
       owner === true || hasPermission(permissions, 'manage_account');
@@ -3161,7 +3173,7 @@ export class FlowExecutionView extends LitElement {
     // asks for it too, and for the transcript's own first page.
     void this.loadGatewayEvents(true, true);
     if (this.activeTab === 'transcript') void this.loadTranscript();
-    void this.loadFlowForExecution(execution, current);
+    this.flowRead = this.loadFlowForExecution(execution, current);
     if (this.showCost)
       void this.loadMetricsForExecution(executionId, current, signal);
     await this.loadInitialLogs(executionId, current);
@@ -5777,9 +5789,12 @@ ${execution.resolved_input_prompt}</pre>
         <resource-actions
           .actions=${actionsFor('flow-execution', execution, {
             includeViewFlow: true,
+            canExecute: this.retryAllowed(),
+            missingFlow: this.flow?.id !== execution.flow_id,
             readOnlyReview:
               this.flow?.git_clone_config?.publication_mode === 'read_only',
-            busy: this.isRetrying,
+            busy:
+              this.isRetrying || this.recovery !== 'idle' || this.repairOpen,
             onCancel: () => {
               if (this.execution === execution) void this.stopExecution();
             },
@@ -5792,7 +5807,11 @@ ${execution.resolved_input_prompt}</pre>
               // The case reads execute rights from the server: a person who
               // may only read the run is not offered Run again.
               (action.id !== 'cancel' || !runCase || runCase.canStop) &&
-              (action.id !== 'retry' || !runCase || runCase.canRetry)
+              (action.id !== 'retry' ||
+                (!this.flow?.retired_at &&
+                  (!isManualRepair(execution) ||
+                    this.flow?.is_enabled !== false) &&
+                  (!runCase || runCase.canRetry)))
           )}
         ></resource-actions>
         ${
@@ -5800,7 +5819,7 @@ ${execution.resolved_input_prompt}</pre>
           !runCase && execution.native_review_recoverable && this.canEditFlows
             ? html`<sl-button
                 size="small"
-                ?loading=${this.isRetrying}
+                ?disabled=${this.isRetrying || this.recovery !== 'idle'}
                 @click=${() => void this.recoverAppReview()}
                 >Recover GitHub App review</sl-button
               >`
@@ -6170,7 +6189,7 @@ ${execution.resolved_input_prompt}</pre>
     const execution = this.execution;
     if (!isNewConsole() || !execution || execution.id !== this.executionId)
       return;
-    const key = `${execution.id}:${execution.status}:${execution.tool_calls_count ?? 0}`;
+    const key = `${execution.id}:${execution.status}:${execution.tool_calls_count ?? 0}:${isManualRepair(execution)}`;
     if (!force && key === this.runCaseKey) return;
     if (this.runCaseKey && key !== this.runCaseKey) {
       invalidateCase('run');
@@ -6203,7 +6222,7 @@ ${execution.resolved_input_prompt}</pre>
     if (!force && read.hit && matches(read.hit.value))
       this.runCase = read.hit.value;
     read.refresh.then(
-      (value) => {
+      async (value) => {
         if (!current()) return;
         if (!matches(value)) {
           this.runCase = null;
@@ -6216,7 +6235,17 @@ ${execution.resolved_input_prompt}</pre>
         this.runCase = value;
         this.runCaseError = false;
         const url = new URL(location.href);
-        if (url.searchParams.get('step') === 'repair' && value.can_retry) {
+        if (url.searchParams.get('step') !== 'repair') return;
+        // The case and flow load independently. A tracker callback needs
+        // both the fresh case decision and the flow's publication mode.
+        await this.flowRead;
+        if (
+          current() &&
+          location.href === url.href &&
+          this.runCase === value &&
+          this.execution &&
+          this.canGuideRepair(this.execution)
+        ) {
           const tracker = url.searchParams.get('trackerId');
           const project = url.searchParams.get('project');
           const original = execution.trigger_event_details;
@@ -6518,6 +6547,11 @@ ${execution.resolved_input_prompt}</pre>
    * attempt by request id.
    */
   private renderRepairDialog(execution: FlowExecution, errorLine: string) {
+    if (
+      isManualRepair(execution) ||
+      this.runCase?.retry_kind === 'manual_repair'
+    )
+      return nothing;
     return html`<run-repair
       .executionId=${execution.id}
       .flowId=${execution.flow_id}
@@ -6531,7 +6565,7 @@ ${execution.resolved_input_prompt}</pre>
       .trackerReturn=${this.trackerReturn}
       .ruleHref=${consoleHref('/console/rules')}
       .flowEditHref=${consoleHref(`/console/flows/${execution.flow_id}?edit=true`)}
-      ?open=${this.repairOpen && this.runCase?.id === execution.id && this.runCase.can_retry}
+      ?open=${this.repairOpen && this.canGuideRepair(execution)}
       @repair-close=${() => {
         this.repairOpen = false;
         this.trackerReturn = '';
@@ -6573,10 +6607,13 @@ ${execution.resolved_input_prompt}</pre>
       { id: 'input', label: 'Input' },
     ];
     const subjectUrl = executionSubjectUrl(execution);
-    const failed = ['FAILED', 'TIMEOUT'].includes(execution.status);
+    const failed = ['FAILED', 'TIMEOUT', 'TIMED_OUT'].includes(
+      execution.status
+    );
     // The server says whether this person may execute; the shared predicate
     // says whether this run may be retried at all (read-only reviews may not).
-    const canRetry = data?.can_retry === true && this.canRetry();
+    const canRetry = this.canRetryCase(execution);
+    const manual = isManualRepair(execution);
     const recoverable = this.canRecoverReview(execution);
     const recoverButton = (primary: boolean) =>
       html`<sl-button
@@ -6612,9 +6649,20 @@ ${execution.resolved_input_prompt}</pre>
               slot="actions"
               size="small"
               variant="primary"
+              ?disabled=${this.isRetrying || this.recovery !== 'idle' || this.repairOpen}
               @pointerdown=${pressConsoleLink}
-              @click=${() => (this.repairOpen = true)}
-              >Fix and run again</sl-button
+              @click=${() => {
+                if (
+                  this.execution !== execution ||
+                  this.runCase !== data ||
+                  this.isRetrying ||
+                  this.recovery !== 'idle'
+                )
+                  return;
+                if (manual) void this.retryExecution();
+                else if (this.canGuideRepair(execution)) this.repairOpen = true;
+              }}
+              >${manual ? 'Retry run' : 'Fix and run again'}</sl-button
             >`
           : recoverable
             ? recoverButton(true)
@@ -6779,7 +6827,7 @@ ${execution.resolved_input_prompt}</pre>
             }
           </div>
           <div class="case-more">
-            ${this.renderHeaderActions(execution, { canRetry: data?.can_retry === true, canStop: data?.can_stop === true })}
+            ${this.renderHeaderActions(execution, { canRetry: canRetry && !manual, canStop: data?.can_stop === true })}
           </div>
         </div>
       </work-case>
@@ -7018,7 +7066,14 @@ ${log.payload.content}</pre>
 
   /** The retry predicate lives with the actions; this is the page's view of it. */
   canRetry(): boolean {
-    if (!this.execution) return false;
+    if (
+      !this.execution ||
+      !this.retryAllowed() ||
+      this.flow?.id !== this.execution.flow_id ||
+      this.flow.retired_at ||
+      (isManualRepair(this.execution) && this.flow.is_enabled === false)
+    )
+      return false;
     return canRetryExecution(
       this.execution,
       this.flow?.git_clone_config?.publication_mode === 'read_only'
@@ -7123,65 +7178,76 @@ ${log.payload.content}</pre>
     );
   }
 
+  private canRetryCase(run: FlowExecution): boolean {
+    const data = this.runCase;
+    if (
+      !data?.can_retry ||
+      this.runCaseError ||
+      !this.matchesCase(run) ||
+      !this.canRetry()
+    )
+      return false;
+    return isManualRepair(run)
+      ? data.retry_kind === 'manual_repair'
+      : !data.retry_kind || data.retry_kind === 'ordinary';
+  }
+
+  private canGuideRepair(run: FlowExecution): boolean {
+    return this.canRetryCase(run) && !isManualRepair(run);
+  }
+
   async retryExecution(): Promise<void> {
     const run = this.execution;
-    const generation = this.executionGeneration;
-    const signal = this.detailRead?.signal;
+    const flow = this.flow;
+    const signal = this.detailRead?.signal ?? this.access?.signal;
     if (
       !run ||
+      !flow ||
+      !signal ||
       this.isRetrying ||
-      !this.canRetry() ||
-      !this.matchesRun({ execution_id: run.id })
+      this.repairOpen ||
+      this.recovery !== 'idle'
     )
       return;
-    const current = () =>
-      this.isConnected &&
-      !signal?.aborted &&
-      generation === this.executionGeneration &&
-      this.matchesRun({ execution_id: run.id, flow_id: run.flow_id }) &&
-      this.execution?.status === run.status &&
-      (!isNewConsole() ||
-        (this.matchesCase(run) && this.runCase?.can_retry === true));
-    if (!current()) return;
-
-    const confirmed = await confirmRetryExecution(
-      {
-        status: this.execution?.status,
-        flow_name: this.flow?.name ?? this.execution?.flow_name ?? undefined,
-        agent_type: this.flow?.agent_type,
-        model_name: this.flow?.ai_model_name,
-        failure_category: this.execution?.failure_category,
-      },
-      signal
-    );
-    if (!confirmed || !current() || !this.canRetry()) return;
-
+    const generation = this.executionGeneration;
+    const allowed = this.retryAllowed;
+    const scope = this.scope;
+    const data = this.runCase;
+    const inCase = isNewConsole();
+    this.isRetrying = true;
     try {
-      this.isRetrying = true;
-      const result = await retryFlowExecution(run.id);
-      if (!current() || (result.flow_id && result.flow_id !== run.flow_id))
-        return;
-
-      // Navigate to the new execution
-      // Backend returns { id, status, flow_id }
-      if (result.id) {
-        window.location.href = consoleHref(
-          `/console/flows/executions/${result.id}`
-        );
-      }
-    } catch (error) {
-      if (!current()) return;
-      console.error('Failed to retry execution:', error);
-      // Show error message
-      const message =
-        error instanceof Error ? error.message : 'Failed to retry execution';
-      this.dispatchEvent(
-        new CustomEvent('show-toast', {
-          bubbles: true,
-          composed: true,
-          detail: { message, variant: 'danger' },
-        })
-      );
+      await retryDisplayedRun(run, flow, {
+        signal,
+        current: () =>
+          this.isConnected &&
+          !this.access?.signal.aborted &&
+          this.scope === scope &&
+          !scope?.disposed &&
+          generation === this.executionGeneration &&
+          allowed() &&
+          this.execution === run &&
+          this.flow === flow &&
+          this.matchesRun({ execution_id: run.id, flow_id: run.flow_id }) &&
+          !this.repairOpen &&
+          this.recovery === 'idle' &&
+          inCase === isNewConsole() &&
+          (inCase
+            ? data === this.runCase && this.canRetryCase(run)
+            : this.canRetry()),
+        readOnly: () => flow.git_clone_config?.publication_mode === 'read_only',
+        submitted: () => invalidateCase('run'),
+        open: (id) => {
+          window.location.href = consoleHref(`/console/flows/executions/${id}`);
+        },
+        fail: (message) =>
+          this.dispatchEvent(
+            new CustomEvent('show-toast', {
+              bubbles: true,
+              composed: true,
+              detail: { message, variant: 'danger' },
+            })
+          ),
+      });
     } finally {
       if (generation === this.executionGeneration) this.isRetrying = false;
     }

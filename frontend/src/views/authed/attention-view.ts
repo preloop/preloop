@@ -2042,7 +2042,8 @@ export class AttentionView extends AuthedElement {
         zeroPriced.length > 0
           ? html`<div class="evidence-line">
               These requests used tokens and recorded $0 in spend.
-              Subscription-covered requests are excluded.
+              Subscription-covered requests and client cancellations (HTTP 499)
+              are excluded.
             </div>`
           : nothing
       }

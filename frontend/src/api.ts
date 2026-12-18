@@ -7968,11 +7968,18 @@ export async function recoverNativeReview(
   return response.json();
 }
 
-export async function retryFlowExecution(executionId: string): Promise<any> {
+export async function retryFlowExecution(
+  executionId: string,
+  isCurrent: () => boolean
+): Promise<{ id?: string; flow_id?: string; retry_of_execution_id?: string }> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/retry`,
+    `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/retry`,
     {
       method: 'POST',
+      redirect: 'error',
+      noReplay: true,
+      retryAuth: false,
+      isCurrent,
     }
   );
   if (!response.ok) {
@@ -11148,7 +11155,8 @@ export async function getBudgetPolicies(
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/budget/policies${q ? '?' + q : ''}`
   );
-  if (!response.ok) throw new Error('Failed to fetch budget policies');
+  if (!response.ok)
+    throw new ApiError('Failed to fetch budget policies', response.status);
   return response.json();
 }
 

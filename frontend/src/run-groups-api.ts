@@ -169,6 +169,9 @@ export interface RunRow {
   tool_calls_count?: number | null;
   can_stop: boolean;
   can_retry: boolean;
+  retry_kind?:
+    import('./actions/flow-execution-actions').ExecutionRetryKind | null;
+  repair_stop_reason?: string | null;
 }
 
 function runParams(filters: RunFilters): Record<string, Param> {

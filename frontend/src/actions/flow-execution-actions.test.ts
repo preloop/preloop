@@ -3,6 +3,8 @@ import {
   confirmRetryExecution,
   canRetryExecution,
   retryConfirmDetail,
+  retryChildId,
+  isManualRepair,
   executionSessionUrl,
   flowExecutionActions,
 } from './flow-execution-actions';
@@ -53,6 +55,96 @@ describe('flowExecutionActions', () => {
         'Retry run'
       );
     }
+  });
+
+  it('requires stopped feedback or the matching typed list projection', () => {
+    const row = {
+      id: 'repair',
+      status: 'TIMED_OUT',
+      resume_of: 'publisher',
+      retry_kind: 'manual_repair' as const,
+      repair_stop_reason: 'repair_runtime_failed',
+    };
+    expect(isManualRepair(row)).to.be.true;
+    expect(canRetryExecution(row, true)).to.be.false;
+    expect(canRetryExecution({ ...row, park_resume_of: 'paused' })).to.be.false;
+    expect(canRetryExecution({ ...row, retry_kind: undefined })).to.be.false;
+    expect(canRetryExecution({ ...row, retry_kind: 'blocked' })).to.be.false;
+    for (const status of ['TIMEOUT', 'ERROR', 'SUCCEEDED', 'RUNNING'])
+      expect(canRetryExecution({ ...row, status })).to.be.false;
+    for (const reason of ['flow_disabled', 'cost_budget_exhausted', null])
+      expect(canRetryExecution({ ...row, repair_stop_reason: reason })).to.be
+        .false;
+
+    const details = {
+      type: 'implementation_feedback',
+      _resume: { thread_id: 'thread', resume_root: 'publisher' },
+    };
+    const continuation = {
+      state: 'stopped',
+      thread_id: 'thread',
+      stop_reason: 'turn_budget_exhausted',
+    };
+    const detail = {
+      id: 'repair',
+      status: 'FAILED',
+      trigger_event_details: details,
+      result: { continuation },
+    };
+    expect(canRetryExecution(detail)).to.be.true;
+    expect(canRetryExecution(detail, true)).to.be.false;
+    expect(canRetryExecution({ ...detail, status: 'TIMEOUT' })).to.be.false;
+    expect(canRetryExecution({ ...detail, status: 'SUCCEEDED' })).to.be.false;
+    for (const change of [
+      { state: 'closed' },
+      { stop_reason: 'flow_disabled' },
+      { state: 'repairing' },
+      { thread_id: 'other' },
+    ])
+      expect(
+        canRetryExecution({
+          ...detail,
+          result: { continuation: { ...continuation, ...change } },
+        })
+      ).to.be.false;
+    for (const change of [
+      { type: 'conversation' },
+      { _resume: {} },
+      { _answers: { resumed_from_execution_id: 'paused' } },
+      { _children: { resumed_from_execution_id: 'paused' } },
+    ])
+      expect(
+        canRetryExecution({
+          ...detail,
+          trigger_event_details: { ...details, ...change },
+        })
+      ).to.be.false;
+    expect(retryConfirmDetail({ manualRepair: true })).to.contain(
+      'automatic turns unchanged'
+    );
+  });
+
+  it('follows only a new child of the reviewed run', () => {
+    const run = { id: 'run', flow_id: 'flow', status: 'FAILED' };
+    for (const result of [
+      null,
+      {},
+      { id: '.' },
+      { id: '..' },
+      { id: ' run ' },
+      { id: 'child', flow_id: '' },
+      { id: 'run' },
+      { id: 'child', flow_id: 'other' },
+      { id: 'child', retry_of_execution_id: 'another' },
+    ])
+      expect(retryChildId(run, result)).to.be.undefined;
+    expect(
+      retryChildId(run, {
+        id: 'child',
+        flow_id: 'flow',
+        retry_of_execution_id: 'run',
+      })
+    ).to.equal('child');
   });
 
   it('points controller-owned continuations to the publishing run', () => {

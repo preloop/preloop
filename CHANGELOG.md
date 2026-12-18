@@ -9,12 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Retry run** can retry the latest failed PR repair once after a runtime
+  failure or an exhausted turn budget. Preloop checks the current branch,
+  commit and feedback first. Automatic turns and spending limits stay in place.
+
 - Permission hooks now block on dial, TLS and response timeouts even with
   `--fail-open`. A stalled TLS handshake gets one retry before submission
   within the original deadline. Adjust `--tls-handshake-timeout` if needed.
   Hooks using `--credential-file` always fail closed.
 
 ### Fixed
+
+- Reviewer flows skip standalone review-start notices and placeholder titles.
+  Unchanged GitHub updates now explain how to submit the final review.
+- Cancelled requests (HTTP 499) no longer raise a $0 pricing alert. Their
+  tokens, costs and failure counts remain in the usage totals.
 
 - Issue implementation follow-ups reuse the published pull request branch.
   A failed repair runtime without a saved session stops with the review

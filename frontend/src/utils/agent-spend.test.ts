@@ -154,6 +154,23 @@ describe('agent spend', () => {
       expect(modelSpendOf(null, true, false).kind).to.equal('unknown');
     });
 
+    it('keeps a mixed subscription and cancellation at its recorded amount', () => {
+      const mixed = modelSpendOf(
+        {
+          ...checked,
+          request_count: 2,
+          estimated_cost: 0,
+          subscription_request_count: 1,
+        },
+        true,
+        true
+      );
+      expect(modelSpendWords(mixed, fmt, fmt)).to.include({
+        text: '$0.00',
+        note: 'plus 1 request on a subscription',
+      });
+    });
+
     it('never calls unchecked coverage unpriced or complete', () => {
       const zero = modelSpendOf({ estimated_cost: 0 }, true, true);
       expect(zero.kind).to.equal('unknown');

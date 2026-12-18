@@ -34,6 +34,7 @@ from ..models.audit_log import AuditLog
 from ..models.flow import Flow
 from ..models.flow_execution import FlowExecution
 from ..models.tool_configuration import ApprovalWorkflow
+from .flow_execution import CRUDFlowExecution
 
 #: Version of the ``decision_evidence`` document written by this module.
 DECISION_EVIDENCE_VERSION = 1
@@ -306,6 +307,7 @@ class CRUDWorkCase:
             db.query(FlowExecution, Flow)
             .join(Flow, Flow.id == FlowExecution.flow_id)
             .options(
+                *CRUDFlowExecution.retry_projection(),
                 load_only(
                     FlowExecution.id,
                     FlowExecution.flow_id,
@@ -326,7 +328,7 @@ class CRUDWorkCase:
                     FlowExecution.evidence_receipt,
                     FlowExecution.stop_requested_at,
                     FlowExecution.created_at,
-                )
+                ),
             )
             .filter(FlowExecution.id == execution_uuid, Flow.account_id == account_id)
             .first()

@@ -335,6 +335,16 @@ def gateway_action_condition() -> Any:
     return ApiUsage.action_type == literal_column("'model_gateway'")
 
 
+def zero_price_alert_condition() -> Any:
+    """Identify customer zeros worth checking, independent of failure totals."""
+    return and_(
+        ApiUsage.status_code != 499,
+        ApiUsage.estimated_cost == literal_column("0"),
+        ApiUsage.total_tokens > literal_column("0"),
+        ApiUsage.cost_source.is_distinct_from(literal_column("'subscription'")),
+    )
+
+
 def cache_covered_condition(usage_model: Any = ApiUsage) -> Any:
     """Return a filter for rows whose provider reported a cache split.
 
@@ -2262,7 +2272,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 identities plus a bucket row with unknown, remaining and total
                 request counts, rather than the normal cost breakdown shape.
             include_zero_priced_count: Count zero-priced requests excluding
-                subscription usage. Pass False to skip this work and return
+                subscriptions and client cancellations. Pass False to skip this work and return
                 zero for that field when the caller does not read it.
             require_complete_cost: Return null for a model total if any receipt
                 is unpriced. Otherwise keep the priced subtotal and report
@@ -2293,17 +2303,15 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         )
         # Subscription traffic is recorded at $0 on purpose and is not a
         # pricing question, so "priced at zero" leaves it out. The count reads
-        # ix_api_usage_customer_zero_priced, which carries exactly these rows:
+        # ix_api_usage_customer_zero_status, which covers these rows:
         # an account that routes subscriptions through the gateway has
         # hundreds of thousands of subscription zeros and a handful of others,
         # and counting the former to subtract them cost seconds per request.
         # Literals, not parameters, so a generic prepared plan can still prove
         # the index predicate (see gateway_action_condition).
-        zero_priced_condition = and_(
-            ApiUsage.estimated_cost == literal_column("0"),
-            ApiUsage.total_tokens > literal_column("0"),
-            ApiUsage.cost_source.is_distinct_from(literal_column("'subscription'")),
-        )
+        # A cancelled stream can have estimated input but no provider usage.
+        # Keep the request and its recorded cost in all other aggregates.
+        zero_priced_condition = zero_price_alert_condition()
         failed_condition = ApiUsage.status_code >= 400
         # One OR branch per model the caller asked about, which is bounded by
         # the models on the page. Without a mapping the column is a constant,

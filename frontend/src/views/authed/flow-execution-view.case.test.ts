@@ -219,7 +219,10 @@ describe('FlowExecutionView in the new console', () => {
             token_usage: {},
             estimated_cost: 0.04,
           });
-        if (url.includes('/auth/users/me')) return json({ permissions });
+        if (url.endsWith('/api/v1/flows/flow-1'))
+          return json({ id: 'flow-1', name: 'PR reviewer', is_enabled: true });
+        if (url.includes('/auth/users/me'))
+          return json({ id: 'reader', account_id: 'one', permissions });
         return json({ detail: 'not stubbed' }, 404);
       });
   }
@@ -742,6 +745,24 @@ describe('FlowExecutionView in the new console', () => {
     expect(text(dialog)).to.include('The tracker sign-in expired.');
     expect(text(dialog)).to.include('Step 1 of 4');
     expect(text(dialog)).to.include('The failed run stays as it is');
+    expect(retries).to.equal(0);
+  });
+
+  it('waits for the matching flow before resuming guided repair', async () => {
+    history.replaceState({}, '', '/console/runs/exec-1?step=repair');
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    stubFetch(execution(), runCase(), undefined, null, (url) =>
+      url.endsWith('/api/v1/flows/flow-1') ? pending : null
+    );
+    const { view } = await mount();
+    const open = () => view.shadowRoot!.querySelector('run-repair[open]');
+    expect(open()).not.to.exist;
+    finish(json({ id: 'flow-1', name: 'PR reviewer', is_enabled: true }));
+    await waitUntil(open);
+    expect(location.search).to.equal('');
     expect(retries).to.equal(0);
   });
 

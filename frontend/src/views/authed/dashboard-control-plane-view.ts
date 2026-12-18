@@ -1,6 +1,10 @@
 import { getNavigation, isNewConsole } from '../../utils/console-preferences';
 import '../../components/inbox-needs-you';
-import { currentConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  matchesConsoleReader,
+} from '../../console-session';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import type { ConsoleReadCache } from '../../console-read-cache';
 import { inboxWaiting } from '../../console-inbox-item';
 import { isHistoryUnavailable } from '../../utils/history-window';
@@ -93,7 +97,10 @@ import {
   getDiscoveryCandidates,
   getFeatures,
   getUserProfile,
+  hasConsoleIdentity,
   hasPermission,
+  onUserProfileRead,
+  type UserProfile,
   type UserPermissions,
 } from '../../api';
 import { holdKillSwitchPoll } from '../../services/kill-switch-store';
@@ -534,6 +541,9 @@ type OnboardingInput =
  */
 type TrackedRead = OnboardingInput | 'models' | 'users';
 
+/** Budget limits require a policy read. Delivery reports have a separate input. */
+const BUDGET_GUIDE_STEPS = new Set(['setup-budget', 'fix-budget']);
+
 /** The permission each tracked read's endpoint requires. */
 const TRACKED_READ_PERMISSION: Record<TrackedRead, string> = {
   agents: 'view_agents',
@@ -828,9 +838,15 @@ export class DashboardView extends AuthedElement {
   @state() private edition: Edition = 'oss';
   @state() private isAdmin = false;
   @state() private profileUserId = '';
+  private profileAccountId = '';
+  private guideLogin: string | null = null;
+  private stopGuideProfile?: () => void;
+  @state() private guidePermissions: UserPermissions = undefined;
   @state() private ownerEmail = '';
 
   @state() private budgetPolicies: BudgetPolicy[] = [];
+  /** Only a successful read can establish that no limits are configured. */
+  @state() private budgetPoliciesReadable = false;
   /**
    * Fleet activity, Delivery and the period half of Compliance, for
    * `pulseRange`. Null while the range on screen has not answered.
@@ -1958,6 +1974,10 @@ export class DashboardView extends AuthedElement {
       return;
     }
     this.loadDismissedState();
+    this.guideLogin = getConsoleReaderIdentity();
+    this.stopGuideProfile = onUserProfileRead((user) =>
+      this.checkGuideReader(user)
+    );
     this.attentionSource = currentConsoleSession()?.cache;
     this.unsubscribeAttentionReset = this.attentionSource?.onDispose(() =>
       this.resetAttention()
@@ -1999,17 +2019,32 @@ export class DashboardView extends AuthedElement {
 
   private ownerRequest = 0;
 
+  /** A profile read elsewhere can narrow the guide before the frame remounts. */
+  private checkGuideReader(user: UserProfile): void {
+    this.guidePermissions =
+      hasConsoleIdentity(user) &&
+      matchesConsoleReader(user) &&
+      user.id === this.profileUserId &&
+      user.account_id === this.profileAccountId &&
+      !(Array.isArray(this.permissions) && user.permissions === null)
+        ? user.permissions
+        : undefined;
+  }
+
   private async fetchAdminStatus() {
     const request = ++this.ownerRequest;
     try {
       const user = await getUserProfile();
       this.isAdmin = user?.is_superuser || false;
       this.profileUserId = String(user?.id ?? '');
+      this.profileAccountId = String(user?.account_id ?? '');
       if (request === this.ownerRequest)
         this.ownerEmail = user?.is_account_owner ? user.email || '' : '';
       this.permissions = user?.permissions ?? null;
+      this.checkGuideReader(user);
     } catch (error) {
       if (request === this.ownerRequest) this.ownerEmail = '';
+      this.profileUserId = this.profileAccountId = '';
       console.error('Failed to fetch user profile:', error);
       this.isAdmin = false;
       this.permissions = null;
@@ -2079,6 +2114,9 @@ export class DashboardView extends AuthedElement {
     this.snapshots = {};
     this.unsubscribeAttentionReset?.();
     this.unsubscribeAttentionReset = undefined;
+    this.stopGuideProfile?.();
+    this.stopGuideProfile = undefined;
+    this.guideLogin = null;
     this.attentionSource = undefined;
     this.attentionInputs = null;
     this.attentionMemo = null;
@@ -2286,11 +2324,14 @@ export class DashboardView extends AuthedElement {
   private get nextStepsInputsResolved(): boolean {
     return (
       this.onboardingResolved &&
-      !this.fetchingBudget &&
+      // Live budget events and range changes refresh the policies. A failed
+      // refresh keeps the last policies, so the painted checklist can keep
+      // using them without unmounting and losing its expanded state.
+      (this.nextStepsPainted ||
+        (!this.fetchingBudget && !this.unansweredInputs.has('budget'))) &&
       !this.fetchingTools &&
       // "Connect a tool" reads the server list from the slower second pass.
       !this.fetchingMCPAndTools &&
-      !this.unansweredInputs.has('budget') &&
       !this.unansweredInputs.has('tools') &&
       this.featuresResolved &&
       // The invite step reads the people list, so a checklist that offers it
@@ -2477,6 +2518,13 @@ export class DashboardView extends AuthedElement {
       // From now until the next full load the card stays (nextStepsView).
       this.nextStepsPainted = true;
     });
+  }
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    super.willUpdate(changed);
+    if (!this.canGuideBudgets) {
+      for (const id of BUDGET_GUIDE_STEPS) this.pinnedSteps.delete(id);
+    }
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
@@ -2943,14 +2991,26 @@ export class DashboardView extends AuthedElement {
           : getFeatures().catch(() => null),
       ]);
 
-      const policies = await this.readOnboardingInput(
+      const policies = await this.readOnboardingInput<BudgetPolicy[] | null>(
         'budget',
         getBudgetPolicies(),
-        [] as BudgetPolicy[]
+        null
       );
 
+      // Keep the last answer on a transient refresh failure. A refusal
+      // invalidates it even if the profile still grants cost access.
       if (policies !== undefined) {
-        this.budgetPolicies = Array.isArray(policies) ? policies : [];
+        if (Array.isArray(policies)) {
+          this.budgetPolicies = policies;
+          this.budgetPoliciesReadable = true;
+        } else {
+          this.budgetPolicies = [];
+          this.budgetPoliciesReadable = false;
+          // With a grant but no answer, still hold the first checklist.
+          if (hasPermission(this.permissions, 'view_cost')) {
+            this.setInputAnswered('budget', false);
+          }
+        }
       }
       this.budgetAgents = budgetAgents.items || [];
     } finally {
@@ -2978,9 +3038,8 @@ export class DashboardView extends AuthedElement {
    * Read one onboarding input. A refusal for a reader without the
    * permission answers "nothing this reader can see" with `forbidden`; any
    * other failure answers nothing at all: the input is marked unanswered and
-   * `undefined` tells the caller to keep what it has. The API helpers throw
-   * without a status code, so a refusal is recognised by the reader's
-   * permissions once the profile has answered.
+   * `undefined` tells the caller to keep what it has. For helpers that omit
+   * the status code, use the permissions once the profile has answered.
    */
   private async readOnboardingInput<T>(
     input: TrackedRead,
@@ -4680,15 +4739,50 @@ export class DashboardView extends AuthedElement {
     };
   }
 
+  private get canGuideBudgets(): boolean {
+    if (
+      !this.budgetPoliciesReadable ||
+      !this.profileUserId ||
+      !this.guideLogin ||
+      this.guideLogin !== getConsoleReaderIdentity()
+    )
+      return false;
+    const session = currentConsoleSession();
+    // Home embeds this card in the current reader's cache. Classic can run
+    // without a preferences service, using just its own profile.
+    if (this.briefing && this.stepsOnly && !session?.enabled) return false;
+    if (this.attentionSource !== session?.cache) return false;
+    if (session) {
+      const { account, effectivePerson } = session.cache.scope;
+      if (
+        account !== this.profileAccountId ||
+        effectivePerson !== this.profileUserId ||
+        (session.permissions !== null && this.permissions == null)
+      )
+        return false;
+    }
+    const grants = [this.permissions, this.guidePermissions];
+    if (session) grants.push(session.permissions);
+    return grants.every(
+      (permissions) =>
+        permissions !== undefined &&
+        hasPermission(permissions, 'view_cost') &&
+        hasPermission(permissions, 'manage_budgets')
+    );
+  }
+
   /** Every applicable step, ranked, with this user's skips applied. */
   private get guideSteps(): ResolvedStep[] {
-    return retainPinnedSteps(
+    const steps = retainPinnedSteps(
       resolveGuideSteps(
         this.guideInputs,
         this.guidePreference?.skipped_steps ?? {}
       ),
       this.pinnedSteps
     );
+    return this.canGuideBudgets
+      ? steps
+      : steps.filter((step) => !BUDGET_GUIDE_STEPS.has(step.id));
   }
 
   /**
@@ -4719,7 +4813,8 @@ export class DashboardView extends AuthedElement {
 
   private openGuideTarget(target: GuideTarget): void {
     if (!('action' in target)) return;
-    if (target.action === 'open-budget-limits') this.showBudgetDialog = true;
+    if (target.action === 'open-budget-limits' && this.canGuideBudgets)
+      this.showBudgetDialog = true;
     if (target.action === 'open-invite') this.isInviteDialogOpen = true;
   }
 

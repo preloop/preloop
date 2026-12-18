@@ -41,8 +41,10 @@ from .api_usage import (
     EMPTY_CACHE_SPLIT,
     cache_split_columns,
     cache_split_from_row,
+    exclude_customer_overhead_condition,
     gateway_action_condition,
     unpriced_execution_condition,
+    zero_price_alert_condition,
 )
 from .base import CRUDBase
 from .name_search import NameSearch
@@ -3099,9 +3101,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
 
         Each row also counts the requests its summed cost leaves out
         (``unpriced_request_count``: tokens and no price), the ones priced at
-        exactly zero outside a subscription, and the subscription-covered
-        ones, with the same conditions as the account's model rows, so the
-        console never reads a missing price as a free model.
+        exactly zero outside subscriptions and client cancellations (HTTP 499),
+        and subscription-covered requests. Cancellations still count toward
+        usage and the priced subtotal.
         """
         agent = self.get_for_account(db, account_id=account_id, agent_id=agent_id)
         if agent is None:
@@ -3109,11 +3111,6 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         has_tokens = ApiUsage.total_tokens > 0
         unpriced = and_(ApiUsage.estimated_cost.is_(None), has_tokens)
         subscription = ApiUsage.cost_source == "subscription"
-        zero_priced = and_(
-            ApiUsage.estimated_cost == 0,
-            has_tokens,
-            ApiUsage.cost_source.is_distinct_from("subscription"),
-        )
 
         q = db.query(
             ApiUsage.ai_model_id,
@@ -3129,9 +3126,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             func.coalesce(func.sum(case((unpriced, 1), else_=0)), 0).label(
                 "unpriced_request_count"
             ),
-            func.coalesce(func.sum(case((zero_priced, 1), else_=0)), 0).label(
-                "zero_priced_request_count"
-            ),
+            func.count()
+            .filter(exclude_customer_overhead_condition(), zero_price_alert_condition())
+            .label("zero_priced_request_count"),
             func.coalesce(func.sum(case((subscription, 1), else_=0)), 0).label(
                 "subscription_request_count"
             ),
