@@ -8264,7 +8264,7 @@ paths:
       tags:
       - Account
       summary: List Account Runtime Sessions
-      description: List runtime sessions for the current account.
+      description: List sessions. Without cost access, cost sorting uses last activity.
       operationId: list_account_runtime_sessions_api_v1_runtime_sessions_get
       security:
       - bearerAuth: []
@@ -8840,7 +8840,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountGatewayUsageSearchResponse'
+                $ref: '#/components/schemas/RuntimeSessionInteractions'
         '422':
           description: Validation Error
           content:
@@ -39628,7 +39628,7 @@ components:
           default: false
         usage_by_model:
           items:
-            $ref: '#/components/schemas/GatewayUsageByModel'
+            $ref: '#/components/schemas/RuntimeSessionUsageByModel'
           type: array
           title: Usage By Model
       type: object
@@ -76907,6 +76907,10 @@ components:
             $ref: '#/components/schemas/RuntimeSessionActivityItem'
           type: array
           title: Items
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
       type: object
       title: RuntimeSessionActivityListResponse
       description: List of activity items for a runtime session.
@@ -77283,6 +77287,165 @@ components:
       - linked
       title: RuntimeSessionDesktopLinkOut
       description: Stored link and whether it matches an endpoint in the account now.
+    RuntimeSessionInteraction:
+      properties:
+        api_usage_id:
+          type: string
+          title: Api Usage Id
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+        status_code:
+          type: integer
+          title: Status Code
+        outcome:
+          type: string
+          title: Outcome
+        error_class:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Class
+        endpoint:
+          type: string
+          title: Endpoint
+        method:
+          type: string
+          title: Method
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        flow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Id
+        flow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Name
+        flow_execution_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Execution Id
+        runtime_session_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Session Id
+        session_source_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Type
+        session_source_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Id
+        session_reference:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Reference
+        runtime_principal_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Type
+        runtime_principal_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Id
+        runtime_principal_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Name
+        auth_subject_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Auth Subject Type
+        api_key_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Id
+        api_key_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Name
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        cache_detail_source:
+          anyOf:
+          - type: string
+            enum:
+            - upstream
+            - absent
+          - type: 'null'
+          title: Cache Detail Source
+        transport:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Transport
+        ws_mode:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ws Mode
+        ws_override_source:
+          anyOf:
+          - type: string
+            enum:
+            - model
+            - account
+            - global
+          - type: 'null'
+          title: Ws Override Source
+        excerpt:
+          type: string
+          title: Excerpt
+        meta_data:
+          additionalProperties: true
+          type: object
+          title: Meta Data
+      type: object
+      required:
+      - api_usage_id
+      - timestamp
+      - status_code
+      - outcome
+      - endpoint
+      - method
+      - token_usage
+      - excerpt
+      title: RuntimeSessionInteraction
+      description: Session interaction with a nullable price.
     RuntimeSessionInteractionSummary:
       properties:
         event_id:
@@ -77328,6 +77491,58 @@ components:
       - summary
       title: RuntimeSessionInteractionSummary
       description: Generated or locally derived summary for one gateway interaction.
+    RuntimeSessionInteractions:
+      properties:
+        period_start:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Period Start
+        period_end:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Period End
+        query:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Query
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Matching interactions; null when include_total=false.
+          default: 0
+        has_more:
+          type: boolean
+          title: Has More
+          description: Whether a later page has more rows.
+          default: false
+        limit:
+          type: integer
+          title: Limit
+          default: 20
+        offset:
+          type: integer
+          title: Offset
+          default: 0
+        items:
+          items:
+            $ref: '#/components/schemas/RuntimeSessionInteraction'
+          type: array
+          title: Items
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+      type: object
+      title: RuntimeSessionInteractions
+      description: Session interactions, retaining permitted content without cost
+        access.
     RuntimeSessionOptimizationActionListResponse:
       properties:
         items:
@@ -77872,9 +78087,10 @@ components:
           title: Total Tokens
           default: 0
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
         api_equivalent_cost:
           anyOf:
           - type: number
@@ -77945,8 +78161,12 @@ components:
           $ref: '#/components/schemas/RuntimeSessionCacheSummary'
         subscription_usage:
           anyOf:
-          - $ref: '#/components/schemas/SubscriptionUsageSummary'
+          - $ref: '#/components/schemas/RuntimeSessionSubscriptionUsage'
           - type: 'null'
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
       type: object
       required:
       - cache_summary
@@ -77989,6 +78209,62 @@ components:
       - created
       title: RuntimeSessionResolveOut
       description: The runtime session a client session key maps to.
+    RuntimeSessionSubscriptionUsage:
+      properties:
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        prompt_tokens:
+          type: integer
+          title: Prompt Tokens
+          default: 0
+        completion_tokens:
+          type: integer
+          title: Completion Tokens
+          default: 0
+        total_tokens:
+          type: integer
+          title: Total Tokens
+          default: 0
+        api_equivalent_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Api Equivalent Cost
+          description: 'Estimate: sum of the API-equivalent cost over covered rows.
+            Not a billed amount.'
+        api_equivalent_cost_is_estimate:
+          type: boolean
+          const: true
+          title: Api Equivalent Cost Is Estimate
+          default: true
+        covered_requests:
+          type: integer
+          title: Covered Requests
+          description: Subscription requests that carry an API-equivalent estimate.
+          default: 0
+        coverage:
+          anyOf:
+          - type: number
+            maximum: 1.0
+            minimum: 0.0
+          - type: 'null'
+          title: Coverage
+          description: Fraction of subscription requests with an API-equivalent estimate;
+            null when there are none.
+        billed:
+          type: 'null'
+          title: Billed
+          description: 'Billed subscription dollars: not tracked, always null.'
+        billed_available:
+          type: boolean
+          const: false
+          title: Billed Available
+          default: false
+      type: object
+      title: RuntimeSessionSubscriptionUsage
+      description: Session subscription counters and the estimate when available.
     RuntimeSessionSummary:
       properties:
         id:
@@ -78349,9 +78625,14 @@ components:
           - type: 'null'
           title: Fast Model Name
         estimated_summary_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Summary Cost
-          default: 0.0
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
       type: object
       required:
       - title
@@ -78484,6 +78765,61 @@ components:
       - action
       title: RuntimeSessionUpdateRequest
       description: Operator-driven updates for one runtime session.
+    RuntimeSessionUsageByModel:
+      properties:
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        request_count:
+          type: integer
+          title: Request Count
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+          description: Priced subtotal, null when unavailable or withheld.
+        unpriced_request_count:
+          type: integer
+          title: Unpriced Request Count
+          default: 0
+        zero_priced_request_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Zero Priced Request Count
+          description: Zero-priced requests, null when cost is withheld.
+        failed_request_count:
+          type: integer
+          title: Failed Request Count
+          default: 0
+        last_request_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Request At
+      type: object
+      required:
+      - request_count
+      - token_usage
+      title: RuntimeSessionUsageByModel
+      description: Model workload for one session, including only permitted price
+        facts.
     RuntimeTurnUpdate:
       properties:
         turn:
