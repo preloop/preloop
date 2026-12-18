@@ -1260,6 +1260,9 @@ export class FlowExecutionView extends LitElement {
   @state()
   private tokenUsage: GatewayTokenUsage | null = null;
 
+  // Some servers withhold only spend and still report token counts.
+  private tokensWithheld = false;
+
   @state()
   private hasPricing = false;
 
@@ -1437,6 +1440,7 @@ export class FlowExecutionView extends LitElement {
 
   private invalidateExecutionRequests(): void {
     this.detailRead?.abort();
+    this.initialGatewayRead = undefined;
     if (
       this.access?.signal.aborted ||
       this.execution?.id !== this.executionId
@@ -1447,6 +1451,7 @@ export class FlowExecutionView extends LitElement {
       this.gatewayEvents = [];
       this.transcriptEvents = [];
       this.hostSessions = null;
+      this.tokensWithheld = false;
       this.tokenUsage = null;
       this.totalTokens = this.budgetUsed = this.toolCalls = 0;
       this.hasPricing = false;
@@ -1508,11 +1513,15 @@ export class FlowExecutionView extends LitElement {
         !this.isConnected ||
         this.executionId !== executionId ||
         this.executionGeneration !== generation ||
-        this.metadataRevision !== revision ||
         execution.id?.toLowerCase() !== executionId.toLowerCase() ||
         execution.flow_id !== this.execution?.flow_id
       )
         return;
+      if (this.metadataRevision !== revision) {
+        // A newer lifecycle event wins on status, never on access.
+        if (execution.cost_withheld) this.withholdUsage();
+        return;
+      }
       this.setExecution(execution);
       this.hydrateMetricsFromExecution();
       this.hydrateToolActivityLogs();
@@ -1520,8 +1529,9 @@ export class FlowExecutionView extends LitElement {
     } catch (error) {
       if (
         signal?.aborted ||
-        this.executionGeneration !== generation ||
-        this.metadataRevision !== revision
+        !this.isConnected ||
+        this.executionId !== executionId ||
+        this.executionGeneration !== generation
       )
         return;
       if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
@@ -1574,6 +1584,7 @@ export class FlowExecutionView extends LitElement {
   private accessReady?: Promise<void>;
   private access?: AbortController;
   private detailRead?: AbortController;
+  private initialGatewayRead?: AbortSignal;
 
   private get showCost(): boolean {
     return (
@@ -1581,27 +1592,72 @@ export class FlowExecutionView extends LitElement {
     );
   }
 
-  private visibleLogs(logs: FlowExecutionUpdate[]): FlowExecutionUpdate[] {
-    return this.showCost
-      ? logs
-      : logs.map((event) => visibleEvent(event, false));
+  private projectEvent<T extends FlowExecutionUpdate | FlowGatewayEvent>(
+    event: T
+  ): T {
+    return visibleEvent(event, this.showCost, this.tokensWithheld);
   }
 
-  private setExecution(row: FlowExecution): void {
+  private visibleLogs(logs: FlowExecutionUpdate[]): FlowExecutionUpdate[] {
+    return this.showCost ? logs : logs.map((event) => this.projectEvent(event));
+  }
+
+  private withholdUsage(tokensWithheld = true): void {
+    if (!this.execution) return;
+    this.setExecution(
+      { ...this.execution, cost_withheld: true },
+      tokensWithheld
+    );
+  }
+
+  private onTreeRestriction(
+    event: CustomEvent<{
+      executionId: string;
+      flowId: string;
+      tokensWithheld: boolean;
+    }>
+  ): void {
+    const { executionId, flowId, tokensWithheld } = event.detail;
+    if (this.executionId === executionId && this.execution?.flow_id === flowId)
+      this.withholdUsage(tokensWithheld);
+  }
+
+  private setExecution(
+    row: FlowExecution,
+    tokensWithheld = !!row.cost_withheld &&
+      !Number.isFinite(row.total_tokens) &&
+      !Number.isFinite(row.token_usage?.total_tokens)
+  ): void {
+    // Test the actual reply before applying the local cost-only projection.
+    // An older reply must not undo a refusal for the current run.
+    this.tokensWithheld ||= tokensWithheld;
+    if (this.tokensWithheld)
+      row = {
+        ...row,
+        total_tokens: undefined,
+        token_usage: null,
+        resume_totals: null,
+      };
     this.execution = visibleExecution(
       row,
       this.canViewCost && !this.execution?.cost_withheld
     );
+    // A replacement row starts a new set of figures. Keep the existing
+    // precedence of current gateway calls for authorized live runs.
+    if (!this.showCost || !this.hasGatewayUsageEvents()) {
+      this.tokenUsage = row.token_usage ?? null;
+      this.totalTokens = row.total_tokens ?? this.tokenUsage?.total_tokens ?? 0;
+      this.budgetUsed = this.execution.estimated_cost ?? 0;
+      this.hasPricing = this.budgetUsed > 0;
+    }
     if (!this.showCost) {
-      this.budgetUsed = 0;
-      this.hasPricing = false;
       this.logs = this.visibleLogs(this.logs);
       this.logBuffer = this.visibleLogs(this.logBuffer);
       this.gatewayEvents = this.gatewayEvents.map((event) =>
-        visibleEvent(event, false)
+        this.projectEvent(event)
       );
       this.transcriptEvents = this.transcriptEvents.map((event) =>
-        visibleEvent(event, false)
+        this.projectEvent(event)
       );
     }
   }
@@ -1974,15 +2030,24 @@ export class FlowExecutionView extends LitElement {
 
     // Handle NATS forwarded messages
     if (message.execution_id === this.executionId) {
+      if (
+        message.type === 'status_update' &&
+        message.payload?.cost_withheld &&
+        (!message.payload.execution_id ||
+          message.payload.execution_id === this.executionId) &&
+        (!message.payload.flow_id ||
+          message.payload.flow_id === this.execution?.flow_id)
+      )
+        this.withholdUsage();
       if (message.type === 'model_gateway_call') {
         this.appendGatewayEvent(message as FlowGatewayEvent);
         this.appendTranscriptEvent(
-          visibleEvent(message as FlowGatewayEvent, this.showCost)
+          this.projectEvent(message as FlowGatewayEvent)
         );
         return;
       }
 
-      message = visibleEvent(message, this.showCost);
+      message = this.projectEvent(message);
       if (message.type === 'tool_call' || message.type === 'mcp_call') {
         this.liveToolActivityEvents = [...this.liveToolActivityEvents, message];
         this.toolCalls++;
@@ -2098,9 +2163,11 @@ export class FlowExecutionView extends LitElement {
       // Handle real-time token usage update
       if (
         message.type === 'token_usage_update' &&
+        !this.tokensWithheld &&
         !this.hasGatewayUsageEvents()
       ) {
-        this.totalTokens = message.payload.total_tokens || 0;
+        if (Number.isFinite(message.payload.total_tokens))
+          this.totalTokens = message.payload.total_tokens;
         if (typeof message.payload.estimated_cost === 'number') {
           this.budgetUsed = message.payload.estimated_cost;
           this.hasPricing = true;
@@ -2337,10 +2404,16 @@ export class FlowExecutionView extends LitElement {
   ) {
     const executionId = this.executionId;
     const generation = this.executionGeneration;
+    const signal = this.detailRead?.signal;
     if (!executionId) return;
+    // Identical pending GETs share a response. The previous read's page
+    // can still supply timeline rows, but cannot price the replacement.
+    const sharedPage = bounded && this.initialGatewayRead?.aborted;
+    if (bounded) this.initialGatewayRead = signal;
     // A response for an execution the page has left must not land on the
     // one it is showing now.
     const current = () =>
+      !signal?.aborted &&
       this.isConnected &&
       this.executionId === executionId &&
       this.executionGeneration === generation;
@@ -2361,13 +2434,13 @@ export class FlowExecutionView extends LitElement {
       );
       if (!current()) return;
       this.gatewayEvents = (response.logs || []).map((event) =>
-        visibleEvent(event, this.showCost)
+        this.projectEvent(event)
       );
       this.gatewayEventsSource = response.source;
       this.gatewayEventsLoaded = true;
       this.gatewayEventsBounded = bounded;
       this.gatewayEventsTruncated = !!response.has_more;
-      this.applyGatewayMetricsFromEvents();
+      if (!sharedPage) this.applyGatewayMetricsFromEvents();
     } catch (error) {
       if (!current()) return;
       console.error('Failed to fetch gateway events:', error);
@@ -2376,6 +2449,8 @@ export class FlowExecutionView extends LitElement {
           ? error.message
           : 'Failed to load execution gateway events';
     } finally {
+      if (bounded && this.initialGatewayRead === signal)
+        this.initialGatewayRead = undefined;
       if (current()) this.isLoadingGatewayEvents = false;
     }
   }
@@ -2430,10 +2505,7 @@ export class FlowExecutionView extends LitElement {
       );
       for (const key of pageKeys) this.transcriptPagedKeys.add(key);
       for (const event of response.logs || [])
-        byKey.set(
-          this.getGatewayEventKey(event),
-          visibleEvent(event, this.showCost)
-        );
+        byKey.set(this.getGatewayEventKey(event), this.projectEvent(event));
       this.transcriptEvents = Array.from(byKey.values());
       const pagination = response.pagination;
       this.transcriptTotal =
@@ -2501,7 +2573,7 @@ export class FlowExecutionView extends LitElement {
         fullEvent.id !== eventId
       )
         return;
-      event.payload = visibleEvent(fullEvent, this.showCost).payload;
+      event.payload = this.projectEvent(fullEvent).payload;
       (event as any).fullPayloadLoaded = true;
       this.requestUpdate();
     } catch (error) {
@@ -2683,9 +2755,17 @@ export class FlowExecutionView extends LitElement {
     try {
       const metrics = await getFlowExecutionMetrics(executionId, signal);
       if (!current() || !this.showCost || !this.execution) return;
-      if (metrics.cost_withheld)
-        this.setExecution({ ...this.execution, cost_withheld: true });
-      this.toolCalls = Math.max(this.toolCalls, metrics.tool_calls);
+      if (Number.isFinite(metrics.tool_calls))
+        this.toolCalls = Math.max(this.toolCalls, metrics.tool_calls);
+      if (metrics.cost_withheld) {
+        this.setExecution({
+          ...this.execution,
+          cost_withheld: true,
+          total_tokens: metrics.token_usage?.total_tokens,
+          token_usage: metrics.token_usage as GatewayTokenUsage,
+        });
+        return;
+      }
       if (
         this.showCost &&
         typeof metrics.estimated_cost === 'number' &&
@@ -2696,10 +2776,11 @@ export class FlowExecutionView extends LitElement {
           Math.max(this.budgetUsed, metrics.estimated_cost);
         this.hasPricing ||= metrics.has_pricing === true;
       }
-      this.totalTokens = Math.max(
-        this.totalTokens,
-        metrics.token_usage.total_tokens
-      );
+      if (Number.isFinite(metrics.token_usage?.total_tokens))
+        this.totalTokens = Math.max(
+          this.totalTokens,
+          metrics.token_usage.total_tokens
+        );
       this.tokenUsage = this.pickRicherUsage(
         this.tokenUsage,
         metrics.token_usage as GatewayTokenUsage
@@ -2711,7 +2792,7 @@ export class FlowExecutionView extends LitElement {
         [401, 403].includes(error.status) &&
         this.execution
       ) {
-        this.setExecution({ ...this.execution, cost_withheld: true });
+        this.withholdUsage();
         return;
       }
       // The strip keeps the figures the detail row hydrated.
@@ -2720,7 +2801,7 @@ export class FlowExecutionView extends LitElement {
   }
 
   private appendGatewayEvent(event: FlowGatewayEvent) {
-    event = visibleEvent(event, this.showCost);
+    event = this.projectEvent(event);
     const nextEventKey = this.getGatewayEventKey(event);
     const exists = this.gatewayEvents.some(
       (existingEvent) => this.getGatewayEventKey(existingEvent) === nextEventKey
@@ -2901,6 +2982,13 @@ export class FlowExecutionView extends LitElement {
   }
 
   private applyGatewayMetricsFromEvents() {
+    if (
+      this.tokensWithheld ||
+      (this.execution?.cost_withheld &&
+        Number.isFinite(this.execution.total_tokens) &&
+        !this.isExecutionRunning())
+    )
+      return;
     const summary = this.gatewayEvents.reduce(
       (totals, event) => {
         totals.totalTokens += this.getGatewayMetricNumber(
@@ -2983,6 +3071,7 @@ export class FlowExecutionView extends LitElement {
           ? this.execution.mcp_usage_logs.length
           : 0;
     this.toolCalls = executionToolCalls;
+    if (this.tokensWithheld) return;
 
     // Only a complete set of events outranks the row. A truncated set is the
     // newest calls, so the row's totals, which count every call, still apply
@@ -4774,37 +4863,39 @@ ${execution.resolved_input_prompt}</pre>
         </div>
         ${this.renderEffortSentStripItem(execution)}
         ${this.renderUpstreamStripItem(execution)}
-        <div class="strip-item">
-          <span class="strip-label">Tokens</span>
-          <!-- Compact at console scale: "1.4M" is the figure to compare,
-               and the exact count stays in the title. When the run has an
-               attributable split, state input and output separately and say
-               how much of the input the cache served. -->
-          <span
-            class="strip-value"
-            data-testid="strip-tokens"
-            title=${
-              this.hasTokenSplit()
-                ? tokenFiguresTitle(this.tokenUsage)
-                : this.totalTokens > 0
-                  ? `${this.totalTokens.toLocaleString()} tokens`
-                  : 'No token usage recorded for this run'
-            }
-            >${
-              this.hasTokenSplit()
-                ? html`<token-figures
-                    expanded
-                    data-testid="strip-token-figures"
-                    .usage=${this.tokenUsage}
-                  ></token-figures>`
-                : this.totalTokens > 0
-                  ? formatTokenCount(this.totalTokens)
-                  : // The same absence the token figures component prints,
-                    // drawn the same way on the same page.
-                    '-'
-            }${tokenCeiling}</span
-          >
-        </div>
+        ${
+          this.tokensWithheld
+            ? nothing
+            : html`<div class="strip-item">
+                <span class="strip-label">Tokens</span>
+                <!-- Keep the exact count in the title and show the split
+                     only when the run has attributed usage. -->
+                <span
+                  class="strip-value"
+                  data-testid="strip-tokens"
+                  title=${
+                    this.hasTokenSplit()
+                      ? tokenFiguresTitle(this.tokenUsage)
+                      : this.totalTokens > 0
+                        ? `${this.totalTokens.toLocaleString()} tokens`
+                        : 'No token usage recorded for this run'
+                  }
+                  >${
+                    this.hasTokenSplit()
+                      ? html`<token-figures
+                          expanded
+                          data-testid="strip-token-figures"
+                          .usage=${this.tokenUsage}
+                        ></token-figures>`
+                      : this.totalTokens > 0
+                        ? formatTokenCount(this.totalTokens)
+                        : // The same absence the token figures component prints,
+                          // drawn the same way on the same page.
+                          '-'
+                  }${tokenCeiling}</span
+                >
+              </div>`
+        }
         ${
           this.showCost
             ? html`<div class="strip-item">
@@ -4893,11 +4984,17 @@ ${execution.resolved_input_prompt}</pre>
     const resumeOf = execution.resume_of;
     const totals = execution.resume_totals;
     if (!resumeOf && !totals) return '';
-    const chain =
-      totals != null
-        ? html` ·
-          ${formatTokenCount(totals.total_tokens)}${this.showCost ? html` · ${formatEstimatedCost(totals.estimated_cost)}` : nothing}`
-        : '';
+    const chain = totals
+      ? html`${
+          Number.isFinite(totals.total_tokens)
+            ? html` · ${formatTokenCount(totals.total_tokens)}`
+            : nothing
+        }${
+          this.showCost
+            ? html` · ${formatEstimatedCost(totals.estimated_cost)}`
+            : nothing
+        }`
+      : nothing;
     const href = resumeOf
       ? router.urlForPath(consoleHref(`/console/flows/executions/${resumeOf}`))
       : '';
@@ -5302,7 +5399,9 @@ ${execution.resolved_input_prompt}</pre>
                nothing. -->
           <preloop-execution-tree
             .hideCost=${!this.showCost}
+            .hideTokens=${this.tokensWithheld}
             execution-id=${execution.id}
+            @execution-cost-withheld=${this.onTreeRestriction}
           ></preloop-execution-tree>
           ${this.renderOperatorNotes(execution)}
           ${
@@ -5507,7 +5606,7 @@ ${log.payload.content}</pre>
   }
 
   formatMetadataMessage(log: FlowExecutionUpdate): string {
-    log = visibleEvent(log, this.showCost);
+    log = this.projectEvent(log);
     if (typeof log.payload === 'string') {
       return log.payload;
     }

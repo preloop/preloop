@@ -290,18 +290,28 @@ function removePortfolioCost(result: Record<string, unknown>): void {
   });
 }
 
-function withoutCharges(value: unknown, context?: 'status'): unknown {
-  if (Array.isArray(value)) return value.map((item) => withoutCharges(item));
+function withoutCharges(
+  value: unknown,
+  context?: 'status',
+  hideTokens = false
+): unknown {
+  if (Array.isArray(value))
+    return value.map((item) => withoutCharges(item, undefined, hideTokens));
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(
     Object.entries(value)
-      .filter(([key]) => !chargeKeys.has(key) && !key.endsWith('_usd'))
+      .filter(
+        ([key]) =>
+          !chargeKeys.has(key) &&
+          !key.endsWith('_usd') &&
+          !(hideTokens && tokenFields.has(key))
+      )
       .map(([key, item]) => [
         key,
         context === 'status' && key === 'result'
           ? withoutResultCost(item)
           : envelopes.has(key)
-            ? withoutCharges(item)
+            ? withoutCharges(item, undefined, hideTokens)
             : item,
       ])
   );
@@ -310,12 +320,13 @@ function withoutCharges(value: unknown, context?: 'status'): unknown {
 /** A live event or older server can still carry spend in the expanded payload. */
 export function visibleEvent<T extends { type: string; payload: unknown }>(
   event: T,
-  allowed: boolean
+  allowed: boolean,
+  hideTokens = false
 ): T {
   if (allowed) return event;
   const payload = event.payload as Record<string, unknown> | undefined;
   if (event.type === 'status_update') {
-    return { ...event, payload: withoutCharges(payload, 'status') };
+    return { ...event, payload: withoutCharges(payload, 'status', hideTokens) };
   }
   if (event.type === 'milestone' && payload?.milestone === 'tree_stopped') {
     const message = payload.message;
@@ -339,5 +350,8 @@ export function visibleEvent<T extends { type: string; payload: unknown }>(
     ].includes(event.type)
   )
     return event;
-  return { ...event, payload: withoutCharges(event.payload) };
+  return {
+    ...event,
+    payload: withoutCharges(event.payload, undefined, hideTokens),
+  };
 }
