@@ -789,6 +789,17 @@ describe('AgentsView', () => {
       }
     });
 
+    async function expectWithheldAfterRefresh(el: AgentsView): Promise<void> {
+      invalidateUserProfileCache();
+      await el['loadAgents']();
+      await el.updateComplete;
+      expect(el['getListRows']()[0].spend.kind).to.equal('withheld');
+      expect(el.shadowRoot!.textContent).not.to.contain('$');
+      expect(JSON.stringify(el['agents'])).not.to.contain('12.34');
+      expect(JSON.stringify(el['agents'])).not.to.contain('6.78');
+      expect(el['subscriptionEstimates'].size).to.equal(0);
+    }
+
     for (const enabled of [false, true]) {
       it(`respects the active cost grant and a separate row veto with frame ${enabled}`, async () => {
         setNewConsoleForTest(enabled);
@@ -812,7 +823,26 @@ describe('AgentsView', () => {
         expect(el['getListRows']()[0].spend).to.equal(null);
         delete agentItems[0].cost_withheld;
         await el['loadAgents']();
-        expect(el['getListRows']()[0].spend).to.equal(12.34);
+        expect(el['getListRows']()[0].spend).to.deep.include({
+          kind: 'amount',
+          value: 12.34,
+        });
+        // A still-granted frame cannot override a narrower profile or lend
+        // its rows to another membership.
+        const granted = profile!;
+        for (profile of [
+          { ...granted, permissions: ['view_agents'] },
+          { ...granted, permissions: null },
+          { ...granted, account_id: 'another' },
+          { ...granted, id: 'other' },
+        ]) {
+          await expectWithheldAfterRefresh(el);
+        }
+        profile = granted;
+        invalidateUserProfileCache();
+        await el['loadAgents']();
+        await el.updateComplete;
+        expect(el.shadowRoot!.textContent).to.contain('$12.34');
         frame(['view_agents']);
         await waitUntil(() => el['agents']?.items[0]?.cost_withheld === true);
         expect(el['subscriptionEstimates'].size).to.equal(0);
@@ -844,22 +874,24 @@ describe('AgentsView', () => {
       ).to.be.false;
     });
 
-    it('allows verified old OSS, then drops prices on failed and incomplete profile reads', async () => {
-      delete profile!.permissions;
+    it('allows explicit OSS access, then drops prices on failed and incomplete profile reads', async () => {
+      profile!.permissions = null;
       const el = await mount();
       expect(el.shadowRoot!.textContent).to.contain('$12.34');
       for (profile of [
         null,
         {},
         { id: 'member' },
-        { id: 'member', account_id: 'example', enroll_only: true },
+        { id: 'member', permissions: null },
+        { id: 'member', account_id: 'example' },
+        {
+          id: 'member',
+          account_id: 'example',
+          permissions: null,
+          enroll_only: true,
+        },
       ]) {
-        invalidateUserProfileCache();
-        await el['loadAgents']();
-        await el.updateComplete;
-        expect(el.shadowRoot!.textContent).not.to.contain('$');
-        expect(JSON.stringify(el['agents'])).not.to.contain('12.34');
-        expect(el['subscriptionEstimates'].size).to.equal(0);
+        await expectWithheldAfterRefresh(el);
       }
     });
   });
