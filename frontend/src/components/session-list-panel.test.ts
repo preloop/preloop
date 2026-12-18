@@ -126,6 +126,22 @@ describe('session-list-panel status chips', () => {
 });
 
 describe('session-list-panel figures', () => {
+  it('keeps requests and waste without a stale amount or savings', async () => {
+    const el = await renderPanel([
+      makeSession({
+        estimatedCost: 3.25,
+        optimizationWasteScore: 60,
+        optimizationPotentialSavingsUsd: 1.25,
+        raw: { cost_withheld: true, cost_is_known: true },
+      }),
+    ]);
+    const text = el.shadowRoot!.textContent!;
+    expect(text).to.contain('4 requests');
+    expect(text).to.contain('Waste 60%');
+    expect(text).to.contain('Withheld');
+    expect(text).not.to.contain('$');
+  });
+
   it('states tokens before cost, split in and out', async () => {
     const el = await renderPanel([
       makeSession({
