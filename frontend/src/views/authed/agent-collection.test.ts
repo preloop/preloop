@@ -63,6 +63,13 @@ const rows = Array.from({ length: 40 }, (_, i) => ({
   manageable: true,
   connections: [],
 }));
+// The profile must match the directory session. The frame can independently
+// narrow this grant, even when the response still includes prices.
+const spendProfile = {
+  id: 'self',
+  account_id: 'account',
+  permissions: ['view_agents', 'view_cost'],
+};
 const app = {
   id: 'app:self:editor',
   name: 'Editor',
@@ -635,6 +642,7 @@ describe('Agents and connections directories', () => {
     ];
     let items = rowsFor(false);
     api = mockApi({
+      profile: spendProfile,
       routes: [
         page(agents, rows),
         { path: summary, body: {} },
@@ -700,6 +708,14 @@ describe('Agents and connections directories', () => {
           () => unit(root, 'Withheld agent')?.textContent?.includes('$0.42'),
           `${mode} refreshed cost`
         );
+        expect(unit(root, 'Zero agent').textContent, mode).to.contain('$0.00');
+        expect(unit(root, 'Unknown agent').textContent, mode).not.to.contain(
+          '$'
+        );
+        if (mode === 'metrics')
+          expect(unit(root, 'Unknown agent').textContent).to.contain(
+            'No spend recorded'
+          );
         if (mode === 'cards')
           expect(
             root.querySelector('view-header')!.getAttribute('description')
@@ -751,6 +767,7 @@ describe('Agents and connections directories', () => {
       },
     ];
     api = mockApi({
+      profile: spendProfile,
       routes: [
         page(agents, rows),
         { path: summary, body: {} },
@@ -838,6 +855,7 @@ describe('Agents and connections directories', () => {
         'authorized amount'
       );
       expect(unit(root, 'Zero agent').textContent).to.contain('$0.00');
+      expect(unit(root, 'Paid flow').textContent).to.contain('$0.77');
       setConsoleSession({
         ...session,
         permissions: ['view_agents'],
@@ -850,13 +868,18 @@ describe('Agents and connections directories', () => {
         }),
       });
       await waitUntil(
-        () => !amounts.test(shown(root)),
+        () =>
+          unit(root, 'Paid agent') &&
+          unit(root, 'Paid flow') &&
+          !amounts.test(shown(root)),
         'amounts dropped after the permission change'
       );
       const held = host as unknown as {
-        agents: { items: Record<string, unknown>[] } | null;
+        agents: { items: Record<string, unknown>[] };
+        flows: Record<string, unknown>[];
       };
-      expect(JSON.stringify(held.agents?.items ?? [])).not.to.match(amounts);
+      expect(JSON.stringify(held.agents.items)).not.to.match(amounts);
+      expect(JSON.stringify(held.flows)).not.to.match(amounts);
     } finally {
       setConsoleSession(null);
       resetConsolePreferencesForTest();
@@ -912,6 +935,7 @@ describe('Agents and connections directories', () => {
       },
     ];
     api = mockApi({
+      profile: spendProfile,
       routes: [
         page(agents, rows),
         { path: summary, body: {} },
@@ -936,7 +960,14 @@ describe('Agents and connections directories', () => {
         history.replaceState({}, '', `/console/agents?view=${mode}`);
         const host = await fixture(html`<agents-view></agents-view>`);
         const root = host.shadowRoot!;
-        await waitUntil(() => unit(root, 'Unchecked agent'), mode);
+        // A saved row can restore the name before the live coverage arrives.
+        await waitUntil(
+          () =>
+            unit(root, 'Unchecked agent')?.querySelector(
+              '[data-testid="spend-coverage-unknown"]'
+            ),
+          `${mode} refreshed coverage`
+        );
         const unpriced = unit(root, 'Unpriced agent');
         expect(unpriced.textContent, mode).to.contain('Unpriced');
         expect(unpriced.textContent, mode).not.to.contain('$');
