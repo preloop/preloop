@@ -64,9 +64,13 @@ from preloop.models.schemas.mcp_server import (
     MCPServerCreate,
     MCPServerResponse,
     MCPServerUpdate,
+    ReviewedMCPServerUpdate,
     merge_auth_config,
 )
-from preloop.models.crud.mcp_server import MCPServerAuthConfigError
+from preloop.models.crud.mcp_server import (
+    ConnectionReviewRequiredError,
+    MCPServerAuthConfigError,
+)
 from preloop.models.crud.mcp_tool_references import MCPReferenceConflictError
 from preloop.models.schemas.mcp_tool import MCPToolResponse
 from preloop.services.mcp_catalog import (
@@ -1254,6 +1258,30 @@ def _unregister_proxied_tools(
         logger.warning("Could not unregister proxied MCP tools")
 
 
+@router.put(
+    "/mcp-servers/{server_id}/reviewed",
+    response_model=MCPServerResponse,
+    responses={
+        409: {"description": "Stale settings, missing review or update conflict."}
+    },
+)
+@require_permission("edit_mcp_servers")
+async def update_reviewed_mcp_server(
+    server_id: UUID,
+    server_update: ReviewedMCPServerUpdate,
+    impact_revision: str | None = None,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> MCPServerResponse:
+    """Save only against the reviewed configuration and affected callers."""
+    from .upstream_connections import interactive
+
+    interactive(current_user)
+    return await _update_mcp_server(
+        server_id, server_update, current_user, db, impact_revision
+    )
+
+
 @router.put("/mcp-servers/{server_id}", response_model=MCPServerResponse)
 @require_permission("edit_mcp_servers")
 async def update_mcp_server(
@@ -1277,6 +1305,19 @@ async def update_mcp_server(
     Raises:
         HTTPException: If server not found or update fails
     """
+    return await _update_mcp_server(
+        server_id, server_update, current_user, db, impact_revision
+    )
+
+
+async def _update_mcp_server(
+    server_id: UUID,
+    server_update: MCPServerUpdate,
+    current_user: User,
+    db: Session,
+    impact_revision: str | None,
+) -> MCPServerResponse:
+    """Authorize and check the locked server before changing its configuration."""
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(
             db, current_user, "edit_mcp_servers", server_id=server_id
@@ -1290,7 +1331,10 @@ async def update_mcp_server(
         db, id=server_id, account_id=str(current_user.account_id), for_update=True
     )
 
-    if not server:
+    reviewed = isinstance(server_update, ReviewedMCPServerUpdate)
+    if not server or (
+        reviewed and not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server])
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found or access denied",
@@ -1342,8 +1386,13 @@ async def update_mcp_server(
         ]
 
         try:
-            server = crud_mcp_server.update(db, db_obj=server, obj_in=update_data)
-        except MCPReferenceConflictError as conflict:
+            server = crud_mcp_server.update(
+                db,
+                db_obj=server,
+                obj_in=update_data,
+                allow_connection_reset=not reviewed or review is not None,
+            )
+        except (ConnectionReviewRequiredError, MCPReferenceConflictError) as conflict:
             db.rollback()
             raise HTTPException(status_code=409, detail=str(conflict)) from None
         except MCPServerAuthConfigError as invalid:
@@ -1696,6 +1745,8 @@ def mint_authorize_token(
     permission: str,
     connection_id: UUID | None = None,
     assignment_id: UUID | None = None,
+    *,
+    grant_revision: UUID | None = None,
 ) -> dict[str, str]:
     """Bind the browser exchange to the authorized credential scope."""
     from datetime import timedelta
@@ -1713,6 +1764,7 @@ def mint_authorize_token(
             "permission": permission,
             **({"connection_id": str(connection_id)} if connection_id else {}),
             **({"assignment_id": str(assignment_id)} if assignment_id else {}),
+            **({"grant_revision": str(grant_revision)} if grant_revision else {}),
         },
         expires_delta=timedelta(seconds=MCP_OAUTH_AUTHORIZE_TTL_SECONDS),
         auth_generation=user_auth_generation(current_user),
@@ -1794,7 +1846,13 @@ async def mcp_server_oauth_authorize(
         payload.get("purpose") != MCP_OAUTH_AUTHORIZE_PURPOSE
         or payload.get("server_id") != server_id
         or payload.get("permission")
-        not in {"member", "edit_mcp_servers", "service", "switch_shared"}
+        not in {
+            "member",
+            "edit_mcp_servers",
+            "service",
+            "reviewed_service",
+            "switch_shared",
+        }
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -1825,6 +1883,14 @@ async def mcp_server_oauth_authorize(
     require_active_identity(db, current_user)
     authorize_authentication(db, current_user, claims=payload, purpose="exchange")
     purpose = payload.get("permission")
+    # Older authorize handlers reject this permission before starting OAuth.
+    # Their service path checks the connection but loses the assignment ID.
+    grant_revision = None
+    if purpose == "reviewed_service":
+        grant_revision = payload.get("grant_revision")
+        if not grant_revision:
+            raise HTTPException(401, "Server revision missing. Start sign-in again.")
+        purpose = "service"
     member_sign_in = purpose in {"member", "service"}
     if purpose in {"service", "switch_shared"}:
         from .upstream_connections import require_admin
@@ -1874,6 +1940,7 @@ async def mcp_server_oauth_authorize(
                     current_user.id,
                     service_id,
                     assignment_id=payload.get("assignment_id"),
+                    expected_grant_revision=grant_revision,
                 )
             )
         else:

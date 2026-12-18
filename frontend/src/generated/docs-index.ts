@@ -984,7 +984,11 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     title: 'Upstream connection modes',
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/tools/upstream-connection-modes/',
-    headings: ['Agents and API keys', 'Upgrading an instance'],
+    headings: [
+      'Agents and API keys',
+      'Upgrading an instance',
+      'Reviewed connection API',
+    ],
     excerpt:
       'In the New UI, open Tools → Servers and choose Connect a server or open a server and choose More → Edit server. In Classic, add an MCP server in Tools or open Connection → Edit connection.',
   },
