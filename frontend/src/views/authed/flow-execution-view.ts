@@ -155,6 +155,18 @@ import {
   billingAttribution,
 } from '../../utils/billing-attribution';
 
+interface RunAction {
+  controller: AbortController;
+  current: () => boolean;
+  recoverySent?: boolean;
+  // A submitted recovery can wait for the newest detail or a manual check.
+  afterRefresh?: () => void;
+  checkAccess?: () => void;
+}
+
+type RecoveryOutcome =
+  { child: string } | { refusal: string } | { unknown: true };
+
 interface FlowExecutionUpdate {
   log_id?: string;
   execution_id: string;
@@ -564,6 +576,12 @@ export class FlowExecutionView extends LitElement {
         justify-content: center;
         padding: 48px;
         gap: 16px;
+      }
+      .recovery-options {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        margin-top: var(--sl-spacing-small);
       }
       .back-row {
         margin-bottom: var(--sl-spacing-small);
@@ -1311,11 +1329,7 @@ export class FlowExecutionView extends LitElement {
   @state()
   private isLoading = false;
 
-  @state()
-  private pendingAction?: {
-    controller: AbortController;
-    current: () => boolean;
-  };
+  @state() private pendingAction?: RunAction;
 
   private dismissRunAction(): void {
     const action = this.pendingAction;
@@ -2877,10 +2891,14 @@ export class FlowExecutionView extends LitElement {
     } catch (error) {
       if (!current()) return;
       console.error('Failed to fetch execution:', error);
-      this.loadingError =
+      const message =
         error instanceof Error
           ? error.message
           : 'Failed to load execution details';
+      this.loadingError =
+        this.pendingAction?.recoverySent && this.pendingAction.current()
+          ? 'The recovery request was sent. Check All executions for the result.'
+          : message;
       this.isLoading = false;
       this.isLoadingGatewayEvents = false;
       this.isLoadingLogs = false;
@@ -2892,6 +2910,8 @@ export class FlowExecutionView extends LitElement {
     this.hydrateMetricsFromExecution();
     // First paint: everything below fills in its own section.
     this.isLoading = false;
+    // Only the latest accepted detail can resume a submitted recovery.
+    this.pendingAction?.afterRefresh?.();
     void this.loadEvidenceStatus(executionId);
 
     // The timeline is the default tab and merges model calls, so their first
@@ -5408,6 +5428,7 @@ ${execution.resolved_input_prompt}</pre>
    */
   private renderHeaderActions(execution: FlowExecution) {
     const sessionReference = execution.agent_session_reference;
+    const awaitingAccess = !!this.pendingAction?.checkAccess;
     return html`
       <div slot="main-column" class="header-actions">
         <resource-actions
@@ -5419,11 +5440,13 @@ ${execution.resolved_input_prompt}</pre>
             onCancel: () => void this.stopExecution(),
             onRetry: () => void this.retryExecution(),
           }).filter(
-            (action) => action.id !== 'open-session' || this.canViewSessions
+            (action) =>
+              (action.id !== 'open-session' || this.canViewSessions) &&
+              (action.id !== 'retry' || !awaitingAccess)
           )}
         ></resource-actions>
         ${
-          this.canRecoverReview(execution)
+          this.canRecoverReview(execution) && !awaitingAccess
             ? html`<sl-button
                 size="small"
                 ?loading=${!!this.pendingAction}
@@ -5582,6 +5605,30 @@ ${execution.resolved_input_prompt}</pre>
       </view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          ${
+            this.pendingAction?.checkAccess
+              ? html`<sl-alert variant="warning" open>
+                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                  <strong>We couldn’t verify your access.</strong><br />
+                  The recovery request was sent. Check access to see the result
+                  without starting another review.
+                  <div class="recovery-options">
+                    <sl-button
+                      size="small"
+                      data-check-recovery
+                      @click=${this.pendingAction.checkAccess}
+                      >Check access</sl-button
+                    >
+                    <sl-button
+                      size="small"
+                      variant="text"
+                      href=${consoleHref('/console/flows/executions')}
+                      >All executions</sl-button
+                    >
+                  </div>
+                </sl-alert>`
+              : nothing
+          }
           ${this.renderSummaryStrip(execution)}
           <!-- Why the run is waiting, failed or stopped comes first: it is
                the first question a reader of this page has. -->
@@ -6007,18 +6054,15 @@ ${log.payload.content}</pre>
       this.executionId?.toLowerCase() === id.toLowerCase() &&
       this.execution?.id === id &&
       this.execution.flow_id === flow_id &&
+      (!this.flow || this.flow.id === flow_id) &&
       this.execution.status === status &&
       this.canRecoverReview(this.execution) &&
       this.recoveryAllowed();
     if (!current()) return;
-    // Without a frame, Classic's profile can expire on either side of the
-    // request. Recheck the live grant after each asynchronous boundary.
-    const needsProfile = () =>
-      !currentConsoleSession() && !currentUserProfile();
-    const renew = () =>
-      current() && needsProfile() ? getUserProfile().catch(() => null) : null;
-    const ready = () => current() && !this.isLoading && !needsProfile();
-    this.pendingAction = { controller, current };
+    const ready = () =>
+      current() && !this.isLoading && this.hasRecoveryProfile();
+    const action: RunAction = { controller, current };
+    this.pendingAction = action;
     try {
       const confirmed = await confirmDialog({
         signal,
@@ -6033,35 +6077,100 @@ ${log.payload.content}</pre>
         cancelLabel: 'Cancel',
         variant: 'primary',
       });
-      if (!confirmed) return;
-      await renew();
-      if (!ready()) return;
-      const result = await recoverNativeReview(id, signal, ready);
-      await renew();
-      if (!ready()) return;
-      if (
-        typeof result?.id !== 'string' ||
-        !/^[\w-]+$/.test(result.id) ||
-        result.id.toLowerCase() === id.toLowerCase() ||
-        result.flow_id !== flow_id
-      ) {
-        showToast(
-          'The review did not return a new run. Check the executions list.',
-          'danger'
-        );
+      if (!confirmed || !current()) return;
+      if (!(await this.renewRecoveryAccess()) || !ready()) {
+        if (current())
+          showToast(
+            this.isLoading
+              ? 'The run is refreshing. No request was sent. Try again when it finishes.'
+              : 'We couldn’t verify your access. No request was sent. Try again.',
+            'warning'
+          );
         return;
       }
-      this.openRecoveredRun(result.id);
-    } catch (error) {
-      await renew();
-      if (!ready()) return;
-      showToast(
-        error instanceof Error ? error.message : 'Failed to recover the review',
-        'danger'
-      );
+
+      let outcome: RecoveryOutcome = { unknown: true };
+      action.recoverySent = true;
+      try {
+        const result = await recoverNativeReview(id, signal, ready);
+        if (
+          typeof result?.id === 'string' &&
+          /^[\w-]+$/.test(result.id) &&
+          result.id.toLowerCase() !== id.toLowerCase() &&
+          result.flow_id === flow_id
+        ) {
+          outcome = { child: result.id };
+        }
+      } catch (error) {
+        // A transport or decoding error cannot tell us whether a run exists.
+        if (
+          error instanceof Error &&
+          !(error instanceof TypeError) &&
+          !(error instanceof SyntaxError)
+        )
+          outcome = { refusal: error.message };
+      }
+      await this.finishRecovery(action, outcome);
     } finally {
-      if (this.pendingAction?.controller === controller)
-        this.pendingAction = undefined;
+      if (this.pendingAction === action) this.pendingAction = undefined;
+    }
+  }
+
+  private hasRecoveryProfile(): boolean {
+    return !!currentConsoleSession() || !!currentUserProfile();
+  }
+
+  private async renewRecoveryAccess(): Promise<boolean> {
+    if (this.hasRecoveryProfile()) return true;
+    try {
+      await getUserProfile();
+    } catch {
+      // Only a newer, accepted profile can supersede a failed read.
+      return !!currentUserProfile();
+    }
+    // A superseded response can resolve without updating the cache.
+    return this.hasRecoveryProfile();
+  }
+
+  /** Keep the result private until both the reader and the row are current. */
+  private async finishRecovery(
+    owner: RunAction,
+    outcome: RecoveryOutcome
+  ): Promise<void> {
+    if (this.pendingAction !== owner) return;
+    const { controller, current } = owner;
+    // Consume this continuation before any await, including a double click.
+    const checking = { controller, current, recoverySent: true };
+    this.pendingAction = checking;
+    try {
+      if (!current()) return;
+      const failedCheck =
+        !this.isLoading && !(await this.renewRecoveryAccess());
+      if (!current()) return;
+
+      // Either read can start while we wait for the other. Only a fresh
+      // detail can resume automatically. A failed access check needs a click.
+      if (this.isLoading || !this.hasRecoveryProfile()) {
+        const deferred: RunAction = { ...checking };
+        const resume = () => void this.finishRecovery(deferred, outcome);
+        if (this.isLoading && !failedCheck) deferred.afterRefresh = resume;
+        else deferred.checkAccess = resume;
+        this.pendingAction = deferred;
+        return;
+      }
+
+      if ('child' in outcome) {
+        this.openRecoveredRun(outcome.child);
+      } else {
+        showToast(
+          'refusal' in outcome
+            ? outcome.refusal
+            : 'Could not confirm the recovery result. Check All executions before starting another review.',
+          'danger'
+        );
+      }
+    } finally {
+      if (this.pendingAction === checking) this.pendingAction = undefined;
     }
   }
 
