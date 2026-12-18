@@ -401,6 +401,28 @@ export class InboxNeedsYou extends LitElement {
       section.kept > header {
         flex: none;
       }
+      /* Share the phone header's existing height with the count, leaving
+         both actions their full targets even in a 320px viewport. */
+      @container (max-width: 22rem) {
+        .kept > header:has(.full) {
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr) auto auto;
+          grid-template-rows: 1fr 1fr;
+          gap: 0 var(--sl-spacing-x-small);
+        }
+        .kept header:has(.full) > :is(.dot, .full, a) {
+          grid-row: 1 / 3;
+        }
+        .kept header:has(.full) h2 {
+          grid-area: 1 / 2;
+          align-self: end;
+          line-height: normal;
+        }
+        .kept header:has(.full) .count {
+          grid-area: 2 / 2;
+          align-self: start;
+        }
+      }
       .kept-body {
         flex: 1 1 auto;
         min-height: 0;
@@ -410,6 +432,20 @@ export class InboxNeedsYou extends LitElement {
       .kept-body:focus-visible {
         outline: 2px solid var(--sl-color-primary-600);
         outline-offset: 2px;
+      }
+      /* Give the scroll cue its own line inside the reservation. It must
+         never sit on top of a decision, its explanation or its controls. */
+      .scroll-cue {
+        flex: none;
+        width: 100%;
+        border-radius: 0 0 var(--sl-border-radius-large)
+          var(--sl-border-radius-large);
+        background: var(--console-surface);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-body);
+      }
+      .scroll-cue[data-end] {
+        visibility: hidden;
       }
       .policy-place {
         overflow: auto;
@@ -1108,7 +1144,12 @@ export class InboxNeedsYou extends LitElement {
 
   private checkOverflow(): void {
     const kept = this.renderRoot.querySelector<HTMLElement>('.kept-body');
-    this.overflowing = !!kept && kept.scrollHeight > kept.clientHeight;
+    const cue = this.renderRoot.querySelector('.scroll-cue');
+    // The cue itself must not keep an otherwise fitting queue scrollable.
+    const extra = kept ? kept.scrollHeight - kept.clientHeight : 0;
+    this.overflowing = extra > (cue?.clientHeight ?? 0);
+    if (kept && cue)
+      cue.toggleAttribute('data-end', extra - kept.scrollTop <= 1);
   }
 
   /**
@@ -1758,13 +1799,24 @@ export class InboxNeedsYou extends LitElement {
       ${
         kept
           ? html`<div
-              class="kept-body"
-              role="region"
-              aria-label="Items that need you"
-              tabindex=${this.overflowing ? '0' : nothing}
-            >
-              ${body}
-            </div>`
+                class="kept-body"
+                role="region"
+                aria-label="Items that need you"
+                tabindex=${this.overflowing ? '0' : nothing}
+                @scroll=${this.checkOverflow}
+              >
+                ${body}
+              </div>
+              ${
+                this.overflowing
+                  ? html`<sl-icon
+                      class="scroll-cue"
+                      library="system"
+                      name="chevron-down"
+                      aria-hidden="true"
+                    ></sl-icon>`
+                  : nothing
+              }`
           : body
       }
     </section>`;
