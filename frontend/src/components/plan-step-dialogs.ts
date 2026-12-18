@@ -12,7 +12,11 @@ import {
   type PlanStep,
   type TargetOption,
 } from '../console-plan-api';
+import type { ConsoleReadCache } from '../console-read-cache';
 import { hasPermission } from '../permissions';
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
+import { subscribeConsolePreferences } from '../utils/console-preferences';
+import { PlanRuleReview, planRulesAvailable } from './plan-rule-review';
 import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import './plan-handoff';
@@ -25,9 +29,8 @@ const CONTROLS = [
   {
     id: 'rule',
     title: 'Rules preset',
-    need: 'Choose which tools may run, what is held and what is refused.',
+    need: 'Review which tools can run, need approval or are blocked.',
     action: 'Choose rules',
-    permission: 'manage_policies',
   },
   {
     id: 'budget',
@@ -57,7 +60,11 @@ export class PlanStepDialogs extends LitElement {
   @state() private step?: PlanStep;
   @state() private restoreError = '';
   @state() private control?: (typeof CONTROLS)[number]['id'];
-  @state() private server?: TargetOption;
+  @state() private rules?: PlanRuleReview;
+  private cache?: ConsoleReadCache;
+  private reviewer: string | null = null;
+  private address = '';
+  private unsubscribe?: () => void;
   @state() private recovering = false;
   private recover?: AbortController;
   private opener?: HTMLElement | null;
@@ -93,6 +100,61 @@ export class PlanStepDialogs extends LitElement {
         gap: var(--sl-spacing-small);
         align-items: start;
       }
+      .rule-review {
+        padding-bottom: var(--sl-spacing-medium);
+        font-size: var(--console-text-body);
+        line-height: var(--sl-line-height-dense);
+        overflow-wrap: anywhere;
+      }
+      .rule-review:focus {
+        outline: none;
+      }
+      .rule-review a {
+        display: inline-block;
+        color: var(--console-link-color);
+        font-size: var(--console-text-meta);
+        margin-top: var(--sl-spacing-small);
+      }
+      .rule-review sl-button + a {
+        margin-inline-start: var(--sl-spacing-medium);
+      }
+      .rule-review p {
+        margin-block: var(--sl-spacing-small);
+      }
+      .read-preset,
+      .optional {
+        margin-top: var(--sl-spacing-medium);
+      }
+      .read-preset summary {
+        cursor: pointer;
+        color: var(--console-link-color);
+        padding-block: var(--sl-spacing-x-small);
+      }
+      .read-preset ul {
+        max-height: 10rem;
+        overflow: auto;
+        padding-inline-start: var(--sl-spacing-large);
+        margin-block: var(--sl-spacing-x-small);
+      }
+      .access-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        margin-top: var(--sl-spacing-small);
+      }
+      .optional {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        padding-top: var(--sl-spacing-small);
+      }
+      .optional p {
+        flex: 1 1 16rem;
+        margin: 0;
+      }
+      .optional,
+      .rule-review + .control,
       .control + .control {
         border-top: 1px solid var(--console-hairline);
       }
@@ -115,7 +177,12 @@ export class PlanStepDialogs extends LitElement {
         sl-drawer {
           --size: 100vw;
         }
+        .rule-review a,
+        .rule-review summary,
+        .rule-review sl-button::part(base),
         .control sl-button::part(base) {
+          box-sizing: border-box;
+          align-content: center;
           min-height: 44px;
           align-items: center;
         }
@@ -124,6 +191,12 @@ export class PlanStepDialogs extends LitElement {
         }
         .control sl-button {
           grid-column: 2;
+        }
+        .control.rule-open {
+          grid-template-columns: 24px minmax(0, 1fr) auto;
+        }
+        .control.rule-open sl-button {
+          grid-column: 3;
         }
       }
     `,
@@ -135,11 +208,16 @@ export class PlanStepDialogs extends LitElement {
     this.addEventListener('plan-skip', this.onRow as EventListener);
     this.addEventListener('plan-controls', this.onRow as EventListener);
     this.addEventListener('plan-restore', this.onRestore);
-    this.release = currentConsoleSession()?.cache.onDispose(() => this.close());
+    this.cache = currentConsoleSession()?.cache;
+    this.unsubscribe = subscribeConsolePreferences(this.checkRules);
+    window.addEventListener('popstate', this.checkRules);
+    this.release = this.cache?.onDispose(() => this.close());
     this.addEventListener('plan-invite', this.onInvite as EventListener);
   }
 
   disconnectedCallback(): void {
+    this.unsubscribe?.();
+    window.removeEventListener('popstate', this.checkRules);
     this.release?.();
     this.close(false);
     super.disconnectedCallback();
@@ -156,6 +234,11 @@ export class PlanStepDialogs extends LitElement {
             ? '.action sl-button'
             : '.menu sl-icon-button'
         ) ?? source;
+    this.clearRules();
+    if (event.type === 'plan-controls') {
+      this.address = location.href;
+      this.reviewer = getConsoleAuthIdentity();
+    }
     this.step = event.detail;
     this.open =
       event.type === 'plan-handoff'
@@ -289,7 +372,8 @@ export class PlanStepDialogs extends LitElement {
     this.recovering = false;
     if (forget !== false && this.invitation) this.rememberInvitation();
     this.control = undefined;
-    this.server = undefined;
+    this.clearRules();
+    this.reviewer = null;
     this.open = null;
     this.email = '';
     this.invitation = undefined;
@@ -297,6 +381,78 @@ export class PlanStepDialogs extends LitElement {
     const opener = this.opener;
     this.opener = null;
     requestAnimationFrame(() => opener?.focus?.());
+  }
+
+  private get canChooseRules(): boolean {
+    const step = this.steps.find((s) => s.key === 'controls');
+    return (
+      this.isConnected &&
+      this.open === 'controls' &&
+      this.step?.key === 'controls' &&
+      !!step &&
+      step.revision === this.step.revision &&
+      step.state !== 'skipped' &&
+      step.facts.reason !== 'no_access' &&
+      location.href === this.address &&
+      planRulesAvailable(this.cache, this.reviewer)
+    );
+  }
+
+  private clearRules(): void {
+    this.rules?.dispose();
+    this.rules = undefined;
+    if (this.control === 'rule') this.control = undefined;
+  }
+
+  private checkRules = (): void => {
+    if (this.open === 'controls') this.requestUpdate();
+  };
+
+  private toggleControl(id: (typeof CONTROLS)[number]['id']): void {
+    const closing = this.control === id;
+    this.clearRules();
+    this.control =
+      closing || (id === 'rule' && !this.canChooseRules) ? undefined : id;
+  }
+
+  private pickServer(event: CustomEvent<TargetOption>): void {
+    if (
+      this.control !== 'rule' ||
+      !this.canChooseRules ||
+      !event.detail?.id ||
+      !event.detail.name
+    )
+      return;
+    this.rules?.dispose();
+    const review: PlanRuleReview = new PlanRuleReview(
+      event.detail,
+      () =>
+        this.rules === review && this.control === 'rule' && this.canChooseRules,
+      (focus) => {
+        if (this.rules !== review) return;
+        this.requestUpdate();
+        if (focus)
+          void this.updateComplete.then(() => {
+            if (this.rules !== review) return;
+            const panel =
+              this.renderRoot.querySelector<HTMLElement>('.rule-review');
+            panel?.focus({ preventScroll: true });
+            panel?.scrollIntoView({ block: 'start' });
+          });
+      },
+      (saved) => {
+        if (this.rules !== review) return;
+        this.clearRules();
+        if (saved) this.refresh();
+        void this.updateComplete.then(() =>
+          this.renderRoot
+            .querySelector<HTMLElement>('.control sl-button')
+            ?.focus()
+        );
+      }
+    );
+    this.rules = review;
+    void review.load();
   }
 
   private renderEditor(): unknown {
@@ -308,7 +464,7 @@ export class PlanStepDialogs extends LitElement {
       return html`<compliance-policy-settings
         @compliance-settings-changed=${this.refresh}
       ></compliance-policy-settings>`;
-    if (this.control !== 'rule') return nothing;
+    if (this.control !== 'rule' || !this.canChooseRules) return nothing;
     return html`<plan-target
         pickOnly
         .rail=${{
@@ -319,26 +475,14 @@ export class PlanStepDialogs extends LitElement {
             key: 'server_id',
             label: 'Server',
             revision: '',
-            ...this.server,
+            ...this.rules?.target,
           },
         }}
-        @target-picked=${(event: CustomEvent<TargetOption>) => (this.server = event.detail)}
+        @target-picked=${this.pickServer}
       ></plan-target>
-      ${
-        this.server
-          ? html`<server-rule-suggestions
-              authoring
-              .serverId=${this.server.id}
-              .serverName=${this.server.name}
-              @suggestions-done=${() => {
-                this.control = undefined;
-                this.refresh();
-              }}
-            ></server-rule-suggestions>`
-          : html`<p class="need">
-              Choose a connected server to review its rules.
-            </p>`
-      }`;
+      <div class="rule-review" tabindex="-1">
+        ${this.rules ? this.rules.render() : html`<p class="need">Choose a connected server to review its rules.</p>`}
+      </div>`;
   }
 
   private refresh(): void {
@@ -361,7 +505,9 @@ export class PlanStepDialogs extends LitElement {
       </p>
       ${CONTROLS.map(
         (control) =>
-          html`<div class="control">
+          html`<div
+              class=${control.id === 'rule' && this.control === 'rule' ? 'control rule-open' : 'control'}
+            >
               <sl-icon
                 class=${have[control.id] ? 'ok' : ''}
                 name=${have[control.id] ? 'check-lg' : 'circle'}
@@ -381,14 +527,18 @@ export class PlanStepDialogs extends LitElement {
                 </div>
               </div>
               ${
-                hasPermission(
-                  currentConsoleSession()?.permissions,
-                  control.permission
+                (
+                  control.id === 'rule'
+                    ? this.canChooseRules
+                    : hasPermission(
+                        currentConsoleSession()?.permissions,
+                        control.permission
+                      )
                 )
                   ? html`<sl-button
                       size="small"
                       aria-expanded=${this.control === control.id ? 'true' : 'false'}
-                      @click=${() => (this.control = this.control === control.id ? undefined : control.id)}
+                      @click=${() => this.toggleControl(control.id)}
                     >
                       ${this.control === control.id ? 'Close' : control.action}
                     </sl-button>`
@@ -462,9 +612,12 @@ export class PlanStepDialogs extends LitElement {
       }`;
   }
 
+  protected willUpdate(): void {
+    if (this.control === 'rule' && !this.canChooseRules) this.clearRules();
+  }
+
   protected updated(): void {
     if (this.control === 'budget') void import('./budget-policy-editor');
-    if (this.control === 'rule') void import('./server-rule-suggestions');
     if (this.control === 'check') void import('./compliance-policy-settings');
     if (this.open === 'invite') void import('./invite-person');
   }
