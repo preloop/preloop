@@ -16,6 +16,7 @@ import { unifiedWebSocketManager } from '../../services/unified-websocket-manage
 import {
   confirmStopExecution,
   confirmRetryExecution,
+  isManualRepair,
 } from '../../actions/flow-execution-actions';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -118,6 +119,7 @@ interface FlowExecution {
    * Distinct from parent_execution_id (delegation tree).
    */
   resume_of?: string | null;
+  repair_stop_reason?: string | null;
   park_resume_of?: string | null;
   /**
    * Summed tokens and cost for the publishing execution plus every repair
@@ -1439,6 +1441,7 @@ export class FlowExecutionsView extends AuthedElement {
   private async retryExecution(execution: FlowExecution): Promise<void> {
     const flow = this.flowMap.get(execution.flow_id);
     const confirmed = await confirmRetryExecution({
+      manualRepair: isManualRepair(execution),
       status: execution.status,
       flow_name: flow?.name || execution.flow_name,
       agent_type: flow?.agent_type,

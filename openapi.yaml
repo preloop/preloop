@@ -45072,6 +45072,11 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        repair_stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repair Stop Reason
         park_resume_of:
           anyOf:
           - type: string
@@ -54937,6 +54942,11 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        repair_stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repair Stop Reason
         park_resume_of:
           anyOf:
           - type: string
@@ -58355,6 +58365,11 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        repair_stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repair Stop Reason
         park_resume_of:
           anyOf:
           - type: string
