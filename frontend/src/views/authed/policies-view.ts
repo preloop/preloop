@@ -966,6 +966,8 @@ export class PoliciesView extends LitElement {
     }
     this._activeTab =
       panel === 'rules' && params.get('defaults') === '1' ? 'defaults' : panel;
+    this._exportRequest?.abort();
+    this._showGenerateDialog = false;
     this.rulesAddress = address;
     this.rulesSession = session;
     this._loading = false;
@@ -974,19 +976,11 @@ export class PoliciesView extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('beforeunload', this._beforeUnload);
+    window.addEventListener('auth-change', this._onExportAuthChange);
     this._activeTab = this._linkedPanel(
       new URLSearchParams(window.location.search)
     );
-    const start = (): void => {
-      if (!this.isConnected) return;
-      this.resolvingRules = false;
-      if (!this.routeRules(new URLSearchParams(location.search)))
-        void this._loadIfPermitted();
-    };
-    if (consoleSessionResolving()) {
-      this.resolvingRules = true;
-      void consoleSessionReady().then(start);
-    } else start();
+    void this._loadIfPermitted();
   }
 
   /**
@@ -1305,9 +1299,11 @@ export class PoliciesView extends LitElement {
     this._exportRequest = request;
     const identity = getConsoleAuthIdentity();
     this._exportIdentity = identity;
+    const cache = currentConsoleSession()?.cache;
     const current = () =>
       this.isConnected &&
       !request.signal.aborted &&
+      !cache?.disposed &&
       identity === getConsoleAuthIdentity();
     let yaml = '';
     try {
@@ -1351,11 +1347,13 @@ export class PoliciesView extends LitElement {
    */
   private _openGenerateDialog = async () => {
     if (this._showGenerateDialog) return;
+    const cache = currentConsoleSession()?.cache;
     this._error = null;
     const request = new AbortController();
     const loaded = await this._refreshCurrentExport(request);
     if (
       loaded === null ||
+      cache?.disposed ||
       request.signal.aborted ||
       this._exportIdentity !== getConsoleAuthIdentity()
     )
@@ -1374,6 +1372,7 @@ export class PoliciesView extends LitElement {
     this._showGenerateDialog = false;
     const identity = this._exportIdentity;
     const dialog = event.currentTarget;
+    const cache = currentConsoleSession()?.cache;
     // The file editor may hold unrelated unsaved work.
     if (event.type === 'policy-saved') await this.loadData();
     // Wait for the modal to release its focus trap.
@@ -1381,6 +1380,7 @@ export class PoliciesView extends LitElement {
     if (
       this.isConnected &&
       !this._showGenerateDialog &&
+      !cache?.disposed &&
       identity === getConsoleAuthIdentity() &&
       (!this.shadowRoot?.activeElement ||
         this.shadowRoot.activeElement === dialog)

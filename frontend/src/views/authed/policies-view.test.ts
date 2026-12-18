@@ -1,3 +1,7 @@
+import {
+  startTestSession,
+  endTestSession,
+} from '../../test-helpers/console-session';
 import { Router } from '../../router';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -1824,6 +1828,38 @@ describe('PoliciesView', () => {
       expect(dialog._prompt).to.equal('New work');
       expect(dialog.open).to.be.true;
     });
+
+    for (const enabled of [false, true]) {
+      it(`rejects a delayed export when the console access revision expires (new frame ${enabled})`, async () => {
+        const initialUrl = location.href;
+        history.replaceState(
+          history.state,
+          '',
+          '/console/rules?editor=advanced'
+        );
+        const cache = startTestSession(enabled);
+        try {
+          fetchStub = createYamlStub().stub;
+          const view = await fixture<PoliciesView>(
+            html`<policies-view></policies-view>`
+          );
+          await waitUntil(() => !view['_loading']);
+          let finish!: (result: Response) => void;
+          fetchStub
+            .withArgs(sinon.match(/\/policies\/export\?/))
+            .returns(new Promise<Response>((resolve) => (finish = resolve)));
+          const open = view['_openGenerateDialog']();
+          cache.dispose();
+          finish(new Response('expired: true'));
+          await open;
+          expect(view['_showGenerateDialog']).to.be.false;
+          expect(view['_currentExportYaml']).not.to.equal('expired: true');
+        } finally {
+          history.replaceState(history.state, '', initialUrl);
+          endTestSession();
+        }
+      });
+    }
 
     it('does not open a review from a late export for another session', async () => {
       fetchStub = createYamlStub().stub;

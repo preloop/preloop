@@ -1220,7 +1220,6 @@ def _build_managed_agent_detail_response(
         ),
         aggregate=(
             ManagedAgentUsageAggregate(
-                model_requests=aggregate["model_requests"],
                 session_count=aggregate["session_count"] if aggregate else 0,
                 total_requests=aggregate["total_requests"] if aggregate else 0,
                 successful_requests=aggregate["successful_requests"]

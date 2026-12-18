@@ -89486,10 +89486,6 @@ components:
       description: Operator-driven updates for one managed agent.
     ManagedAgentUsageAggregate:
       properties:
-        model_requests:
-          type: integer
-          title: Model Requests
-          default: 0
         session_count:
           type: integer
           title: Session Count

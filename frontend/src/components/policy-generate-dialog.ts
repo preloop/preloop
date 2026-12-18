@@ -1,4 +1,7 @@
+import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
+import { toolMatchStyles, toolMatchPreview } from './tool-match-preview';
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -142,6 +145,7 @@ function withWorkflowRules(
 @customElement('policy-generate-dialog')
 export class PolicyGenerateDialog extends LitElement {
   private _open = false;
+  private releaseScope?: () => void;
   private _identity: string | null = null;
   @state() private _hiding = false;
 
@@ -153,6 +157,10 @@ export class PolicyGenerateDialog extends LitElement {
   set open(value: boolean) {
     if (value === this._open) return;
     this._open = value;
+    this.releaseScope?.();
+    this.releaseScope = value
+      ? currentConsoleSession()?.cache.onDispose(() => this._handleClose())
+      : undefined;
     this._identity = value ? getConsoleAuthIdentity() : null;
     if (!value) {
       this._discard();

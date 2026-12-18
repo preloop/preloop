@@ -1,6 +1,10 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import {
+  startTestSession,
+  endTestSession,
+} from '../test-helpers/console-session';
 import './policy-generate-dialog';
 import type { PolicyGenerateDialog } from './policy-generate-dialog';
 
@@ -1279,6 +1283,24 @@ describe('Generated policy review lifetime', () => {
     expect(confirm() === null).to.be.true;
     expect(primary().textContent).to.contain('Suggest a rule');
   });
+
+  for (const enabled of [false, true]) {
+    it(`retires generated consent on scope disposal (new frame ${enabled})`, async () => {
+      const cache = startTestSession(enabled);
+      try {
+        await reopen();
+        await review();
+        const submit = primary();
+        cache.dispose();
+        submit.click();
+        await el.updateComplete;
+        expect(upload.called).to.be.false;
+        expect(el.open).to.be.false;
+      } finally {
+        endTestSession();
+      }
+    });
+  }
 
   it('refuses a different account even before an auth event arrives', async () => {
     await review();

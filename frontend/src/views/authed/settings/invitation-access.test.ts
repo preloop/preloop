@@ -57,7 +57,7 @@ describe('Invitation access across the two settings pages', () => {
 
   beforeEach(() => {
     invalidateApiCaches();
-    localStorage.setItem('accessToken', 'synthetic');
+    localStorage.setItem('accessToken', syntheticSession('member', 1));
     history.replaceState(null, '', invitations);
     permissions = ['invite_users', 'view_users', 'view_teams'];
     list = profile = returnTo = undefined;
@@ -200,11 +200,12 @@ describe('Invitation access across the two settings pages', () => {
       .withArgs('/api/v1/auth/users/me')
       .onSecondCall()
       .resolves(new Response(null, { status: 401 }));
-    requests
-      .withArgs('/api/v1/auth/refresh')
-      .resolves(
-        Response.json({ access_token: 'renewed', refresh_token: 'next' })
-      );
+    requests.withArgs('/api/v1/auth/refresh').resolves(
+      Response.json({
+        access_token: syntheticSession('member', 2),
+        refresh_token: 'next',
+      })
+    );
     await editor.handleSendInvitations();
     await editor.updateComplete;
     expect(dialog(host) === editor && editor.open).to.equal(true);
@@ -224,11 +225,12 @@ describe('Invitation access across the two settings pages', () => {
     const sends = requests.withArgs('/api/v1/invitations');
     localStorage.setItem('refreshToken', 'original');
     sends.onFirstCall().resolves(new Response(null, { status: 401 }));
-    requests
-      .withArgs('/api/v1/auth/refresh')
-      .resolves(
-        Response.json({ access_token: 'renewed', refresh_token: 'next' })
-      );
+    requests.withArgs('/api/v1/auth/refresh').resolves(
+      Response.json({
+        access_token: syntheticSession('member', 2),
+        refresh_token: 'next',
+      })
+    );
     await editor.handleSendInvitations();
     await editor.updateComplete;
     expect(sends.callCount).to.equal(1);
@@ -537,7 +539,7 @@ describe('Invitation access across the two settings pages', () => {
       requests.withArgs('/api/v1/auth/refresh').callsFake(async () => {
         if (expired) clock.returns(started + 3600000);
         return Response.json({
-          access_token: 'renewed',
+          access_token: syntheticSession('member', 2),
           refresh_token: 'next',
         });
       });
@@ -550,7 +552,9 @@ describe('Invitation access across the two settings pages', () => {
       await waitUntil(
         () => !sessionStorage.getItem(draftKey) && !host['isLoading']
       );
-      expect(localStorage.getItem('accessToken')).to.equal('renewed');
+      expect(localStorage.getItem('accessToken')).to.equal(
+        syntheticSession('member', 2)
+      );
       expect(dialog(host)?.open).to.equal(!expired);
       if (!expired) {
         const editor = dialog(host)!;
@@ -676,14 +680,17 @@ describe('Invitation access across the two settings pages', () => {
       .withArgs('/api/v1/auth/users/me')
       .onFirstCall()
       .resolves(new Response(null, { status: 401 }));
-    requests
-      .withArgs('/api/v1/auth/refresh')
-      .resolves(
-        Response.json({ access_token: 'renewed', refresh_token: 'replacement' })
-      );
+    requests.withArgs('/api/v1/auth/refresh').resolves(
+      Response.json({
+        access_token: syntheticSession('member', 2),
+        refresh_token: 'replacement',
+      })
+    );
     const host = await mount();
     await waitUntil(() => dialog(host)?.open);
-    expect(localStorage.getItem('accessToken')).to.equal('renewed');
+    expect(localStorage.getItem('accessToken')).to.equal(
+      syntheticSession('member', 2)
+    );
     expect(dialog(host)?.['emailsText']).to.equal('retry@example.com');
     expect(sessionStorage.getItem(draftKey)).to.equal(null);
     expect(pages).to.deep.equal([]);

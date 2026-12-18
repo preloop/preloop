@@ -1155,7 +1155,6 @@ export interface ManagedAgentModelBindingSummary {
 }
 
 export interface ManagedAgentUsageAggregate {
-  model_requests?: number;
   session_count: number;
   total_requests: number;
   successful_requests: number;

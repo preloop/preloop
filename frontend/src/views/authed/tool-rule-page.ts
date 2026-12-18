@@ -184,7 +184,9 @@ export class ToolRulePage extends LitElement {
   @state() private catalog = new Map<string, CatalogServer | null>();
   private scoped = false;
   private identity = '';
-  private review?: EditorSession;
+  private token: string | null = null;
+  private unsubscribe?: () => void;
+  private releaseScope?: () => void;
   @state() private receipt = '';
 
   private retire(
@@ -429,7 +431,11 @@ export class ToolRulePage extends LitElement {
           : 'Rule editor'
       );
     }
-    if (this.builtin) return;
+    if (this.builtin) {
+      ++this.loadVersion;
+      this.ready = false;
+      return;
+    }
     this.editorSession = undefined;
     if (
       frame?.enabled &&
@@ -442,6 +448,7 @@ export class ToolRulePage extends LitElement {
           this.params.get('editor') !== 'advanced'))
     ) {
       ++this.loadVersion;
+      this.ready = false;
       this.editorSession = frame;
       this.editorAddress = window.location.href;
       return;
@@ -466,7 +473,8 @@ export class ToolRulePage extends LitElement {
   }
 
   disconnectedCallback(): void {
-    this.review?.dispose();
+    this.unsubscribe?.();
+    this.releaseScope?.();
     this.ready = false;
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.loadVersion++;
@@ -476,6 +484,9 @@ export class ToolRulePage extends LitElement {
 
   private async load(renewed = false): Promise<void> {
     const version = ++this.loadVersion;
+    this.releaseScope?.();
+    const cache = currentConsoleSession()?.cache;
+    this.releaseScope = cache?.onDispose(() => this.retire());
     this.ready = false;
     this.saving = false;
     this.receipt = '';
@@ -544,6 +555,14 @@ export class ToolRulePage extends LitElement {
         (!features || features.features?.rbac === true)
       )
         throw new Error('Your current permissions are unavailable.');
+      if (
+        cache &&
+        (profile.id !== cache.scope.effectivePerson ||
+          profile.account_id !== cache.scope.account)
+      ) {
+        this.retire();
+        return;
+      }
       this.identity = editorIdentity(profile);
       this.canSimulate =
         features?.features?.policy_simulation === true &&

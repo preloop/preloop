@@ -1,6 +1,7 @@
 import { expect, fixture, html, oneEvent, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { memberToken } from '../../test-helpers/member-token';
 import { pageTitle } from '../../utils/page-title';
 import type { LitElement } from 'lit';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -639,6 +640,201 @@ describe('members-view', () => {
     expect(urls.some((u) => u.includes('state=pending'))).to.equal(true);
     expect(el.shadowRoot!.textContent).to.contain('Clear filters');
     localStorage.removeItem('accessToken');
+  });
+
+  it('uses the authorized page for inviter names without extra lookups', async () => {
+    localStorage.setItem('accessToken', 'local');
+    const id = '00000000-0000-4000-8000-000000000001';
+    const rows = [
+      { ...items[0], id, name: 'Inviter' },
+      { ...items[1], invited_by: id },
+    ];
+    const get = sinon.stub(window, 'fetch');
+    get.onFirstCall().resolves(Response.json({ ...page(), items: rows }));
+    get
+      .onSecondCall()
+      .resolves(Response.json({ ...page(), items: rows.slice(1) }));
+    const source = peopleSource({ q: '', state: '' });
+    const { signal } = new AbortController();
+    const first = await source.page(null, 50, signal);
+    expect(first.items[1].inviterName).to.equal('Inviter');
+    expect(first.items[1].invitedBy).to.equal(id);
+    expect((await source.page('more', 50, signal)).items[0].inviterName).to.be
+      .undefined;
+    expect(projectPerson({ ...items[0], invited_by: id } as never).invitedBy).to
+      .be.undefined;
+    expect(
+      projectPerson({ ...items[1], invited_by: 'None' } as never).invitedBy
+    ).to.be.undefined;
+    expect(get.callCount).to.equal(2);
+    localStorage.removeItem('accessToken');
+  });
+
+  for (const mode of [
+    'one',
+    'several',
+    'changed',
+    'invite only',
+    'revoked',
+    'replacement',
+    'missing person',
+    'renewal',
+  ]) {
+    it(`validates the marked return without sending (${mode})`, async () => {
+      invalidateApiCaches();
+      localStorage.setItem(
+        'accessToken',
+        mode === 'renewal' ? memberToken(1, 'm', 'a') : 'local'
+      );
+      const several = mode === 'several' || mode === 'renewal';
+      let renewal = mode === 'renewal';
+      if (renewal) localStorage.setItem('refreshToken', 'inert');
+      const permissions =
+        mode === 'invite only'
+          ? ['invite_users', 'view_teams']
+          : mode === 'revoked'
+            ? ['view_users']
+            : ['invite_users', 'view_users', 'view_teams'];
+      session(permissions);
+      const get = sinon.stub(window, 'fetch').callsFake(async (input) => {
+        const path = String(input);
+        if (path.endsWith('/auth/refresh'))
+          return Response.json({
+            access_token: memberToken(2, 'm', 'a'),
+            refresh_token: 'inert',
+          });
+        if (path.endsWith('/auth/users/me')) {
+          if (renewal) {
+            renewal = false;
+            return new Response(null, { status: 401 });
+          }
+          return Response.json({
+            id: 'm',
+            person_id: mode === 'replacement' ? 'other' : 'p',
+            account_id: 'a',
+            permissions,
+          });
+        }
+        if (path.includes('/features'))
+          return Response.json({ features: { rbac: true } });
+        if (path.includes('/roles'))
+          return Response.json({
+            roles: [{ id: 'exec', name: 'executor', is_system_role: true }],
+          });
+        if (path.includes('/teams'))
+          return Response.json({ teams: [{ id: 'one', name: 'Support' }] });
+        if (path.includes('/approval-workflows'))
+          return Response.json([{ id: 'wf', name: 'Review' }]);
+        if (path.includes('/tool-sets')) return Response.json([]);
+        return Response.json(page());
+      });
+      history.replaceState(
+        {},
+        '',
+        (mode === 'invite only'
+          ? '/console/people/invitations'
+          : '/console/people') + '?invite=resume'
+      );
+      sessionStorage.setItem(
+        'invitationCheckout',
+        JSON.stringify({
+          id: 'm',
+          account_id: 'a',
+          person_id: mode === 'missing person' ? undefined : 'p',
+          created: Date.now(),
+          emails: 'first@example.com',
+          roleIds: ['exec'],
+          teamIds: ['one'],
+          person: {
+            role: 'approver',
+            workflowId: 'wf',
+            toolSet: mode === 'changed' ? 'missing' : 'none',
+            remaining: several ? ['second@example.com'] : undefined,
+          },
+        })
+      );
+      try {
+        const el = await fixture<MembersView>(
+          html`<members-view></members-view>`
+        );
+        await waitUntil(() => !sessionStorage.getItem('invitationCheckout'));
+        await el.updateComplete;
+        const host = several
+          ? el.shadowRoot!.querySelector('invite-several')!
+          : el;
+        const editor = host.shadowRoot!.querySelector('invite-person')!;
+        if (
+          mode === 'revoked' ||
+          mode === 'replacement' ||
+          mode === 'missing person'
+        )
+          expect(editor?.open ?? false).to.equal(false);
+        else {
+          await waitUntil(() => editor.open && editor['sets'] !== null);
+          expect(editor['email']).to.equal('first@example.com');
+          expect(editor['step']).to.equal(0);
+          if (mode === 'changed') {
+            expect(editor['fieldError']).to.include('choices changed');
+            expect(editor['toolSet']).to.equal('');
+            expect(editor['roleChosen']).to.equal(false);
+          } else {
+            expect(editor['teamIds']).to.deep.equal(['one']);
+            expect(editor['workflowId']).to.equal('wf');
+            expect(editor['toolSet']).to.equal('none');
+          }
+          if (several)
+            expect(editor.remaining).to.deep.equal(['second@example.com']);
+        }
+        expect(location.search).to.equal('');
+        expect(
+          get
+            .getCalls()
+            .filter((c) => c.args[1]?.method === 'POST')
+            .map((c) => String(c.args[0]))
+        ).to.deep.equal(mode === 'renewal' ? ['/api/v1/auth/refresh'] : []);
+        if (mode === 'invite only')
+          expect(
+            get.getCalls().some((c) => String(c.args[0]).includes('/people?'))
+          ).to.equal(false);
+      } finally {
+        sessionStorage.removeItem('invitationCheckout');
+        localStorage.removeItem('refreshToken');
+        localStorage.removeItem('accessToken');
+        invalidateApiCaches();
+      }
+    });
+  }
+
+  it('withdraws the directory and editor when renewal replaces the grant', async () => {
+    localStorage.setItem('accessToken', 'local');
+    session();
+    const requests = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const path = String(input);
+      if (path.endsWith('/auth/users/me'))
+        return Response.json({
+          id: 'm',
+          person_id: 'p',
+          account_id: 'a',
+          permissions: [],
+        });
+      if (path.includes('/people?')) return Response.json(page());
+      if (path.includes('/features'))
+        return Response.json({ features: { rbac: false } });
+      return Response.json([]);
+    });
+    history.replaceState({}, '', '/console/people?dialog=invite');
+    const el = await mount();
+    expect(el.shadowRoot!.querySelector('invite-person')!.open).to.equal(true);
+    invalidateApiCaches('refresh');
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('You cannot invite')
+    );
+    expect(el.shadowRoot!.querySelector('console-windowed-list')).to.be.null;
+    expect(el.shadowRoot!.querySelector('invite-person')).to.be.null;
+    expect(requests.getCalls().some((c) => c.args[1]?.method === 'POST')).to.be
+      .false;
+    localStorage.removeItem('accessToken');
+    invalidateApiCaches();
   });
 
   it('opens Invite a person from ?dialog=invite', async () => {
