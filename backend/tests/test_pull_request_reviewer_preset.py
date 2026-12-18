@@ -540,3 +540,12 @@ def test_reviewer_does_not_publish_progress_or_repeat_writes(prompt: str) -> Non
     assert "omit unchanged fields" in start
     assert "Never repeat an identical write" in start
     assert "Continue to Phase 1 even if the call fails" in start
+
+
+def test_managed_reviewer_keeps_review_and_completion(prompt: str) -> None:
+    from preloop.services.review_publication import github_review_prompt
+
+    resolved = github_review_prompt(prompt)
+    assert "add_reaction" not in resolved and "remove_reaction" not in resolved
+    assert "PHASE 1:" in resolved and "Step 8.2: Record Completion" in resolved
+    assert "review_action" in resolved and "get_pull_request" in resolved

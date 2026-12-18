@@ -263,3 +263,10 @@ def test_stop_after_an_accepted_publication_is_success(
     )
     assert described is not None
     assert described[0] == "success"
+
+
+def test_reaction_managed_outside_model() -> None:
+    progress = rc.summarize_review_progress(
+        [_review(), DESCRIPTION], result_confirmed=True, managed_reaction=True
+    )
+    assert progress and not progress.remaining
