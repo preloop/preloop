@@ -1,6 +1,8 @@
 import { aTimeout, expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
+
 import { invalidateApiCaches } from '../../api';
 import {
   PHONE_WIDTH,
@@ -1722,6 +1724,64 @@ describe('AttentionView', () => {
     const agents = el.shadowRoot!.querySelector('#agents')!;
     expect(agents.textContent).to.contain('preloop agents onboard');
     expect(agents.querySelector('[data-testid="remove-agent"]')).to.not.exist;
+  });
+
+  for (const decision of ['apply', 'decline']) {
+    it(`shows a pending policy diff until the reviewer chooses ${decision}`, async () => {
+      permissions = ['manage_policies'];
+      approvalsResponse = [];
+      executionsResponse = [];
+      policiesResponse = [];
+      const url = '/api/v1/policies/proposals';
+      const review = {
+        id: 'change-1',
+        kind: 'policy_change',
+        status: 'pending',
+        summary: { added: 0, changed: 1, removed: 0, loosens: true },
+        proposer: { user_id: 'member' },
+        expires_at: new Date(Date.now() + 3600000).toISOString(),
+        checks: { schema: 'passed', examples: [], warnings: [] },
+        simulation: { days: 7, compared: 1, changed: 1, sampled: 1 },
+        diff: {
+          changes: [{ path: 'example', old_value: 'deny', new_value: 'allow' }],
+        },
+      };
+      const list = fetchStub.withArgs(url + '?offset=0');
+      list.onFirstCall().resolves(json([review]));
+      list.resolves(json([]));
+      const post = fetchStub
+        .withArgs(url + '/change-1/' + decision)
+        .resolves(json({}));
+      if (decision === 'apply')
+        window.location.hash = '#item-approval:policy:change-1';
+      const el = await mount();
+      const root = el.shadowRoot!;
+      expect(text(el)).not.to.contain('Nothing needs you right now.');
+      const card = root.querySelector(
+        '[data-lane="decisions"] policy-proposals'
+      );
+      expect(card).to.exist;
+      const diff = card!.shadowRoot!;
+      if (decision === 'decline') diff.querySelector('summary')!.click();
+      await waitUntil(() => diff.querySelector('details')!.open);
+      expect(diff.textContent).to.contain('deny');
+      expect(diff.textContent).to.contain('allow');
+      expect(root.querySelector('.row-approve')).not.to.exist;
+      const variant = decision === 'apply' ? 'primary' : 'danger';
+      diff
+        .querySelector<HTMLElement>(`sl-button[variant="${variant}"]`)!
+        .click();
+      await answerConfirmDialog(true);
+      await waitUntil(() => text(el).includes('Nothing needs you right now.'));
+      expect(post.calledOnce).to.equal(true);
+      expect(post.firstCall.args[1].method).to.equal('POST');
+    });
+  }
+
+  it('does not request policy diffs for readers', async () => {
+    permissions = ['view_policies'];
+    await mount();
+    expect(fetchStub.calledWithMatch('/api/v1/policies/proposals')).to.be.false;
   });
 
   it('shows an all-clear card when nothing needs attention', async () => {
