@@ -2014,6 +2014,9 @@ export class FlowsView extends LitElement {
         width="extra-wide"
       >
         <div slot="main-column" class="header-actions">
+          <sl-button href="/console/flows/new?setup=reviews"
+            >Set up PR reviews</sl-button
+          >
           <sl-button href="/console/flows/proposals"
             >Review proposals</sl-button
           >
