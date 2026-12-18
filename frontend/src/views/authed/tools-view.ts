@@ -1,4 +1,15 @@
 import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
+import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
+import { consoleHref, consolePanel } from '../../console-route-aliases';
+import {
+  getConsolePreferences,
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../utils/console-preferences';
+import {
   toolSetRequest,
   type MemberAccess,
   type ToolSet,
@@ -58,6 +69,7 @@ import {
 import {
   clearRuleSuggestions,
   pendingRuleSuggestions,
+  readPendingReview,
 } from '../../utils/pending-rule-suggestions';
 import type { SavedSuggestedRule } from '../../api';
 import '../../components/server-rule-suggestions';
@@ -232,6 +244,29 @@ function selectValue(event: Event): string {
   const select = event.target as HTMLElement & { value: string | string[] };
   const value = Array.isArray(select.value) ? select.value[0] : select.value;
   return value || '';
+}
+
+// Only a server-level callback can finish a new server's access choice.
+// Personal and assigned sign-ins have their own destinations.
+function returnedConnectionMode(
+  url: URL,
+  oauth: URLSearchParams,
+  serverId: string
+): MCPServer['connection_mode'] {
+  if (
+    url.pathname !== '/console/tools' ||
+    (url.search && url.search !== '?tab=mcp') ||
+    oauth.getAll('setup_mcp').length !== 1 ||
+    oauth.getAll('server').some((id) => id !== serverId) ||
+    oauth.size !== (oauth.has('server') ? 2 : 1)
+  )
+    return;
+  switch (oauth.get('setup_mcp')) {
+    case 'success':
+      return 'shared';
+    case 'discovery':
+      return 'per_member';
+  }
 }
 
 function readPresetAction(tool: ToolWithRules): 'allow' | 'require_approval' {
@@ -797,7 +832,8 @@ export class ToolsView extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('auth-change', this._clearPreset);
-    this._readMcpSetupLocation(true);
+    const entry = new URL(location.href);
+    this._readMcpSetupLocation();
     this._tabFrame = isNewConsole();
     this.activeTab = this._resolveInitialTab();
     this._unsubscribeFrame = subscribeConsolePreferences(this._onFrameDecided);
@@ -912,7 +948,7 @@ export class ToolsView extends LitElement {
 
     if (!isNewConsole()) this._rememberTab(this.activeTab);
     this._syncFilterLocation();
-    this.loadData();
+    void this._loadOnEntry(entry);
   }
 
   disconnectedCallback(): void {
@@ -1274,9 +1310,6 @@ export class ToolsView extends LitElement {
         this.refreshing = false;
         this.toolsContextLoading = false;
       }
-      if (!forPreset && generation === this.toolsLoadGeneration) {
-        this._offerPendingRuleSuggestions();
-      }
     }
   }
 
@@ -1521,25 +1554,6 @@ export class ToolsView extends LitElement {
     );
   }
 
-  /**
-   * Offer the access choice when an OAuth server returns with a connection.
-   */
-  private _offerPendingRuleSuggestions() {
-    if (!canWriteToolRules(this.permissions)) return;
-    const serverId = pendingRuleSuggestions();
-    if (!serverId) return;
-    const server = this.mcpServers.find((s) => s.id === serverId);
-    if (!server) return;
-    if (server.auth_type === 'oauth' && server.connection_state !== 'connected')
-      return;
-    clearRuleSuggestions();
-    if (this.mcpSetupOpen) {
-      if (!this.mcpSetupServer) this._selectMcpSetupServer(server.id);
-      return;
-    }
-    this._chooseAccess(server);
-  }
-
   /** "Suggest rules" from a server's row: the user asked, so wait longer. */
   private _openRuleSuggestions(serverId: string) {
     const server = this.mcpServers.find((s) => s.id === serverId);
@@ -1578,23 +1592,28 @@ export class ToolsView extends LitElement {
     );
   }
 
-  private _chooseAccess(server: MCPServer, presetOnly = false) {
+  private _chooseAccess(
+    server: MCPServer,
+    entry: 'choice' | 'preset' | 'return' = 'choice'
+  ) {
     this.accessError = '';
-    this.presetOnly = presetOnly;
+    this.presetOnly = entry === 'preset';
     this.presetSaved = null;
     this.accessServer = server;
     this.codeModeServerId = null;
-    if (presetOnly) {
-      void this.loadData('preset');
+    if (this.presetOnly) {
+      void this.loadData(undefined, true);
       return;
     }
     // Code inspection fetches its own suggestions when mounted.
-    this.showInspection = !this.tools.some(
-      (tool) =>
-        tool.source_id === server.id &&
-        enabledPresetTool(tool) &&
-        typeof tool.read_only_hint === 'boolean'
-    );
+    this.showInspection =
+      entry !== 'return' &&
+      !this.tools.some(
+        (tool) =>
+          tool.source_id === server.id &&
+          enabledPresetTool(tool) &&
+          typeof tool.read_only_hint === 'boolean'
+      );
     if (
       server.status === 'active' &&
       this._getServerTools(server.id).some((tool) => tool.free_form_code)
@@ -2469,6 +2488,7 @@ export class ToolsView extends LitElement {
     this.isAddingMCPServer = false;
     this.editingMCPServer = null;
     this._clearMcpSetupReturn();
+    clearRuleSuggestions();
     if (!this.mcpSetupOpen || !adding || event.detail?.success) return;
     // The form can save an OAuth server before it opens provider sign-in.
     // Re-read inventory so a retry uses that saved server.
@@ -3663,7 +3683,7 @@ export class ToolsView extends LitElement {
         @read-preset=${(event: CustomEvent<string>) => {
           const server = this.mcpServers.find((row) => row.id === event.detail);
           if (server && this._presetServers().has(server.id))
-            this._chooseAccess(server, true);
+            this._chooseAccess(server, 'preset');
         }}
         @choose-access=${(e: CustomEvent<string>) => {
           const server = this.mcpServers.find((item) => item.id === e.detail);
@@ -4064,23 +4084,94 @@ export class ToolsView extends LitElement {
     }
   }
 
-  private _readMcpSetupLocation(restoreCallback = false): void {
-    const url = new URL(window.location.href);
+  /** Consume the two independent return destinations once, even on failure. */
+  private async _loadOnEntry(url: URL): Promise<void> {
+    const review = readPendingReview('take');
     const oauth = new URLSearchParams(url.hash.slice(1));
-    let resume: string | null = null;
+    const query = url.searchParams;
     if (
-      restoreCallback &&
-      (oauth.has('setup_mcp') ||
-        (url.searchParams.has('connect') && url.searchParams.has('result')))
-    ) {
-      try {
-        resume = sessionStorage.getItem(MCP_SETUP_RESUME);
-        sessionStorage.removeItem(MCP_SETUP_RESUME);
-      } catch {
-        // The setup entry point remains available when storage is disabled.
-      }
+      !oauth.has('setup_mcp') &&
+      !(query.has('connect') && query.has('result'))
+    )
+      return this.loadData();
+
+    let resume: string | null;
+    let scope: string | null;
+    try {
+      resume = sessionStorage.getItem(MCP_SETUP_RESUME);
+      scope = sessionStorage.getItem(MCP_SETUP_SCOPE);
+      this._clearMcpSetupReturn();
+    } catch {
+      return this.loadData();
     }
-    if (resume && !url.searchParams.has('setup')) {
+    const generation = this.toolsLoadGeneration;
+    const identity = getConsoleAuthIdentity();
+    const locationOnEntry = location.href;
+    const session = await consoleSessionReady();
+    if (generation !== this.toolsLoadGeneration || !this.isConnected) return;
+    if (
+      identity !== getConsoleAuthIdentity() ||
+      locationOnEntry !== location.href
+    )
+      return this.loadData();
+
+    // A setup return belongs only to its wizard. A stale or incomplete
+    // wizard marker must never fall through to the ordinary access choice.
+    if (resume !== null || scope !== null) {
+      if (
+        resume &&
+        (scope === setupScope() || (!scope && setupScope() === '["",null]'))
+      )
+        this._resumeMcpSetup(url, resume, pendingRuleSuggestions(review));
+      return this.loadData();
+    }
+
+    const serverId = pendingRuleSuggestions(review);
+    if (!session || !review?.scope || !serverId) return this.loadData();
+    const mode = returnedConnectionMode(url, oauth, serverId);
+    if (!mode) return this.loadData();
+
+    // The success fragment does not identify a server. Re-read the exact
+    // marked row, reviewer and inventory without joining earlier requests.
+    const check = this.loadData(undefined, true);
+    const load = this.toolsLoadGeneration;
+    await check;
+    if (
+      load !== this.toolsLoadGeneration ||
+      session.cache !== currentConsoleSession()?.cache ||
+      readPendingReview() ||
+      pendingRuleSuggestions(review) !== serverId ||
+      locationOnEntry !== location.href ||
+      this.mcpSetupOpen
+    )
+      return;
+
+    const member = this.currentUser;
+    const { effectivePerson, account, person } = session.cache.scope;
+    const matches = this.mcpServers.filter((row) => row.id === serverId);
+    const server = matches[0];
+    if (
+      !member ||
+      member.id !== effectivePerson ||
+      member.account_id !== account ||
+      (member.person_id ?? member.id) !== person ||
+      matches.length !== 1 ||
+      server.account_id !== account ||
+      server.auth_type !== 'oauth' ||
+      (server.connection_mode ?? 'shared') !== mode ||
+      !canReviewPreset(server, member)
+    )
+      return;
+    this._chooseAccess(server, 'return');
+  }
+
+  private _resumeMcpSetup(
+    url: URL,
+    resume: string,
+    pendingId: string | null
+  ): void {
+    const oauth = new URLSearchParams(url.hash.slice(1));
+    if (!url.searchParams.has('setup')) {
       const [kind, savedId] = resume.split(':', 2);
       const personalId = url.searchParams.get('connect');
       const discoveryId = oauth.get('server');
@@ -4090,14 +4181,17 @@ export class ToolsView extends LitElement {
           : kind === 'discovery' &&
               oauth.has('setup_mcp') &&
               (!savedId || !discoveryId || discoveryId === savedId)
-            ? discoveryId || savedId || pendingRuleSuggestions()
+            ? discoveryId || savedId || pendingId
             : null;
       if (serverId) {
-        replaceListFilters({ setup: 'mcp', setup_service: serverId });
-        url.searchParams.set('setup', 'mcp');
-        url.searchParams.set('setup_service', serverId);
+        this.activeTab = 'mcp';
+        this._selectMcpSetupServer(serverId);
       }
     }
+  }
+
+  private _readMcpSetupLocation(): void {
+    const url = new URL(window.location.href);
     if (this.mcpSetupOpen && url.searchParams.get('setup') !== 'mcp')
       this._clearMcpSetupReturn();
     this.mcpSetupRequested = url.searchParams.get('setup') === 'mcp';
@@ -4123,6 +4217,7 @@ export class ToolsView extends LitElement {
     kind: 'personal' | 'discovery',
     serverId = ''
   ): void {
+    clearRuleSuggestions();
     if (!this.mcpSetupOpen) {
       this._clearMcpSetupReturn();
       return;

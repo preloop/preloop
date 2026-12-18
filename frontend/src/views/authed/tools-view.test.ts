@@ -15,7 +15,13 @@ import sinon from 'sinon';
 import './tools-view';
 import type { ToolsView } from './tools-view';
 import type { MCPSetupDialog } from '../../components/mcp-setup-dialog';
-import { invalidateApiCaches } from '../../api';
+import { getUserProfile, invalidateApiCaches } from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import {
+  beginConsoleSession,
+  setConsoleSession,
+  settleConsoleSession,
+} from '../../console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 
 describe('ToolsView (approvals + conditions)', () => {
@@ -3283,6 +3289,7 @@ describe('ToolsView – tabs and toolbar', () => {
 
 describe('ToolsView – suggested rules', () => {
   let fetchStub: sinon.SinonStub;
+  let initialUrl: string;
   let servers: any[];
   let tools: any[];
   let aiModels: any[];
@@ -3292,6 +3299,7 @@ describe('ToolsView – suggested rules', () => {
   let generatedDiff: any;
 
   beforeEach(() => {
+    initialUrl = location.href;
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
 
@@ -3469,9 +3477,12 @@ describe('ToolsView – suggested rules', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
+    resetConsolePreferencesForTest();
+    sessionStorage.clear();
     fetchStub.restore();
     localStorage.clear();
-    window.history.replaceState({}, '', window.location.pathname);
+    window.history.replaceState({}, '', initialUrl);
     invalidateApiCaches();
   });
 
@@ -3768,6 +3779,343 @@ describe('ToolsView – suggested rules', () => {
     expect(body.wait_seconds).to.equal(45);
   });
 
+  const member = {
+    id: 'user-1',
+    person_id: 'person-1',
+    account_id: 'account-1',
+    permissions: ['manage_tools', 'manage_policies'],
+  };
+
+  function setMember(account = member.account_id, id = member.id): void {
+    const claims = btoa(JSON.stringify({ sub: id, account_id: account }));
+    localStorage.setItem('accessToken', 'fixture.' + claims + '.local');
+  }
+
+  function publishSession(scope = 'test'): void {
+    setConsoleSession({
+      enabled: false,
+      permissions: member.permissions,
+      cache: new ConsoleReadCache({
+        person: member.person_id,
+        effectivePerson: member.id,
+        account: member.account_id,
+        scope,
+        accessRevision: 'initial',
+      }),
+    });
+  }
+
+  function startReturn(location = '#setup_mcp=success'): void {
+    servers[0].account_id = member.account_id;
+    setNewConsoleForTest(false);
+    setMember();
+    publishSession();
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () => Response.json(member));
+    fetchStub
+      .withArgs('/api/v1/tool-sets/mine')
+      .callsFake(async () =>
+        Response.json({ can_manage: true, assignments: [] })
+      );
+    rememberRuleSuggestions('srv-1');
+    history.replaceState({}, '', '/console/tools' + location);
+  }
+
+  describe('scoped OAuth return', () => {
+    beforeEach(() => {
+      servers = [
+        {
+          ...makeServer('srv-1', '2026-02-01T00:00:00Z', 'Records'),
+          connection_state: 'connected',
+          connection_mode: 'shared',
+          last_scan_at: '2026-02-01T00:00:00Z',
+        },
+      ];
+      tools = [
+        { ...makeTool('srv-1', 'list_items'), read_only_hint: true },
+        { ...makeTool('srv-1', 'edit_item'), read_only_hint: false },
+        makeTool('srv-1', 'archive_item'),
+      ];
+    });
+
+    afterEach(() => {
+      settleConsoleSession();
+      expect(
+        fetchStub
+          .getCalls()
+          .filter(
+            ({ args: [input, init] }) =>
+              (init?.method ??
+                (input instanceof Request ? input.method : 'GET')) !== 'GET'
+          )
+          .map(({ args }) => String(args[0]))
+      ).to.deep.equal([]);
+    });
+
+    async function loaded(): Promise<ToolsView> {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      // Session disposal retires the load before its context can resolve.
+      await waitUntil(
+        () =>
+          !(el as any).toolsContextLoading ||
+          (!(el as any).loading && !(el as any).hasLoadedTools)
+      );
+      await el.updateComplete;
+      return el;
+    }
+
+    for (const cold of [false, true]) {
+      it(`offers the exact split once on a ${cold ? 'cold' : 'warm'} successful return`, async () => {
+        startReturn();
+        if (cold) {
+          setConsoleSession(null);
+          resetConsolePreferencesForTest();
+          beginConsoleSession();
+        }
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        if (cold) {
+          expect(accessDialog(el)).to.be.null;
+          setNewConsoleForTest(false);
+          publishSession();
+          settleConsoleSession();
+        }
+        await waitUntil(() => !(el as any).toolsContextLoading);
+        await el.updateComplete;
+        const dialog = accessDialog(el);
+        expect(dialog).to.exist;
+        expect(dialog!.getAttribute('label')).to.equal('Tool access · Records');
+        expect(dialog!.textContent).to.contain('Run without approval (1)');
+        expect(dialog!.textContent).to.contain('Need approval (2)');
+        expect(location.hash).to.equal('');
+        expect(pendingRuleSuggestions()).to.be.null;
+        for (const path of [
+          'mcp-servers',
+          'tools/summary',
+          'approval-workflows',
+        ]) {
+          expect(
+            fetchStub.withArgs('/api/v1/' + path).firstCall.args[1].cache
+          ).to.equal('no-store');
+        }
+        dialog!.dispatchEvent(new CustomEvent('sl-request-close'));
+        await (el as any).loadData();
+        await el.updateComplete;
+        expect(accessDialog(el)).to.be.null;
+        el.remove();
+        history.replaceState({}, '', '/console/tools#setup_mcp=success');
+        expect(Boolean(accessDialog(await loaded()))).to.be.false;
+      });
+    }
+
+    it('keeps discovery separate from the personal connection', async () => {
+      startReturn('#setup_mcp=discovery&server=srv-1');
+      Object.assign(servers[0], {
+        connection_mode: 'per_member',
+        member_connection_state: 'disconnected',
+      });
+      const el = await loaded();
+      expect(accessDialog(el)).to.exist;
+      expect((el as any).oauthAlert).to.equal('discovery');
+    });
+
+    for (const [resume, callback] of [
+      ['discovery:', '#setup_mcp=success'],
+      ['personal:srv-1', '?connect=srv-1&result=connected'],
+    ]) {
+      it(`resumes dedicated setup for ${resume} without a separate offer`, async () => {
+        startReturn(callback);
+        sessionStorage.setItem('preloop.tools.mcpSetup', resume);
+        sessionStorage.setItem(
+          'preloop.tools.mcpSetup.scope',
+          JSON.stringify(['test', member.id])
+        );
+        const el = await loaded();
+        expect(
+          new URLSearchParams(location.search).get('setup_service')
+        ).to.equal('srv-1');
+        expect(accessDialog(el)).to.be.null;
+        expect(pendingRuleSuggestions()).to.be.null;
+      });
+    }
+
+    it('forgets a server when its sign-in form is abandoned', async () => {
+      startReturn('');
+      const el = await loaded();
+      rememberRuleSuggestions('srv-1');
+      await (el as any)._closeServerForm(
+        new CustomEvent('close-modal', { detail: { success: false } })
+      );
+      expect(pendingRuleSuggestions()).to.be.null;
+    });
+
+    it('does not use a previous profile if the new read fails', async () => {
+      startReturn();
+      await getUserProfile();
+      fetchStub
+        .withArgs('/api/v1/auth/users/me')
+        .callsFake(async () => Response.json({}, { status: 403 }));
+      expect(Boolean(accessDialog(await loaded()))).to.be.false;
+      expect(pendingRuleSuggestions()).to.be.null;
+    });
+
+    it('accepts a membership subject without an account claim in the same resolved account', async () => {
+      startReturn();
+      const claims = btoa(JSON.stringify({ sub: member.id }));
+      localStorage.setItem('accessToken', 'fixture.' + claims + '.local');
+      rememberRuleSuggestions('srv-1');
+      expect(accessDialog(await loaded())).to.exist;
+    });
+
+    for (const location of [
+      '',
+      '#setup_mcp=error',
+      '#setup_mcp=unknown',
+      '#setup_mcp=discovery',
+      '#setup_mcp=success&server=other',
+      '#setup_mcp=success&server=srv-1&server=srv-1',
+      '#setup_mcp=success&setup_mcp=error',
+      '#setup_mcp=success&error=refused',
+      '?server=other#setup_mcp=success',
+      '?connect=srv-1&result=connected',
+      '?assign=srv-1#setup_mcp=success',
+      '?connect=srv-1&result=connected#setup_mcp=success',
+    ]) {
+      it(`retires a mismatched or absent callback ${location || '(no hash)'}`, async () => {
+        startReturn(location);
+        const el = await loaded();
+        expect(accessDialog(el)).to.be.null;
+        expect(pendingRuleSuggestions()).to.be.null;
+        await (el as any).loadData();
+        expect(accessDialog(el)).to.be.null;
+      });
+    }
+
+    for (const [reason, change] of [
+      ['another account', () => setMember('other')],
+      [
+        'an unreadable session',
+        () => localStorage.setItem('accessToken', 'opaque'),
+      ],
+      [
+        'a missing marker',
+        () => sessionStorage.removeItem('preloop.pendingRuleSuggestions'),
+      ],
+      ['another member', () => setMember(member.account_id, 'other')],
+      ['another frame scope', () => publishSession('other')],
+      [
+        'a stale wizard',
+        () => sessionStorage.setItem('preloop.tools.mcpSetup.scope', 'other'),
+      ],
+      [
+        'an unscoped marker',
+        () => sessionStorage.setItem('preloop.pendingRuleSuggestions', 'srv-1'),
+      ],
+      [
+        'malformed storage',
+        () => sessionStorage.setItem('preloop.pendingRuleSuggestions', '{'),
+      ],
+      ['a different server', () => (servers[0].id = 'other')],
+      ['a foreign server', () => (servers[0].account_id = 'other')],
+      [
+        'a changed authentication type',
+        () => (servers[0].auth_type = 'bearer'),
+      ],
+      ['an inactive server', () => (servers[0].status = 'disabled')],
+      ['an unscanned server', () => (servers[0].last_scan_at = null)],
+      ['a duplicate server', () => servers.push({ ...servers[0] })],
+      ['a read-only server', () => (servers[0].read_only = true)],
+      ['a shared row', () => (servers[0].is_shared = true)],
+      [
+        'a personal connection only',
+        () =>
+          Object.assign(servers[0], {
+            connection_mode: 'per_member',
+            member_connection_state: 'connected',
+            connection_state: 'disconnected',
+          }),
+      ],
+    ] as const) {
+      it(`discards ${reason} without a delayed offer`, async () => {
+        startReturn();
+        change();
+        const el = await loaded();
+        expect(accessDialog(el)).to.be.null;
+        expect(sessionStorage.getItem('preloop.pendingRuleSuggestions')).to.be
+          .null;
+      });
+    }
+
+    for (const change of [
+      { permissions: ['manage_tools'] },
+      { permissions: ['manage_policies'] },
+      { enroll_only: true },
+      { id: 'other' },
+      { account_id: 'other' },
+      { person_id: 'other' },
+    ]) {
+      it(`checks fresh authority after ${JSON.stringify(change)}`, async () => {
+        startReturn();
+        await getUserProfile();
+        fetchStub
+          .withArgs('/api/v1/auth/users/me')
+          .callsFake(async () => Response.json({ ...member, ...change }));
+        const el = await loaded();
+        expect(fetchStub.withArgs('/api/v1/auth/users/me').callCount).to.equal(
+          2
+        );
+        expect(accessDialog(el)).to.be.null;
+        expect(pendingRuleSuggestions()).to.be.null;
+      });
+    }
+
+    for (const [label, change] of [
+      ['token switch', () => setMember('other')],
+      ['session disposal', () => setConsoleSession(null)],
+      ['new destination', () => history.replaceState({}, '', '?server=other')],
+      ['newer return', () => rememberRuleSuggestions('other')],
+    ] as const) {
+      it(`ignores the inventory after a ${label}`, async () => {
+        startReturn();
+        fetchStub.withArgs('/api/v1/mcp-servers').callsFake(async () => {
+          change();
+          return Response.json(servers);
+        });
+        expect(Boolean(accessDialog(await loaded()))).to.be.false;
+        expect(pendingRuleSuggestions()).to.equal(
+          label === 'newer return' ? 'other' : null
+        );
+      });
+    }
+
+    it('expires the marker after the transaction window', async () => {
+      const earlier = Date.now() - 12 * 60_000;
+      const now = sinon.stub(Date, 'now').returns(earlier);
+      try {
+        startReturn();
+      } finally {
+        now.restore();
+      }
+      expect(Boolean(accessDialog(await loaded()))).to.be.false;
+      expect(pendingRuleSuggestions()).to.be.null;
+    });
+
+    it('retains the same subject and account through token renewal', async () => {
+      startReturn();
+      fetchStub.withArgs('/api/v1/mcp-servers').callsFake(async () => {
+        localStorage.setItem(
+          'accessToken',
+          localStorage.getItem('accessToken') + '2'
+        );
+        window.dispatchEvent(
+          new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+        );
+        return Response.json(servers);
+      });
+      expect(accessDialog(await loaded())).to.exist;
+    });
+  });
+
   it('previews and saves the whole custom OAuth inventory from discovery', async () => {
     servers = [
       {
@@ -3786,7 +4134,7 @@ describe('ToolsView – suggested rules', () => {
       { ...makeTool('srv-1', 'shadowed'), shadowed: true },
       makeTool('another', 'unrelated'),
     ];
-    rememberRuleSuggestions('srv-1');
+    startReturn();
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(() => accessDialog(el));
     const dialog = accessDialog(el)!;
@@ -3835,7 +4183,7 @@ describe('ToolsView – suggested rules', () => {
       },
       makeTool('srv-1', 'update_record'),
     ];
-    rememberRuleSuggestions('srv-1');
+    startReturn();
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(() => accessDialog(el));
     const dialog = accessDialog(el)!;
@@ -3933,7 +4281,7 @@ describe('ToolsView – suggested rules', () => {
     expect(accessButton(dialog, 'Apply preset')).to.be.undefined;
   });
 
-  it('opens inspection presets after connecting a catalog code-mode server', async () => {
+  it('waits for explicit inspection after a code-mode OAuth return', async () => {
     servers = [
       {
         ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
@@ -3944,8 +4292,12 @@ describe('ToolsView – suggested rules', () => {
     fetchStub
       .withArgs('/api/v1/mcp-servers/srv-1/catalog-entry')
       .resolves(new Response(JSON.stringify({ code_mode: true })));
-    rememberRuleSuggestions('srv-1');
+    startReturn();
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => (el as any).codeModeServerId);
+    await el.updateComplete;
+    expect(suggestionCalls()).to.be.empty;
+    accessButton(accessDialog(el)!, 'Review code inspection').click();
     await waitUntil(() => accessDialog(el)?.querySelector('code-rule-presets'));
     const presets = accessDialog(el)!.querySelector('code-rule-presets') as any;
     expect(presets.toolName).to.equal('execute');
@@ -3963,7 +4315,7 @@ describe('ToolsView – suggested rules', () => {
       },
     ];
     tools = [makeTool('srv-1')];
-    rememberRuleSuggestions('srv-1');
+    startReturn();
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(() =>
       accessDialog(el)?.textContent?.includes('allows every call')
@@ -3982,19 +4334,25 @@ describe('ToolsView – suggested rules', () => {
     );
   });
 
-  it('keeps waiting while the OAuth server is not connected', async () => {
+  it('discards the OAuth return while disconnected and keeps manual re-entry', async () => {
     servers = [
       {
         ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
         connection_state: 'disconnected',
       },
     ];
-    rememberRuleSuggestions('srv-1');
+    startReturn();
     const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
     await waitUntil(() => !(el as any).loading, 'Initial load did not finish');
     expect((el as any).suggestRulesFor).to.equal(null);
-    expect(pendingRuleSuggestions()).to.equal('srv-1');
-    sessionStorage.clear();
+    expect(pendingRuleSuggestions()).to.be.null;
+    servers[0].connection_state = 'connected';
+    tools = [{ ...makeTool('srv-1'), read_only_hint: true }];
+    await (el as any).loadData();
+    await el.updateComplete;
+    expect(accessDialog(el)).to.be.null;
+    await returnToPreset(el);
+    expect(suggestionCalls()).to.be.empty;
   });
 
   it('refresh scans the server and suggests nothing', async () => {
@@ -4431,11 +4789,15 @@ describe('ToolsView – suggested rules', () => {
 
   it('keeps inspection available without requesting suggestions for an annotated discovery', async () => {
     customInventory();
+    Object.assign(servers[0], {
+      auth_type: 'oauth',
+      connection_state: 'connected',
+    });
     tools[0].free_form_code = true;
     fetchStub
       .withArgs('/api/v1/mcp-servers/srv-1/catalog-entry')
       .callsFake(async () => Response.json({ code_mode: true }));
-    rememberRuleSuggestions('srv-1');
+    startReturn();
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(() => (el as any).codeModeServerId);
     await el.updateComplete;
