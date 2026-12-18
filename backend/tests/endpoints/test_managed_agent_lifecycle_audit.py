@@ -1,6 +1,7 @@
 """Durable operator history survives removal of a managed-agent registry row."""
 
 import inspect
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -223,11 +224,20 @@ async def test_lifecycle_change_persists_actor_and_previous_state(
     monkeypatch.setattr(
         endpoints.crud_runtime_session, "reopen_for_managed_agent", MagicMock()
     )
-    summary = MagicMock()
     monkeypatch.setattr(
-        endpoints,
-        "_build_managed_agent_detail_response",
-        lambda *a, **k: SimpleNamespace(agent=summary),
+        endpoints.crud_managed_agent,
+        "get_summary_for_account",
+        lambda *a, **k: {
+            "id": str(agent.id),
+            "display_name": agent.display_name,
+            "session_source_type": agent.session_source_type,
+            "session_source_id": agent.session_source_id,
+            "last_seen_at": datetime.now(UTC),
+            "enrolled_via": "custom",
+        },
+    )
+    monkeypatch.setattr(
+        endpoints, "_enrich_managed_agent_summary", lambda *a, summary, **k: summary
     )
     monkeypatch.setattr(endpoints, "emit_account_event", lambda *a: None)
     audit = MagicMock()
