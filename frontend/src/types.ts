@@ -756,6 +756,7 @@ export interface RuntimeSessionSummary {
 }
 
 export interface AccountRuntimeSessionListResponse {
+  cost_withheld?: boolean;
   period_start: string;
   period_end: string;
   query: string | null;
@@ -1160,7 +1161,9 @@ export interface ManagedAgentUsageAggregate {
   successful_requests: number;
   failed_requests: number;
   token_usage: GatewayTokenUsage;
-  estimated_cost: number;
+  /** Priced subtotal, or null when no price could be established. */
+  estimated_cost: number | null;
+  /** Older servers omit this count. Null means coverage was not checked. */
   unpriced_requests?: number | null;
   latest_model_alias: string | null;
   latest_provider_name: string | null;

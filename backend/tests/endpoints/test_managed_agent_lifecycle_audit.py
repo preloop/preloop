@@ -1,7 +1,7 @@
 """Durable operator history survives removal of a managed-agent registry row."""
 
 import inspect
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -225,32 +225,22 @@ async def test_lifecycle_change_persists_actor_and_previous_state(
     monkeypatch.setattr(
         endpoints.crud_runtime_session, "reopen_for_managed_agent", MagicMock()
     )
-    seen_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
-
-    def detail(*args: Any, **kwargs: Any) -> SimpleNamespace:
-        return SimpleNamespace(
-            agent=ManagedAgentSummary(
-                id=str(agent.id),
-                display_name=agent.display_name,
-                session_source_type=agent.session_source_type,
-                session_source_id=agent.session_source_id,
-                enrolled_via="runtime_session",
-                lifecycle_state=agent.lifecycle_state,
-                lifecycle_reason=agent.lifecycle_reason,
-                last_seen_at=seen_at,
-                total_requests=4,
-                successful_requests=3,
-                failed_requests=1,
-                estimated_cost=1.25,
-                cost_unpriced_requests=0,
-            )
-        )
-
-    monkeypatch.setattr(endpoints, "_build_managed_agent_detail_response", detail)
-    monkeypatch.setattr(endpoints, "_agent_fact_allowed", lambda *a, **k: may_view_cost)
-    monkeypatch.setattr(endpoints, "own_work_user_id", lambda *a, **k: None)
-    events: list[Any] = []
-    monkeypatch.setattr(endpoints, "emit_account_event", events.append)
+    monkeypatch.setattr(
+        endpoints.crud_managed_agent,
+        "get_summary_for_account",
+        lambda *a, **k: {
+            "id": str(agent.id),
+            "display_name": agent.display_name,
+            "session_source_type": agent.session_source_type,
+            "session_source_id": agent.session_source_id,
+            "last_seen_at": datetime.now(UTC),
+            "enrolled_via": "custom",
+        },
+    )
+    monkeypatch.setattr(
+        endpoints, "_enrich_managed_agent_summary", lambda *a, summary, **k: summary
+    )
+    monkeypatch.setattr(endpoints, "emit_account_event", lambda *a: None)
     audit = MagicMock()
     monkeypatch.setattr(endpoints.crud_audit_log, "log_action", audit)
     response = await inspect.unwrap(endpoints.update_account_managed_agent)(

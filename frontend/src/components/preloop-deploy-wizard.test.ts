@@ -1512,30 +1512,6 @@ describe('PreloopDeployWizard custom agent path', () => {
     });
   }
 
-  for (const enabled of [false, true]) {
-    it(`discards a late first-use result on scope disposal (new frame ${enabled})`, async () => {
-      const cache = startTestSession(enabled, 'member-a', 'workspace');
-      try {
-        let finish!: (response: Response) => void;
-        const el = await registerForCheck(
-          'both',
-          () => new Promise((resolve) => (finish = resolve))
-        );
-        await checkWithClock(el, async (clock) => {
-          cache.dispose();
-          finish(Response.json({ ...pending, model_succeeded: true }));
-          await clock.tickAsync(0);
-          await el.updateComplete;
-          expect(el['customCredentialToken']).to.be.null;
-          expect(el['confirmedCall']).to.be.undefined;
-          expect(el.shadowRoot!.querySelector('[data-key]')).to.be.null;
-        });
-      } finally {
-        endTestSession();
-      }
-    });
-  }
-
   it('does not copy a previous key before the storage event arrives', async () => {
     const el = await registerForCheck('both', async () =>
       Response.json(pending)
@@ -1552,26 +1528,32 @@ describe('PreloopDeployWizard custom agent path', () => {
     }
   });
 
-  it('never presents a late mint or revokes it as another member', async () => {
-    const el = await createWizard();
-    stubApi({ onMint: () => localStorage.setItem('accessToken', 'changed') });
-    await enterCustom(el);
-    el['customDisplayName'] = 'Application';
-    await el['handleCustomRegister']();
-    expect(
-      fetchStub
-        .getCalls()
-        .filter(
+  for (const outcome of ['success', 'dismissal', 'failure']) {
+    it(`never presents or cleans up a late mint as another member after ${outcome}`, async () => {
+      const el = await createWizard();
+      stubApi({
+        failMint: outcome === 'failure',
+        onMint: () => {
+          localStorage.setItem('accessToken', 'changed');
+          if (outcome === 'dismissal') el.remove();
+        },
+      });
+      await enterCustom(el);
+      el['customDisplayName'] = 'Application';
+      await el['handleCustomRegister']();
+      const calls = fetchStub.getCalls();
+      expect(
+        calls.filter(
           (c) =>
             c.args[1]?.method === 'POST' &&
             String(c.args[0]).endsWith('/credentials')
-        )
-    ).to.have.length(1);
-    expect(el['customCredentialToken'] === null).to.be.true;
-    expect(el['customPolling']).to.be.false;
-    expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'DELETE')).to
-      .be.false;
-  });
+        ).length
+      ).to.equal(1);
+      expect(el['customCredentialToken'] === null).to.be.true;
+      expect(el['customPolling']).to.be.false;
+      expect(calls.some((c) => c.args[1]?.method === 'DELETE')).to.be.false;
+    });
+  }
 
   it('keeps the active key through renewal and withdraws it on a membership switch', async () => {
     const el = await registerForCheck('both', async () =>

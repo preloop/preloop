@@ -289,5 +289,10 @@ def runtime_turns(
     except LookupError as exc:
         raise HTTPException(404, "Turn not found") from exc
     return TurnWindow.model_validate(
-        {**page, "latest_seq": seq, "control": summary.control}
+        {
+            **page,
+            "latest_seq": seq,
+            "control": summary.control,
+            "cost_withheld": not scope.costs,
+        }
     )

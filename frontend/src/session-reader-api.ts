@@ -61,6 +61,9 @@ export interface SessionRow {
   turn_count: number;
   request_count: number;
   estimated_cost: number | null;
+  cost_withheld?: boolean;
+  currency?: string | null;
+  unpriced_requests?: number | null;
   can_continue: boolean;
   control: SessionControl;
   match_id: string | null;
@@ -78,6 +81,7 @@ export interface SessionQuery {
 }
 
 export interface SessionPage {
+  cost_withheld?: boolean;
   items: SessionRow[];
   total: number;
   next_cursor: string | null;
@@ -86,6 +90,8 @@ export interface SessionPage {
 }
 
 export interface ReaderTurn {
+  currency?: string | null;
+  unpriced_requests?: number | null;
   id: string;
   timestamp: string;
   prompt: string | null;
@@ -106,6 +112,7 @@ export interface ReaderTurn {
 }
 
 export interface TurnWindow {
+  cost_withheld?: boolean;
   items: ReaderTurn[];
   total: number;
   watermark: number;

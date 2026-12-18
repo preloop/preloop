@@ -69,6 +69,9 @@ function sessionRow(id: string, overrides: Json = {}): Json {
     turn_count: 2,
     request_count: 3,
     estimated_cost: 0.42,
+    cost_withheld: false,
+    unpriced_requests: 0,
+    currency: 'USD',
     can_continue: true,
     control: {
       version: '1',
@@ -180,11 +183,20 @@ async function route(
   const url = typeof input === 'string' ? input : input.toString();
   const body = init?.body ? (JSON.parse(String(init.body)) as Json) : undefined;
   world.requests.push({ url, body });
+  if (url.endsWith('/auth/users/me')) {
+    const session = currentConsoleSession()!;
+    return json({
+      id: session.cache.scope.effectivePerson,
+      account_id: session.cache.scope.account,
+      permissions: session.permissions,
+    });
+  }
   if (url.includes('/sessions/query')) {
     const limit = Number(body?.limit ?? 50);
     const items = limit === 1 ? world.newest : world.sessions(body ?? {});
     return json({
       items,
+      cost_withheld: false,
       total: items.length,
       next_cursor: null,
       snapshot: 's',
@@ -221,6 +233,7 @@ async function route(
           total_tokens: 2,
         },
         estimated_cost: 26.84,
+        unpriced_requests: 0,
         latest_model_alias: null,
         latest_provider_name: null,
         last_request_at: '2026-12-16T09:50:00Z',
@@ -378,6 +391,77 @@ describe('AgentDetailView in the new console', () => {
       world.requests.filter((r) => r.url.includes('/activity')).length
     ).to.equal(activityReads);
     expect(new URL(location.href).searchParams.get('status')).to.equal('ended');
+  });
+
+  it('withdraws recent prices, Talk and retained session facts on independent refusals', async () => {
+    const el = await mount();
+    const rows = () => $$(el, '[data-testid="agent-session"]');
+    await waitUntil(() => rows()[0]?.textContent?.includes('0.42'));
+    el['clearSpend']();
+    await el.updateComplete;
+    expect(rows()[0].textContent).not.to.include('0.42');
+    el['clearSessions']();
+    await el.updateComplete;
+    await el['refreshPageSessions']();
+    expect(el['newestSession']).to.equal(null);
+    expect(rows()).to.be.empty;
+    expect($(el, '[data-testid="agent-talk"]')).to.equal(null);
+  });
+
+  it('withholds restricted counts, costs and session reads even for a stale response', async () => {
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_agents'],
+      cache: new ConsoleReadCache({
+        account: 'acct-1',
+        scope: 'own',
+        person: 'viewer',
+        effectivePerson: 'viewer',
+        accessRevision: '2',
+      }),
+    });
+    const el = await mount('?tab=cost');
+    await waitUntil(() => !$(el, '[data-testid="agent-facts"] sl-skeleton'));
+    expect(
+      world.requests.some((r) =>
+        /sessions\/query|include=aggregate|include=usage_by_model/.test(r.url)
+      )
+    ).to.be.false;
+    expect($(el, '[data-testid="agent-talk"]')).to.equal(null);
+    expect($(el, '[data-testid="agent-case"]')).to.equal(null);
+    expect($(el, '[data-testid="agent-session"]')).to.equal(null);
+    expect($(el, '[data-testid="agent-facts"]')!.textContent).not.to.match(
+      /742|26\.84|86|99|16/
+    );
+    expect($(el, '[data-tab="cost"]')).to.equal(null);
+  });
+
+  it('keeps the original tab free of return markers on modified clicks', async () => {
+    const el = await mount();
+    const selector = '[data-testid="agent-session"] a';
+    await waitUntil(() => $(el, selector));
+    const link = $(el, selector)!;
+    link.addEventListener('click', (event) => event.preventDefault());
+    link.dispatchEvent(
+      new MouseEvent('click', { ctrlKey: true, cancelable: true })
+    );
+    expect(sessionStorage.getItem('preloop.agent-page.return')).to.equal(null);
+  });
+
+  it('keeps the active key panel mounted across tabs and clears it on scope loss', async () => {
+    const el = await mount('?tab=access&range=last-7#agent');
+    const card = $(el, 'agent-credentials-card');
+    expect(card).to.exist;
+    const link = $(el, '[data-tab="activity"]')!;
+    expect(link.getAttribute('href')).to.contain('range=last-7#agent');
+    link.click();
+    await el.updateComplete;
+    expect($(el, 'agent-credentials-card')).to.equal(card);
+    expect($(el, '[data-credentials-tab]')!.hidden).to.be.true;
+    currentConsoleSession()!.cache.dispose();
+    await el.updateComplete;
+    expect($(el, 'agent-credentials-card')).to.equal(null);
+    expect($(el, '[data-testid="agent-facts"]')).to.equal(null);
   });
 
   it('changes all six totals with the range', async () => {

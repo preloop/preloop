@@ -143,6 +143,25 @@ describe('session-live-transcript', () => {
     await waitUntil(() => text(el).includes('Following live'));
   });
 
+  it('withdraws earlier spend on an empty refused delta and tolerates missing values', async () => {
+    expect(
+      turnFacts(turn(1, { estimated_cost: undefined, total_tokens: undefined }))
+    ).to.contain('Not metered');
+    respond = () =>
+      json(
+        page([turn(1, { estimated_cost: 2, total_tokens: 70 })], {
+          cost_withheld: false,
+        })
+      );
+    const el = await mount();
+    expect(text(el)).to.contain('$2.0000');
+    respond = () => json(page([], { cost_withheld: true }));
+    await el.delta();
+    await el.updateComplete;
+    expect(text(el)).not.to.contain('$2.0000');
+    expect(text(el)).to.contain('70 tokens');
+  });
+
   it('applies changed turns and refetches on reset', async () => {
     const el = await mount();
     respond = (url) =>

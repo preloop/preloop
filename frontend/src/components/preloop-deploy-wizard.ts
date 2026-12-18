@@ -1,5 +1,4 @@
 import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
-import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
 import {
   toolSetRequest,
@@ -417,20 +416,14 @@ export class PreloopDeployWizard extends LitElement {
   @state() private canManageTools = false;
   private cliGeneration = 0;
   private registrationGeneration = 0;
-  private readonly setupSession = currentConsoleSession();
   private readonly setupIdentity = getConsoleAuthIdentity();
 
   private get sameIssuer(): boolean {
     return (
-      !!this.setupIdentity &&
-      this.setupIdentity === getConsoleAuthIdentity() &&
-      !this.setupSession?.cache.disposed
+      !!this.setupIdentity && this.setupIdentity === getConsoleAuthIdentity()
     );
   }
 
-  private releaseSetup?: () => void;
-  @state() private setupAllowed?: boolean;
-  private choicesReady = false;
   @state()
   private customPolling = false;
 
@@ -990,6 +983,7 @@ export class PreloopDeployWizard extends LitElement {
   private async handleCustomRegister(): Promise<void> {
     if (
       this.customBusy ||
+      !this.sameIssuer ||
       !this.assignmentReady ||
       !this.isConnected ||
       this.customSubStep === 'result'
@@ -1024,18 +1018,7 @@ export class PreloopDeployWizard extends LitElement {
       const owner = this.selectedOwner;
       const set = this.assignedSet;
       const description = this.customDescription.trim();
-      const [current, activeOwner] = await Promise.all([
-        set ? this.selectionCurrent(set).catch(() => false) : true,
-        owner ? this.ownerCurrent(owner).catch(() => false) : true,
-      ]);
-      if (!registrationCurrent()) return;
-      // Do not share a profile request that began before the assignment checks.
-      invalidateUserProfileCache();
-      const user = await getUserProfile().catch((error: unknown) => {
-        if (error instanceof ApiError && [401, 403].includes(error.status))
-          return null;
-        throw new Error('Could not verify your account. Try again.');
-      });
+      await this.loadCustomChoices(true);
       if (!registrationCurrent()) return;
       if (
         !this.assignmentReady ||

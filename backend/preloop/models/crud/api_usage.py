@@ -2961,6 +2961,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         model_id: str,
         start: datetime,
         end: datetime,
+        visible_flow_ids: Sequence[uuid.UUID] | None = None,
     ) -> tuple[int, float | None]:
         """Average this model's recorded cost per bound review run in the window.
 
@@ -2985,6 +2986,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ApiUsage.timestamp >= start,
                 ApiUsage.timestamp < end,
                 func.jsonb_typeof(FlowExecution.ci_review_binding) == "object",
+                ordinary_usage(account_id),
+                Flow.id.in_(visible_flow_ids)
+                if visible_flow_ids is not None
+                else true(),
                 exclude_customer_overhead_condition(),
             )
             .one()
@@ -3254,7 +3259,6 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         runtime_principal_id: Optional[str] = None,
         session_keys: Optional[Sequence[tuple[Any, Any]]] = None,
         require_complete_cost: bool = False,
-        session_scope: ModelSessionScope | None = None,
     ) -> Any:
         """Aggregate gateway rows by session and model, before descriptive joins.
 
@@ -3369,7 +3373,6 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         limit: int = 20,
         session_offset: Optional[int] = None,
         require_complete_cost: bool = False,
-        session_scope: ModelSessionScope | None = None,
     ) -> List[Dict[str, Any]]:
         """Group recent execution-backed gateway usage into session slices.
 

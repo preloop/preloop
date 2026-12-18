@@ -174,6 +174,11 @@ def _project(
         turn_count=thread.turns if thread else facts.get("turns", 0),
         request_count=facts.get("requests", 0),
         estimated_cost=facts.get("cost") if scope.costs else None,
+        cost_withheld=not scope.costs,
+        currency=(facts.get("currency") or "USD") if scope.costs else None,
+        unpriced_requests=(
+            facts.get("requests", 0) - facts.get("priced", 0) if scope.costs else None
+        ),
         can_continue=row.admitted,
         control=_control(row, facts, scope),
         match_id=getattr(row, "match_id", None),
@@ -253,6 +258,7 @@ def _read_page(
         for fact in facts.values():
             fact.pop("prompt", None)
     page = SessionPage(
+        cost_withheld=not scope.costs,
         items=[_project(row, facts[row.target], scope, now) for row in rows],
         total=total,
         next_cursor=cursor,

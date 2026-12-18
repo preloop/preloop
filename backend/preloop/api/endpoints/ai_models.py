@@ -26,7 +26,6 @@ from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.utils.audit import log_config_change
 from preloop.models import models
 from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
-from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud import (
     crud_account,
     crud_flow,
@@ -253,7 +252,10 @@ def _require_model_reader(db: Session, user: models.User) -> None:
 
 def _check_model_order(request: Request, can_view_cost: bool) -> None:
     """Reject explicit spend ordering before reading any model pages."""
-    if not can_view_cost and request.query_params.get("sort") == "cost":
+    if (
+        not can_view_cost
+        and request.query_params.get("sort", "").removeprefix("-") == "cost"
+    ):
         raise HTTPException(403, "Cost ordering requires access to spend")
 
 
@@ -264,18 +266,6 @@ def _can_view_model_cost(db: Session, user: models.User) -> bool:
     return (
         has_permission(user, "view_cost", db)
         and authorize(context, "view_cost").allowed
-    )
-
-
-def _model_session_scope(db: Session, user: models.User) -> ModelSessionScope:
-    """Resolve linked session access independently of model totals and spend."""
-    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
-    allowed = (
-        has_permission(user, "view_runtime_sessions", db)
-        and authorize(context, "view_runtime_sessions").allowed
-    )
-    return ModelSessionScope(
-        allowed=allowed, owner_user_id=own_work_user_id(db, user) if allowed else None
     )
 
 
@@ -1224,7 +1214,6 @@ def get_ai_model_usage_summary(
     summary = ModelGatewayUsageService(db).get_ai_model_summary(
         ai_model=db_model,
         can_view_cost=can_view_cost,
-        session_scope=_model_session_scope(db, current_user),
         account_id=current_user.account_id,
         start_date=start_date,
         end_date=end_date,
@@ -1241,14 +1230,31 @@ def get_ai_model_usage_summary(
         from preloop.services.ai_model_usage_links import can_access_consumers
 
         if own is None and can_access_consumers(db, current_user, "view_flows"):
-            summary.review_runs, summary.cost_per_review = (
-                crud_api_usage.model_review_cost(
+            from preloop.plugins.account_hooks import (
+                VISIBLE_FLOW,
+                filter_viewable,
+                get_authorizer,
+            )
+
+            visible_flow_ids = None
+            if get_authorizer() is not None:
+                flows = crud_flow.get_multi(
                     db,
                     account_id=str(current_user.account_id),
-                    model_id=str(model_id),
-                    start=summary.period_start,
-                    end=summary.period_end,
+                    lightweight=True,
+                    limit=None,
                 )
+                visible_flow_ids = [
+                    flow.id
+                    for flow in filter_viewable(db, current_user, VISIBLE_FLOW, flows)
+                ]
+            summary.review_runs, review_cost = crud_api_usage.model_review_cost(
+                db,
+                visible_flow_ids=visible_flow_ids,
+                account_id=str(current_user.account_id),
+                model_id=str(model_id),
+                start=summary.period_start,
+                end=summary.period_end,
             )
     return summary
 
@@ -1290,10 +1296,10 @@ def list_ai_model_runtime_sessions(
     account = _get_current_account(db=db, current_user=current_user)
     # No dates means the last 7 days. The console sends the range it shows.
     start_date, end_date = model_detail_window(start_date, end_date)
-    from preloop.services.member_scope import own_work_user_id, restrict_session_list
-
-    own = own_work_user_id(db, current_user)
-    result = RuntimeSessionExplorerService(db).list_account_sessions(
+    allowed = require_session_reader(db, current_user, response)
+    _check_model_order(request, allowed)
+    own_only = own_work_user_id(db, current_user)
+    listed = RuntimeSessionExplorerService(db).list_account_sessions(
         account=account,
         owner_user_id=str(own_only) if own_only else None,
         query=query,
@@ -1306,9 +1312,9 @@ def list_ai_model_runtime_sessions(
         offset=offset,
         owner_user_id=str(own) if own else None,
     )
-    if own:
-        restrict_session_list(db, current_user, result)
-    return result
+    if own_only is not None:
+        restrict_session_list(db, current_user, listed)
+    return project_session_list(listed, can_view_cost=allowed)
 
 
 @router.get(
@@ -1348,15 +1354,9 @@ def list_ai_model_interactions(
     account = _get_current_account(db=db, current_user=current_user)
     # No dates means the last 7 days. The console sends the range it shows.
     start_date, end_date = model_detail_window(start_date, end_date)
-    from preloop.services.member_scope import own_work_user_id
-
-    # The captured-text index cannot restrict excerpts by session ownership.
-    if own_work_user_id(db, current_user) is not None:
-        raise HTTPException(403, "Captured requests require access to account work.")
-    return ModelGatewayUsageService(db).search_account_interactions(
+    page = ModelGatewayUsageService(db).search_account_interactions(
         account=account,
         model_cost_visible=can_view_cost,
-        session_scope=_model_session_scope(db, current_user),
         query=query,
         start_date=start_date,
         end_date=end_date,

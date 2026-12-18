@@ -213,6 +213,18 @@ def test_model_usage_projections(
         assert row["token_usage"]["total_tokens"] == 55
 
     denied = access in {"viewer", "veto", "foreign"}
+    directory = _read(client, "/directory")
+    assert directory["items"][0]["cost"] == summary["estimated_cost"]
+    for result in (
+        directory,
+        directory["items"][0],
+        page,
+        search,
+        _read(client, "/directory?count_only=true"),
+        _read(client, f"/{model.id}/interactions?limit=0"),
+        _read(client, f"/{model.id}/interactions?query=absent"),
+    ):
+        assert result["cost_withheld"] is denied
     rows = [
         overview["models"][0],
         usage["models"][0],

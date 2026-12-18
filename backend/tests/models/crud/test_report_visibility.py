@@ -216,7 +216,9 @@ def test_session_pages_and_model_totals(
     assert [r.runtime_session_id for r in second.usage_by_session] == [
         str(history["plain"].id)
     ]
-    summary = service.get_ai_model_summary(ai_model=history["model"], **window)
+    summary = service.get_ai_model_summary(
+        ai_model=history["model"], can_view_cost=True, **window
+    )
     assert summary.estimated_cost == 8.75
     assert len(summary.usage_by_session) == 2
     assert "Withheld" not in summary.model_dump_json()

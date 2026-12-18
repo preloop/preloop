@@ -20,6 +20,7 @@
  * count, and "Jump to latest" (or reaching the bottom) resumes. Arrivals never
  * move the reader or take focus; completed replies are announced politely.
  */
+import { formatEstimate } from '../work-case-api';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -61,18 +62,29 @@ function decisionChip(decision: ReaderTurn['tools'][number]['decision']) {
 }
 
 /** "10:24:01 · example-model · 46 tokens", naming what is missing. */
-export function turnFacts(turn: ReaderTurn): string {
+export function turnFacts(turn: ReaderTurn, hideCost = false): string {
   const time = new Date(turn.timestamp).toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
   });
-  const metered =
-    turn.estimated_cost !== null
-      ? 'est. $' + turn.estimated_cost.toFixed(4)
-      : turn.total_tokens !== null
-        ? turn.total_tokens.toLocaleString() + ' tokens'
-        : 'Not metered';
+  let metered = Number.isFinite(turn.total_tokens)
+    ? turn.total_tokens!.toLocaleString() + ' tokens'
+    : 'Not metered';
+  if (!hideCost) {
+    if (turn.currency === 'MIXED') metered = 'Multiple currencies';
+    else if (
+      turn.estimated_cost != null &&
+      Number.isFinite(turn.estimated_cost)
+    ) {
+      metered =
+        'est. ' +
+        (turn.currency && turn.currency !== 'USD'
+          ? formatEstimate(turn.estimated_cost, turn.currency)
+          : '$' + turn.estimated_cost.toFixed(4));
+      if (turn.unpriced_requests) metered += ' (partial)';
+    } else if (turn.unpriced_requests) metered += ' · Price unknown';
+  }
   return [time, turn.model || 'Model not reported', metered].join(' · ');
 }
 
@@ -104,6 +116,15 @@ export function mergeTurns(
 export class SessionLiveTranscript extends LitElement {
   /** Runtime session id whose turns are read. */
   @property() sessionId = '';
+  @property({ type: Boolean }) hideCost = false;
+  @state() private windowWithheld = true;
+
+  // A delta or another page may narrow access to the entire mounted window.
+  private checkWindow(window: TurnWindow): void {
+    if (window.cost_withheld !== false) this.windowWithheld = true;
+    if (window.cost_withheld === true)
+      this.dispatchEvent(new CustomEvent('session-cost-withheld'));
+  }
   /** Hosted thread whose turns are read, when there is no runtime session. */
   @property() conversationId = '';
   /** Open around this turn instead of at the latest reply. */
@@ -276,12 +297,15 @@ export class SessionLiveTranscript extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     document.addEventListener('visibilitychange', this.onVisibility);
+    if (this.hasUpdated) void this.load();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.stopPolling();
+    this.windowWithheld = true;
+    ++this.generation;
     this.reads?.abort();
   }
 
@@ -325,6 +349,7 @@ export class SessionLiveTranscript extends LitElement {
     const reads = new AbortController();
     this.reads = reads;
     const generation = ++this.generation;
+    this.windowWithheld = true;
     this.failed = false;
     if (this.turnId) this.missingTurn = false;
     const position: TurnPosition | undefined = this.turnId
@@ -346,6 +371,8 @@ export class SessionLiveTranscript extends LitElement {
     try {
       const window = await refresh;
       if (generation !== this.generation) return;
+      this.windowWithheld = false;
+      this.checkWindow(window);
       this.apply(window, true);
     } catch (error) {
       if (generation !== this.generation || reads.signal.aborted) return;
@@ -430,6 +457,7 @@ export class SessionLiveTranscript extends LitElement {
         changed_since: this.watermark,
       });
       if (generation !== this.generation) return;
+      this.checkWindow(window);
       if (window.reset) {
         currentConsoleSession()?.cache.invalidate('session.turns');
         await this.load();
@@ -438,8 +466,16 @@ export class SessionLiveTranscript extends LitElement {
       this.watermark = window.watermark;
       this.total = window.total;
       if (window.items.length) this.arrive(window.items);
-    } catch {
-      // Keep what is on screen; the next visible tick tries again.
+    } catch (error) {
+      if (
+        generation === this.generation &&
+        error instanceof SessionReadError &&
+        [401, 403, 404].includes(error.status)
+      ) {
+        this.windowWithheld = true;
+        this.dispatchEvent(new CustomEvent('session-cost-withheld'));
+      }
+      // Keep the reading position while waiting for the next visible tick.
     }
     if (generation === this.generation) this.poll();
   }
@@ -471,6 +507,7 @@ export class SessionLiveTranscript extends LitElement {
 
   private async earlier(): Promise<void> {
     if (!this.nextBefore || this.loadingEarlier) return;
+    const generation = this.generation;
     this.loadingEarlier = true;
     const scroller = this.scroller;
     const before = scroller ? scroller.scrollHeight - scroller.scrollTop : 0;
@@ -478,6 +515,8 @@ export class SessionLiveTranscript extends LitElement {
       const window = await readSessionTurns(this.target(), {
         before: this.nextBefore,
       });
+      if (generation !== this.generation) return;
+      this.checkWindow(window);
       const { turns } = mergeTurns(this.turns, window.items);
       // Keep the oldest page the reader asked for; drop the newest instead,
       // and remember where they start so Later turns can bring them back.
@@ -494,7 +533,7 @@ export class SessionLiveTranscript extends LitElement {
           scroller.scrollTop = scroller.scrollHeight - before;
         });
     } catch {
-      this.failed = true;
+      if (generation === this.generation) this.failed = true;
     } finally {
       this.loadingEarlier = false;
     }
@@ -510,6 +549,7 @@ export class SessionLiveTranscript extends LitElement {
         after: this.nextAfter,
       });
       if (generation !== this.generation) return;
+      this.checkWindow(window);
       const { turns } = mergeTurns(this.turns, window.items);
       this.turns = turns.slice(-MAX_MOUNTED_TURNS);
       if (turns.length > MAX_MOUNTED_TURNS)
@@ -571,7 +611,9 @@ export class SessionLiveTranscript extends LitElement {
         turn.prompt !== null
           ? html`<div class="head">
                 <span class="who">Prompt</span>
-                <span class="facts">${turnFacts(turn)}</span>
+                <span class="facts"
+                  >${turnFacts(turn, this.hideCost || this.windowWithheld)}</span
+                >
               </div>
               <p class="text">${turn.prompt}</p>`
           : nothing
@@ -593,7 +635,7 @@ export class SessionLiveTranscript extends LitElement {
       }
       <div class="head" style="margin-top:6px">
         <span class="who">${this.agentName || 'Agent'}</span>
-        ${turn.prompt === null ? html`<span class="facts">${turnFacts(turn)}</span>` : nothing}
+        ${turn.prompt === null ? html`<span class="facts">${turnFacts(turn, this.hideCost || this.windowWithheld)}</span>` : nothing}
       </div>
       ${
         turn.answer !== null

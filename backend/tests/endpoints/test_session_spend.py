@@ -169,11 +169,20 @@ def test_spending_authority(
     nested = client.get(path + "/sessions").json()["items"][0]
     turns = client.get(f"/api/v1/runtime-sessions/{runtime.id}/turns").json()
     turn = turns["items"][0]
+    count = client.post(QUERY, json={"count_only": True}).json()
+    for reader in (page, count, row, resolved, turns):
+        assert reader["cost_withheld"] is not allowed
     for item in (row, resolved, nested):
         assert item["request_count"] == 1 and item["model"] == "example"
     assert case["result"]["state"] == row["state"]
-    assert activity["sessions"] == 1
-    assert activity["tool_calls"] == nested["tool_calls"] == 1
+    # The fixture injects the user past the active-user dependency. The
+    # agent reader still refuses both session facts for an inactive member.
+    assert (
+        activity["sessions"]
+        == activity["tool_calls"]
+        == (None if access == "inactive_member" else 1)
+    )
+    assert nested["tool_calls"] == 1
     assert nested["tool_names"] == ["lookup"]
     assert turn["total_tokens"] == 34
     order = {"filters": {"sort": "cost"}, "limit": 1}
@@ -310,6 +319,7 @@ def test_hosted_receipt_scope(
         assert hidden["cost"]["estimated_cost"] is None
         turns = client.get(f"/api/v1/flow-conversations/{thread.id}/turns").json()
         assert len(turns["items"]) == 2
+        assert turns["cost_withheld"] is True
         assert all(item["estimated_cost"] is None for item in turns["items"])
         assert any(item["total_tokens"] for item in turns["items"])
 
@@ -373,6 +383,8 @@ def test_thread_price_coverage(
         assert cost["estimated_cost"] == amount and cost["currency"] == unit
         (row,) = client.post(QUERY, json={"filters": {"sort": "cost"}}).json()["items"]
         assert row["request_count"] == count and row["estimated_cost"] == amount
+        assert row["cost_withheld"] is False
+        assert row["currency"] == unit and row["unpriced_requests"] == unpriced
 
     check(0, 0, None, "USD")
     _receipt(db, test_user, None, execution=run)

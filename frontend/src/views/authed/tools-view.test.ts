@@ -5069,37 +5069,22 @@ describe('ToolsView – suggested rules', () => {
     return accessDialog(el)!;
   }
 
-  for (const enabled of [false, true]) {
-    it(`discards a checked preset before the storage signal (new frame ${enabled})`, async () => {
-      const initialUrl = location.href;
-      history.replaceState(history.state, '', '/console/tools?editor=advanced');
-      startTestSession(enabled, 'user-1');
-      try {
-        customInventory();
-        fetchStub
-          .withArgs('/api/v1/auth/users/me')
-          .callsFake(async () =>
-            Response.json({ id: 'user-1', account_id: 'account' })
-          );
-        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-        const dialog = await returnToPreset(el);
-        let finish!: (response: Response) => void;
-        fetchStub
-          .withArgs('/api/v1/approval-workflows')
-          .returns(new Promise<Response>((resolve) => (finish = resolve)));
-        accessButton(dialog, 'Apply preset').click();
-        await waitUntil(() => el['checkingPreset']);
-        localStorage.setItem('accessToken', 'other');
-        finish(Response.json([]));
-        await waitUntil(() => !el['checkingPreset']);
-        expect(suggestionCalls().length).to.equal(0);
-        expect(!!accessDialog(el)).to.be.false;
-      } finally {
-        history.replaceState(history.state, '', initialUrl);
-        endTestSession();
-      }
-    });
-  }
+  it('discards a checked preset before the storage signal', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    let finish!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/approval-workflows')
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => el['checkingPreset']);
+    localStorage.setItem('accessToken', 'other');
+    finish(Response.json([]));
+    await waitUntil(() => !el['checkingPreset']);
+    expect(suggestionCalls().length).to.equal(0);
+    expect(!!accessDialog(el)).to.be.false;
+  });
 
   it('checks the current workflow and inventory again before applying a preset', async () => {
     customInventory();

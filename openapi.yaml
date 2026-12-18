@@ -59252,6 +59252,19 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+        currency:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Currency
+        unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Unpriced Requests
         can_continue:
           type: boolean
           title: Can Continue
@@ -59294,6 +59307,7 @@ components:
       - duration_seconds
       - turn_count
       - request_count
+      - cost_withheld
       - can_continue
       - control
       - tool_calls
@@ -89194,22 +89208,18 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
-          description: 'Spend of the priced requests. Null when cost_withheld (the
-            reader may not see cost), when usage was not read, or when every request
-            with tokens is unpriced: unknown, not zero. 0 is a real zero.'
+          description: Priced subtotal. Null when withheld, unread or unknown.
         cost_unpriced_requests:
           anyOf:
           - type: integer
           - type: 'null'
           title: Cost Unpriced Requests
-          description: 'Requests with tokens and no resolved price. With a non-null
-            estimated_cost above 0 the figure is partial: it leaves these out. Null
-            when coverage was not counted or cost is withheld.'
+          description: Unpriced requests with tokens. Null for unchecked or withheld
+            coverage.
         cost_withheld:
           type: boolean
           title: Cost Withheld
-          description: The reader lacks view_cost for this agent, so estimated_cost
-            and subscription_usage are withheld. Requests and tokens still show.
+          description: The reader may not see this agent's spend or subscription estimates.
           default: false
         subscription_usage:
           anyOf:
@@ -89521,16 +89531,14 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
-          default: 0.0
+          description: Priced subtotal. Null when no price could be established.
         unpriced_requests:
           anyOf:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
-          description: Requests with tokens and no resolved price, left out of estimated_cost.
-            When every request is unpriced the cost is unknown. Null while stored
-            counters have not checked price coverage yet.
-          default: 0
+          description: Requests with tokens omitted from the price. Null when coverage
+            is unchecked.
         latest_model_alias:
           anyOf:
           - type: string
@@ -89557,106 +89565,63 @@ components:
       title: ManagedAgentUsageAggregate
       description: Historical usage aggregate across all sessions for one managed
         agent.
-    MapEdgeOut:
+    ManagedAgentUsageByModel:
       properties:
-        source:
-          type: string
-          title: Source
-        target:
-          type: string
-          title: Target
-        relationship:
-          type: string
-          title: Relationship
-        evidence:
-          type: string
-          enum:
-          - configured
-          - effective
-          - observed
-          title: Evidence
-        sign_in:
-          type: string
-          enum:
-          - own
-          - shared
-          - unknown
-          title: Sign In
-      type: object
-      required:
-      - source
-      - target
-      - relationship
-      - evidence
-      - sign_in
-      title: MapEdgeOut
-      description: A relationship with its evidence and whose sign-in carries it.
-    MapNodeOut:
-      properties:
-        id:
-          type: string
-          title: Id
-        kind:
-          type: string
-          enum:
-          - person
-          - device
-          - expected
-          - agent
-          - discovered
-          - rule
-          - server
-          - model
-          - flow
-          title: Kind
-        lane:
-          type: string
-          enum:
-          - people_devices
-          - agents
-          - rules
-          - tools_models
-          - work
-          title: Lane
-        name:
-          type: string
-          title: Name
-        state:
-          type: string
-          title: State
-        detail:
-          type: string
-          title: Detail
-        sign_in:
-          anyOf:
-          - type: string
-            enum:
-            - own
-            - shared
-            - unknown
-          - type: 'null'
-          title: Sign In
-        href:
+        ai_model_id:
           anyOf:
           - type: string
           - type: 'null'
-          title: Href
-        name_is_default:
+          title: Ai Model Id
+        model_alias:
           anyOf:
-          - type: boolean
+          - type: string
           - type: 'null'
-          title: Name Is Default
+          title: Model Alias
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+          description: Priced subtotal. Null when no request supplied a price.
+        unpriced_request_count:
+          type: integer
+          title: Unpriced Request Count
+          description: Requests that consumed tokens and carried no price at all,
+            so their cost is missing from every total.
+          default: 0
+        zero_priced_request_count:
+          type: integer
+          title: Zero Priced Request Count
+          description: Requests that consumed tokens and recorded zero cost, excluding
+            subscription-covered requests.
+          default: 0
+        failed_request_count:
+          type: integer
+          title: Failed Request Count
+          description: Requests the gateway answered with a 4xx or 5xx status.
+          default: 0
+        last_request_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Request At
       type: object
       required:
-      - id
-      - kind
-      - lane
-      - name
-      - state
-      - detail
-      title: MapNodeOut
-      description: One node. ``href`` is the object's page; the client never builds
-        ids.
+      - token_usage
+      title: ManagedAgentUsageByModel
+      description: One agent's model usage with a nullable priced subtotal.
     Marketplace:
       properties:
         name:
@@ -103942,8 +103907,7 @@ components:
           - type: integer
           - type: 'null'
           title: Zero Priced Request Count
-          description: Token-bearing zero-priced requests excluding subscriptions
-            and client cancellations (HTTP 499), null when cost is withheld.
+          description: Zero-priced requests, null when cost is withheld.
         failed_request_count:
           type: integer
           title: Failed Request Count
@@ -105826,6 +105790,9 @@ components:
       title: SessionOptionRepository
     SessionPage:
       properties:
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
         items:
           items:
             $ref: '#/components/schemas/SessionRow'
@@ -105853,6 +105820,7 @@ components:
           title: Coverage
       type: object
       required:
+      - cost_withheld
       - items
       - total
       - snapshot
@@ -106060,6 +106028,19 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+        currency:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Currency
+        unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Unpriced Requests
         can_continue:
           type: boolean
           title: Can Continue
@@ -106087,6 +106068,7 @@ components:
       - duration_seconds
       - turn_count
       - request_count
+      - cost_withheld
       - can_continue
       - control
       title: SessionRow
@@ -112865,6 +112847,16 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
+        currency:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Currency
+        unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Unpriced Requests
         tools:
           items:
             $ref: '#/components/schemas/ToolMarker'
@@ -112902,6 +112894,9 @@ components:
       description: One turn with bounded speaker previews and event markers.
     TurnWindow:
       properties:
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
         items:
           items:
             $ref: '#/components/schemas/Turn'
@@ -112935,6 +112930,7 @@ components:
           default: false
       type: object
       required:
+      - cost_withheld
       - items
       - total
       - watermark

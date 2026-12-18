@@ -15,6 +15,8 @@ import {
   type SessionViewProposal,
 } from '../../session-reader-api';
 import { duration, type SessionTable } from '../../components/session-table';
+import { sessionFacts } from '../../components/session-facts';
+import type { AccountRuntimeSessionListResponse } from '../../types';
 import { caseDuration } from './session-case-view';
 import { type SessionViews } from '../../components/session-views';
 import { criteriaLink, readCriteria } from './session-criteria';
@@ -58,6 +60,9 @@ function session(index = 0): SessionRow {
     turn_count: 8,
     request_count: 99,
     estimated_cost: 0.04,
+    cost_withheld: false,
+    currency: 'USD',
+    unpriced_requests: 0,
     can_continue: index === 0,
     control: {
       version: 'v',
@@ -78,6 +83,7 @@ function session(index = 0): SessionRow {
 }
 const page = (rows: SessionRow[] = [session()]) => ({
   items: rows,
+  cost_withheld: false,
   total: 123,
   next_cursor: null,
 });
@@ -600,6 +606,40 @@ describe('Sessions collection', () => {
     expect(el.shadowRoot!.textContent).not.to.contain('Late runner');
   });
 
+  it('shows zero savings only with fresh permission on every facts reader', async () => {
+    const row = session();
+    const render = async (withheld?: boolean, page = false, permit = true) => {
+      const extra = {
+        cost_withheld: page,
+        items: [
+          {
+            id: row.id,
+            cost_withheld: withheld,
+            optimization_potential_savings_usd: 0,
+            optimization_waste_score: 42,
+          },
+        ],
+      } as AccountRuntimeSessionListResponse;
+      const el = await fixture(
+        html`<section>${sessionFacts(row, extra, permit)}</section>`
+      );
+      expect(el.textContent).to.include('Waste score').and.to.include('42');
+      return el.textContent!;
+    };
+    expect(await render(false))
+      .to.include('$0.00')
+      .and.to.include('$0.04');
+    for (const text of [
+      await render(true),
+      await render(),
+      await render(false, true),
+      await render(false, false, false),
+    ]) {
+      expect(text).not.to.include('$');
+      expect(text).not.to.include('Potential savings');
+    }
+  });
+
   it('reads workspace choices and row facts without a session search', async () => {
     const el = await mount();
     await waitUntil(() => !!find(table(el), '.details'));
@@ -642,6 +682,52 @@ describe('Sessions collection', () => {
     expect(find(table(el), '.excerpt a').getAttribute('href')).to.equal(
       '/console/sessions/s-8?mode=live&turn=turn-2'
     );
+  });
+
+  it('masks cached prices while refreshing and retains a count veto', async () => {
+    const first = await mount();
+    await waitUntil(() =>
+      find(table(first), 'td.cost')?.textContent?.includes('$0.04')
+    );
+    first.remove();
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    read = (query) =>
+      query.count_only ? json({ total: 1, cost_withheld: true }) : pending;
+    const el = await mount();
+    await waitUntil(() => !!find(table(el), 'td.cost'));
+    expect(find(table(el), 'td.cost').textContent).not.to.include('$');
+    finish(json(page()));
+    await waitUntil(() => el['pager']?.loading === false);
+    expect(find(table(el), 'td.cost').textContent).not.to.include('$');
+  });
+
+  it('labels zero, incomplete, missing and mixed prices independently', async () => {
+    const items = [
+      { estimated_cost: 0 },
+      { currency: 'EUR', unpriced_requests: 1 },
+      { cost_withheld: undefined },
+      { currency: 'MIXED' },
+      { cost_withheld: true },
+    ].map((values, i) => ({ ...session(i), ...values }));
+    read = () => json(page(items));
+    const el = await mount();
+    await waitUntil(
+      () => table(el).shadowRoot!.querySelectorAll('td.cost').length === 5
+    );
+    const labels = Array.from(
+      table(el).shadowRoot!.querySelectorAll('td.cost'),
+      (td) => td.textContent?.trim()
+    );
+    expect(labels[0]).to.equal('est. $0.00');
+    expect(labels[1]).to.include('€').and.to.include('partial');
+    expect(labels.slice(2)).to.deep.equal([
+      'Unknown',
+      'Multiple currencies',
+      'Withheld',
+    ]);
   });
 
   it('opens the state details by keyboard and keeps restricted costs and search words out of the link', async () => {
@@ -1293,11 +1379,17 @@ describe('Sessions collection', () => {
         host.remove();
       }
     }
+    const requested = (window.fetch as sinon.SinonStub)
+      .getCalls()
+      .map((c) => new URL(String(c.args[0]), location.origin).pathname);
+    expect(requested).to.include(path);
     expect(
-      (window.fetch as sinon.SinonStub)
-        .getCalls()
-        .every((c) => String(c.args[0]).endsWith(path))
-    ).to.equal(true);
+      requested.filter(
+        (url) =>
+          url.startsWith('/api/') &&
+          ![path, '/api/v1/auth/users/me'].includes(url)
+      )
+    ).to.deep.equal([]);
   });
 
   it('hands a typed thread to the hosted reader without a history loop', async () => {

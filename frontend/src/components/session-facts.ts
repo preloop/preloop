@@ -16,7 +16,7 @@ import { formatAbsoluteTime } from '../utils/date';
 import { offlineReasonText } from '../utils/talk-control';
 import { talkRoutePath } from '../utils/talk-window';
 import { stateLabels } from '../views/authed/session-criteria';
-import { agent, cost, duration } from './session-table';
+import { agent, cost, duration, sessionPrice } from './session-table';
 
 export function sessionFacts(
   row: SessionRow,
@@ -27,6 +27,11 @@ export function sessionFacts(
   const more = extra?.items.find((s) => s.id === row.runtime_session_id);
   const related = extra?.related_sessions ?? [];
   const tokens = more?.token_usage;
+  const permitted =
+    costs &&
+    row.cost_withheld === false &&
+    (!row.runtime_session_id ||
+      (extra?.cost_withheld === false && more?.cost_withheld === false));
   const fields = [
     ['State', stateLabels[row.state]],
     ['Agent', agent(row)],
@@ -37,7 +42,7 @@ export function sessionFacts(
     ['Last activity', formatAbsoluteTime(row.last_activity_at)],
     ['Last exchange', formatAbsoluteTime(row.last_exchange_at) || 'Unreported'],
     ['Requests', row.request_count],
-    ['Cost', costs ? cost(row.estimated_cost) : null],
+    ['Cost', permitted ? sessionPrice(row) : null],
     ['Owner', c.owner ? 'You' : 'Another member or unassigned'],
     ['Queued prompts', c.queued_prompts],
     [
@@ -69,7 +74,9 @@ export function sessionFacts(
     ['Waste score', more?.optimization_waste_score],
     [
       'Potential savings',
-      costs && more?.optimization_potential_savings_usd
+      permitted &&
+      more?.optimization_potential_savings_usd != null &&
+      Number.isFinite(more.optimization_potential_savings_usd)
         ? cost(more.optimization_potential_savings_usd)
         : null,
     ],

@@ -216,7 +216,6 @@ from preloop.services.gateway_usage_access import gateway_usage_scope
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 from preloop.services.runtime_session_visibility import (
-    can_search_session_content,
     gateway_metadata,
     private_session_response,
     project_session_list,
@@ -970,72 +969,6 @@ def _parse_detail_sections(include: Optional[str]) -> frozenset[str]:
     return frozenset(requested)
 
 
-def _agent_fact_allowed(db: Session, user: UserModel, permission: str) -> bool:
-    """Check the underlying reader grant and current account restrictions."""
-    from preloop.plugins.account_hooks import AuthorizationContext, authorize
-    from preloop.utils.permissions import user_holds_permission
-
-    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
-    return (
-        user_holds_permission(db, user, permission)
-        and authorize(context, permission).allowed
-    )
-
-
-def _withhold_restricted_cost(
-    db: Session, user: UserModel, summaries: list[dict]
-) -> list[dict]:
-    """Remove spend a reader may not see from agent summaries, in place.
-
-    Applies the agent detail check per row: ``view_cost`` under the current
-    account restrictions, and only for agents inside the reader's own-work
-    scope. Request and token counts stay; they are not cost. A withheld row
-    reports ``estimated_cost`` as null and ``cost_withheld`` true, so a
-    client can tell a refused figure from an unknown or a real zero.
-
-    Args:
-        db: Active database session.
-        user: The reader.
-        summaries: Managed-agent summary dicts.
-
-    Returns:
-        The same list.
-    """
-    if not summaries:
-        return summaries
-    allowed = _agent_fact_allowed(db, user, "view_cost")
-    own = own_work_user_id(db, user) if allowed else None
-    for summary in summaries:
-        if allowed and (own is None or str(summary.get("owner_user_id")) == str(own)):
-            continue
-        if summary.get("is_shared") is True:
-            # Only shared models have a public tariff. Agent projections
-            # forbid even null spend fields. Check the closed shape so a
-            # flag alone cannot exempt an ordinary agent with private usage.
-            summary["price"] = None
-            SharedResourceRead.model_validate(summary)
-            continue
-        _mark_cost_withheld(summary)
-    return summaries
-
-
-def _mark_cost_withheld(summary: dict) -> dict:
-    """Replace a summary's spend with an explicit withheld marker, in place.
-
-    Args:
-        summary: Managed-agent summary dict.
-
-    Returns:
-        The same dict, with no cost figure and ``cost_withheld`` set.
-    """
-    summary["estimated_cost"] = None
-    summary["cost_unpriced_requests"] = None
-    summary["subscription_usage"] = None
-    summary["subscription_usage_computed"] = False
-    summary["cost_withheld"] = True
-    return summary
-
-
 #: Spend keys an account event never carries. Every subscriber of the topic
 #: gets the same payload whatever its own view_cost, so cost is left to each
 #: reader's own scoped read of the agent. Matching by name also drops spend
@@ -1130,9 +1063,8 @@ def _build_managed_agent_detail_response(
         summary = _enrich_managed_agent_summary(
             db, account_id=account_id, summary=summary
         )
-    if not can_see_cost:
-        # Usage was not read, so its zero is not a figure: say it is withheld.
-        _mark_cost_withheld(summary)
+    summary = access.summary(summary)
+    can_see_cost = can_see_cost and not summary.get("cost_withheld")
     aggregate = (
         crud_managed_agent.get_usage_aggregate_for_account(
             db,
@@ -1220,27 +1152,17 @@ def _build_managed_agent_detail_response(
         ),
         aggregate=(
             ManagedAgentUsageAggregate(
-                session_count=aggregate["session_count"] if aggregate else 0,
-                total_requests=aggregate["total_requests"] if aggregate else 0,
-                successful_requests=aggregate["successful_requests"]
-                if aggregate
-                else 0,
-                failed_requests=aggregate["failed_requests"] if aggregate else 0,
+                session_count=aggregate["session_count"],
+                total_requests=aggregate["total_requests"],
+                successful_requests=aggregate["successful_requests"],
+                failed_requests=aggregate["failed_requests"],
                 token_usage=GatewayTokenUsage.from_row(aggregate),
-                estimated_cost=aggregate["estimated_cost"] if aggregate else 0.0,
-                unpriced_requests=aggregate.get("unpriced_requests", 0)
-                if aggregate
-                else 0,
-                latest_model_alias=aggregate["latest_model_alias"]
-                if aggregate
-                else None,
-                latest_provider_name=(
-                    aggregate["latest_provider_name"] if aggregate else None
-                ),
-                last_request_at=aggregate["last_request_at"] if aggregate else None,
-                subscription_usage=(
-                    aggregate.get("subscription_usage") if aggregate else None
-                ),
+                estimated_cost=aggregate["estimated_cost"],
+                unpriced_requests=aggregate.get("unpriced_requests"),
+                latest_model_alias=aggregate["latest_model_alias"],
+                latest_provider_name=aggregate["latest_provider_name"],
+                last_request_at=aggregate["last_request_at"],
+                subscription_usage=aggregate.get("subscription_usage"),
             )
             if aggregate is not None
             else None
@@ -2067,9 +1989,8 @@ def agent_directory_page(
     """List visible agents and isolated discovery reports, or count that scope."""
     from preloop.models.crud import agent_directory
     from preloop.services.harness_inventory import viewer_is_account_admin
-    from preloop.utils.permissions import ensure_permission_in_oss
 
-    ensure_permission_in_oss(db, current_user, "view_agents")
+    require_agent_reader(db, current_user, account.id)
     try:
         page = agent_directory.agents(
             db,
@@ -2111,18 +2032,11 @@ def agent_directory_page(
         result = crud_managed_agent.list_for_account(
             db, account_id=str(account.id), page_ids=list(selected), limit=limit
         )
-        for summary in _withhold_restricted_cost(
-            db,
-            current_user,
-            _enrich_managed_agent_summaries(
-                db, account_id=str(account.id), summaries=result["items"]
-            ),
+        access = AgentAccess.for_reader(db, current_user)
+        for summary in _enrich_managed_agent_summaries(
+            db, account_id=str(account.id), summaries=result["items"]
         ):
-            selected[str(summary["id"])]["agent"] = (
-                SharedResourceRead(**summary)
-                if summary.get("is_shared") is True
-                else ManagedAgentSummary(**summary)
-            )
+            selected[str(summary["id"])]["agent"] = access.list_item(summary)
     return page
 
 
@@ -2141,8 +2055,9 @@ def list_account_managed_agents(
     tags: Optional[str] = Query(None),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
-):
+) -> AccountManagedAgentListResponse:
     """List enrolled agents. With name_only, rank exact display names first."""
+    require_agent_reader(db, current_user, account.id)
     parsed_tags = None
     if tags:
         import json
@@ -2194,13 +2109,12 @@ def list_account_managed_agents(
         total=total,
         limit=limit,
         offset=offset,
-        items=_withhold_restricted_cost(
-            db,
-            current_user,
-            _enrich_managed_agent_summaries(
+        items=[
+            access.list_item(row)
+            for row in _enrich_managed_agent_summaries(
                 db, account_id=str(account.id), summaries=page
-            ),
-        ),
+            )
+        ],
     )
 
 
@@ -2246,7 +2160,7 @@ def list_account_controllable_agents(
     ]
     if online_only:
         items = [item for item in items if item.get("control_online")]
-    _withhold_restricted_cost(db, current_user, items)
+    access = AgentAccess.for_reader(db, current_user)
     return AccountManagedAgentListResponse(
         status="active",
         total=len(items),
@@ -2452,7 +2366,7 @@ class AgentActivityResponse(BaseModel):
     """Range facts and one page of recent cases for the agent page.
 
     ``cases_visible`` is False when the caller may read the agent but not its
-    approval cases; the facts stay, the list says why it is empty.
+    approval cases. Counts from unavailable sources are null.
     """
 
     totals: AgentRangeTotals
@@ -2516,7 +2430,7 @@ def read_agent_activity(
     """
     from preloop.models.crud import agent_activity
     from preloop.models.crud import crud_work_case
-    from preloop.utils.permissions import user_holds_permission
+    from preloop.services.session_reader import reader_scope
 
     account_id = str(account.id)
     summary = crud_managed_agent.get_summary_for_account(
@@ -2536,16 +2450,13 @@ def read_agent_activity(
     since = start_date or until - timedelta(days=30)
     if since.tzinfo is None:
         since = since.replace(tzinfo=UTC)
-    agent_row = crud_managed_agent.get_for_account(
-        db, account_id=account_id, agent_id=agent_id
-    )
-    if agent_row is None:
-        raise HTTPException(404, "Managed agent not found")
-    ownership = crud_managed_agent.session_ownership(
-        db, account_id=account_id, agent=agent_row
-    )
-    owned = ownership.sessions_by_principal.get(
-        (agent_row.session_source_type, agent_row.session_source_id), []
+    if since >= until:
+        raise HTTPException(422, "Choose an end after the start.")
+    own = own_work_user_id(db, current_user)
+    in_scope = own is None or str(summary.get("owner_user_id")) == str(own)
+    cases_visible = in_scope and agent_fact_allowed(db, current_user, "view_approvals")
+    sessions_visible = in_scope and agent_fact_allowed(
+        db, current_user, "view_runtime_sessions"
     )
     from preloop.models.crud import console_preference
 
@@ -2568,7 +2479,7 @@ def read_agent_activity(
         until=until,
     )
     cost = None
-    if enhanced and scope and _agent_fact_allowed(db, current_user, "view_cost"):
+    if enhanced and scope and agent_fact_allowed(db, current_user, "view_cost"):
         from preloop.models.crud import session_collection
 
         cost = session_collection.agent_range_cost(db, scope, agent_uuid, since, until)
@@ -2579,11 +2490,6 @@ def read_agent_activity(
         held=facts.held,
         denied=facts.denied,
         last_seen=facts.last_seen,
-    )
-    own = own_work_user_id(db, current_user)
-    owner = summary.get("owner_user_id")
-    cases_visible = user_holds_permission(db, current_user, "view_approvals") and (
-        own is None or (owner is not None and str(owner) == str(current_user.id))
     )
     if not cases_visible:
         return AgentActivityResponse(totals=totals, cases_visible=False)
@@ -3200,7 +3106,10 @@ async def create_account_managed_agent(
             },
         )
     )
-    return _withhold_restricted_agent_cost(db, current_user, summary)
+    projected = await run_db_off_loop(
+        lambda: agent_write_summary(db, current_user, summary)
+    )
+    return ManagedAgentSummary(**projected)
 
 
 @router.get(
@@ -4140,8 +4049,8 @@ async def update_account_managed_agent(
                 if updated.lifecycle_state == "active"
                 else f"managed_agent_{updated.lifecycle_state}"
             ),
-            payload=_agent_event_payload(detail.agent.model_dump(mode="json")),
-            runtime_session_id=detail.agent.runtime_session_id,
+            payload=agent_summary.model_dump(mode="json"),
+            runtime_session_id=agent_summary.runtime_session_id,
         )
     )
     emit_account_event(
@@ -4161,7 +4070,7 @@ async def update_account_managed_agent(
             runtime_session_id=agent_summary.runtime_session_id,
         )
     )
-    return _withhold_restricted_agent_cost(db, current_user, detail.agent.model_dump())
+    return agent_summary
 
 
 @router.delete("/agents/{agent_id}", status_code=status.HTTP_200_OK)
@@ -4589,7 +4498,7 @@ async def rekey_account_managed_agent(
         lambda: agent_write_summary(db, current_user, summary)
     )
     return ManagedAgentRekeyResponse(
-        agent=_withhold_restricted_agent_cost(db, current_user, summary),
+        agent=ManagedAgentSummary(**projected),
         counts=ManagedAgentIdentityMutationCounts(
             usage_moved=counts.usage_moved,
             usage_deleted=counts.usage_deleted,
@@ -4672,8 +4581,8 @@ async def merge_account_managed_agents(
         )
     )
     return ManagedAgentMergeResponse(
-        survivor=_withhold_restricted_agent_cost(db, current_user, survivor_summary),
-        duplicate=_withhold_restricted_agent_cost(db, current_user, duplicate_summary),
+        survivor=ManagedAgentSummary(**first),
+        duplicate=ManagedAgentSummary(**second),
         dry_run=body.dry_run,
         counts=ManagedAgentIdentityMutationCounts(
             usage_moved=counts.usage_moved,
@@ -4766,9 +4675,7 @@ async def list_account_runtime_sessions(
         ),
     ),
 ) -> AccountRuntimeSessionListResponse:
-    """List runtime sessions for the current account."""
-    if session_ids and query is not None:
-        raise HTTPException(422, "Exact session lookups cannot include search words")
+    """List sessions. Without cost access, cost sorting uses last activity."""
     if has_artifacts is not None and has_artifacts != "any":
         if has_artifacts not in ARTIFACT_KINDS:
             raise HTTPException(
@@ -4796,9 +4703,8 @@ async def list_account_runtime_sessions(
             end_date=end_date,
             limit=limit,
             offset=offset,
-            sort=sort,
-            # Opening filters or row details must not schedule title generation.
-            background_tasks=None if session_ids else background_tasks,
+            sort="last_activity" if sort == "cost" and not allowed else sort,
+            background_tasks=background_tasks,
             agent=str(agent_id) if agent_id is not None else agent,
             agent_kind=agent_kind,
             alias=alias,

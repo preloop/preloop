@@ -72,6 +72,7 @@ from ..models.session_search_document import (
     SessionSearchDocument,
 )
 from .base import CRUDBase
+from .gateway_usage_search_document import _CHARGE_LINE
 from preloop.models.crud.flow_visibility import ordinary_session_id
 
 #: Text search configuration. This has to be the configuration the corpus is
@@ -279,7 +280,6 @@ class SessionSearchFilters:
     session_has_artifacts: Optional[str] = None
     session_workspace_id: Optional[str] = None
     withhold_gateway_cost: bool = False
-    owner_user_id: UUID | None = None
 
 
 def _gateway_text() -> Any:

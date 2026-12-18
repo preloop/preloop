@@ -1388,6 +1388,33 @@ export class PreloopSessionObserver extends LitElement {
       void this.focusDetail();
     }
     if (
+      this.caseMode &&
+      changed.has('hideCost') &&
+      this.selectedSessionId &&
+      !this.sessions?.length
+    ) {
+      // A pinned case can resolve before its cost check. Only a fresh detail
+      // may replace the withheld pin when that decision changes.
+      if (this.hideCost) {
+        this.observedSessions = this.observedSessions.map(withoutSessionCost);
+      } else if (
+        changed.get('hideCost') === true &&
+        this.observedSessions.some(
+          (row) =>
+            row.id === this.selectedSessionId && sessionCostWithheld(row.raw)
+        )
+      ) {
+        this.failedPinnedSessionId = null;
+        void this.loadPinnedSession(this.selectedSessionId);
+      }
+    }
+    if (changed.has('caseMode') && this.caseMode) {
+      const mode: SessionReplayMode =
+        this.caseMode === 'live' ? 'conversation' : this.caseMode;
+      if (this.caseMode !== 'live') this.requestsView = false;
+      this.setReplayMode(mode);
+    }
+    if (
       changed.has('selectedSessionId') &&
       changed.get('selectedSessionId') !== undefined
     ) {
@@ -1746,12 +1773,14 @@ export class PreloopSessionObserver extends LitElement {
           limit: 50,
           status: 'all',
         });
+        refused = sessionCostWithheld(sessions);
         rows = sessions.items;
       } else {
         const sessions = await getAccountRuntimeSessions({
           limit: 50,
           status: 'all',
         });
+        refused = sessionCostWithheld(sessions);
         rows = sessions.items;
       }
       if (request !== this.listRequest) return;
@@ -1879,6 +1908,8 @@ export class PreloopSessionObserver extends LitElement {
         (this.scope === 'managed_agent' && this.talkAgent?.cost_withheld) ||
         this.sessions?.some(sessionCostWithheld) ||
         session.cost_withheld;
+      if (this.caseMode && session.cost_withheld)
+        this.dispatchEvent(new CustomEvent('session-cost-withheld'));
       const pin = refused ? { ...session, ...WITHHELD_SESSION_COST } : session;
       const known = new Set(this.observedSessions.map((row) => row.id));
       const related = related_sessions.filter((row) => !known.has(row.id));

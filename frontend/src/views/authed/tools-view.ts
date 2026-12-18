@@ -1,28 +1,5 @@
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
-import {
-  builtinTools,
-  useToolsDirectory,
-  serviceQuery,
-} from '../../components/tools-route';
-import { resumeSetupAddress } from '../../components/connection-setup-page';
-import '../../components/builtin-tools';
-import '../../components/rule-directory';
-import { focusFormTitle, type FormRequest } from '../../services/console-form';
-import {
-  consoleHref,
-  consolePanel,
-  toolsSetup,
-} from '../../console-route-aliases';
-import {
-  currentConsoleSession,
-  consoleSessionReady,
-  consoleSessionResolving,
-  type ConsoleSession,
-} from '../../console-session';
-import '../../components/server-inventory';
-import './connections-view';
-import type { ConnectionsView } from './connections-view';
-import type { ServerInventory } from '../../components/server-inventory';
+import { consoleHref, consolePanel } from '../../console-route-aliases';
 import {
   getConsolePreferences,
   isNewConsole,
