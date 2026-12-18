@@ -1349,18 +1349,18 @@ def update_mcp_server(
         require_admin(db, current_user)
     # Update fields
     update_data = server_update.model_dump(exclude_unset=True)
-    if impact_revision is not None:
-        impact = _impact(
-            db,
-            current_user,
-            update_data.get("name", server.name),
-            update_data.get("tool_prefix", server.tool_prefix),
-            server_id,
+    revision = update_data.pop("expected_grant_revision", None)
+    if revision is not None and revision != server.grant_revision:
+        raise HTTPException(409, "Server settings changed. Review them again.")
+    review = update_data.pop("expected_connection_review", None)
+    if review is not None:
+        from .upstream_connections import preview_mode_change
+
+        current = await run_db_off_loop(
+            lambda: preview_mode_change(server_id, current_user, db)
         )
-        if impact_revision != impact["revision"]:
-            raise HTTPException(
-                409, "Server settings or assignments changed. Check the server again."
-            )
+        if current["review"] != review:
+            raise HTTPException(409, "Affected callers changed. Review them again.")
     try:
         old_snapshot = {
             "id": str(server.id),

@@ -9446,7 +9446,6 @@ export async function updateMCPServer(
     {
       method: 'PUT',
       retryAuth: false,
-      ...(reviewed ? { redirect: 'error' } : {}),
       isCurrent,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(server),

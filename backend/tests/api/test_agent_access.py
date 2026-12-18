@@ -363,6 +363,70 @@ def service(
     return dict(server_id=sid, token=uuid4().hex)
 
 
+@pytest.mark.parametrize("header", ["Authorization", "X-Service"])
+def test_review_dedicated_key_on_oauth(
+    client: TestClient,
+    draft: dict[str, Any],
+    service: dict[str, Any],
+    db_session: Session,
+    test_user: models.User,
+    header: str,
+) -> None:
+    """Bind the preview to the actual header and require a fresh restricted key."""
+    from preloop.models.crud import crud_mcp_server, agent_access
+
+    server = crud_mcp_server.get(
+        db_session, id=UUID(service["server_id"]), account_id=str(test_user.account_id)
+    )
+    assert server
+    crud_mcp_server.update(db_session, db_obj=server, obj_in={"auth_type": "oauth"})
+    before = _payload(client, draft)
+    crud_mcp_server.update(
+        db_session, db_obj=server, obj_in={"agent_key_header": "X-Stale"}
+    )
+    assert client.post(ROOT, json=dict(before, services=[service])).status_code == 409
+    crud_mcp_server.update(
+        db_session, db_obj=server, obj_in={"agent_key_header": header}
+    )
+    plan = client.post(ROOT + "/preview", json=draft).json()
+    assert plan["providers"][0]["agent_key_header"] == header
+    assert plan["providers"][0]["credential_kind"] == "key"
+    assert plan["can_create"] and service["token"] not in str(plan)
+    preview = plan["samples"][0]["preview"]
+    assert preview["credential"]["upstream"]["credential_kind"] == "key"
+    assert preview["outcome"] == "indeterminate"
+    payload = dict(draft, revision=plan["revision"])
+    for invalid in ("", " padded", "multiline\nvalue"):
+        response = client.post(
+            ROOT, json=dict(payload, services=[dict(service, token=invalid)])
+        )
+        assert response.status_code == 422
+        assert (
+            agent_access.receipt(db_session, test_user, UUID(draft["operation_id"]))
+            is None
+        )
+    response = client.post(ROOT, json=dict(payload, services=[service]))
+    assert response.status_code == 200 and service["token"] not in response.text
+    issued = response.json()
+    path = "/api/v1/agents/" + issued["agent_id"] + "/access"
+    saved = client.get(path).json()
+    binding = saved["connections"][0]
+    assert binding["mode"] == "service" and binding["credential_kind"] == "key"
+    assert binding["available"] and binding["provider_identity"] is None
+    assert service["token"] not in str(saved)
+    prediction = client.post(
+        path + "/preview",
+        json=dict(
+            revision=saved["revision"],
+            tool_ids=draft["reads"],
+            credential_id=issued["credential_id"],
+            endpoint_tool_set_id=issued["tool_set_id"],
+        ),
+    ).json()["samples"][0]["preview"]
+    assert prediction["credential"]["upstream"]["credential_kind"] == "key"
+    assert prediction["outcome"] == "allowed"
+
+
 def test_service(
     client: TestClient,
     draft: dict[str, Any],

@@ -421,16 +421,19 @@ def _credential_stage(
             Stage("credential", "Upstream credential", "block", str(exc)),
             upstream,
         )
-    mode = "member" if row.user_id else "service"
-    if caller.managed_agent_id and row.user_id:
-        mode = "owner" if str(row.user_id) == caller.user_id else "member"
+    if mode == "service":
+        upstream["credential_kind"] = (
+            "key" if row.is_service_key or auth_type != "oauth" else "oauth"
+        )
+    label = "Assigned member" if mode == "member" else mode.title()
     return (
         Stage(
             "credential",
             "Upstream credential",
             "pass",
-            f"{'Personal' if mode == 'member' else mode.title()} {auth_type} "
-            "connection",
+            "Dedicated API key"
+            if row.is_service_key
+            else f"{label if assignment else 'Personal'} {auth_type} connection",
         ),
         {"mode": mode, "auth_type": auth_type},
     )
@@ -767,10 +770,13 @@ def preview_access(
                 "credential",
                 "Service sign-in",
                 "unknown",
-                "Service sign-in required at creation",
+                "A dedicated API key is required at creation"
+                if server.auth_type == "oauth"
+                else "Service sign-in required at creation",
             )
             upstream = {
                 "mode": "service",
+                "credential_kind": "key",
                 "auth_type": server.auth_type,
                 "pending": True,
             }

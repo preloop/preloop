@@ -1,5 +1,6 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { parseUTCDate } from '../../utils/date';
 import { REST_API_PREFIX } from '../../api-path';
 import type { ConsoleSession } from '../../console-session';
@@ -31,6 +32,8 @@ interface Service {
   auth: string;
   state?: string;
   revision?: number;
+  binding_revision?: string;
+  credential_kind?: 'oauth' | 'key';
   provider_identity?: string;
   assignment?: string;
   consented?: boolean;
@@ -50,7 +53,31 @@ interface Setup {
 }
 const steps = ['Connection', 'Sign-in', 'Review', 'Verify'];
 const input = (e: Event): string => (e.target as HTMLInputElement).value;
+function methodMatches(s: Service): boolean {
+  if (s.mode === 'shared')
+    return (
+      !s.assignment && s.credential_kind == null && s.binding_revision == null
+    );
+  if (s.assignment !== 'service')
+    return (
+      s.credential_kind == null &&
+      (!!s.assignment || s.binding_revision == null)
+    );
+  // Older setup replies have neither field. Keep their generic label.
+  if (s.credential_kind === undefined && s.binding_revision === undefined)
+    return true;
+  if (typeof s.binding_revision !== 'string' || !s.binding_revision.trim())
+    return false;
+  if (s.credential_kind === 'oauth') return s.auth === 'oauth';
+  return (
+    s.credential_kind === 'key' &&
+    ['oauth', 'bearer', 'api_key'].includes(s.auth) &&
+    ['connected', 'reconnect_required'].includes(s.state ?? '')
+  );
+}
+
 function serviceReady(s: Service, machine: boolean): boolean {
+  if (!methodMatches(s)) return false;
   if (s.mode === 'shared') return true;
   if (s.mode !== 'per_member' || s.state !== 'connected') return false;
   if (!machine) return !s.assignment;
@@ -62,6 +89,7 @@ function serviceReady(s: Service, machine: boolean): boolean {
 }
 
 function providerLabel(s: Service, machine: boolean): string {
+  if (!methodMatches(s)) return 'Provider assignment unavailable';
   if (s.mode === 'shared')
     return !s.auth || s.auth === 'none'
       ? 'No provider sign-in required'
@@ -88,7 +116,21 @@ function providerLabel(s: Service, machine: boolean): string {
         state
       );
     case 'service':
-      return 'Dedicated service connection · ' + state;
+      if (s.credential_kind === 'key') {
+        const label =
+          s.auth === 'bearer' ? 'Dedicated bearer token' : 'Dedicated API key';
+        return (
+          label +
+          (s.state === 'connected' ? ' · Connected' : ' · Needs replacement')
+        );
+      }
+      if (s.state === 'confirmation_required')
+        return 'Dedicated account · Awaiting administrator confirmation';
+      return (
+        (s.credential_kind === 'oauth'
+          ? 'Dedicated account · '
+          : 'Dedicated service connection · ') + state
+      );
     default:
       return 'Provider assignment unavailable';
   }
@@ -172,6 +214,7 @@ export class ConnectAgent extends LitElement {
       }
     `,
   ];
+  private membership: string | null = null;
   private release?: () => void;
   private managedFocus?: AbortController;
 
@@ -180,6 +223,7 @@ export class ConnectAgent extends LitElement {
     this.release?.();
     this.stop();
     this.life = new AbortController();
+    this.membership = getConsoleAuthIdentity();
     this.release = this.session.cache.onDispose(() => this.stop());
     this.step = 0;
     this.app = 'other';
@@ -206,6 +250,8 @@ export class ConnectAgent extends LitElement {
   private get live(): boolean {
     return (
       this.isConnected &&
+      !!this.membership &&
+      this.membership === getConsoleAuthIdentity() &&
       !this.session.cache.disposed &&
       !this.life.signal.aborted
     );
@@ -223,6 +269,27 @@ export class ConnectAgent extends LitElement {
       kind,
     });
     void this.read();
+  }
+  private async readOptions(signal: AbortSignal): Promise<Setup> {
+    const params = new URLSearchParams();
+    if (this.endpoint) params.set('selection', this.endpoint);
+    if (this.selected) params.set('connection', this.selected);
+    const options = await request<Setup>(connectionsPath + '/setup?' + params, {
+      cache: 'no-store',
+      signal,
+    });
+    for (const server of options.servers) {
+      server.sign_in_error =
+        !server.assignment ||
+        (server.assignment === 'service' &&
+          server.credential_kind !== 'key' &&
+          options.can_preview === true)
+          ? signInError(server.state, server.sign_in_error)
+          : null;
+      if (server.state !== 'connected' || server.assignment)
+        delete server.provider_identity;
+    }
+    return options;
   }
   private async read(): Promise<Setup | undefined> {
     const ticket = ++this.generation;
@@ -362,6 +429,9 @@ export class ConnectAgent extends LitElement {
       !this.live ||
       this.kind !== 'app' ||
       s.assignment ||
+      s.auth !== 'oauth' ||
+      s.mode !== 'per_member' ||
+      !methodMatches(s) ||
       this.signIn !== s ||
       !knownState(s.state)
     )
@@ -379,10 +449,23 @@ export class ConnectAgent extends LitElement {
     try {
       const result = await request<{ authorize_token: string }>(
         '/upstream-connections/' + s.id + '/authorize-token',
-        { method: 'POST', cache: 'no-store', signal: this.life.signal }
+        {
+          method: 'POST',
+          retryAuth: false,
+          redirect: 'error',
+          isCurrent: current,
+          cache: 'no-store',
+          signal: this.life.signal,
+        }
       );
-      if (ticket !== this.generation) return;
-      if (!this.live || popup.closed) {
+      if (
+        !current() ||
+        typeof result.authorize_token !== 'string' ||
+        !result.authorize_token
+      )
+        throw new Error('Sign-in unavailable.');
+      await check();
+      if (!current() || popup.closed) {
         popup.close();
         this.busy = false;
         return;
@@ -446,7 +529,7 @@ export class ConnectAgent extends LitElement {
     return true;
   }
   private async next(): Promise<void> {
-    if (!this.ready) return;
+    if (!this.live || !this.ready) return;
     this.error = '';
     if (this.step === 0) {
       this.provider = 0;
@@ -664,6 +747,7 @@ export class ConnectAgent extends LitElement {
       }`;
   }
   private providerHelp(s: Service, options: Setup): unknown {
+    if (!methodMatches(s)) return nothing;
     if (s.mode === 'shared') {
       return html`<p class="warning">
         ${
@@ -678,7 +762,16 @@ export class ConnectAgent extends LitElement {
     if (this.kind === 'key') {
       if (serviceReady(s, true)) return nothing;
       let help = 'An account admin can check the agent’s provider assignment.';
-      if (s.assignment === 'member') {
+      if (s.credential_kind === 'key') {
+        help =
+          'An account admin must replace this credential in the agent assignment.';
+      } else if (
+        s.assignment === 'service' &&
+        s.state === 'confirmation_required'
+      ) {
+        help =
+          'An account admin must check and confirm the provider account in the agent assignment.';
+      } else if (s.assignment === 'member') {
         help = s.consented
           ? 'Ask the named member to check their sign-in.'
           : 'Only the named member can allow this agent in My provider sign-ins.';
@@ -695,8 +788,9 @@ export class ConnectAgent extends LitElement {
             : nothing
         }`;
     }
-    if (s.assignment || !knownState(s.state)) return nothing;
-    const member = memberConnection(s.state);
+    if (s.assignment || !methodMatches(s) || !knownState(s.state))
+      return nothing;
+    const member = memberConnection(s.state, s.sign_in_error);
     return html`<p>
         Only your sign-in for ${s.name} will be used under shared rules.
         ${member.connected && !s.provider_identity ? 'The provider did not return an account label.' : nothing}

@@ -58549,6 +58549,14 @@ components:
         consent_required:
           type: boolean
           title: Consent Required
+        credential_kind:
+          anyOf:
+          - type: string
+            enum:
+            - oauth
+            - key
+          - type: 'null'
+          title: Credential Kind
         available:
           type: boolean
           title: Available
@@ -58601,6 +58609,17 @@ components:
         auth_type:
           type: string
           title: Auth Type
+        credential_kind:
+          anyOf:
+          - type: string
+            const: key
+          - type: 'null'
+          title: Credential Kind
+        agent_key_header:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Key Header
       type: object
       required:
       - server_id
@@ -62502,6 +62521,12 @@ components:
             format: uuid
           - type: 'null'
           title: Expected Assignment Id
+        expected_grant_revision:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Grant Revision
         user_id:
           anyOf:
           - type: string
