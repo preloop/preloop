@@ -25,6 +25,7 @@ import { type ConsoleSession, isHistoryTraversal } from '../console-session';
 import { hasPermission } from '../permissions';
 import { Router } from '../router';
 import { pageTitle } from '../utils/page-title';
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import {
   discoveryDiagnostic,
   watchPendingSignIns,
@@ -40,6 +41,13 @@ import {
   clearRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
 import { confirmDialog } from './confirm-dialog';
+import type { ConnectServer } from './connect-server';
+import {
+  ruleReviewAvailable,
+  ServerRuleReview,
+  type PresetDiscovery,
+} from './plan-rule-review';
+import { invalidateRules } from './rule-matches';
 import { type ConsoleRow, type ListAnchor } from './console-windowed-list';
 import {
   Directory,
@@ -360,13 +368,56 @@ function recentToolCall(tool: ToolRoute, cases: CaseLink[]): unknown {
 
 @customElement('server-inventory')
 export class ServerInventory extends LitElement {
-  static styles = toolsStyles;
+  static styles = [
+    ...toolsStyles,
+    css`
+      .scan-result {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        flex-wrap: wrap;
+        overflow-wrap: anywhere;
+      }
+      .read-preset {
+        min-height: 100%;
+        display: flex;
+        flex-direction: column;
+        line-height: 1.55;
+      }
+      .read-preset summary {
+        color: var(--console-link-color);
+      }
+      .read-preset ul {
+        max-height: 10rem;
+        overflow: auto;
+        margin-block: var(--sl-spacing-x-small);
+        padding-inline-start: var(--sl-spacing-large);
+      }
+      .access-actions {
+        padding-top: var(--sl-spacing-medium);
+        margin-top: auto;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        justify-content: space-between;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-dialog sl-button {
+          --sl-input-height-medium: var(--target);
+        }
+      }
+    `,
+  ];
   @property({ attribute: false }) session!: ConsoleSession;
   @property() address = '';
   @state() private form = false;
   @state() private editing?: MCPServer;
   @state() private resume = '';
   @state() private message = '';
+  @state() private scanned?: PresetDiscovery;
+  @state() private review?: ServerRuleReview;
+  @state() private applied = false;
+  private reviewer: string | null = null;
   @state() private discovery?: MCPServer['connection_state'];
   @state() private selfState?: MCPServer['member_connection_state'];
   @state() private selfError?: string | null;
@@ -446,6 +497,7 @@ export class ServerInventory extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.reviewer = getConsoleAuthIdentity();
     window.addEventListener('keydown', this.shortcut);
   }
   private shortcut = (event: KeyboardEvent): void => {
@@ -453,6 +505,7 @@ export class ServerInventory extends LitElement {
     if (
       event.key === '/' &&
       !this.form &&
+      !this.review &&
       !event.ctrlKey &&
       !event.metaKey &&
       !event.altKey &&
@@ -464,6 +517,8 @@ export class ServerInventory extends LitElement {
     }
   };
   private stop(): void {
+    this.clearReview();
+    this.scanned = undefined;
     const anchor = this.renderRoot
       ?.querySelector<ToolDirectoryList>('tool-directory-list')
       ?.anchor();
@@ -540,6 +595,12 @@ export class ServerInventory extends LitElement {
             : 'Provider sign-in completed. Check the last scan before making a call.';
         if (
           pending &&
+          !params.has('connect') &&
+          !params.has('result') &&
+          !params.has('assign') &&
+          hash.getAll('setup_mcp').length === 1 &&
+          hash.getAll('server').length <= 1 &&
+          params.getAll('server').length <= 1 &&
           serviceQuery(pending) &&
           (!id || id === pending) &&
           (!this.server || this.server === pending) &&
@@ -770,6 +831,7 @@ export class ServerInventory extends LitElement {
     if (host) await focusTitle(host);
   }
   private closeForm(): void {
+    this.clearReview();
     clearRuleSuggestions();
     this.form = false;
     this.editing = undefined;
@@ -909,6 +971,7 @@ export class ServerInventory extends LitElement {
           : enable
             ? 'Enable server'
             : 'Disable server';
+    const directory = this.source ?? this.list;
     const ok = await confirmDialog({
       title: verb + ' · ' + row.name,
       message: scan
@@ -927,6 +990,7 @@ export class ServerInventory extends LitElement {
     });
     if (
       !ok ||
+      directory !== (this.source ?? this.list) ||
       !allowed() ||
       this.pending ||
       !this.isConnected ||
@@ -935,9 +999,30 @@ export class ServerInventory extends LitElement {
       return;
     this.pending = row.id;
     this.message = '';
+    this.scanned = undefined;
     try {
       if (scan) {
         const result = await scanMCPServer(row.id);
+        if (directory !== (this.source ?? this.list)) return;
+        const tools = Number(result.tool_count);
+        if (
+          result.server_id !== row.id ||
+          !result.scanned_at ||
+          !/^\d+$/.test(result.tool_count) ||
+          !Number.isSafeInteger(tools)
+        ) {
+          this.message =
+            'Could not verify the scan. Check the refreshed server.';
+          return;
+        }
+        this.scanned = {
+          id: row.id,
+          name: row.name,
+          auth_type: row.auth_type,
+          connection_mode: row.connection_mode,
+          last_scan_at: result.scanned_at,
+          tools,
+        };
         this.message =
           row.name +
           ' · ' +
@@ -961,6 +1046,7 @@ export class ServerInventory extends LitElement {
           status: enable ? 'active' : 'disabled',
         });
     } catch {
+      if (directory !== (this.source ?? this.list)) return;
       this.message = scan
         ? 'Scan failed. Last successful scan · ' +
           (row.last_scan_at ? formatLocalDateTime(row.last_scan_at) : 'None') +
@@ -1441,12 +1527,141 @@ export class ServerInventory extends LitElement {
             .canManageDiscovery=${(this.source ?? this.list)?.confirmedCount?.can_manage === true && !(this.source ?? this.list)?.pager.countFailed}
             .canScan=${this.can('manage_mcp_servers')}
             .canWrite=${canWrite}
+            .reviewing=${!!this.review && this.canReview}
+            .reviewPreset=${this.canReview ? this.openReview : undefined}
             @inventory-change=${this.refresh}
             @close-modal=${this.closeForm}
           ></connect-server>`
         )
       : nothing;
   }
+  private get canReview(): boolean {
+    const params = new URLSearchParams(location.search);
+    return (
+      this.isConnected &&
+      !this.pending &&
+      !params.has('connect') &&
+      !params.has('assign') &&
+      ruleReviewAvailable(this.session.cache, this.reviewer, 'server')
+    );
+  }
+
+  private clearReview(): void {
+    this.review?.dispose();
+    this.review = undefined;
+    this.applied = false;
+  }
+
+  private openReview = (target: PresetDiscovery, opener: HTMLElement): void => {
+    if (
+      this.review ||
+      !this.canReview ||
+      !opener.isConnected ||
+      !serviceQuery(target.id) ||
+      !target.name ||
+      !target.last_scan_at ||
+      !Number.isSafeInteger(target.tools) ||
+      target.tools < 1
+    )
+      return;
+    const address = location.href;
+    const form = this.renderRoot.querySelector<ConnectServer>('connect-server');
+    const review: ServerRuleReview = new ServerRuleReview(
+      { ...target, source: 'server' },
+      () =>
+        this.review === review &&
+        this.canReview &&
+        location.href === address &&
+        (form ? form.isConnected : opener.isConnected),
+      () => this.requestUpdate(),
+      (saved) => {
+        if (this.review !== review) return;
+        if (review.accepted && !this.applied) {
+          invalidateRules(this.session);
+          if (form) form.refreshCoverage();
+          else this.refresh();
+        }
+        if (saved) {
+          this.applied = true;
+          void focusTitle(this);
+          return;
+        }
+        this.clearReview();
+        void this.updateComplete.then(async () => {
+          if (form) await form.updateComplete;
+          if (this.review || !this.isConnected || location.href !== address)
+            return;
+          const button = (
+            form?.shadowRoot ?? this.renderRoot
+          ).querySelector<HTMLElement>('[data-preset]');
+          if (button) button.focus();
+          else if (form) await focusTitle(form);
+          else this.renderRoot.querySelector('h1')?.focus();
+        });
+      }
+    );
+    this.review = review;
+    void review.load();
+    void focusTitle(this);
+  };
+
+  private presetAction(target: ServerSummary | PresetDiscovery): unknown {
+    const directory = this.source ?? this.list;
+    const time = target.last_scan_at;
+    if (
+      !this.canReview ||
+      !time ||
+      !target.tools ||
+      !directory?.confirmedCount ||
+      directory.pager.pageFailed ||
+      directory.confirmedCount.rules_available === false ||
+      (this.server && target.id !== this.server) ||
+      (this.source &&
+        (!this.row ||
+          this.row.id !== target.id ||
+          this.row.status !== 'active' ||
+          this.row.shared ||
+          this.row.read_only ||
+          this.row.last_scan_at !== time))
+    )
+      return nothing;
+    return html`<sl-button
+      data-preset
+      size="small"
+      @click=${(event: Event) => this.openReview({ ...target, last_scan_at: time }, event.currentTarget as HTMLElement)}
+      >Review read-only preset</sl-button
+    >`;
+  }
+
+  private reviewDialog(): unknown {
+    const review = this.review;
+    if (!review || !this.canReview) return nothing;
+    return html`<sl-dialog
+      open
+      data-console-form
+      label=${'Tool access · ' + review.target.name}
+      @sl-request-close=${(event: Event) => {
+        event.preventDefault();
+        review.close();
+      }}
+    >
+      ${
+        this.applied
+          ? html`<p role="status">
+                Preset applied. The saved rules match the review.
+              </p>
+              <a
+                href=${'/console/rules?server=' + encodeURIComponent(review.target.id)}
+                >View rules</a
+              >
+              <sl-button slot="footer" @click=${() => review.close()}
+                >Close</sl-button
+              >`
+          : review.render()
+      }
+    </sl-dialog>`;
+  }
+
   render(): unknown {
     if (this.signInDenied)
       return html`<p role="alert">
@@ -1509,6 +1724,7 @@ export class ServerInventory extends LitElement {
           </div>
           <div class="actions">
             ${this.more()}
+            ${row && !this.scanned ? this.presetAction(row) : nothing}
             ${this.server && !row && canWrite && !missing ? html`<sl-skeleton class="reserve primary" effect="none"></sl-skeleton>` : nothing}
             ${
               this.server
@@ -1543,7 +1759,7 @@ export class ServerInventory extends LitElement {
               </div>`
             : nothing
         }
-        ${this.message ? html`<div role="status">${this.message} ${this.recoveryActions()}</div>` : nothing}
+        ${this.message ? html`<div role="status" class=${this.scanned ? 'scan-result' : ''}>${this.message} ${this.recoveryActions()} ${this.scanned ? this.presetAction(this.scanned) : nothing}</div>` : nothing}
         ${this.pending ? html`<div role="status">Waiting for the server…</div>` : nothing}
         ${
           missing
@@ -1593,7 +1809,7 @@ export class ServerInventory extends LitElement {
                   )}
                   ${this.tools && !waitingForSignIn ? html`<small>Conditional rules may cover only some calls. A read hint comes from the server.</small>` : nothing}`
         }
-        ${this.recent()} ${this.connectDialog()}
+        ${this.recent()} ${this.connectDialog()} ${this.reviewDialog()}
       </div>`
     );
   }
