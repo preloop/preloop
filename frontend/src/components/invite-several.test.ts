@@ -250,7 +250,12 @@ describe('invite-several', () => {
       let confirm!: (r: Response) => void;
       const posts = stubApi(
         () => new Promise((r) => (release = r)),
-        () => (posts.length ? new Promise((r) => (confirm = r)) : json(profile))
+        // Hold only the renewal that races the first Send; the fresh
+        // access check when the next person opens answers at once.
+        () =>
+          posts.length && !confirm
+            ? new Promise((r) => (confirm = r))
+            : json(profile)
       );
       const el = await fixture<InviteSeveral>(
         html`<invite-several open></invite-several>`
