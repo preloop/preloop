@@ -886,4 +886,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert server_owners.down_revision == sign_in_error.revision
     agent_key_header = script.get_revision("20270222_agent_key_header")
     assert agent_key_header.down_revision == server_owners.revision
-    assert script.get_heads() == [agent_key_header.revision]
+    zero_status = script.get_revision("20270223_zero_status")
+    assert zero_status.down_revision == agent_key_header.revision
+    assert script.get_heads() == [zero_status.revision]

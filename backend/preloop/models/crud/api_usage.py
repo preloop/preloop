@@ -2117,7 +2117,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 identities plus a bucket row with unknown, remaining and total
                 request counts, rather than the normal cost breakdown shape.
             include_zero_priced_count: Count zero-priced requests excluding
-                subscription usage. Pass False to skip this work and return
+                subscriptions and client cancellations. Pass False to skip this work and return
                 zero for that field when the caller does not read it.
             limit: Maximum number of grouped rows, ordered by request count
                 descending. Pass ``None`` to return every group — required by
@@ -2145,13 +2145,16 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         )
         # Subscription traffic is recorded at $0 on purpose and is not a
         # pricing question, so "priced at zero" leaves it out. The count reads
-        # ix_api_usage_customer_zero_priced, which carries exactly these rows:
+        # ix_api_usage_customer_zero_status, which covers these rows:
         # an account that routes subscriptions through the gateway has
         # hundreds of thousands of subscription zeros and a handful of others,
         # and counting the former to subtract them cost seconds per request.
         # Literals, not parameters, so a generic prepared plan can still prove
         # the index predicate (see gateway_action_condition).
+        # A cancelled stream can have estimated input but no provider usage.
+        # Keep the request and its recorded cost in all other aggregates.
         zero_priced_condition = and_(
+            ApiUsage.status_code != 499,
             ApiUsage.estimated_cost == literal_column("0"),
             ApiUsage.total_tokens > literal_column("0"),
             ApiUsage.cost_source.is_distinct_from(literal_column("'subscription'")),

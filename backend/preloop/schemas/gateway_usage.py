@@ -183,7 +183,7 @@ class GatewayUsageByModel(BaseModel):
         default=0,
         description=(
             "Requests that consumed tokens and recorded zero cost, excluding "
-            "subscription-covered requests."
+            "subscription-covered requests and client cancellations (HTTP 499)."
         ),
     )
     failed_request_count: int = Field(

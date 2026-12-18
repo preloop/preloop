@@ -148,17 +148,28 @@ async def test_github_review_records_bound_receipt(db_session, test_user, action
 
 
 @pytest.mark.asyncio
-async def test_reaction_only_records_nothing(db_session, test_user):
+@pytest.mark.parametrize("title", [None, "null"])
+async def test_reaction_only_records_nothing(
+    db_session: Session, test_user: object, title: str | None
+) -> None:
     _project(db_session, test_user)
     execution_id = _execution(db_session, test_user)
     tracker = _github_tracker()
+    tracker.add_issue_reaction = AsyncMock(return_value={})
     with patch.object(mcp, "_record_review_receipt") as record:
-        try:
-            await _call(
-                db_session, test_user, tracker, execution_id, add_reaction="eyes"
-            )
-        except HTTPException:
-            pass
+        result = await _call(
+            db_session,
+            test_user,
+            tracker,
+            execution_id,
+            title=title,
+            add_reaction="eyes",
+        )
+    assert result.status == "updated"
+    tracker.add_issue_reaction.assert_awaited_once_with(
+        issue_number="7", reaction="eyes"
+    )
+    tracker.update_pull_request.assert_not_called()
     record.assert_not_called()
     assert _receipts(db_session, test_user, execution_id) == []
 
@@ -409,7 +420,15 @@ def test_receipt_repository_keeps_numeric_id_without_resolved_path():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("body", ["Starting review", "Review in progress…"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Starting review",
+        "Review in progress…",
+        "Review started.",
+        "👀 Preloop review started.",
+    ],
+)
 async def test_progress_review_cannot_publish_or_edit_pr(body: str) -> None:
     tracker = _github_tracker()
     target = {
@@ -445,3 +464,113 @@ async def test_progress_review_cannot_publish_or_edit_pr(body: str) -> None:
     tracker.submit_pull_request_review.assert_not_called()
     tracker.update_pull_request.assert_not_called()
     record.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title", [None, "null", " NULL ", "Existing"])
+async def test_reviewer_title_noop_is_not_a_published_review(title: str | None) -> None:
+    tracker = _github_tracker()
+    tracker.update_pull_request = AsyncMock(
+        return_value={"id": 7, "metadata_unchanged": True}
+    )
+    target = {
+        "pr_number": "7",
+        "owner": "example-org",
+        "repo": "example-repo",
+        "project_path": "example-org/example-repo",
+        "platform": "github",
+    }
+    with (
+        patch.object(mcp, "_flow_run_trigger_project_id", return_value=None),
+        patch.object(
+            mcp, "_resolve_pull_request_target", return_value=(MagicMock(), target)
+        ),
+        patch.object(mcp, "_pull_request_client", return_value=tracker),
+        patch.object(mcp, "_review_receipt_execution_id", return_value="run"),
+        patch.object(mcp, "_record_review_receipt") as record,
+    ):
+        result = await _call(MagicMock(), MagicMock(), tracker, "run", title=title)
+    if title != "Existing":
+        tracker.update_pull_request.assert_not_awaited()
+    assert result.status == "unchanged"
+    assert "Do not repeat" in result.message and "review_action" in result.message
+    record.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_reviewer_title_placeholder_preserves_real_review(
+    db_session: Session, test_user: object
+) -> None:
+    _project(db_session, test_user)
+    execution_id = _execution(db_session, test_user)
+    tracker = _github_tracker()
+    result = await _call(
+        db_session,
+        test_user,
+        tracker,
+        execution_id,
+        title="null",
+        review_action="comment",
+        review_body="Review started. Found a missing bounds check.",
+    )
+    assert result.status == "updated"
+    tracker.update_pull_request.assert_not_called()
+    tracker.submit_pull_request_review.assert_awaited_once()
+    assert len(_receipts(db_session, test_user, execution_id)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["bitbucket", "azure_devops", "gitlab", "github"])
+async def test_flow_echo_or_body_without_action_is_unchanged(provider: str) -> None:
+    tracker = MagicMock(tracker_type=provider)
+    tracker.pull_request_url.return_value = "https://example.com/pr/7"
+    tracker.get_pull_request = AsyncMock(
+        return_value={
+            "title": "Current",
+            "description": "Same",
+            "state": "OPEN",
+            "status": "active",
+        }
+    )
+    tracker.update_merge_request = AsyncMock(return_value={"metadata_unchanged": True})
+    tracker.update_pull_request = AsyncMock(return_value={"metadata_unchanged": True})
+    target = {
+        "pr_number": "7",
+        "owner": "example-org",
+        "repo": "example-repo",
+        "project_path": "example-org/example-repo",
+        "platform": provider,
+    }
+    with (
+        patch.object(mcp, "_flow_run_trigger_project_id", return_value=None),
+        patch.object(
+            mcp, "_resolve_pull_request_target", return_value=(MagicMock(), target)
+        ),
+        patch.object(mcp, "_pull_request_client", return_value=tracker),
+        patch.object(mcp, "_review_receipt_execution_id", return_value="run"),
+        patch.object(mcp, "_record_review_receipt") as record,
+    ):
+        for fields in (
+            {"title": "Current", "description": "Same", "state": "open"},
+            {"review_body": "Findings"},
+        ):
+            result = await _call(MagicMock(), MagicMock(), tracker, "run", **fields)
+            assert result.status == "unchanged" and "review_action" in result.message
+        if provider in ("bitbucket", "azure_devops"):
+            tracker.update_pull_request.assert_not_awaited()
+            result = await _call(
+                MagicMock(),
+                MagicMock(),
+                tracker,
+                "run",
+                title="Changed",
+                description="Same",
+            )
+            assert result.status == "updated"
+            tracker.update_pull_request.assert_awaited_once_with(
+                7, repo_full_name=None, title="Changed", description=None
+            )
+            with pytest.raises(HTTPException) as error:
+                await _call(MagicMock(), MagicMock(), tracker, "run", state="closed")
+            assert error.value.status_code == 400
+        record.assert_not_called()
