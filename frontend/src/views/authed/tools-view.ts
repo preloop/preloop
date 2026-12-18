@@ -52,7 +52,11 @@ import {
   type MemberAccess,
   type ToolSet,
 } from '../../services/tool-sets';
-import { request, withMemberStates } from '../../components/tool-directory';
+import {
+  focusTitle,
+  request,
+  withMemberStates,
+} from '../../components/tool-directory';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -1033,6 +1037,14 @@ export class ToolsView extends LitElement {
     this.connectionServers = [];
   }
 
+  private async closeConnection(): Promise<void> {
+    this.resetConnection();
+    await this.updateComplete;
+    this.renderRoot
+      .querySelector<ServerInventory>('server-inventory')
+      ?.focusAgentAction();
+  }
+
   /** Recheck this membership on each open, even when the directory is warm. */
   private async connectAgent(): Promise<void> {
     const session = this.directorySession;
@@ -1069,9 +1081,15 @@ export class ToolsView extends LitElement {
     } catch {
       if (!signal.aborted && this.policyScopeCurrent(session))
         this.connectionError = 'Could not verify your assigned tool sets.';
+      return;
     } finally {
       if (!signal.aborted) this.connectionRead = undefined;
     }
+    await this.updateComplete;
+    const dialog =
+      this.renderRoot.querySelector<MCPSetupDialog>('mcp-setup-dialog');
+    if (dialog && !signal.aborted && this.policyScopeCurrent(session))
+      await focusTitle(dialog);
   }
   @state() private resolving = false;
   private unsubscribeFrame?: () => void;
@@ -5376,7 +5394,7 @@ export class ToolsView extends LitElement {
               }}
               .inheritedSlug=${this.connectionAccess.assignments[0]?.slug ?? ''}
               .assignedSets=${this.connectionAccess.assignments.map((set) => set.name)}
-              @close=${this.resetConnection}
+              @close=${this.closeConnection}
             ></mcp-setup-dialog>`
           : nothing
       }
