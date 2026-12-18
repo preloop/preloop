@@ -65,6 +65,7 @@ from preloop.models.crud import (
     crud_user,
     tool_sets,
 )
+from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.db.session import get_db_session
 from preloop.models.crud.billing import billing
 from preloop.models.models.account import Account
@@ -1773,6 +1774,27 @@ async def update_account_details(
     )
 
 
+def _require_gateway_usage_reader(
+    db: Session, account: Account, user: UserModel
+) -> None:
+    """Verify active membership and cover the spend decorator's role fallback."""
+    if (
+        user.account_id != account.id
+        or not user.is_active
+        or not crud_managed_agent.active_reader(db, user=user)
+    ):
+        raise HTTPException(403, "Active membership required")
+    ensure_permission_in_oss(db, user, "view_cost")
+
+
+def _gateway_session_scope(db: Session, user: UserModel) -> ModelSessionScope:
+    """Resolve the separate grant and ownership boundary for linked receipts."""
+    allowed = agent_fact_allowed(db, user, "view_runtime_sessions")
+    return ModelSessionScope(
+        allowed=allowed, owner_user_id=own_work_user_id(db, user) if allowed else None
+    )
+
+
 @router.get(
     "/account/gateway-usage/summary",
     response_model=AccountGatewayUsageSummaryResponse,
@@ -1822,15 +1844,21 @@ def get_account_gateway_usage_summary(
     session_offset: int = Query(
         0, ge=0, description="Sessions to skip when session_limit is set."
     ),
-):
+) -> AccountGatewayUsageSummaryResponse:
     """Get account-scoped model gateway usage summary."""
+    _require_gateway_usage_reader(db, account, current_user)
+    sections: set[str] | None = set(breakdown) if isinstance(breakdown, list) else None
+    session_scope = None
+    if include_breakdown and (sections is None or "sessions" in sections):
+        session_scope = _gateway_session_scope(db, current_user)
     return ModelGatewayUsageService(db).get_account_summary(
         account=account,
         start_date=start_date,
         end_date=end_date,
         runtime_principal_id=runtime_principal_id,
         include_breakdown=include_breakdown,
-        breakdowns=set(breakdown) if isinstance(breakdown, list) else None,
+        breakdowns=sections,
+        session_scope=session_scope,
         session_limit=session_limit,
         session_offset=session_offset,
     )
@@ -1901,10 +1929,12 @@ def search_account_gateway_usage(
             "whether another page exists."
         ),
     ),
-):
+) -> AccountGatewayUsageSearchResponse:
     """Search or list indexed gateway interactions for the current account."""
+    _require_gateway_usage_reader(db, account, current_user)
     return ModelGatewayUsageService(db).search_account_interactions(
         account=account,
+        session_scope=_gateway_session_scope(db, current_user),
         query=query,
         start_date=start_date,
         end_date=end_date,

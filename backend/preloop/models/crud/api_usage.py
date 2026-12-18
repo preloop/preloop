@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ModelSessionScope:
-    """Which session-linked receipts a model reader can inspect."""
+    """Which session-linked receipts a gateway usage reader can inspect."""
 
     allowed: bool
     owner_user_id: uuid.UUID | None = None
@@ -3084,6 +3084,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         ai_model_id: Optional[str] = None,
         api_key_id: Optional[str] = None,
         runtime_principal_id: Optional[str] = None,
+        session_scope: ModelSessionScope | None = None,
     ) -> int:
         """Distinct session/execution pairs the session breakdown pages over."""
         pairs = (
@@ -3096,6 +3097,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                     ai_model_id=ai_model_id,
                     api_key_id=api_key_id,
                     runtime_principal_id=runtime_principal_id,
+                    session_scope=session_scope,
                 )
             )
             .distinct()
@@ -3134,7 +3136,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             api_key_id: Restrict to one API key.
             runtime_principal_id: Restrict to one runtime principal on the
                 usage row (the same filter the breakdown applied before).
-            session_scope: Model reader's access to linked work.
+            session_scope: Reader's access to linked work.
             session_keys: When given, only rows whose
                 ``(runtime_session_id, flow_execution_id)`` pair is listed
                 are aggregated. Every row of a listed pair is included, so
