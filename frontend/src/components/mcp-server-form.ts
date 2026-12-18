@@ -91,6 +91,8 @@ export class MCPServerForm extends LitElement {
   @state()
   private errorMessage = '';
 
+  @state() private reviewBlocked = false;
+
   @state() private accountName = 'this account';
   private manuallySelectedAuth = false;
   private supportsAgentKeys = false;
@@ -331,8 +333,12 @@ export class MCPServerForm extends LitElement {
       <sl-dialog
         label=${this.useApiKey ? `Connect ${entry?.name || this.serverName}` : this.server ? 'Edit MCP Server' : entry ? `Connect ${entry.name}` : 'Add MCP Server'}
         ?open=${this.opened}
-        @sl-input=${() => (this.errorMessage = '')}
-        @sl-change=${() => (this.errorMessage = '')}
+        @sl-input=${() => {
+          if (!this.reviewBlocked) this.errorMessage = '';
+        }}
+        @sl-change=${() => {
+          if (!this.reviewBlocked) this.errorMessage = '';
+        }}
         @sl-request-close=${(event: Event) => {
           if (event.target === event.currentTarget) this.closeModal();
         }}
@@ -493,6 +499,7 @@ export class MCPServerForm extends LitElement {
               ? ''
               : html`<sl-button
                   variant="primary"
+                  ?disabled=${this.reviewBlocked}
                   @click=${() => this.handleSave()}
                   .loading=${this.isLoading || this.oauthConnecting || this.probing}
                 >
@@ -601,7 +608,7 @@ export class MCPServerForm extends LitElement {
                       <sl-button
                         variant="primary"
                         outline
-                        ?disabled=${this.oauthConnecting}
+                        ?disabled=${this.oauthConnecting || this.reviewBlocked}
                         @click=${() => this.handleSave(true)}
                       >
                         <sl-icon
@@ -1004,7 +1011,13 @@ export class MCPServerForm extends LitElement {
   }
 
   async handleSave(connect = false) {
-    if (this.isLoading || this.oauthConnecting || this.probing) return;
+    if (
+      this.isLoading ||
+      this.oauthConnecting ||
+      this.probing ||
+      this.reviewBlocked
+    )
+      return;
     if (
       !this.canManageConnections &&
       (this.connectionMode === 'per_member' ||
@@ -1171,7 +1184,8 @@ export class MCPServerForm extends LitElement {
           (server.connection_mode || 'shared') !== this.connectionMode;
         const reset =
           server.connection_mode === 'per_member' &&
-          (server.auth_type !== this.authType ||
+          (server.status === 'disabled' ||
+            server.auth_type !== this.authType ||
             server.url !== this.serverUrl ||
             (server.transport || 'http-streaming') !== this.transport ||
             [
@@ -1190,6 +1204,11 @@ export class MCPServerForm extends LitElement {
           this.server.connection_mode === 'per_member' &&
           this.connectionMode === 'shared' &&
           this.authType === 'oauth';
+        if (
+          (switching || server.connection_mode === 'per_member') &&
+          !server.grant_revision
+        )
+          throw new api.ConnectionReviewUnavailable();
         if (switchWithOAuth && reset) {
           this.errorMessage =
             'Review and save the provider changes in individual mode first. They remove individual connections even if you cancel shared sign-in.';
@@ -1259,12 +1278,15 @@ export class MCPServerForm extends LitElement {
         );
       }
       this.closeModal(true);
-    } catch {
+    } catch (error) {
       if (current()) {
         this.oauthClientSecret = this.bearerToken = '';
-        this.errorMessage = reviewing
-          ? 'Unable to check affected callers. Refresh before making changes.'
-          : 'Could not verify the saved server. Refresh and check its settings before trying again.';
+        this.reviewBlocked = error instanceof api.ConnectionReviewUnavailable;
+        this.errorMessage = this.reviewBlocked
+          ? 'Server settings changed or review is unavailable. Refresh and reopen this server in the updated console. Check the header and affected callers before saving.'
+          : reviewing
+            ? 'Unable to check affected callers. Refresh before making changes.'
+            : 'Could not verify the saved server. Refresh and check its settings before trying again.';
       }
     } finally {
       this.isLoading = false;

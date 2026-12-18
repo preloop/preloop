@@ -9177,21 +9177,30 @@ export async function getMCPServer(
   return response.json();
 }
 
+/** A reviewed write cannot be retried on the ordinary endpoint. */
+export class ConnectionReviewUnavailable extends Error {}
+
 export async function updateMCPServer(
   serverId: string,
   server: any,
   isCurrent?: () => boolean
 ): Promise<any> {
+  const reviewed =
+    'expected_grant_revision' in server ||
+    'expected_connection_review' in server;
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/mcp-servers/${serverId}`,
+    `${REST_API_PREFIX}/mcp-servers/${serverId}${reviewed ? '/reviewed' : ''}`,
     {
       method: 'PUT',
       retryAuth: false,
+      ...(reviewed ? { redirect: 'error' } : {}),
       isCurrent,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(server),
     }
   );
+  if (reviewed && [404, 405, 409].includes(response.status))
+    throw new ConnectionReviewUnavailable();
   if (response.status === 403)
     throw await permissionErrorFromResponse(response);
   if (!response.ok) {
