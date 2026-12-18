@@ -66432,7 +66432,7 @@ components:
           - type: 'null'
         usage_by_model:
           items:
-            $ref: '#/components/schemas/GatewayUsageByModel'
+            $ref: '#/components/schemas/ManagedAgentUsageByModel'
           type: array
           title: Usage By Model
         activity_by_server:
@@ -66450,6 +66450,12 @@ components:
             $ref: '#/components/schemas/RuntimeSessionSummary'
           type: array
           title: Sessions
+        sessions_withheld:
+          type: boolean
+          title: Sessions Withheld
+          description: Session and activity access denied. Clear previously loaded
+            pages.
+          default: false
         session_total:
           anyOf:
           - type: integer
@@ -66469,7 +66475,7 @@ components:
       required:
       - agent
       title: ManagedAgentDetailResponse
-      description: One managed agent plus its recent runtime session history.
+      description: Restricted sections have empty arrays and null totals.
     ManagedAgentDeviceSummary:
       properties:
         device_key:
@@ -67317,9 +67323,23 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
+          description: Priced subtotal. Null when withheld, unread or unknown.
+        cost_unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Cost Unpriced Requests
+          description: Unpriced requests with tokens. Null for unchecked or withheld
+            coverage.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: The reader may not see this agent's spend or subscription estimates.
+          default: false
         subscription_usage:
           anyOf:
           - $ref: '#/components/schemas/SubscriptionUsageSummary'
@@ -67620,9 +67640,18 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
+          description: Priced subtotal. Null when no price could be established.
+        unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Unpriced Requests
+          description: Requests with tokens omitted from the price. Null when coverage
+            is unchecked.
         latest_model_alias:
           anyOf:
           - type: string
@@ -67649,6 +67678,63 @@ components:
       title: ManagedAgentUsageAggregate
       description: Historical usage aggregate across all sessions for one managed
         agent.
+    ManagedAgentUsageByModel:
+      properties:
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+          description: Priced subtotal. Null when no request supplied a price.
+        unpriced_request_count:
+          type: integer
+          title: Unpriced Request Count
+          description: Requests that consumed tokens and carried no price at all,
+            so their cost is missing from every total.
+          default: 0
+        zero_priced_request_count:
+          type: integer
+          title: Zero Priced Request Count
+          description: Requests that consumed tokens and recorded zero cost, excluding
+            subscription-covered requests.
+          default: 0
+        failed_request_count:
+          type: integer
+          title: Failed Request Count
+          description: Requests the gateway answered with a 4xx or 5xx status.
+          default: 0
+        last_request_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Request At
+      type: object
+      required:
+      - token_usage
+      title: ManagedAgentUsageByModel
+      description: One agent's model usage with a nullable priced subtotal.
     Marketplace:
       properties:
         name:
@@ -78100,9 +78186,16 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
+          description: Null for unavailable or withheld spend. Zero is a known amount.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: The reader may not see spend or potential savings in USD.
+          default: false
         last_request_at:
           anyOf:
           - type: string

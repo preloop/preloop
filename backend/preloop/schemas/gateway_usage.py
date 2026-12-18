@@ -163,15 +163,17 @@ class GatewayUsageByDay(BaseModel):
     cache_write_tokens: int = 0
 
 
-class GatewayUsageByModel(BaseModel):
-    """Usage aggregate grouped by model."""
+class ManagedAgentUsageByModel(BaseModel):
+    """One agent's model usage with a nullable priced subtotal."""
 
     ai_model_id: Optional[str] = None
     model_alias: Optional[str] = None
     provider_name: Optional[str] = None
     request_count: int = 0
     token_usage: GatewayTokenUsage
-    estimated_cost: float = 0.0
+    estimated_cost: float | None = Field(
+        None, description="Priced subtotal. Null when no request supplied a price."
+    )
     unpriced_request_count: int = Field(
         default=0,
         description=(
@@ -191,6 +193,12 @@ class GatewayUsageByModel(BaseModel):
         description="Requests the gateway answered with a 4xx or 5xx status.",
     )
     last_request_at: Optional[datetime] = None
+
+
+class GatewayUsageByModel(ManagedAgentUsageByModel):
+    """Usage aggregate grouped by model."""
+
+    estimated_cost: float = 0.0
 
 
 class GatewayToolUsageByAgent(BaseModel):
@@ -419,7 +427,13 @@ class RuntimeSessionSummary(BaseModel):
     successful_requests: int = 0
     failed_requests: int = 0
     token_usage: GatewayTokenUsage
-    estimated_cost: float = 0.0
+    estimated_cost: float | None = Field(
+        None,
+        description="Null for unavailable or withheld spend. Zero is a known amount.",
+    )
+    cost_withheld: bool = Field(
+        False, description="The reader may not see spend or potential savings in USD."
+    )
     last_request_at: Optional[datetime] = None
     optimization_waste_score: Optional[int] = None
     optimization_potential_savings_tokens: Optional[int] = None
@@ -457,6 +471,28 @@ class RuntimeSessionSummary(BaseModel):
         ),
     )
     start_directory: Optional[str] = None
+
+    def with_cost_visibility(self, *, can_view_cost: bool) -> RuntimeSessionSummary:
+        """Project the final session row without modifying the source.
+
+        Args:
+            can_view_cost: Effective permission for this session's spend.
+
+        Returns:
+            The summary with unknown and restricted prices distinguished.
+        """
+        withheld = self.cost_withheld or not can_view_cost
+        known = not withheld and self.cost_is_known and self.estimated_cost is not None
+        return self.model_copy(
+            update={
+                "estimated_cost": self.estimated_cost if known else None,
+                "cost_is_known": known,
+                "cost_withheld": withheld,
+                "optimization_potential_savings_usd": (
+                    None if withheld else self.optimization_potential_savings_usd
+                ),
+            }
+        )
 
     @computed_field
     @property
@@ -634,7 +670,17 @@ class ManagedAgentSummary(BaseModel):
     #: second, so the registry row carries the same split as every other
     #: aggregate instead of cost alone.
     token_usage: GatewayTokenUsage = Field(default_factory=GatewayTokenUsage)
-    estimated_cost: float = 0.0
+    estimated_cost: float | None = Field(
+        None, description="Priced subtotal. Null when withheld, unread or unknown."
+    )
+    cost_unpriced_requests: int | None = Field(
+        None,
+        description="Unpriced requests with tokens. Null for unchecked or withheld coverage.",
+    )
+    cost_withheld: bool = Field(
+        False,
+        description="The reader may not see this agent's spend or subscription estimates.",
+    )
     subscription_usage: Optional[SubscriptionUsageSummary] = Field(
         None,
         description=(
@@ -737,7 +783,13 @@ class ManagedAgentUsageAggregate(BaseModel):
     successful_requests: int = 0
     failed_requests: int = 0
     token_usage: GatewayTokenUsage
-    estimated_cost: float = 0.0
+    estimated_cost: float | None = Field(
+        None, description="Priced subtotal. Null when no price could be established."
+    )
+    unpriced_requests: int | None = Field(
+        None,
+        description="Requests with tokens omitted from the price. Null when coverage is unchecked.",
+    )
     latest_model_alias: Optional[str] = None
     latest_provider_name: Optional[str] = None
     last_request_at: Optional[datetime] = None
@@ -1038,12 +1090,12 @@ class ManagedAgentDeviceSummary(BaseModel):
 
 
 class ManagedAgentDetailResponse(BaseModel):
-    """One managed agent plus its recent runtime session history."""
+    """Restricted sections have empty arrays and null totals."""
 
     agent: ManagedAgentSummary
     devices: List[ManagedAgentDeviceSummary] = Field(default_factory=list)
     aggregate: Optional[ManagedAgentUsageAggregate] = None
-    usage_by_model: List[GatewayUsageByModel] = Field(default_factory=list)
+    usage_by_model: List[ManagedAgentUsageByModel] = Field(default_factory=list)
     activity_by_server: List[ManagedAgentServerActivitySummary] = Field(
         default_factory=list
     )
@@ -1051,6 +1103,11 @@ class ManagedAgentDetailResponse(BaseModel):
         default_factory=list
     )
     sessions: List[RuntimeSessionSummary] = Field(default_factory=list)
+    sessions_withheld: bool = Field(
+        False,
+        description="Session and activity access denied. Clear previously loaded pages.",
+        exclude_if=lambda value: not value,
+    )
     #: Sessions across all pages (``session_limit``/``session_offset``);
     #: null when the sessions section was not requested.
     session_total: Optional[int] = None
