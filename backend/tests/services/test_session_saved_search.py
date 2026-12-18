@@ -9,6 +9,9 @@ the search was saved under.
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from sqlalchemy.orm import Session
+
+from preloop.models import models
 from preloop.models.crud import (
     crud_account,
     crud_ai_model,
@@ -35,7 +38,7 @@ from preloop.schemas.session_search import (
     SessionSearchFilters,
 )
 from preloop.services import session_saved_search as service
-from preloop.services import session_search_fusion
+from preloop.services import session_search_audit, session_search_fusion
 from preloop.services.session_search_fusion import ranking_identity
 
 BASE_AT = datetime(2026, 9, 1, 9, 0, tzinfo=UTC)
@@ -237,7 +240,9 @@ def test_a_live_api_key_is_not_reported(db_session, test_user):
     assert unresolved == []
 
 
-def test_running_a_saved_search_answers_the_saved_question(db_session, test_user):
+def test_running_a_saved_search_answers_the_saved_question(
+    db_session: Session, test_user: models.User
+) -> None:
     """The run is the search endpoint's answer to the stored question."""
     _session_with_text(db_session, test_user.account_id, "the ledger reconciled")
     saved = _save(
@@ -247,9 +252,10 @@ def test_running_a_saved_search_answers_the_saved_question(db_session, test_user
     response = service.run_saved_search(
         db_session,
         account_id=test_user.account_id,
-        caller_user_id=test_user.id,
+        actor=session_search_audit.user_actor(test_user),
+        withhold_gateway_cost=False,
         saved=saved,
-        paging=SessionSavedSearchRunRequest(),
+        paging=SessionSavedSearchRunRequest.model_validate({}),
     )
 
     assert response.search.query == "ledger"
@@ -258,7 +264,9 @@ def test_running_a_saved_search_answers_the_saved_question(db_session, test_user
     assert response.saved_search.owned_by_caller is True
 
 
-def test_a_run_is_counted_even_when_it_returns_nothing(db_session, test_user):
+def test_a_run_is_counted_even_when_it_returns_nothing(
+    db_session: Session, test_user: models.User
+) -> None:
     """An empty answer is still somebody asking the question."""
     saved = _save(
         db_session,
@@ -270,9 +278,10 @@ def test_a_run_is_counted_even_when_it_returns_nothing(db_session, test_user):
     service.run_saved_search(
         db_session,
         account_id=test_user.account_id,
-        caller_user_id=test_user.id,
+        actor=session_search_audit.user_actor(test_user),
+        withhold_gateway_cost=False,
         saved=saved,
-        paging=SessionSavedSearchRunRequest(),
+        paging=SessionSavedSearchRunRequest.model_validate({}),
         now=datetime(2026, 9, 16, 12, 0, tzinfo=UTC),
     )
 
@@ -280,7 +289,9 @@ def test_a_run_is_counted_even_when_it_returns_nothing(db_session, test_user):
     assert saved.last_run_at is not None
 
 
-def test_a_saved_semantic_search_degrades_instead_of_failing(db_session, test_user):
+def test_a_saved_semantic_search_degrades_instead_of_failing(
+    db_session: Session, test_user: models.User
+) -> None:
     """A saved mode the deployment cannot serve is answered, not refused."""
     _session_with_text(db_session, test_user.account_id, "the ledger reconciled")
     saved = _save(
@@ -293,9 +304,10 @@ def test_a_saved_semantic_search_degrades_instead_of_failing(db_session, test_us
     response = service.run_saved_search(
         db_session,
         account_id=test_user.account_id,
-        caller_user_id=test_user.id,
+        actor=session_search_audit.user_actor(test_user),
+        withhold_gateway_cost=False,
         saved=saved,
-        paging=SessionSavedSearchRunRequest(),
+        paging=SessionSavedSearchRunRequest.model_validate({}),
     )
 
     assert response.search.mode == "hybrid"
@@ -304,7 +316,9 @@ def test_a_saved_semantic_search_degrades_instead_of_failing(db_session, test_us
     assert response.search.total == 1
 
 
-def test_a_run_applies_the_saved_filters(db_session, test_user):
+def test_a_run_applies_the_saved_filters(
+    db_session: Session, test_user: models.User
+) -> None:
     """The saved filters are what the run searches with, not a wider set."""
     _session_with_text(db_session, test_user.account_id, "the ledger reconciled")
     saved = _save(
@@ -317,9 +331,10 @@ def test_a_run_applies_the_saved_filters(db_session, test_user):
     response = service.run_saved_search(
         db_session,
         account_id=test_user.account_id,
-        caller_user_id=test_user.id,
+        actor=session_search_audit.user_actor(test_user),
+        withhold_gateway_cost=False,
         saved=saved,
-        paging=SessionSavedSearchRunRequest(),
+        paging=SessionSavedSearchRunRequest.model_validate({}),
     )
 
     assert response.search.total == 0
