@@ -1087,6 +1087,12 @@ describe('FlowsView', () => {
               headers: { 'Content-Type': 'application/json' },
             });
 
+          if (url.includes('/auth/users/me'))
+            return json({
+              id: 'member',
+              account_id: 'account',
+              permissions: null,
+            });
           if (url.includes('/api/v1/flows/presets')) {
             return json([{ id: 'preset-review', name: 'PR Review' }]);
           }
@@ -1474,7 +1480,7 @@ describe('FlowsView', () => {
     it('shows the last run, the counts in range and the estimated spend', async () => {
       const element = await renderFlows();
       await waitUntil(
-        () => element.rows.some((row: FlowListRow) => row.cost > 0),
+        () => element.rows.some((row: FlowListRow) => (row.cost ?? 0) > 0),
         'Costs did not load'
       );
       await element.updateComplete;
@@ -1496,7 +1502,7 @@ describe('FlowsView', () => {
     it('states tokens before cost over the same window', async () => {
       const element = await renderFlows();
       await waitUntil(
-        () => element.rows.some((row: FlowListRow) => row.cost > 0),
+        () => element.rows.some((row: FlowListRow) => (row.cost ?? 0) > 0),
         'Costs did not load'
       );
       await element.updateComplete;
@@ -1596,6 +1602,12 @@ describe('FlowsView', () => {
             new Response(JSON.stringify(data), {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
+            });
+          if (url.includes('/auth/users/me'))
+            return json({
+              id: 'member',
+              account_id: 'account',
+              permissions: null,
             });
           if (url.includes('/api/v1/flows/presets')) return json([]);
           if (url.includes('/api/v1/flows/executions')) {
@@ -1939,6 +1951,12 @@ describe('FlowsView', () => {
               headers: { 'Content-Type': 'application/json' },
             });
 
+          if (url.includes('/auth/users/me'))
+            return json({
+              id: 'member',
+              account_id: 'account',
+              permissions: null,
+            });
           if (url.includes('/api/v1/flows/presets')) return json([]);
           if (url.includes('/api/v1/flows/executions')) {
             return json(url.includes('status=') ? [] : options.executions);
