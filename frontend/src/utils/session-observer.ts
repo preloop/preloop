@@ -63,7 +63,7 @@ export interface ObservedSession {
   successfulRequests: number;
   failedRequests: number;
   tokenUsage: GatewayTokenUsage;
-  estimatedCost: number;
+  estimatedCost: number | null;
   latestModelAlias: string | null;
   latestProviderName: string | null;
   canLoadEvents: boolean;
@@ -274,6 +274,66 @@ function buildTitle(row: Record<string, unknown>): string {
   );
 }
 
+// Redact metering fields only. Request/response bodies and transcript text
+// are user content, even when they mention a price.
+export function withoutCostMetadata<T extends Record<string, unknown>>(
+  metadata: T
+): T {
+  const copy = { ...metadata };
+  for (const key of [
+    'estimated_cost',
+    'api_equivalent_cost',
+    'pricing_snapshot',
+    'budget',
+    'estimated_cache_savings_usd',
+  ])
+    delete copy[key];
+  return copy;
+}
+
+export function sessionCostWithheld(value: unknown): boolean {
+  return asRecord(value).cost_withheld === true;
+}
+
+/** Older summaries omit coverage flags. Never coerce missing money to zero. */
+export function sessionCost(value: unknown): number | null {
+  const row = asRecord(value);
+  const amount = row.estimated_cost;
+  if (
+    sessionCostWithheld(row) ||
+    row.usage_source === 'none' ||
+    (row.cost_is_known !== undefined && row.cost_is_known !== true) ||
+    typeof amount !== 'number' ||
+    !Number.isFinite(amount)
+  )
+    return null;
+  if (
+    row.unpriced_request_count === null ||
+    (amount === 0 && Number(row.unpriced_request_count) > 0)
+  )
+    return null;
+  return amount;
+}
+
+export const WITHHELD_SESSION_COST = {
+  estimated_cost: null,
+  cost_is_known: false,
+  cost_withheld: true,
+  optimization_potential_savings_usd: null,
+} as const;
+
+export function withoutSessionCost(session: ObservedSession): ObservedSession {
+  return {
+    ...session,
+    estimatedCost: null,
+    optimizationPotentialSavingsUsd: null,
+    raw: {
+      ...asRecord(session.raw),
+      ...WITHHELD_SESSION_COST,
+    },
+  };
+}
+
 export function normalizeObservedSession(
   session:
     RuntimeSessionSummary | GatewayUsageBySession | Record<string, unknown>
@@ -295,7 +355,7 @@ export function normalizeObservedSession(
   const provider =
     asString(row.latest_provider_name) || asString(row.provider_name);
 
-  return {
+  const observed: ObservedSession = {
     id,
     sourceId,
     parentSessionId: asString(row.parent_session_id),
@@ -333,7 +393,7 @@ export function normalizeObservedSession(
     successfulRequests: asNumber(row.successful_requests),
     failedRequests: asNumber(row.failed_requests),
     tokenUsage,
-    estimatedCost: asNumber(row.estimated_cost),
+    estimatedCost: sessionCost(row),
     latestModelAlias: model,
     latestProviderName: provider,
     canLoadEvents: Boolean(runtimeSessionId),
@@ -346,7 +406,8 @@ export function normalizeObservedSession(
         ? row.optimization_potential_savings_tokens
         : null,
     optimizationPotentialSavingsUsd:
-      typeof row.optimization_potential_savings_usd === 'number'
+      typeof row.optimization_potential_savings_usd === 'number' &&
+      Number.isFinite(row.optimization_potential_savings_usd)
         ? row.optimization_potential_savings_usd
         : null,
     noteCount:
@@ -359,6 +420,7 @@ export function normalizeObservedSession(
     artifactCounts: artifactCountsFrom(row.artifact_counts),
     raw: session,
   };
+  return sessionCostWithheld(row) ? withoutSessionCost(observed) : observed;
 }
 
 function artifactCountsFrom(value: unknown): Record<string, number> {
@@ -389,7 +451,14 @@ export function normalizeObservedSessions(
     existing.totalRequests += session.totalRequests;
     existing.successfulRequests += session.successfulRequests;
     existing.failedRequests += session.failedRequests;
-    existing.estimatedCost += session.estimatedCost;
+    if (sessionCostWithheld(session.raw)) {
+      Object.assign(existing, withoutSessionCost(existing));
+    } else {
+      existing.estimatedCost =
+        existing.estimatedCost === null || session.estimatedCost === null
+          ? null
+          : existing.estimatedCost + session.estimatedCost;
+    }
     // Counts add and rates do not, which is exactly what sumTokenUsage
     // states. Repeating the arithmetic here gave the console a second
     // definition of the hit rate that nothing kept in step with the first.
@@ -453,9 +522,8 @@ export function getGatewayEventUserRequest(
 }
 
 export function formatCost(value: number | null | undefined): string {
-  if (typeof value !== 'number' || Number.isNaN(value) || value === 0) {
-    return '$0.00';
-  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'Unknown';
+  if (value === 0) return '$0.00';
   return value >= 0.01 ? `$${value.toFixed(2)}` : `$${value.toFixed(4)}`;
 }
 
@@ -488,7 +556,9 @@ export function summarizeSessionLocally(
       (session.totalRequests || events.length) === 1 ? '' : 's'
     }`,
     `${formatNumber(session.tokenUsage.total_tokens)} tokens`,
-    `${formatCost(session.estimatedCost)} estimated spend`,
+    ...(session.estimatedCost === null
+      ? []
+      : [`${formatCost(session.estimatedCost)} estimated spend`]),
   ];
   if (toolCalls.length) {
     highlights.push(`${formatNumber(toolCalls.length)} tool call events`);
@@ -506,7 +576,7 @@ export function summarizeSessionLocally(
       : `This session completed without captured gateway errors. Expand requests to inspect prompts, context, tool usage, and raw payloads.`,
     riskLevel: errors.length
       ? 'high'
-      : session.estimatedCost > 1
+      : session.estimatedCost !== null && session.estimatedCost > 1
         ? 'medium'
         : 'low',
     highlights,
@@ -561,7 +631,10 @@ export function suggestSessionOptimizations(
       expectedSavingsUsd: 0,
       confidence: 'medium',
       actionLabel: 'Review budget policy',
-      evidence: [`Current spend: ${formatCost(session.estimatedCost)}`],
+      evidence:
+        session.estimatedCost === null
+          ? []
+          : [`Current spend: ${formatCost(session.estimatedCost)}`],
     },
   ];
 }
