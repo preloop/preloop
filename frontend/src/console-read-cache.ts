@@ -54,6 +54,9 @@ export function readStatus(error: unknown): number | undefined {
  */
 export class ConsoleReadCache {
   readonly scope: ConsoleScope;
+  /** A changed navigation mask can retire this cache before the next
+   * membership is known. Completion alone never grants access. */
+  permissionCheck?: Promise<ConsoleReadCache | undefined>;
   private readonly entries = new Map<string, Entry>();
   private readonly lifetime = new AbortController();
   private readonly unsubscribe: () => void;

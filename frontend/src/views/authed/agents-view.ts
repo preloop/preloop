@@ -45,17 +45,14 @@ import { tableScrollStyles } from '../../styles/table-scroll';
 import { formatUsd } from '../../utils/money';
 import { flowAmount, flowPrice } from './flow-price';
 import {
-  type AgentAccess,
-  AGENT_SNAPSHOT_PREFIX,
-  readAgentAccess,
-  visibleAgent,
-  watchAgentAccess,
-  agentSpend,
-  forgetAgentSnapshots,
-  agentUsageRead,
-  renderSpend,
-  spendFigure,
-} from './agent-spend';
+  agentSpendOf,
+  agentSpendSortValue,
+  hasLegacyZero,
+  spendWords,
+  withholdAgentCost,
+  withholdFlowCost,
+  type AgentSpend,
+} from '../../utils/agent-spend';
 import { editionOf } from '../../capabilities';
 import type { Edition } from '../../api';
 import {
@@ -1929,6 +1926,10 @@ export class AgentsView extends LitElement {
     // unavailable, even if an older/partial response claims it was computed.
     return (
       this.costVisible() &&
+      agentUsageRead(agent) &&
+      !hasLegacyZero(agent) &&
+      agent.cost_unpriced_requests !== null &&
+      !agent.cost_unpriced_requests &&
       agent.cost_withheld !== true &&
       agent.subscription_usage_computed === true &&
       agent.subscription_usage !== undefined &&
@@ -1980,7 +1981,14 @@ export class AgentsView extends LitElement {
 
   private rememberSubscriptionEstimates(agents: ManagedAgentSummary[]): void {
     for (const agent of agents) {
-      if (!agentSpend(agent).complete) {
+      if (
+        !agentUsageRead(agent) ||
+        agent.cost_withheld ||
+        hasLegacyZero(agent) ||
+        (agent.cost_unpriced_requests !== undefined &&
+          agent.cost_unpriced_requests !== 0) ||
+        agent.estimated_cost == null
+      ) {
         this.subscriptionEstimates.delete(agent.id);
       } else if (this.hasSubscriptionEstimate(agent)) {
         // Retain the entire previous calculation; never add stale subscription
@@ -4058,7 +4066,19 @@ export class AgentsView extends LitElement {
    * price), "Unpriced" when none has, or a dash for nothing measured or a
    * figure this reader may not see. Never a stand-in $0.00.
    */
-  private renderSpend(spend: AgentSpend) {
+  private renderSpend(spend: AgentSpend, isFlow = false) {
+    if (
+      spend.kind === 'amount' &&
+      spend.value === 0 &&
+      spend.unpriced === null
+    ) {
+      const { text, title } = spendWords(spend, formatUsd, formatUsdExact);
+      return html`<span style="white-space: normal" title=${title}
+        >${text}</span
+      >`;
+    }
+    if (isFlow && spend.kind === 'amount')
+      return flowPrice(spend.value, spend.unpriced, true);
     if (spend.kind === 'amount') {
       const exact = formatUsdExact(spend.value);
       if (typeof spend.unpriced === 'number' && spend.unpriced > 0) {
@@ -4483,15 +4503,19 @@ export class AgentsView extends LitElement {
         modelGated: model.gated,
         requests: measured ? (agent.total_requests ?? null) : null,
         tokenUsage: measured ? (agent.token_usage ?? null) : null,
-        spend: spend.amount,
-        withoutSubscriptions: !spend.complete
-          ? null
-          : this.hasSubscriptionEstimate(agent)
-            ? subscriptionEstimate(
-                agent.estimated_cost,
-                agent.subscription_usage
-              )
-            : (this.subscriptionEstimates.get(agent.id) ?? null),
+        spend: agentSpendOf(agent, costVisible),
+        withoutSubscriptions:
+          !costVisible ||
+          agent.cost_withheld ||
+          !measured ||
+          hasLegacyZero(agent)
+            ? null
+            : this.hasSubscriptionEstimate(agent)
+              ? subscriptionEstimate(
+                  agent.estimated_cost as number,
+                  agent.subscription_usage
+                )
+              : (this.subscriptionEstimates.get(agent.id) ?? null),
         withoutSubscriptionsStale:
           this.showingAgentSnapshot ||
           this.loading ||

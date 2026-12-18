@@ -368,6 +368,7 @@ export class ConsoleShell extends LitElement {
   private _memberships?: Membership[] | null;
   private _identityVersion = 0;
   private _permissionCheck = 0;
+  private _finishRevision?: (cache: ConsoleReadCache | undefined) => void;
   private _permissionRetry?: number;
   private _accessRevision = '';
   private _membership = '';
@@ -986,6 +987,8 @@ export class ConsoleShell extends LitElement {
   private _stopProfileReads(): void {
     this._withdrawnUrl = undefined;
     this._cancelPermissionCheck();
+    this._finishRevision?.(undefined);
+    this._finishRevision = undefined;
     this._unsubscribeProfile?.();
     this._unsubscribeProfile = undefined;
   }
@@ -1052,6 +1055,10 @@ export class ConsoleShell extends LitElement {
       this._applyProfile(null);
     }
     this._refreshSession();
+    // An overlapping refresh may supersede the first GET. Only the shell's
+    // accepted reader (or a final withdrawal) settles this revision.
+    this._finishRevision?.(currentConsoleSession()?.cache);
+    this._finishRevision = undefined;
     if (this._profile && this._withdrawnUrl)
       void this._restoreWithdrawnPage(this._profile);
     if (
@@ -1536,6 +1543,16 @@ export class ConsoleShell extends LitElement {
       const recheck = !!this._accessRevision;
       this._accessRevision = revision;
       if (recheck) {
+        unifiedWebSocketManager.refreshPermissions();
+        const previous = currentConsoleSession()?.cache;
+        if (previous) {
+          previous.permissionCheck = new Promise((resolve) => {
+            this._finishRevision = (cache) => {
+              previous.permissionCheck = undefined;
+              resolve(cache);
+            };
+          });
+        }
         this._applyProfile(null);
         setConsoleSession(null);
         invalidateUserProfileCache();

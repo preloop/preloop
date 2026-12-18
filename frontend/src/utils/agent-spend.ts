@@ -12,6 +12,8 @@
  * the requests a figure leaves out. A real zero stays `$0.00`.
  */
 
+import type { GatewayTokenUsage } from '../types';
+
 /** Keys that carry spend on an agent summary or a flow's run stats. */
 const COST_KEY = /cost|spend|price|pricing|subscription|billing|budget/i;
 
@@ -29,9 +31,36 @@ export type AgentSpend =
   | { kind: 'unknown' };
 
 interface SpendSource {
+  total_requests?: number | null;
+  successful_requests?: number | null;
+  failed_requests?: number | null;
+  token_usage?: Partial<GatewayTokenUsage> | null;
   estimated_cost?: unknown;
   cost_withheld?: boolean;
   cost_unpriced_requests?: number | null;
+}
+
+// Older summaries sum missing prices as zero. Check each direction
+// independently because an omitted alias can also arrive as a default zero.
+export function hasLegacyZero(source: SpendSource): boolean {
+  const tokens = source.token_usage;
+  return (
+    source.estimated_cost === 0 &&
+    source.cost_unpriced_requests === undefined &&
+    [
+      source.total_requests,
+      source.successful_requests,
+      source.failed_requests,
+      tokens?.total_tokens,
+      tokens?.input_tokens,
+      tokens?.prompt_tokens,
+      tokens?.output_tokens,
+      tokens?.completion_tokens,
+      tokens?.cache_read_tokens,
+      tokens?.cache_write_tokens,
+      tokens?.uncached_input_tokens,
+    ].some((count) => (count ?? 0) > 0)
+  );
 }
 
 /**
@@ -45,7 +74,11 @@ export function agentSpendOf(
   source: SpendSource | null | undefined,
   allowed: boolean
 ): AgentSpend {
-  if (!allowed || source?.cost_withheld === true) return { kind: 'withheld' };
+  if (!allowed || source?.cost_withheld === true || source?.is_shared)
+    return { kind: 'withheld' };
+  if (source?.usage_computed === false) return { kind: 'unknown' };
+  if (source && hasLegacyZero(source))
+    return { kind: 'amount', value: 0, unpriced: null };
   const value = source?.estimated_cost;
   const unpriced = source?.cost_unpriced_requests;
   if (typeof value === 'number' && Number.isFinite(value))
@@ -163,6 +196,11 @@ export function spendWords(
       return {
         text: `≥ ${format(spend.value)}`,
         title: `${exact(spend.value)} priced; leaves out ${spend.unpriced.toLocaleString()} unpriced ${spend.unpriced === 1 ? 'request' : 'requests'}`,
+      };
+    if (spend.unpriced === null && spend.value === 0)
+      return {
+        text: `${format(0)} · Coverage unknown`,
+        title: 'Reported zero · Price coverage unknown',
       };
     if (spend.unpriced === null)
       return {
