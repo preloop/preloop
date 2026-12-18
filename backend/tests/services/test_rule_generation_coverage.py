@@ -67,6 +67,7 @@ def draft(
     enabled: set[str] | None = None,
     *,
     include: bool = True,
+    existing: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], MagicMock]:
     """Generate from an exported policy and a canned scoped answer."""
     other = server_fixture("Edge (other)", {"pay": False}, "other")
@@ -80,6 +81,9 @@ def draft(
                     "name": name,
                     "source": server.name,
                     "enabled": enabled is None or name in enabled,
+                    "conditions": [{"expression": "true", "action": existing[name]}]
+                    if existing and name in existing
+                    else None,
                 }
                 for name in server.tools
             ],
@@ -313,3 +317,128 @@ tools:
     [row] = PolicyGenerationService.tool_matches(policy, inventory, None, "")
     assert row["action"] == "require_approval"
     assert not row["write_warning"]
+
+
+def test_named_decisions_match_without_notice() -> None:
+    """Compare exact names, even across different verbs in one request."""
+    result, model = draft(
+        server_fixture("Demo MCP", DEMO),
+        "Allow pay and block send_money on Demo MCP",
+        {"pay": "allow", "send_money": "deny"},
+    )
+    model.assert_called_once()
+    assert not result.get("deviations")
+    assert not result.get("requested_draft")
+
+
+def test_dropped_tool_can_be_added_without_enabling_it() -> None:
+    """A missing decision is visible and the revised preview warns about writes."""
+    result, model = draft(
+        server_fixture("Demo MCP", DEMO),
+        "Allow every call to pay, rollback_deployment, and send_money on Demo MCP without approval",
+        {"pay": "allow", "send_money": "allow"},
+        {"pay"},
+    )
+    model.assert_called_once()
+    [notice] = result["deviations"]
+    assert "allow rollback_deployment" in notice and "no matching rule" in notice
+    revised = result["requested_draft"]
+    row = next(m for m in revised["tool_matches"] if m["tool"] == "rollback_deployment")
+    assert row["action"] == "allow" and row["write_warning"] and not row["enabled"]
+    assert {c["tool"] for c in revised["changes"]} == {
+        "pay",
+        "rollback_deployment",
+        "send_money",
+    }
+    assert not revised.get("checks")
+
+
+@pytest.mark.parametrize(
+    ("verb", "requested", "actual"),
+    [
+        ("Allow", "allow", "require_approval"),
+        ("Require approval for", "require_approval", "allow"),
+        ("Deny", "deny", "allow"),
+        ("Block", "deny", "require_approval"),
+    ],
+)
+def test_opposite_decision_is_an_optional_edit(
+    verb: str, requested: str, actual: str
+) -> None:
+    """Keep the original and change only the named tool in the alternative."""
+    result, model = draft(
+        server_fixture("Demo MCP", DEMO),
+        f"{verb} pay on Demo MCP",
+        {"pay": actual, "send_money": "deny"},
+    )
+    model.assert_called_once()
+    assert len(result["deviations"]) == 1
+    for policy, action in [(result, actual), (result["requested_draft"], requested)]:
+        tools = {t["name"]: t for t in yaml.safe_load(policy["yaml"])["tools"]}
+        assert tools["pay"]["conditions"][0]["action"] == action
+        assert tools["send_money"]["conditions"][0]["action"] == "deny"
+
+
+def test_tool_not_on_target_is_reported_but_never_added() -> None:
+    """A missing name must not redirect an edit to another server."""
+    result, _ = draft(
+        server_fixture("Demo MCP", DEMO),
+        "Allow pay and other_pay on Demo MCP",
+        {"pay": "allow"},
+    )
+    [notice] = result["deviations"]
+    assert "other_pay" in notice and "Demo MCP" in notice
+    assert not result.get("requested_draft")
+
+
+def test_qualified_request_never_offers_blanket_allow() -> None:
+    """A filter or negation makes a blanket decision unsafe to infer."""
+    for prompt in (
+        "Allow pay on Demo MCP if amount < 10",
+        "Do not allow pay on Demo MCP",
+    ):
+        result, _ = draft(server_fixture("Demo MCP", DEMO), prompt, {"pay": "deny"})
+        assert not result.get("requested_draft")
+
+
+def test_matching_decision_omitted_from_prose_is_listed() -> None:
+    """An unchanged allow needs a mention, but no replacement."""
+    result, _ = draft(
+        server_fixture("Demo MCP", DEMO),
+        "Allow pay and send_money on Demo MCP",
+        {"pay": "allow", "send_money": "allow"},
+        existing={"pay": "allow"},
+    )
+    [notice] = result["deviations"]
+    assert "allow pay" in notice and "summary" in notice
+    assert not result.get("requested_draft")
+
+
+def test_revision_keeps_missing_name_visible_and_scopes_edits() -> None:
+    """Two incorrect actions are fixed while an unknown tool stays unavailable."""
+    result, _ = draft(
+        server_fixture("Demo MCP", DEMO),
+        "On Demo MCP, allow pay and unknown_tool, but block send_money",
+        {"pay": "require_approval", "send_money": "allow"},
+    )
+    assert len(result["deviations"]) == 3
+    revised = result["requested_draft"]
+    [notice] = revised["deviations"]
+    assert "unknown_tool" in notice
+    actions = {row["tool"]: row["action"] for row in revised["tool_matches"]}
+    assert actions["pay"] == "allow" and actions["send_money"] == "deny"
+    assert "unknown_tool" not in revised["yaml"]
+
+
+def test_same_as_current_can_still_differ_from_request() -> None:
+    """An unchanged draft can preserve approval instead of granting an allow."""
+    current = {"pay": "require_approval"}
+    result, _ = draft(
+        server_fixture("Demo MCP", DEMO),
+        "Allow pay on Demo MCP",
+        current,
+        existing=current,
+    )
+    assert result["already"]
+    assert "requires approval" in result["deviations"][0]
+    assert result["requested_draft"]["changes"][0]["rules"][0]["action"] == "allow"

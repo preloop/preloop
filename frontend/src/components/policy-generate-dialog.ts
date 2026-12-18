@@ -7,6 +7,7 @@ import {
   generatePolicy,
   generatePolicyFromAudit,
   PolicyReferenceError,
+  type GeneratedPolicy,
   type PolicyReferenceProblem,
   type PolicyExampleCheck,
   type PolicyToolChange,
@@ -154,6 +155,8 @@ export class PolicyGenerateDialog extends LitElement {
   @state() private _activeTab = 'prompt';
   @state() private _startDate = '';
   @state() private _endDate = '';
+  @state() private _deviations: string[] = [];
+  private _requestedDraft?: GeneratedPolicy | null;
   @state() private _matches: PolicyToolMatch[] = [];
   @state() private _changes: PolicyToolChange[] = [];
   @state() private _modelChanges: ModelIORule[] = [];
@@ -366,6 +369,13 @@ export class PolicyGenerateDialog extends LitElement {
       .loading-container sl-spinner {
         font-size: 2rem;
         --track-width: 3px;
+      }
+
+      .draft-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-top: 0.75rem;
       }
 
       .warning-list {
@@ -633,6 +643,7 @@ export class PolicyGenerateDialog extends LitElement {
               `
             : ''
         }
+        ${this._renderDeviations()}
         ${
           this._unchanged
             ? html`
@@ -648,7 +659,9 @@ export class PolicyGenerateDialog extends LitElement {
           this._already
             ? html`
                 <section class="result" data-testid="generate-already">
-                  <h4>This is already the case</h4>
+                  <h4>
+                    ${this._deviations.length ? 'Current rules' : 'This is already the case'}
+                  </h4>
                   ${toolMatchPreview(this._matches)}
                   <ul class="plain">
                     ${this._already.map((s) => html`<li>${s}</li>`)}
@@ -751,7 +764,7 @@ export class PolicyGenerateDialog extends LitElement {
                   >
                   <sl-button
                     variant="primary"
-                    @click=${this._generate}
+                    @click=${() => this._generate()}
                     ?loading=${this._loading}
                     ?disabled=${
                       (this.scopeTool || this._activeTab === 'prompt') &&
@@ -766,6 +779,42 @@ export class PolicyGenerateDialog extends LitElement {
         </div>
       </sl-dialog>
     `;
+  }
+
+  private _keepDraft(): void {
+    this._deviations = [];
+    this._requestedDraft = null;
+  }
+
+  private _renderDeviations() {
+    if (!this._deviations.length) return '';
+    const revision = this._requestedDraft;
+    return html`<sl-alert variant="warning" open data-testid="draft-deviations">
+      <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+      <strong>Check this draft against your request</strong>
+      <ul class="problems">
+        ${this._deviations.map((message) => html`<li>${message}</li>`)}
+      </ul>
+      <div class="draft-actions">
+        ${
+          revision
+            ? html`<sl-button
+                size="small"
+                data-testid="use-request"
+                ?disabled=${this._loading || this._saving}
+                @click=${() => this._generate(revision)}
+                >Apply requested decisions</sl-button
+              >`
+            : ''
+        }
+        <sl-button
+          size="small"
+          data-testid="keep-draft"
+          @click=${this._keepDraft}
+          >Keep draft</sl-button
+        >
+      </div>
+    </sl-alert>`;
   }
 
   /** The proposal in plain words, then "Everything else: unchanged." */
@@ -971,7 +1020,7 @@ export class PolicyGenerateDialog extends LitElement {
     }
   }
 
-  private async _generate() {
+  private async _generate(revision?: GeneratedPolicy): Promise<void> {
     this._loading = true;
     this._error = '';
     this._generatedYaml = '';
@@ -981,6 +1030,7 @@ export class PolicyGenerateDialog extends LitElement {
     this._warnings = [];
     this._changes = [];
     this._matches = [];
+    this._keepDraft();
     this._confirmEvery = false;
     this._modelChanges = [];
     this._problems = [];
@@ -992,7 +1042,9 @@ export class PolicyGenerateDialog extends LitElement {
 
     try {
       let result;
-      if (!this.scopeTool && this._activeTab === 'audit') {
+      if (revision) {
+        result = revision;
+      } else if (!this.scopeTool && this._activeTab === 'audit') {
         result = await generatePolicyFromAudit({
           startDate: this._startDate || undefined,
           endDate: this._endDate || undefined,
@@ -1010,6 +1062,8 @@ export class PolicyGenerateDialog extends LitElement {
         });
       }
 
+      this._deviations = result.deviations ?? [];
+      this._requestedDraft = result.requested_draft;
       this._matches = result.tool_matches ?? [];
       this._warnings = result.warnings || [];
       this._checks = result.checks || [];
@@ -1146,6 +1200,7 @@ export class PolicyGenerateDialog extends LitElement {
   private _discard() {
     this._changes = [];
     this._matches = [];
+    this._keepDraft();
     this._checks = [];
     this._already = null;
     this._unchangedElsewhere = false;
@@ -1176,6 +1231,7 @@ export class PolicyGenerateDialog extends LitElement {
   private _resetGenerateState() {
     this._changes = [];
     this._matches = [];
+    this._keepDraft();
     this._checks = [];
     this._already = null;
     this._unchangedElsewhere = false;
