@@ -817,6 +817,46 @@ describe('FlowView detail page language', () => {
     }
   });
 
+  it('shows the saved verification commands on a disabled implementation flow', async () => {
+    const element = await renderDetail({
+      is_enabled: false,
+      revision: 3,
+      git_clone_config: {
+        enabled: true,
+        verification: {
+          mode: 'gate',
+          profile: {
+            version: 'v1',
+            profile_id: 'web',
+            always: [],
+            rules: [],
+            unknown_default: [
+              { id: 'web-tests', command: 'npm test', reason: 'Run tests' },
+            ],
+          },
+        },
+      },
+      effective_publication_policy: {
+        mode: 'sandbox_gated',
+        reason: 'Checks run inside the sandbox.',
+        configured_check_ids: ['web-tests'],
+        blockers: [],
+        runtime_validation_required: false,
+      },
+    });
+    try {
+      const editor = element.shadowRoot.querySelector(
+        '[data-publication-policy] flow-verification-profile'
+      );
+      expect(editor).to.exist;
+      await editor.updateComplete;
+      expect(editor.shadowRoot.textContent).to.include('npm test');
+      expect(editor.flow.revision).to.equal(3);
+    } finally {
+      element.remove();
+    }
+  });
+
   it('keeps future policy modes readable before a console update', async () => {
     const element = await renderDetail({
       effective_publication_policy: {

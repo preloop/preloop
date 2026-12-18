@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Flow editors can inspect and edit publication checks and file patterns
+  under **Publication policy** in the console or with `preloop flow verification`.
+  Both editors detect changes made since the profile was opened.
+
 ### Changed
 
 - **Retry run** can retry the latest failed PR repair once after a runtime

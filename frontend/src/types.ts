@@ -19,6 +19,12 @@ export interface GitCloneConfig {
   create_pull_request?: boolean;
   pull_request_title?: string;
   pull_request_description?: string;
+  verification?: {
+    mode: 'gate' | 'off';
+    profile: import('./utils/verification-profile').VerificationProfile;
+    gate_budget_seconds?: number;
+    image?: string | null;
+  } | null;
   publication_mode?: 'legacy' | 'isolated' | 'read_only';
   /**
    * Read-only review only: the flow is shared by the listed projects and a
