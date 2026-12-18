@@ -1912,6 +1912,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         items = []
         for row in rows:
             summary = self._row_to_summary(row)
+            summary["unpriced_requests"] = row.unpriced_requests
             summary["first_prompt"] = prompts.get(str(row.id))
             latest_usage = latest_usage_by_session.get(str(row.id))
             if latest_usage is not None:
@@ -2484,6 +2485,14 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 func.coalesce(func.sum(usage_model.total_tokens), 0).label(
                     "total_tokens"
                 ),
+                # On this bounded page a coalesced sum alone cannot tell
+                # an unpriced gateway request from a measured zero.
+                func.count()
+                .filter(
+                    usage_model.total_tokens > 0,
+                    usage_model.estimated_cost.is_(None),
+                )
+                .label("unpriced_requests"),
                 func.coalesce(func.sum(usage_model.estimated_cost), 0.0).label(
                     "estimated_cost"
                 ),
