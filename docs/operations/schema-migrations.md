@@ -141,6 +141,36 @@ A test (`backend/tests/models/test_no_backfill_loops_in_revisions.py`) fails
 when a revision file contains a `while` loop, so a new batch loop in a revision
 is caught in review.
 
+### Recover hosted sessions after a mixed controller upgrade
+
+The `work_16` migration links existing hosted conversations to their runtimes
+once. If an older controller completes a link later, Sessions can show two rows
+for one run and omit runtime charges from the owner's conversation. The usage
+records remain intact.
+
+Finish migrations and drain all writers that predate session bindings,
+including queued jobs and retries. From the upgraded backend environment,
+set `ACCOUNT_ID` to one affected account UUID and preview the first batch.
+
+```bash
+python -m preloop.models.repair_session_bindings --account-id "$ACCOUNT_ID" --dry-run
+python -m preloop.models.repair_session_bindings --account-id "$ACCOUNT_ID" --apply
+```
+
+Preview is the default. Each invocation examines up to 100 unbound runtime
+sources with explicit turn links. Set `--limit` to a value from 1 to 500 to
+change the batch size. Review `eligible` before applying. Each apply commits
+one batch and reports `inserted`. For the next batch, add `--after <UUID>` to
+both commands using the **apply** result's `next_after`. Continue until
+`next_after=end`, even when a batch inserts nothing. Retry a failed batch
+with the same arguments.
+
+Verify with a fresh preview from the beginning, following its cursors. Expect
+zero eligible links across all pages. Private, incomplete and conflicting
+links are skipped. Existing bindings and charges never change. If a legacy
+writer ran again, drain it and repeat from the beginning. Refresh any open
+session lists to start a new page sequence.
+
 ## Application sessions must not idle in a transaction
 
 A short lock timeout only helps if the lock eventually becomes free. A session
