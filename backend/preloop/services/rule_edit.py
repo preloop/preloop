@@ -161,11 +161,13 @@ def _find_server(
         # (for example a shell command that calls api.stripe.com).
         return None
     lowered = prompt.lower()
-    named = [
-        s
-        for s in inventory.servers.values()
-        if _names(s.name.lower(), lowered) or _names(s.display_name.lower(), lowered)
-    ]
+    named = [s for s in inventory.servers.values() if _names(s.name.lower(), lowered)]
+    if not named:
+        named = [
+            s
+            for s in inventory.servers.values()
+            if _names(s.display_name.lower(), lowered)
+        ]
     if len(named) == 1:
         return named[0]
     hinted = [
@@ -496,7 +498,7 @@ def assemble(
             if not new:
                 continue
             tool = ToolDefinition(
-                name=key[1], source=source_name or key[0], conditions=final
+                name=key[1], source=source_name or rules[0].source, conditions=final
             )
             if workflow:
                 tool.approval_workflow = workflow
@@ -937,7 +939,7 @@ def describe_edit(result: EditResult, inventory: ToolInventory) -> List[Dict[str
         if not removed and not added:
             continue
         server, _ = inventory.find(key[0], key[1])
-        label = server.display_name if server else key[0]
+        label = server.name if server else key[0]
         hints = server.hints_for(key[1]) if server else []
         amounts = server.amounts_for(key[1]) if server else []
         tool = by_key.get(key)
@@ -1009,7 +1011,7 @@ def describe_concerned(
         for index in scope.concerned.get(key, []):
             sentences.append(
                 describe_rule(
-                    server_label=server.display_name if server else key[0],
+                    server_label=server.name if server else key[0],
                     tool_name=key[1],
                     condition=(tool.conditions or [])[index],
                     workflow=tool.approval_workflow or default_workflow_name(current),

@@ -2692,11 +2692,14 @@ class PolicyExampleCheck(BaseModel):
 
 
 class PolicyToolMatch(BaseModel):
-    """One tool targeted by a generated rule in the current inventory."""
+    """One preview outcome, or unmatched when no explicit rule covers the tool."""
 
     server: str
     tool: str
     action: str
+    enabled: bool = True
+    shadowed: bool = False
+    conditional: bool = False
     write_warning: str | None = None
     allow_warning: str | None = None
 

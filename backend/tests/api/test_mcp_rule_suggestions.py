@@ -1261,6 +1261,21 @@ def test_read_write_generation_matches_inventory(
             for name, hints in tools.items()
         ],
     )
+    from preloop.models.crud.tool_configuration import (
+        get_or_create_tool_configuration_sync,
+    )
+
+    get_or_create_tool_configuration_sync(
+        db_session,
+        values={
+            "account_id": test_user.account_id,
+            "tool_source": "mcp",
+            "mcp_server_id": server.id,
+            "tool_name": "support_create_view",
+            "upstream_name": "support_create_view",
+            "is_enabled": False,
+        },
+    )
     prompt = "Allow read-only tools and require approval for writes"
     answer = 'rules: [{tool: support_create_view, action: allow, expression: "true"}]'
     with (
@@ -1276,16 +1291,19 @@ def test_read_write_generation_matches_inventory(
         )
         suggestions = _suggest(client, server, instruction=prompt)
     assert response.status_code == 200, response.text
-    reads = {"rewards_get_campaign", "support_list_issues"}
+    reads = {"support_list_issues"}
     expected = {
         name: "allow" if name in reads else "require_approval" for name in tools
     }
     assert {
         c["tool"]: c["rules"][0]["action"] for c in response.json()["changes"]
     } == expected
+    matches = response.json()["tool_matches"]
+    assert {m["tool"]: m["action"] for m in matches} == expected
+    assert {m["tool"] for m in matches if not m["enabled"]} == {"support_create_view"}
     assert {rule["tool"]: rule["action"] for rule in suggestions["rules"]} == expected
     coverage = _suggest(client, server, instruction="Require approval for all writes")
-    assert set(coverage["excluded_tools"]) == reads
+    assert set(coverage["excluded_tools"]) == reads | {"rewards_get_campaign"}
     assert coverage["uncertain_tools"] == ["support_operation"]
 
 

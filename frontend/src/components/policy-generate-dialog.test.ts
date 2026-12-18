@@ -371,10 +371,23 @@ describe('PolicyGenerateDialog', () => {
       {
         server: 'Support',
         tool: 'sync_cases',
+        enabled: false,
         action: 'allow',
         write_warning: 'Server marks this tool as writable',
       },
       { server: 'Support', tool: 'archive_case', action: 'require_approval' },
+      {
+        server: 'Support',
+        tool: 'get_case',
+        action: 'unmatched',
+        shadowed: true,
+      },
+      {
+        server: 'Support',
+        tool: 'sync_cases',
+        action: 'deny',
+        conditional: true,
+      },
     ];
     fetchStub.callsFake(async (url: string) =>
       Response.json(
@@ -394,7 +407,15 @@ describe('PolicyGenerateDialog', () => {
     const list = el.shadowRoot!.querySelector('[data-testid="tool-matches"]')!;
     expect(
       [...list.querySelectorAll('code')].map((e) => e.textContent)
-    ).to.have.members(matches.map((m) => m.tool));
+    ).to.have.members([...new Set(matches.map((m) => m.tool))]);
+    const rows = [...list.querySelectorAll('li')];
+    expect(rows).to.have.length(4);
+    expect(rows[0].textContent).to.contain('sync_cases');
+    expect(rows[0].textContent).to.contain('Disabled');
+    expect(rows[0].textContent).to.contain('Allow / Block (conditional)');
+    expect(rows[1].textContent).not.to.contain('Disabled');
+    expect(rows[3].textContent).to.contain('No matching rule');
+    expect(rows[3].textContent).to.contain('Name conflict');
     expect(list.querySelectorAll('[role=alert]')).to.have.length(1);
     expect(list.querySelector('[role=alert]')!.textContent).to.contain(
       'writable'
@@ -1067,6 +1088,32 @@ describe('Generated policy review lifetime', () => {
     await el.updateComplete;
     edit(prompt(), 'A new request');
     await el.updateComplete;
+  }
+
+  for (const reason of ['already covered', 'same YAML']) {
+    it(`reviews coverage without uploading when there is no change (${reason})`, async () => {
+      el.currentYaml = proposal.yaml;
+      fetchStub.withArgs(sinon.match(/\/generate$/)).callsFake(async () =>
+        Response.json({
+          ...proposal,
+          already: reason === 'already covered' ? ['Review archiving'] : null,
+        })
+      );
+      await el.updateComplete;
+      primary().click();
+      const coverage = () => root.querySelector('[data-testid=tool-matches]');
+      await waitUntil(coverage);
+      expect(coverage()!.textContent).to.include('archive_record');
+      expect(confirm()).to.be.null;
+      expect(
+        primary().textContent?.trim() !== 'Save' ||
+          primary().hasAttribute('disabled')
+      ).to.be.true;
+      edit(prompt(), 'Block archiving');
+      await el.updateComplete;
+      expect(coverage()).to.be.null;
+      expect(upload.called).to.be.false;
+    });
   }
 
   for (const change of [

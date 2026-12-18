@@ -344,7 +344,7 @@ class TestSequence:
         )
         assert result["changes"] == []
         assert result["already"] == [
-            "When any agent calls Stripe stripe_api_write for a refund: ask for "
+            "When any agent calls stripe stripe_api_write for a refund: ask for "
             "approval using Default Approval Workflow."
         ]
 
@@ -357,7 +357,7 @@ class TestSequence:
         )
         assert conditions(result, "stripe_api_write")[0] == (CANCEL, "deny")
         assert result["changes"][0]["sentences"] == [
-            "When any agent calls Stripe stripe_api_write for a subscription "
+            "When any agent calls stripe stripe_api_write for a subscription "
             "cancellation: block the call."
         ]
         assert outcomes(result)["a live-mode write"] == "require_approval"

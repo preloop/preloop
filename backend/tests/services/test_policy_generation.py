@@ -1485,12 +1485,14 @@ sensitive_data:
       action: deny
 """
     matches = PolicyGenerationService.tool_matches(draft, inventory, None, "")
-    assert [(m["tool"], m["action"]) for m in matches] == [
-        ("lookup", "allow"),
-        ("delete_view", "deny"),
-    ]
-    assert "destructive" in matches[0]["write_warning"]
-    assert matches[1]["write_warning"] is None
+    assert {m["tool"]: m["action"] for m in matches} == {
+        "lookup": "allow",
+        "delete_view": "deny",
+        "list_views": "unmatched",
+    }
+    [warning] = [m for m in matches if m["write_warning"]]
+    assert warning["tool"] == "lookup"
+    assert "destructive" in warning["write_warning"]
     with pytest.raises(PolicyGenerationError, match="lookup"):
         PolicyGenerationService.tool_matches(
             draft, inventory, None, "Please allow only read-only calls on support"

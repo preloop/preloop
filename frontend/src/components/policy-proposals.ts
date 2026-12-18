@@ -6,41 +6,27 @@ import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import { fetchWithAuth } from '../api';
-import { REST_API_PREFIX } from '../api-path';
+import {
+  pendingPolicyProposals,
+  policyProposalsEndpoint as endpoint,
+  type PolicyProposal as Proposal,
+} from '../policy-proposals-api';
+import {
+  invalidateInboxPolicies,
+  refreshInboxPolicies,
+} from '../console-inbox-item';
+import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
 import { type ConsoleReadCache, SectionRefused } from '../console-read-cache';
+import { getConsoleReaderIdentity } from '../utils/console-auth-identity';
+import {
+  readAttentionSummary,
+  updatePolicyReviewCount,
+} from '../utils/attention-summary';
 import { formatFutureRelativeTime, formatRelativeTime } from '../utils/date';
 import { confirmDialog, showToast } from './confirm-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 
-interface Proposal {
-  kind: 'policy_change';
-  id: string;
-  proposer: Record<string, string>;
-  expires_at: string;
-  status: string;
-  summary: {
-    added: number;
-    changed: number;
-    removed: number;
-    loosens: boolean;
-  };
-  diff: {
-    changes: Array<{ path: string; old_value: unknown; new_value: unknown }>;
-  };
-  checks: {
-    schema: string;
-    examples: Array<{ label: string; before: string; after: string }>;
-    warnings: string[];
-  };
-  simulation: {
-    days: number;
-    sampled: number;
-    compared: number;
-    changed: number;
-  };
-}
-
-const endpoint = REST_API_PREFIX + '/policies/proposals';
 const unavailable = 'This policy proposal is unavailable.';
 const denied =
   'You cannot review policy changes here. An account admin can check your access.';
@@ -71,6 +57,10 @@ export function policyReviews(
 /** Policy reviews never participate in tool-call bulk actions. */
 @customElement('policy-proposals')
 export class PolicyProposals extends LitElement {
+  /** The attention inbox supplies one review and owns its refresh cycle. */
+  @property({ attribute: false }) proposal?: Proposal;
+  @property({ type: Boolean }) expanded = false;
+  @state() private finalStatus = '';
   @property({ attribute: false }) cache?: ConsoleReadCache;
   @property({ attribute: false }) focusId = new URLSearchParams(
     location.search
@@ -83,6 +73,8 @@ export class PolicyProposals extends LitElement {
   @state() private more = false;
   private confirming = false;
   private lifetime!: AbortController;
+  private identity: string | null = null;
+  private bellRefresh = 0;
   private unsubscribe?: () => void;
 
   static styles = [
@@ -152,10 +144,12 @@ export class PolicyProposals extends LitElement {
         margin-top: 16px;
         flex-wrap: wrap;
       }
+      :host(.attention-row) .counts,
       :host([scoped]) .counts {
         display: inline-block;
       }
       @media (max-width: 767px), (pointer: coarse) {
+        :host(.attention-row) sl-button::part(base),
         :host([scoped]) sl-button::part(base) {
           min-height: 44px;
           align-items: center;
@@ -172,15 +166,22 @@ export class PolicyProposals extends LitElement {
   protected updated(): void {
     this.toggleAttribute(
       'visible',
-      Boolean(this.error || this.rows.length || (this.cache && this.loading))
+      Boolean(
+        (this.proposal && !this.lifetime.signal.aborted) ||
+        this.error ||
+        this.rows.length ||
+        (this.cache && this.loading)
+      )
     );
   }
 
   connectedCallback(): void {
     super.connectedCallback();
     this.lifetime = new AbortController();
-    this.unsubscribe = this.cache?.onDispose(() => this.reset());
-    void this.load();
+    this.identity = getConsoleReaderIdentity();
+    const scope = this.cache ?? currentConsoleSession()?.cache;
+    this.unsubscribe = scope?.onDispose(() => this.reset());
+    if (!this.proposal) void this.load();
   }
 
   disconnectedCallback(): void {
@@ -195,6 +196,22 @@ export class PolicyProposals extends LitElement {
     this.rows = [];
     this.error = '';
     this.loading = this.retry = this.more = this.busy = false;
+    this.requestUpdate();
+  }
+
+  private current(signal: AbortSignal): boolean {
+    if (signal.aborted || !this.isConnected) return false;
+    const session = currentConsoleSession();
+    if (
+      !this.identity ||
+      this.identity !== getConsoleReaderIdentity() ||
+      (this.cache && this.cache !== session?.cache) ||
+      (session && !hasPermission(session.permissions, 'manage_policies'))
+    ) {
+      this.reset();
+      return false;
+    }
+    return true;
   }
 
   private async read(offset: number, signal: AbortSignal): Promise<Proposal[]> {
@@ -202,7 +219,10 @@ export class PolicyProposals extends LitElement {
     if (id !== null && !id.trim()) return [];
     const query =
       id === null ? 'offset=' + offset : 'proposal=' + encodeURIComponent(id);
-    const response = await fetchWithAuth(endpoint + '?' + query, { signal });
+    const response = await fetchWithAuth(endpoint + '?' + query, {
+      signal,
+      isCurrent: () => this.current(signal),
+    });
     if (response.status === 403 || response.status === 401)
       throw new SectionRefused();
     if (id !== null && [404, 422].includes(response.status)) return [];
@@ -219,7 +239,7 @@ export class PolicyProposals extends LitElement {
 
   private async load(append = false): Promise<void> {
     const { signal } = this.lifetime;
-    if (signal.aborted || this.loading || this.busy) return;
+    if (!this.current(signal) || this.loading || this.busy) return;
     this.loading = true;
     this.error = '';
     this.retry = false;
@@ -245,14 +265,14 @@ export class PolicyProposals extends LitElement {
       }
       const page = await (read?.refresh ??
         this.read(append ? this.rows.length : 0, signal));
-      if (signal.aborted) return;
+      if (!this.current(signal)) return;
       this.rows = append ? [...this.rows, ...page] : page;
       this.more = this.focusId === null && page.length === 50;
       if (this.focusId !== null && !page.length) this.error = unavailable;
     } catch (error) {
-      if (signal.aborted) return;
+      if (!this.current(signal)) return;
       if (error instanceof SectionRefused) {
-        this.cache?.invalidate(endpoint);
+        if (this.cache) invalidateInboxPolicies(this.cache);
         this.rows = [];
         this.more = false;
         if (this.cache && (this.focusId !== null || append))
@@ -275,21 +295,33 @@ export class PolicyProposals extends LitElement {
     return this.busy || this.loading || this.retry;
   }
 
+  private async refreshClassicBell(signal: AbortSignal): Promise<void> {
+    if (!readAttentionSummary()) return;
+    const refresh = ++this.bellRefresh;
+    updatePolicyReviewCount(0);
+    try {
+      const page = await pendingPolicyProposals(signal);
+      if (refresh === this.bellRefresh && this.current(signal))
+        updatePolicyReviewCount(page.length);
+    } catch {
+      // The next Attention snapshot can restore this optional subtotal.
+    }
+  }
+
   private async decide(
     row: Proposal,
     apply: boolean,
     trigger: HTMLElement
   ): Promise<void> {
     const { signal } = this.lifetime;
-    if (this.confirming || this.disabled || signal.aborted || !this.isConnected)
-      return;
+    if (this.confirming || this.disabled || !this.current(signal)) return;
     // Keep the trigger focusable until the dialog has returned focus on Escape.
     this.confirming = true;
     const label = apply ? 'Apply' : 'Decline';
     try {
       if (
         !(await confirmDialog({
-          signal: this.cache ? signal : undefined,
+          signal: this.cache || this.proposal ? signal : undefined,
           consoleForm: !!this.cache,
           returnFocusOnCancel: trigger,
           title: label + ' this policy change?',
@@ -306,7 +338,10 @@ export class PolicyProposals extends LitElement {
       )
         return;
       // A confirmation can outlive the account or the review surface.
-      if (signal.aborted || !this.isConnected || !this.rows.includes(row))
+      if (
+        !this.current(signal) ||
+        (this.proposal ? this.proposal !== row : !this.rows.includes(row))
+      )
         return;
       this.busy = true;
       this.cache?.invalidate(endpoint);
@@ -315,12 +350,18 @@ export class PolicyProposals extends LitElement {
           '/' +
           encodeURIComponent(row.id) +
           (apply ? '/apply' : '/decline'),
-        { method: 'POST', signal }
+        {
+          method: 'POST',
+          signal,
+          noReplay: true,
+          isCurrent: () => this.current(signal),
+        }
       );
-      if (signal.aborted) return;
+      if (!this.current(signal)) return;
       if (!response.ok) {
         if (this.cache && response.status >= 500) throw new Error();
         if (this.cache && [401, 403, 404].includes(response.status)) {
+          invalidateInboxPolicies(this.cache);
           this.rows = [];
           this.more = false;
           this.error =
@@ -333,27 +374,39 @@ export class PolicyProposals extends LitElement {
           return;
         }
         const body = await response.json().catch(() => ({}));
-        if (signal.aborted) return;
+        if (!this.current(signal)) return;
         this.error =
           typeof body.detail === 'string'
             ? body.detail
             : 'Could not record this decision.';
-        if (response.status === 409 && !response.headers.has('Retry-After'))
+        if (response.status === 409 && !response.headers.has('Retry-After')) {
+          if (this.cache) invalidateInboxPolicies(this.cache);
+          if (this.proposal) this.finalStatus = 'Conflict';
           this.rows = this.rows.map((r) =>
             r === row ? { ...row, status: 'Conflict' } : r
           );
+        }
         return;
       }
       this.rows = this.rows.filter((r) => r !== row);
       this.error = '';
+      if (this.cache) {
+        invalidateInboxPolicies(this.cache);
+        void refreshInboxPolicies(this.cache);
+      } else if (!this.proposal) void this.refreshClassicBell(signal);
       showToast(
         apply ? 'Policy change applied' : 'Policy change declined',
         'success'
       );
+      if (this.proposal) {
+        this.finalStatus = apply ? 'Applied' : 'Declined';
+        this.dispatchEvent(new CustomEvent('policy-decided'));
+      }
       if (apply) this.dispatchEvent(new CustomEvent('policy-applied'));
     } catch {
-      if (signal.aborted) return;
+      if (!this.current(signal)) return;
       if (this.cache) {
+        invalidateInboxPolicies(this.cache);
         this.more = false;
         this.retry = true;
       }
@@ -366,7 +419,8 @@ export class PolicyProposals extends LitElement {
 
   private review(row: Proposal): unknown {
     const { summary, simulation, checks } = row;
-    const pending = row.status === 'pending';
+    const status = this.finalStatus || row.status;
+    const pending = status === 'pending';
     const principal = row.proposer.managed_agent_id
       ? 'Managed agent'
       : row.proposer.oauth_client_id
@@ -379,7 +433,7 @@ export class PolicyProposals extends LitElement {
       row.proposer.oauth_client_id ||
       row.proposer.api_key_id ||
       row.proposer.user_id;
-    return html`<details ?open=${row.id === this.focusId}>
+    return html`<details ?open=${this.expanded || row.id === this.focusId}>
       <summary>
         <strong>Policy change</strong>
         ${summary.loosens ? html`<sl-badge class="chip" pill variant="warning">May loosen access</sl-badge>` : nothing}
@@ -389,7 +443,7 @@ export class PolicyProposals extends LitElement {
         >
         <div class="meta">
           ${principal} ${identity?.slice(0, 8)} ·
-          ${pending ? html`<span title=${row.expires_at}>Expires ${formatFutureRelativeTime(row.expires_at)}</span>` : row.status}
+          ${pending ? html`<span title=${row.expires_at}>Expires ${formatFutureRelativeTime(row.expires_at)}</span>` : status}
         </div>
       </summary>
       ${row.diff.changes.map(
@@ -440,6 +494,7 @@ export class PolicyProposals extends LitElement {
   }
 
   render(): unknown {
+    if (this.lifetime.signal.aborted) return nothing;
     return html`${
       this.error
         ? html`<p role="alert">
@@ -461,16 +516,18 @@ export class PolicyProposals extends LitElement {
         : nothing
     }
     ${
-      this.rows.length
-        ? html`<sl-card
-            >${repeat(
-              this.rows,
-              (row) => row.id,
-              (row) => this.review(row)
-            )}
-            ${this.more && !this.retry ? html`<sl-button ?disabled=${this.loading || this.busy} @click=${() => this.load(true)}>Load more proposals</sl-button>` : nothing}</sl-card
-          >`
-        : nothing
+      this.proposal
+        ? this.review(this.proposal)
+        : this.rows.length
+          ? html`<sl-card
+              >${repeat(
+                this.rows,
+                (row) => row.id,
+                (row) => this.review(row)
+              )}
+              ${this.more && !this.retry ? html`<sl-button ?disabled=${this.loading || this.busy} @click=${() => this.load(true)}>Load more proposals</sl-button>` : nothing}</sl-card
+            >`
+          : nothing
     }`;
   }
 }

@@ -785,6 +785,70 @@ describe('Shared rule page', () => {
     expect(writes()).to.deep.equal([]);
     expect(page.shadowRoot!.textContent).to.contain('workflow');
   });
+
+  for (const enabled of [false, true]) {
+    for (const change of ['login', 'scope', 'tool', 'unchanged']) {
+      it(`ties generated coverage to the embedded review (${change}, new frame: ${enabled})`, async () => {
+        const cache = startTestSession(enabled);
+        try {
+          const page = await fixture<ToolRulePage>(
+            html`<tool-rule-page></tool-rule-page>`
+          );
+          const target = {
+            ...tool,
+            source: 'mcp' as const,
+            description: '',
+            has_approval_condition: false,
+            access_rules: [],
+          };
+          page.openScoped(target, [], undefined, true);
+          await page.updateComplete;
+          input(page.shadowRoot!.querySelector('textarea')!, 'Block refunds');
+          let release!: (response: Response) => void;
+          fetch
+            .withArgs('/api/v1/policies/generate')
+            .returns(new Promise<Response>((resolve) => (release = resolve)));
+          const pending = page['propose']();
+          await waitUntil(() => writes().length === 1);
+          if (change === 'login')
+            localStorage.setItem('accessToken', 'other-session');
+          if (change === 'scope') cache.dispose();
+          if (change === 'tool')
+            page.openScoped({ ...target, name: 'other' }, [], undefined, true);
+          const match = {
+            server: tool.source_name,
+            tool: tool.name,
+            action: 'deny',
+          };
+          release(
+            Response.json({
+              yaml: 'tools: []',
+              warnings: [],
+              tool_matches: [match],
+              changes: [
+                {
+                  ...match,
+                  rules: [{ new: true, expression: 'true', action: 'deny' }],
+                },
+              ],
+            })
+          );
+          await pending;
+          await page.updateComplete;
+          expect(
+            !!page.shadowRoot!.querySelector('.tool-matches, details pre')
+          ).to.equal(change === 'unchanged');
+          expect(page['ready']).to.equal(
+            change === 'tool' || change === 'unchanged'
+          );
+          expect(writes()).to.eql(['policies/generate']);
+        } finally {
+          endTestSession();
+        }
+      });
+    }
+  }
+
   it('identifies a missing generated workflow and keeps the risk for a revised Allow', async () => {
     reader(['view_approvals']);
     const target = { tool: tool.name, server: tool.source_name };
@@ -793,6 +857,8 @@ describe('Shared rule page', () => {
       yaml: 'tools: []',
       warnings: [],
       tool_matches: [
+        { server: target.server, tool: 'list_cases', action: 'unmatched' },
+        { ...target, action: 'deny', conditional: true },
         { ...target, action, allow_warning: 'Write verb “refund”' },
       ],
       changes: [
@@ -817,6 +883,11 @@ describe('Shared rule page', () => {
     await page.updateComplete;
     click(page, 'Draft and check');
     await waitUntil(() => !!root.querySelector('details pre'));
+    const coverage = root.querySelector('.tool-matches')!;
+    expect(coverage.textContent).to.include('No matching rule');
+    expect(coverage.textContent).to.include(
+      'Block / Require approval (conditional)'
+    );
     enter(page, url + '&step=decision');
     await waitUntil(() => !!root.querySelector('button.allow'));
     expect(root.querySelector('select')!.value).to.equal('');
@@ -831,6 +902,37 @@ describe('Shared rule page', () => {
     ).to.contain('refund');
     expect(writes()).to.deep.equal(['policies/generate']);
   });
+  for (const [problem, mismatch] of [
+    ['another server', { server: 'Other' }],
+    ['another tool', { tool: 'other' }],
+    ['another action', { action: 'allow' }],
+    ['a second change', null],
+  ] as const) {
+    it(`refuses a generated rule with ${problem}`, async () => {
+      const target = { tool: tool.name, server: tool.source_name };
+      const rule = { new: true, expression: 'true', action: 'deny' };
+      const change = { ...target, rules: [rule] };
+      overrides['policies/generate'] = {
+        yaml: 'tools: []',
+        warnings: [],
+        changes: mismatch ? [change] : [change, { ...change, tool: 'other' }],
+        tool_matches: [
+          { ...target, action: 'deny', ...mismatch },
+          { ...target, tool: 'other', action: 'deny' },
+        ],
+      };
+      const page = await mount(url);
+      const root = page.shadowRoot!;
+      click(page, 'Describe in words');
+      await page.updateComplete;
+      input(root.querySelector('textarea')!, 'Block every refund');
+      await page.updateComplete;
+      click(page, 'Draft and check');
+      await waitUntil(() => root.textContent!.includes('Describe a single'));
+      expect(root.querySelector('details pre')).to.be.null;
+      expect(writes()).to.deep.equal(['policies/generate']);
+    });
+  }
   it('checks a revised generated Allow against the effective tool before the button', async () => {
     reader(['view_approvals']);
     overrides.tools = [{ ...tool, read_only_hint: false }];

@@ -6006,6 +6006,22 @@ fi
 cd /workspace
 """.strip()
 
+        if source_branch == target_branch and self._is_resume_execution(
+            execution_context or {"trigger_event_data": trigger_data}
+        ):
+            # clone -b already created the tracking branch. Never manufacture
+            # a missing PR branch from whatever HEAD happens to be checked out.
+            return f"""
+cd {q_path} || exit 1
+if [ "$(git symbolic-ref --quiet HEAD)" != refs/heads/{q_target} ] ||
+   [ "$(git rev-parse HEAD)" != "$(git rev-parse --verify refs/remotes/origin/{q_target})" ]; then
+    echo "FATAL ERROR: Expected published PR branch" {q_target}
+    exit 1
+fi
+echo Reusing published PR branch {q_target}
+cd /workspace
+""".strip()
+
         return f"""
 cd {q_path}
 echo Setting up branches: source={q_source}, target={q_target}
