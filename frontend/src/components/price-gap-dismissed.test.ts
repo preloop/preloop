@@ -8,7 +8,11 @@ import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import './price-gap-dismissed';
 import type { PriceGapDismissed } from './price-gap-dismissed';
 import './price-gap-fix';
-import { forgetPriceGapTargets, type PriceGapFix } from './price-gap-fix';
+import {
+  forgetPriceGapTargets,
+  readPriceGapAnswer,
+  type PriceGapFix,
+} from './price-gap-fix';
 
 function gap(
   alias: string,
@@ -34,8 +38,8 @@ function gap(
 }
 
 /** A synthetic access token for `sub`; never a real credential. */
-function token(sub: string): string {
-  const body = btoa(JSON.stringify({ sub }))
+function token(sub: string, sid?: string): string {
+  const body = btoa(JSON.stringify({ sub, sid }))
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '');
@@ -571,6 +575,248 @@ describe('price-gap-fix', () => {
     ]);
   });
 
+  function lines(): number[] {
+    return fetchStub.getCalls().map(({ args }) => {
+      const url = new URL(String(args[0]), location.href);
+      expect(url.pathname).to.equal('/api/v1/console/price-gaps');
+      expect(url.searchParams.get('include_dismissed')).to.equal('true');
+      return new TextEncoder().encode(
+        `GET ${url.pathname}${url.search} HTTP/1.1\r\n`
+      ).length;
+    });
+  }
+
+  const long = (i: number) => String.fromCodePoint(0x10400 + i).repeat(255);
+
+  it('splits a Gateway page whose single ASCII request exceeds 8 KiB', async () => {
+    const aliases = Array.from(
+      { length: 50 },
+      (_, i) => 'a'.repeat(154) + String(i).padStart(2, '0')
+    );
+    rows = aliases.map((alias, i) => gap(alias, false, `model-${i}`)).reverse();
+    const root = await fixture<HTMLDivElement>(
+      html`<div>
+        ${aliases.map(
+          (alias) => html`<price-gap-fix .alias=${alias}></price-gap-fix>`
+        )}
+      </div>`
+    );
+    const fixes = [...root.querySelectorAll('price-gap-fix')];
+    await waitUntil(() => fixes.every((f) => href(f)));
+    // One GET would take 64 + 50 * (7 + 156) = 8,214 bytes.
+    expect(lines()).to.deep.equal([3976, 3976, 390]);
+    expect(asked().flatMap((q) => q.getAll('alias'))).to.deep.equal(aliases);
+    fixes.forEach((f, i) =>
+      expect(href(f)).to.include(`/console/models/model-${i}?`)
+    );
+  });
+
+  it('keeps three maximum supplementary aliases intact in separate reads', async () => {
+    const aliases = [long(0), long(1), long(2)];
+    rows = [gap(aliases[0], true), gap(aliases[2], false)];
+    const answers = await Promise.all(aliases.map(readPriceGapAnswer));
+    expect(lines()).to.deep.equal([3131, 3131, 3131]);
+    expect(asked().flatMap((q) => q.getAll('alias'))).to.deep.equal(aliases);
+    expect(answers).to.deep.equal([rows[0], null, rows[1]]);
+  });
+
+  it('counts form escaping, delimiters and the full line at 4096 bytes', async () => {
+    // The second field contributes 79 * 12 + 10 encoded value bytes.
+    const tail = '𐐀'.repeat(79) + 'abcdefghij';
+    const mixed = 'a +&=/%?#~!*é中';
+    const aliases = [long(0), tail, long(1), tail + 'k', mixed];
+    await Promise.all(aliases.map(readPriceGapAnswer));
+    expect(lines().slice(0, 2)).to.deep.equal([4096, 3131]);
+    expect(lines().every((n) => n <= 4096)).to.equal(true);
+    expect(asked().map((q) => q.getAll('alias'))).to.deep.equal([
+      [long(0), tail],
+      [long(1)],
+      [tail + 'k', mixed],
+    ]);
+  });
+
+  it('skips unsupported aliases without truncating or spoiling their neighbours', async () => {
+    const valid = 'a'.repeat(255);
+    rows = [gap(valid, false)];
+    const answers = await Promise.all(
+      ['', long(1).repeat(2), valid + 'b', '\ud800', valid].map(
+        readPriceGapAnswer
+      )
+    );
+    expect(answers).to.deep.equal([
+      'unknown',
+      'unknown',
+      'unknown',
+      'unknown',
+      rows[0],
+    ]);
+    expect(asked().map((q) => q.getAll('alias'))).to.deep.equal([[valid]]);
+  });
+
+  it('serializes later arrivals and shares pending answers across a slow read', async () => {
+    hold = true;
+    const first = readPriceGapAnswer(long(0));
+    const second = readPriceGapAnswer(long(1));
+    await waitUntil(() => held.length === 1);
+    const later = readPriceGapAnswer('short');
+    expect(readPriceGapAnswer(long(1))).to.equal(second);
+    await Promise.resolve();
+    expect(fetchStub.callCount).to.equal(1);
+    hold = false;
+    held[0]();
+    expect(await Promise.all([first, second, later])).to.deep.equal([
+      null,
+      null,
+      null,
+    ]);
+    expect(asked().map((q) => q.getAll('alias'))).to.deep.equal([
+      [long(0)],
+      [long(1), 'short'],
+    ]);
+  });
+
+  it('keeps exact matches and treats missing older-server answers as unknown', async () => {
+    const matching = gap(long(1), false, 'model-1');
+    fetchStub.callsFake(async () => json({ items: [matching] }));
+    const aliases = [long(0), long(1), long(2)];
+    expect(await Promise.all(aliases.map(readPriceGapAnswer))).to.deep.equal([
+      'unknown',
+      matching,
+      'unknown',
+    ]);
+    expect(fetchStub.callCount).to.equal(3);
+    fetchStub.callsFake(async () => json({ items: [], complete: true }));
+    expect(await Promise.all(aliases.map(readPriceGapAnswer))).to.deep.equal([
+      null,
+      matching,
+      null,
+    ]);
+    expect(fetchStub.callCount).to.equal(5);
+  });
+
+  it('stops queued reads on refusal, rate limit or unsupported server and allows retry', async () => {
+    const aliases = [long(0), long(1), long(2)];
+    for (const status of [403, 429, 404]) {
+      fetchStub.callsFake(async () => json({}, status));
+      const count = fetchStub.callCount;
+      const answers = await Promise.all(aliases.map(readPriceGapAnswer));
+      expect(answers).to.deep.equal(
+        aliases.map(() => (status === 403 ? 'no_access' : 'unknown'))
+      );
+      expect(fetchStub.callCount).to.equal(count + 1);
+    }
+    fetchStub.callsFake(async () => json({ items: [], complete: true }));
+    expect(await Promise.all(aliases.map(readPriceGapAnswer))).to.deep.equal([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it('withdraws earlier links if access is lost during a later chunk', async () => {
+    const aliases = [long(0), long(1), long(2)];
+    fetchStub.onFirstCall().resolves(
+      json({
+        items: [gap(aliases[0], false, 'old-model')],
+        complete: true,
+      })
+    );
+    fetchStub.onSecondCall().resolves(json({}, 403));
+    const root = await fixture<HTMLDivElement>(
+      html`<div>
+        ${aliases.map(
+          (alias) => html`<price-gap-fix .alias=${alias}></price-gap-fix>`
+        )}
+      </div>`
+    );
+    const fixes = [...root.querySelectorAll('price-gap-fix')];
+    await waitUntil(() =>
+      shown(fixes[1]).includes('An admin can grant access')
+    );
+    expect(
+      fixes.every(
+        (fix) => !href(fix) && shown(fix).includes('An admin can grant access')
+      )
+    ).to.equal(true);
+    expect(fetchStub.callCount).to.equal(2);
+    expect(await readPriceGapAnswer(aliases[0])).to.equal(null);
+    expect(fetchStub.callCount).to.equal(3);
+  });
+
+  function scope(revision: string): ConsoleReadCache {
+    const cache = new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'p',
+      scope: 'one',
+      accessRevision: revision,
+      account: 'a',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    return cache;
+  }
+
+  it('settles every pending ask on disposal before the old response arrives', async () => {
+    const cache = scope('edit_ai_models,view_cost');
+    hold = true;
+    rows = [gap(long(0), false, 'old-model')];
+    const pending = [long(0), long(1), long(2)].map(readPriceGapAnswer);
+    const fix = await one(long(0));
+    await waitUntil(() => held.length === 1);
+    let settled = false;
+    const all = Promise.all(pending).then((answers) => {
+      settled = true;
+      return answers;
+    });
+    cache.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const settledBeforeRelease = settled;
+    hold = false;
+    held[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settledBeforeRelease).to.equal(true);
+    expect(await all).to.deep.equal(['unknown', 'unknown', 'unknown']);
+    expect(fetchStub.callCount).to.equal(1);
+    expect(href(fix)).to.equal(null);
+    expect(fix.shadowRoot!.querySelector('[aria-busy]')).to.equal(null);
+  });
+
+  it('does not join a retired read when a new scope asks for the same URL', async () => {
+    scope('edit_ai_models,view_cost');
+    hold = true;
+    rows = [gap(long(0), false, 'old-model')];
+    const fix = await one(long(0));
+    await waitUntil(() => held.length === 1);
+    rows = [gap(long(0), false)];
+    hold = false;
+    scope('view_cost');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    held[0]();
+    await waitUntil(() => href(fix));
+    expect(href(fix)).to.include('/console/inbox?');
+    expect(fetchStub.callCount).to.equal(2);
+  });
+
+  it('drops queued aliases when the login changes before its event', async () => {
+    hold = true;
+    rows = [gap('example/0', false, 'old-model')];
+    const aliases = Array.from({ length: 51 }, (_, i) => `example/${i}`);
+    const replies = Promise.all(aliases.map(readPriceGapAnswer));
+    await waitUntil(() => held.length === 1);
+    localStorage.setItem('accessToken', token('person-a', 'another-login'));
+    hold = false;
+    held[0]();
+    const answers = await replies;
+    expect(fetchStub.callCount).to.equal(1);
+    expect(answers.every((answer) => answer === 'unknown')).to.equal(true);
+  });
+
+  it('does not start a retired batch even before the first microtask', async () => {
+    const reply = readPriceGapAnswer('example/one');
+    forgetPriceGapTargets();
+    expect(await reply).to.equal('unknown');
+    expect(fetchStub.callCount).to.equal(0);
+  });
+
   it('finds a gap ranked beyond the first 500, never claims it closed', async () => {
     rows = [
       ...Array.from({ length: 600 }, (_, i) => gap(`example/busy-${i}`, false)),
@@ -698,7 +944,7 @@ describe('price-gap-fix', () => {
       expect(link.matches(':focus-visible')).to.equal(true);
     }
     // A named link carries a long alias: it is never held on one line.
-    const alias = `example/${'x'.repeat(250)}`;
+    const alias = `example/${'x'.repeat(255 - 'example/'.length)}`;
     rows = [gap(alias, false)];
     const root = await fixture<HTMLParagraphElement>(
       html`<p style="width: 358px">
