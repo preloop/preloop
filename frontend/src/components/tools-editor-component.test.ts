@@ -1309,17 +1309,23 @@ describe('ToolsEditorComponent – organisation', () => {
 
 describe('ToolsEditorComponent in a side column', () => {
   it('wraps server headers by its own width, not only the viewport', async () => {
-    const el = await fixture<ToolsEditorComponent>(
-      html`<div style="width: 320px">
-        <tools-editor-component mode="scoped"></tools-editor-component>
-      </div>`
-    ).then((d) => d.querySelector('tools-editor-component')!);
-    expect(getComputedStyle(el).containerType).to.equal('inline-size');
-    const rules = [...el.shadowRoot!.adoptedStyleSheets]
-      .flatMap((sheet) => [...sheet.cssRules])
-      .filter((rule) => rule.constructor.name === 'CSSContainerRule')
-      .flatMap((rule) => [...(rule as CSSGroupingRule).cssRules])
-      .map((rule) => (rule as CSSStyleRule).selectorText);
-    expect(rules.some((s) => s.includes('.section-header'))).to.be.true;
+    const column = await fixture<HTMLDivElement>(html`
+      <div style="width: 320px">
+        <tools-editor-component
+          mode="scoped"
+          .mcpServers=${[{ id: 'docs', name: 'Shared documents', tool_prefix: 'documents' }]}
+          .tools=${[{ name: 'list', source: 'mcp', source_id: 'docs', is_enabled: true }]}
+        ></tools-editor-component>
+      </div>
+    `);
+    const root = column.querySelector('tools-editor-component')!.shadowRoot!;
+    const header = root.querySelector('.section-header')!;
+    const toggle = root.querySelector('.section-toggle')!;
+    await waitUntil(() => getComputedStyle(header).flexWrap === 'wrap');
+    expect(getComputedStyle(toggle).flexWrap).to.equal('wrap');
+    expect(toggle.scrollWidth).to.be.at.most(toggle.clientWidth);
+    column.style.width = '700px';
+    await waitUntil(() => getComputedStyle(header).flexWrap === 'nowrap');
+    expect(getComputedStyle(toggle).flexWrap).to.equal('nowrap');
   });
 });
