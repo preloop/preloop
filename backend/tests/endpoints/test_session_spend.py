@@ -158,47 +158,93 @@ def test_spending_authority(
         access in {"team", "inactive_member", "veto", "oss"}
     )
 
-    allowed = access in {"team", "oss"}
     path = f"/api/v1/agents/{agent.id}/activity"
-    page = client.post(QUERY, json={"filters": {"sort": "requests"}}).json()
-    assert page["total"] == 1
-    row = page["items"][0]
-    resolved = client.get(RESOLVE, params={"session_id": str(runtime.id)}).json()
-    case = client.get(CASE + str(runtime.id)).json()
-    activity = client.get(path).json()["totals"]
-    nested = client.get(path + "/sessions").json()["items"][0]
-    turns = client.get(f"/api/v1/runtime-sessions/{runtime.id}/turns").json()
-    turn = turns["items"][0]
-    count = client.post(QUERY, json={"count_only": True}).json()
-    for reader in (page, count, row, resolved, turns):
-        assert reader["cost_withheld"] is not allowed
-    for item in (row, resolved, nested):
-        assert item["request_count"] == 1 and item["model"] == "example"
-    assert case["result"]["state"] == row["state"]
-    # The fixture injects the user past the active-user dependency. The
-    # agent reader still refuses both session facts for an inactive member.
-    assert (
-        activity["sessions"]
-        == activity["tool_calls"]
-        == (None if access == "inactive_member" else 1)
-    )
-    assert nested["tool_calls"] == 1
-    assert nested["tool_names"] == ["lookup"]
-    assert turn["total_tokens"] == 34
+    turns_path = f"/api/v1/runtime-sessions/{runtime.id}/turns"
+    count_only = {"count_only": True}
+    reads = {
+        "page": client.post(QUERY, json={"filters": {"sort": "requests"}}),
+        "count": client.post(QUERY, json=count_only),
+        "resolved": client.get(RESOLVE, params={"session_id": str(runtime.id)}),
+        "case": client.get(CASE + str(runtime.id)),
+        "nested": client.get(path + "/sessions"),
+        "nested_count": client.get(path + "/sessions", params=count_only),
+        "turns": client.get(turns_path),
+        "turn_count": client.get(turns_path, params=count_only),
+    }
     order = {"filters": {"sort": "cost"}, "limit": 1}
-    amounts = [
-        item["estimated_cost"]
-        for item in (row, resolved, case["cost"], activity, nested, turn)
-    ]
-    assert (amounts, client.post(QUERY, json=order).status_code) == (
-        [12.34 if allowed else None] * 6,
-        200 if allowed else 403,
+    ordered = (
+        client.post(QUERY, json=order),
+        client.post(QUERY, json={**order, **count_only}),
     )
-    assert case["cost"]["visible"] is allowed
-    assert bool(case["cost"]["spend_href"]) is allowed
-    assert client.post(QUERY, json={**order, "count_only": True}).status_code == (
-        200 if allowed else 403
-    )
+    summary = client.get(path)
+    summary_count = client.get(path, params=count_only)
+    assert summary.status_code == summary_count.status_code == 200
+    activity = summary.json()["totals"]
+    assert summary_count.json()["totals"] == activity
+
+    if access == "inactive_member":
+        # _act_as bypasses authentication. Session reads still require active
+        # membership, while the agent summary independently gates each fact.
+        for response in (*reads.values(), *ordered):
+            assert response.status_code == 403, response.request.url
+            assert response.json() == {"detail": "Active membership required"}
+        assert activity == {
+            "sessions": None,
+            "tool_calls": None,
+            "estimated_cost": None,
+            "held": None,
+            "denied": None,
+            "last_seen": None,
+        }
+        for response in (summary, summary_count):
+            assert response.json()["cases_visible"] is False
+            assert response.json()["cases"] == []
+            assert response.json()["case_count"] is None
+    else:
+        allowed = access in {"team", "oss"}
+        for name, response in reads.items():
+            assert response.status_code == 200, name
+        page = reads["page"].json()
+        count = reads["count"].json()
+        assert page["total"] == count["total"] == 1
+        (row,) = page["items"]
+        resolved = reads["resolved"].json()
+        case = reads["case"].json()
+        nested_page = reads["nested"].json()
+        assert reads["nested_count"].json() == {"total": 1}
+        assert nested_page["total"] == 1
+        (nested,) = nested_page["items"]
+        turns = reads["turns"].json()
+        turn_count = reads["turn_count"].json()
+        assert turns["total"] == turn_count["total"] == 1
+        assert count["items"] == turn_count["items"] == []
+        (turn,) = turns["items"]
+        for reader in (page, count, row, resolved, nested, turns, turn_count):
+            assert reader["cost_withheld"] is not allowed
+        for item in (row, resolved, nested):
+            assert item["request_count"] == 1 and item["model"] == "example"
+        assert case["result"]["state"] == row["state"]
+        assert activity["sessions"] == activity["tool_calls"] == 1
+        assert nested["tool_calls"] == 1
+        assert nested["tool_names"] == ["lookup"]
+        assert turn["total_tokens"] == 34
+        amounts = [
+            item["estimated_cost"]
+            for item in (row, resolved, case["cost"], activity, nested, turn)
+        ]
+        assert amounts == [12.34 if allowed else None] * 6
+        assert case["cost"]["visible"] is allowed
+        assert bool(case["cost"]["spend_href"]) is allowed
+        if allowed:
+            for response in ordered:
+                assert response.status_code == 200
+                assert response.json()["total"] == 1
+            assert ordered[0].json()["items"][0]["estimated_cost"] == 12.34
+            assert ordered[1].json()["items"] == []
+        else:
+            for response in ordered:
+                assert response.status_code == 403
+                assert response.json() == {"detail": "Cost is unavailable"}
 
 
 def _resumed(
