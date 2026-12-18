@@ -1,7 +1,15 @@
 import { pinControl } from '../../components/pin-view';
 import '../../components/add-ai-model-modal';
 import type { FormRequest } from '../../services/console-form';
-import { LitElement, css, html, nothing, render, unsafeCSS } from 'lit';
+import {
+  LitElement,
+  css,
+  html,
+  nothing,
+  render,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import {
@@ -55,6 +63,7 @@ import {
   returnToCase,
   type ModelCount,
   type ModelRow,
+  type ModelSpend,
 } from './model-data';
 import type { ConsoleReadCache } from '../../console-read-cache';
 
@@ -74,8 +83,7 @@ const controls = ['last-24h', 'last-7', 'last-30', 'last-90', 'last-365'];
 const names = ['24 hours', '7 days', '30 days', '90 days', '1 year'];
 const number = (n: number | null): string =>
   n == null ? 'Unknown' : formatCount(n);
-const money = (n: number | null): string =>
-  n == null ? 'Unknown' : formatUsd(n);
+type CostAccess = 'pending' | 'allowed' | 'withheld';
 type Action =
   | 'Set default'
   | 'Delete'
@@ -122,6 +130,9 @@ export class ModelDirectory extends LitElement {
   @property({ attribute: false }) connection = '';
   @property({ attribute: false }) initialFilters: Record<string, string> = {};
   @property() period = '';
+  @property({ attribute: false }) parentCost: CostAccess = 'allowed';
+  @property({ attribute: false }) parentRefresh = 0;
+  private refreshRevision = 0;
   @state() private providers = false;
   private readonly narrow = matchMedia('(max-width: 767px)');
   @state() private filters: Record<string, string> = {};
@@ -142,6 +153,8 @@ export class ModelDirectory extends LitElement {
   private replacement = '';
   private session = currentConsoleSession();
   private pager?: ConsolePager<ModelRow>;
+  private spend?: ModelSpend;
+  @state() private connectionWithheld = false;
   private cleanup: Array<() => void> = [];
   private debounce?: number;
   private live?: number;
@@ -151,14 +164,66 @@ export class ModelDirectory extends LitElement {
     return !!this.connection;
   }
   private can(permission: string): boolean {
+    const active = currentConsoleSession();
     return (
-      !!this.session?.enabled &&
-      !this.session.cache.disposed &&
-      hasPermission(this.session.permissions, permission)
+      !!active?.enabled &&
+      active.cache === this.session?.cache &&
+      hasPermission(active.permissions, permission)
     );
   }
   private get list(): ConsoleWindowedList<ModelRow> | null {
     return this.renderRoot.querySelector('console-windowed-list');
+  }
+  private get byCost(): boolean {
+    return this.sort === 'cost' || this.sort === '-cost';
+  }
+  private get costAccess(): CostAccess {
+    if (!this.can('view_cost') || this.connectionWithheld) return 'withheld';
+    const pager = this.pager;
+    // Both halves recheck access. Neither a cached hit nor a failed refresh
+    // confirms the spend on the other half, including earlier cursor pages.
+    if (
+      !pager?.ready ||
+      (pager.loading && !pager.loadingMore) ||
+      pager.pageFailed ||
+      !pager.countConfirmed
+    )
+      return 'pending';
+    const decisions = [
+      (pager.count as ModelCount).cost_withheld,
+      ...pager.pages.map((page) =>
+        'cost_withheld' in page ? page.cost_withheld : undefined
+      ),
+    ];
+    if (decisions.includes(true)) return 'withheld';
+    if (!decisions.every((veto) => veto === false)) return 'pending';
+    return this.parentCost;
+  }
+  protected updated(changes: PropertyValues<this>): void {
+    if (!this.embedded) return;
+    if (
+      changes.has('parentRefresh') &&
+      changes.get('parentRefresh') !== undefined
+    )
+      void this.pager?.refresh();
+    if (this.parentCost === 'allowed' && this.costAccess === 'withheld')
+      this.dispatchEvent(new CustomEvent('cost-withheld'));
+  }
+  private costLabel(value: ModelRow | ModelCount, summary = false): string {
+    const access = this.costAccess;
+    if (access === 'withheld') return summary ? 'Cost withheld' : 'Withheld';
+    const amount =
+      access === 'allowed' ? this.spend?.amounts.get(value) : undefined;
+    const cost =
+      typeof amount?.cost === 'number' && Number.isFinite(amount.cost)
+        ? formatUsd(amount.cost)
+        : null;
+    if (!summary) return cost ?? 'Unknown';
+    const prior =
+      typeof amount?.prior === 'number' && Number.isFinite(amount.prior)
+        ? ' · ' + formatUsd(amount.prior) + ' prior period'
+        : '';
+    return (cost === null ? 'Unknown cost' : cost + ' est.') + prior;
   }
   connectedCallback(): void {
     super.connectedCallback();
@@ -233,6 +298,10 @@ export class ModelDirectory extends LitElement {
       normalizeTimeRangeKey(this.period || query.get('range')) || 'last-30';
     if (!controls.includes(this.range)) this.range = 'last-30';
     this.sort = this.embedded ? 'name' : query.get('sort') || 'name';
+    if (this.byCost && !this.can('view_cost')) {
+      this.sort = 'name';
+      replaceListFilters({ sort: null });
+    }
     if (!this.pager || this.currentRoute !== location.href) this.load();
     if (!this.embedded && query.get('dialog') === 'add') void this.openAdd();
   }
@@ -243,6 +312,7 @@ export class ModelDirectory extends LitElement {
     if (this.review) this.close();
     this.selected = new Set();
     this.pager?.disconnect();
+    this.connectionWithheld = false;
     const cache = this.session!.cache;
     const filters = { ...this.filters, group: String(this.providers) };
     const query = {
@@ -251,21 +321,32 @@ export class ModelDirectory extends LitElement {
       range: this.range,
       sort: this.sort,
     };
+    this.spend = {
+      amounts: new WeakMap(),
+      refusedSort: () => this.change('sort', 'name'),
+    };
     const pager = new ConsolePager(
       cache,
       query,
-      modelSource(filters, this.range, this.sort),
+      modelSource(
+        filters,
+        this.range,
+        this.sort,
+        this.can('view_cost') ? this.spend : undefined
+      ),
       () => this.requestUpdate()
     );
     this.pager = pager;
     const back = !this.embedded && isHistoryTraversal();
-    void pager.refresh(back);
+    void pager.refresh();
     const anchor = back && anchors.get(cache);
     if (anchor) void this.updateComplete.then(() => this.list?.restore(anchor));
   }
   private refresh(): void {
     if (!this.session || this.session.cache.disposed) return;
     invalidateModels(this.session.cache);
+    this.refreshRevision++;
+    this.connectionWithheld = false;
     void this.pager?.refresh();
   }
   private change(key: string, value: string): void {
@@ -800,6 +881,9 @@ export class ModelDirectory extends LitElement {
           <model-directory
             nested
             @model-directory-change=${() => this.refresh()}
+            @cost-withheld=${() => (this.connectionWithheld = true)}
+            .parentCost=${this.costAccess}
+            .parentRefresh=${this.refreshRevision}
             .connection=${row.connection}
             .period=${this.range}
             .initialFilters=${this.filters}
@@ -809,7 +893,7 @@ export class ModelDirectory extends LitElement {
     const facts: Record<string, string> = {
       provider: row.provider,
       tokens: number(row.tokens),
-      cost: money(row.cost),
+      cost: this.costLabel(row),
     };
     const actions = this.actions(row);
     const name =
@@ -859,7 +943,7 @@ export class ModelDirectory extends LitElement {
               ${chip} ${selector}
               <div>
                 ${price} · ${row.provider} · ${number(row.tokens)} tokens ·
-                ${money(row.cost)} est.
+                ${this.costLabel(row, true)}
               </div>
               <details class="details">
                 <summary style="cursor:pointer;line-height:var(--hit)">
@@ -995,7 +1079,7 @@ export class ModelDirectory extends LitElement {
       </div>
       <div class="bar secondary">
         ${Object.keys(this.filters).length ? html`<button @click=${this.clear}>Clear filters</button>` : nothing}
-        ${count ? html`<span class="count">${count.health.Failing || 0} failing · ${number(count.requests)} requests · ${money(count.cost)} ${count.cost == null ? 'cost' : 'est.'}${count.prior_cost != null ? ' · ' + money(count.prior_cost) + ' prior period' : ''}</span>` : nothing}
+        ${count ? html`<span class="count">${count.health.Failing || 0} failing · ${number(count.requests)} requests · ${this.costLabel(count, true)}</span>` : nothing}
       </div>
       ${
         this.choosing && !this.providers
@@ -1031,6 +1115,8 @@ export class ModelDirectory extends LitElement {
       </p>`;
     const pager = this.pager;
     const count = pager.count as ModelCount | undefined;
+    const showCost = this.costAccess === 'allowed';
+    const hideOrder = this.byCost && !showCost;
     const label = this.providers ? 'Providers' : 'Models';
     const back = !this.embedded && returnToCase();
     const cols = this.providers
@@ -1125,11 +1211,11 @@ export class ModelDirectory extends LitElement {
               html`<console-windowed-list
                 records
                 ?compact=${this.dense}
-                .columns=${!this.providers && this.cards && !this.embedded ? [] : cols.map((label, i) => ({ label, sort: sorts[i], numeric: ['Cost', 'Tokens', 'Models'].includes(label) }))}
+                .columns=${!this.providers && this.cards && !this.embedded ? [] : cols.map((label, i) => ({ label, sort: sorts[i] === 'cost' && !showCost ? undefined : sorts[i], numeric: ['Cost', 'Tokens', 'Models'].includes(label) }))}
                 .label=${label}
-                .rows=${pager.rows}
+                .rows=${hideOrder ? [] : pager.rows}
                 .present=${(r: ModelRow) => this.row(r, pager.rows)}
-                .loading=${!pager.ready && !pager.pageFailed}
+                .loading=${(!pager.ready || hideOrder) && !pager.pageFailed && !pager.countFailed}
                 .fetching=${pager.loading}
                 .more=${pager.hasMore}
                 .sort=${this.sort}

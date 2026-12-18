@@ -91,6 +91,11 @@ describe('Scoped model directory and budgets', () => {
   let original: string;
   let cache: ConsoleReadCache;
   let entries: Partial<ModelRow>[];
+  let totals: Payload;
+  let pageFacts: Payload;
+  let countGate: Promise<void> | undefined;
+  let refuseCostSort: boolean;
+  let connectionVeto: boolean;
   let paths: string[];
   let writes: { path: string; data: Payload }[];
   let priceEnabled: boolean;
@@ -117,6 +122,11 @@ describe('Scoped model directory and budgets', () => {
     session();
     at('/console/models');
     entries = [row];
+    totals = {};
+    pageFacts = {};
+    countGate = undefined;
+    refuseCostSort = false;
+    connectionVeto = false;
     paths = [];
     writes = [];
     priceEnabled = true;
@@ -145,7 +155,10 @@ describe('Scoped model directory and budgets', () => {
         return json({ features: { model_price_overrides: priceEnabled } });
       if (path.endsWith('/ai-models/directory')) {
         if (failed) return json({}, 503);
-        if (params.get('count_only'))
+        if (refuseCostSort && params.get('sort') === '-cost')
+          return json({}, 403);
+        if (params.get('count_only')) {
+          await countGate;
           return json({
             total: 120,
             matched: 111,
@@ -153,8 +166,17 @@ describe('Scoped model directory and budgets', () => {
             providers: ['Custom'],
             cost: null,
             unpriced: 1,
+            ...totals,
           });
-        return json({ items: entries, next_cursor: null });
+        }
+        return json({
+          items: entries,
+          next_cursor: null,
+          ...pageFacts,
+          ...(connectionVeto && params.has('connection')
+            ? { cost_withheld: true }
+            : {}),
+        });
       }
       if (path.endsWith('/catalog-price'))
         return json({ source: 'none', price: {} });
@@ -327,6 +349,181 @@ describe('Scoped model directory and budgets', () => {
       () => !second.shadowRoot!.querySelector('console-windowed-list')
     );
   });
+  describe('directory spend', () => {
+    const table = (el: Element) =>
+      el.shadowRoot!.querySelector('console-windowed-list')!;
+    const mount = () =>
+      fixture<LitElement>(html`<model-directory></model-directory>`);
+    const refresh = (el: Element) =>
+      [...el.shadowRoot!.querySelectorAll('button')]
+        .find((button) => button.textContent?.trim() === 'Refresh')!
+        .click();
+    const hidden = (el: Element) => {
+      expect(content(el)).to.include('2 requests');
+      expect(content(el)).to.include('Cost withheld');
+      expect(content(el) + content(table(el))).not.to.include('$');
+      expect(content(el)).not.to.include('prior period');
+      expect(table(el).shadowRoot!.querySelector('option[value=cost]')).to.be
+        .null;
+    };
+    beforeEach(() => {
+      pageFacts = { cost_withheld: false };
+      totals = {
+        requests: 2,
+        cost: 16.78,
+        prior_cost: 8.9,
+        cost_withheld: false,
+      };
+      entries = [
+        {
+          ...row,
+          tokens: 55,
+          price: 'override',
+          quote: true,
+          cost: 16.78,
+          cost_withheld: false,
+        },
+      ];
+    });
+
+    it('keeps tariffs and repair available to an editor without spend, even on old replies', async () => {
+      session(['view_ai_models', 'edit_ai_models']);
+      at('/console/models?sort=-cost&unpriced=true');
+      pageFacts = {};
+      delete totals.cost_withheld;
+      const { directory, details } = await expandModel();
+      hidden(directory);
+      expect(content(table(directory))).to.include('55');
+      expect(content(table(directory))).to.include('Account override');
+      expect(details.querySelector('a[href*="pricing=edit"]')).to.exist;
+      expect(paths.some((path) => path.includes('sort=-cost'))).to.be.false;
+      expect(location.search).to.include('unpriced=true');
+      [...directory.shadowRoot!.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Cards view')!
+        .click();
+      await waitUntil(() =>
+        content(table(directory)).includes('Details and actions')
+      );
+      hidden(directory);
+      [...directory.shadowRoot!.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'List view')!
+        .click();
+    });
+
+    it('requires both fresh answers and clears amounts after either veto or a failed refresh', async () => {
+      const directory = await mount();
+      await waitUntil(() => content(directory).includes('$8.90 prior period'));
+      expect(content(table(directory))).to.include('$16.78');
+      const query = {
+        resource: 'models',
+        filters: { group: 'false' },
+        range: 'last-30',
+        sort: 'name',
+      };
+      const saved = cache.peek<{ items: ModelRow[] }>({
+        ...query,
+        cursor: null,
+      })!.value;
+      const totalsHit = cache.peek<Payload>({
+        ...query,
+        resource: 'models.count',
+      })!.value;
+      expect(saved.items[0].cost).to.be.null;
+      expect(totalsHit.cost).to.be.null;
+      expect(totalsHit.prior_cost).to.be.null;
+      let release!: () => void;
+      countGate = new Promise((resolve) => (release = resolve));
+      totals.cost_withheld = true;
+      entries[0] = { ...entries[0], name: 'Updated model' };
+      refresh(directory);
+      await waitUntil(() =>
+        content(table(directory)).includes('Updated model')
+      );
+      expect(content(directory) + content(table(directory))).not.to.include(
+        '$'
+      );
+      release();
+      await waitUntil(() => content(directory).includes('Cost withheld'));
+      hidden(directory);
+      totals.cost_withheld = false;
+      entries[0] = {
+        ...entries[0],
+        cost_withheld: true,
+        name: 'Restricted model',
+      };
+      refresh(directory);
+      await waitUntil(() =>
+        content(table(directory)).includes('Restricted model')
+      );
+      hidden(directory);
+      entries[0] = { ...entries[0], cost_withheld: false, cost: 0 };
+      totals.cost = 0;
+      refresh(directory);
+      await waitUntil(() => content(table(directory)).includes('$0.00'));
+      expect(content(directory)).to.include('$0.00');
+      failed = true;
+      const back = await mount();
+      await waitUntil(() => content(back).includes('Could not load'));
+      expect(content(table(back))).to.include('Restricted model');
+      expect(content(back) + content(table(back))).not.to.include('$');
+    });
+
+    it('applies a grouped veto to an expanded connection without hiding the quote', async () => {
+      at('/console/models/providers');
+      totals.cost_withheld = true;
+      const { directory, details } = await expandModel();
+      hidden(directory);
+      expect(details.textContent).to.include('Catalog prices can be refreshed');
+      totals.cost_withheld = false;
+      const nested = details.querySelector('model-directory')!;
+      await waitUntil(
+        () => !!table(nested) && content(table(nested)).includes(row.name)
+      );
+      expect(content(table(nested))).not.to.include('$');
+      refresh(directory);
+      await waitUntil(() => content(table(nested)).includes('$16.78'));
+      connectionVeto = true;
+      refresh(directory);
+      await waitUntil(() => content(directory).includes('Cost withheld'));
+      hidden(directory);
+      expect(content(table(nested))).not.to.include('$');
+    });
+
+    it('clears the first page and totals when a continuation withholds spend', async () => {
+      pageFacts.next_cursor = 'next';
+      const directory = await mount();
+      await waitUntil(() => content(directory).includes('$8.90 prior period'));
+      pageFacts = { cost_withheld: true };
+      entries = [{ ...entries[0], id: 'later', name: 'Later model' }];
+      table(directory).dispatchEvent(new CustomEvent('load-more'));
+      await waitUntil(() => content(table(directory)).includes('Later model'));
+      hidden(directory);
+      expect(content(table(directory))).to.include(row.name);
+    });
+
+    it('withholds old numeric answers without an affirmative current decision', async () => {
+      pageFacts = {};
+      delete totals.cost_withheld;
+      const directory = await mount();
+      await waitUntil(() => content(directory).includes('111 of 120 models'));
+      expect(content(directory)).to.include('Unknown cost');
+      expect(content(directory) + content(table(directory))).not.to.include(
+        '$'
+      );
+    });
+
+    it('recovers a refused cost sort without losing access to models', async () => {
+      at('/console/models?sort=-cost');
+      refuseCostSort = true;
+      pageFacts.cost_withheld = true;
+      const directory = await mount();
+      await waitUntil(() => content(directory).includes('111 of 120 models'));
+      hidden(directory);
+      expect(cache.disposed).to.be.false;
+      expect(location.search).not.to.include('sort=-cost');
+    });
+  });
+
   async function expandModel(): Promise<{
     directory: LitElement;
     details: HTMLElement;
