@@ -1,4 +1,8 @@
-import { invalidateApiCaches, invalidateUserProfileCache } from '../api';
+import {
+  currentUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../api';
 import { Router } from '../router';
 import { takeSessionSearch } from '../utils/session-search-context';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
@@ -839,13 +843,17 @@ describe('PreloopSessionObserver', () => {
   });
 
   it('uses the verified profile without a choice and never transfers money across identities', async () => {
+    const member = { id: 'member', account_id: 'account' };
+    const granted = {
+      ...member,
+      permissions: ['view_runtime_sessions', 'view_cost'],
+    };
     let profile: Record<string, unknown> = {
-      id: 'member',
+      ...member,
       permissions: ['view_runtime_sessions'],
     };
-    fetchStub
-      .withArgs('/api/v1/auth/users/me')
-      .callsFake(async () => new Response(JSON.stringify(profile)));
+    const reads = fetchStub.withArgs('/api/v1/auth/users/me');
+    reads.callsFake(async () => Response.json(profile));
     const el = await fixture<PreloopSessionObserver>(
       html`<preloop-session-observer
         .sessions=${[session]}
@@ -853,23 +861,35 @@ describe('PreloopSessionObserver', () => {
     );
     const facts = (): string =>
       el.shadowRoot!.querySelector('.session-facts')?.textContent ?? '';
-    await waitUntil(() => facts().includes('Withheld'));
-    expect(facts()).not.to.contain('$');
-    profile = { id: 'member' };
+    // The header can already say Withheld while verification is pending.
+    const expectWithheld = async (): Promise<void> => {
+      await waitUntil(() => !!currentUserProfile());
+      await el.updateComplete;
+      expect(currentUserProfile()).to.deep.equal(profile);
+      expect(facts()).to.include('Withheld');
+      expect(facts()).not.to.contain('$');
+    };
+    await expectWithheld();
+    profile = member;
+    invalidateApiCaches('refresh');
+    await expectWithheld();
+    profile = granted;
     invalidateApiCaches('refresh');
     await waitUntil(() => facts().includes('$0.42'));
-    profile = { id: 'other', permissions: null };
-    invalidateApiCaches();
-    await el.updateComplete;
-    await waitUntil(
-      () =>
-        fetchStub
-          .getCalls()
-          .filter((call) => String(call.args[0]).endsWith('/auth/users/me'))
-          .length >= 3
-    );
-    await el.updateComplete;
-    expect(facts()).not.to.contain('$');
+    for (profile of [
+      { ...granted, account_id: 'other-account' },
+      { ...granted, id: 'other' },
+      { ...member, id: 'other', permissions: null },
+    ]) {
+      invalidateApiCaches();
+      await expectWithheld();
+    }
+    expect(reads.callCount).to.equal(6);
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/console/me'))
+    ).to.be.false;
   });
 
   it('resolves a pinned session beyond the first page without selecting the newest', async () => {
