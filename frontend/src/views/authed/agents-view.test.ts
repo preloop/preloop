@@ -2798,9 +2798,14 @@ describe('AgentsView', () => {
     await el.updateComplete;
     expect(estimate()?.textContent).to.contain('$0.92');
     expect(estimate()?.classList.contains('stale')).to.be.true;
-    // Explicit null means no subscription traffic, and zero is real data.
+    // No subscription traffic cannot confirm the price of earlier requests.
     agentItems[0].estimated_cost = 0;
     agentItems[0].subscription_usage = null;
+    await (el as any).loadAgents();
+    await el.updateComplete;
+    expect(estimate()).to.not.exist;
+    // Explicit coverage makes the reported zero a measured amount.
+    agentItems[0].cost_unpriced_requests = 0;
     await (el as any).loadAgents();
     await el.updateComplete;
     expect(estimate()?.textContent?.trim()).to.equal('$0.00');

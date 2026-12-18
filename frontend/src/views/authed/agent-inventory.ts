@@ -372,6 +372,8 @@ export class AgentInventory extends AgentCollection<AgentRow> {
     const usage = a?.is_shared || a?.usage_computed === false ? undefined : a;
     const spend = agentSpendOf(usage, this.can('view_cost'));
     const cost = spendWords(spend, formatUsd, formatUsdExact);
+    const uncertain =
+      spend.kind === 'amount' && spend.value === 0 && spend.unpriced === null;
     const groups = (this.directory?.totals as unknown as Options)?.groups;
     const active = r.connections.filter((key) => key.state === 'active');
     const linked = active[0];
@@ -418,6 +420,11 @@ export class AgentInventory extends AgentCollection<AgentRow> {
           : nothing
       }
       ${this.filters.group ? html`<small>${agentKindLabel(r.agent_kind)} · ${groups?.[r.agent_kind] ?? ''}</small>` : nothing}`,
+      compactSummary: uncertain
+        ? html`<span style="display: block; white-space: normal"
+            >${cost.text}</span
+          >`
+        : nothing,
       facts: [
         busy
           ? statusChip('pending')
@@ -427,8 +434,8 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         ${r.device || 'Unknown device'}`,
         when(r.seen),
         a
-          ? html`<span title=${cost.title}
-              >${cost.text}${spend.kind === 'amount' ? ' est.' : ''}</span
+          ? html`<span title=${cost.title} style="white-space: normal"
+              >${cost.text}${spend.kind === 'amount' && !uncertain ? ' est.' : ''}</span
             >`
           : '—',
       ],

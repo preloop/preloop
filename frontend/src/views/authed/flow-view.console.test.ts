@@ -113,6 +113,13 @@ function stubApi(api: Api = {}) {
         return api.create!(init);
       if (path === '/api/v1/flows/flow-1' && init?.method === 'PUT')
         return api.save!(init);
+      if (path === '/api/v1/flows/flow-2')
+        return json({
+          ...FLOW,
+          id: 'flow-2',
+          name: 'Another flow',
+          account_id: 'a',
+        });
       if (path === '/api/v1/flows/flow-1') {
         const flow = api.flow ?? FLOW;
         return typeof flow === 'function' ? flow() : json(flow);
@@ -1175,6 +1182,63 @@ describe('FlowView flow editors', () => {
       view.remove();
     }
   });
+
+  for (const replacement of ['flow', 'login']) {
+    it(`does not transfer a pending draft to another ${replacement}`, async () => {
+      fetch = stubApi({ flow: { ...FLOW, account_id: 'a' } });
+      const publish = async () => {
+        const { permissions } = await getUserProfile();
+        const cache = new ConsoleReadCache({
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          scope: 's',
+          accessRevision: '1',
+        });
+        setConsoleSession({ enabled: true, permissions: permissions!, cache });
+        return cache;
+      };
+      const cache = await publish();
+      try {
+        const view = await mount('?edit=true');
+        const original = await classicForm(view);
+        change(original, '[data-field=name]', 'Pending change');
+        let finish!: (cache: ConsoleReadCache) => void;
+        cache.permissionCheck = new Promise((resolve) => (finish = resolve));
+        setConsoleSession(null);
+        invalidateUserProfileCache();
+        await view.updateComplete;
+        expect(view.inert).true;
+        expect(original.checkVisibility({ visibilityProperty: true })).false;
+        if (replacement === 'flow') {
+          view.onBeforeEnter({
+            params: { flowId: 'flow-2' },
+            search: '?edit=true',
+          });
+          await view.updateComplete;
+          expect(q(view, 'preloop-flow-form')).null;
+          expect(
+            fetch
+              .getCalls()
+              .some(({ args }) => String(args[0]).endsWith('/flows/flow-2'))
+          ).false;
+        } else localStorage.setItem('accessToken', 'other-reader');
+        finish(await publish());
+        await waitUntil(() => !view.inert && !original.isConnected);
+        const next = await classicForm(view);
+        expect(next.flow.name).to.equal(
+          replacement === 'flow' ? 'Another flow' : FLOW.name
+        );
+        expect(
+          fetch
+            .getCalls()
+            .every(({ args }) => (args[1]?.method ?? 'GET') === 'GET')
+        ).true;
+      } finally {
+        setConsoleSession(null);
+      }
+    });
+  }
 
   it('unmounts the Classic editor when it loses access to the flow', async () => {
     setNewConsoleForTest(false);
