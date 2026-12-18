@@ -80794,6 +80794,10 @@ components:
         has_shared:
           type: boolean
           title: Has Shared
+        has_unavailable_runs:
+          type: boolean
+          title: Has Unavailable Runs
+          default: false
         latest_status:
           anyOf:
           - type: string
@@ -80865,9 +80869,10 @@ components:
           - $ref: '#/components/schemas/FlowLastRun'
           - type: 'null'
         total_runs:
-          type: integer
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Total Runs
-          default: 0
       type: object
       required:
       - id

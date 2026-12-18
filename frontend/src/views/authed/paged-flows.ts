@@ -124,7 +124,7 @@ function project(summary: FlowSummary, usage: boolean): FlowListItem {
             end_time: last.end_time,
           },
         }
-      : undefined,
+      : stats,
   });
 }
 

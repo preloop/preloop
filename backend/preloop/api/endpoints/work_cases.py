@@ -990,7 +990,7 @@ def read_run_case(
         )
         for item in evidence
     )
-    may_execute = _may(db, current_user, "execute_flows")
+    may_execute = work_selection.holds_permission(db, current_user, "execute_flows")
     return RunCase(
         id=str(execution.id),
         status=str(execution.status),

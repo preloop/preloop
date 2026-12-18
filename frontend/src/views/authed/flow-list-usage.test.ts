@@ -1,3 +1,4 @@
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import {
@@ -19,7 +20,7 @@ import {
   resetConsolePreferencesForTest,
   setConsoleFramesAvailable,
 } from '../../utils/console-preferences';
-import { type FlowsView } from './flows-view';
+import { sortFlowListRows, type FlowsView } from './flows-view';
 import './flows-view';
 
 type Frame = 'Classic' | 'unset' | 'off' | 'New';
@@ -37,10 +38,13 @@ function summary(stats: object) {
   };
 }
 
-function reply(data: unknown, status = 200): Response {
+function reply(data: unknown, status = 200, total = 1): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'X-Total-Count': '1', 'Content-Type': 'application/json' },
+    headers: {
+      'X-Total-Count': String(total),
+      'Content-Type': 'application/json',
+    },
   });
 }
 
@@ -51,6 +55,8 @@ describe('Flow list usage', () => {
   let page: (url: URL) => Promise<Response>;
   let reads: string[][];
   let choice: boolean | null | undefined;
+  let active: Response | undefined;
+  let total: number;
 
   beforeEach(() => {
     original = location.href;
@@ -59,6 +65,8 @@ describe('Flow list usage', () => {
     localStorage.setItem('preloop.console.flows.group', 'none');
     permissions = granted;
     reads = [];
+    active = undefined;
+    total = 1;
     page = async () => reply([summary({ cost: 1.25, token_usage: usage })]);
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -70,8 +78,10 @@ describe('Flow list usage', () => {
           : reply({ new_console: choice, revision: '1', scope: 'example' });
       if (url.pathname.endsWith('/auth/users/me'))
         return reply({ id: 'member', account_id: 'account', permissions });
+      if (url.pathname.endsWith('/flows/executions') && active)
+        return active.clone();
+      if (url.searchParams.get('limit') === '0') return reply([], 200, total);
       if (url.pathname.endsWith('/flows/summary')) {
-        if (url.searchParams.get('limit') === '0') return reply([]);
         reads.push(url.searchParams.getAll('sort'));
         return page(url);
       }
@@ -124,6 +134,157 @@ describe('Flow list usage', () => {
   }
 
   for (const frame of ['Classic', 'New'] as const) {
+    it(`${frame} clears an independently refused in-flight link`, async () => {
+      await loadShoelaceTokens();
+      const view = await mount(frame);
+      await waitUntil(() => view.rows.length === 1);
+      await nextFrame();
+      active = reply([
+        {
+          id: 'active-run',
+          flow_id: 'flow-1',
+          start_time: new Date().toISOString(),
+          flow_name: 'Example',
+          status: 'RUNNING',
+        },
+      ]);
+      await view.refreshExecutions();
+      const link = () =>
+        view.shadowRoot!.querySelector('a[href*="active-run"]');
+      await waitUntil(() => !!link());
+      await nextFrame();
+      active = reply({}, 503);
+      await view.refreshExecutions();
+      await view.updateComplete;
+      expect(link()).to.exist;
+      active = reply({}, 403);
+      await view.refreshExecutions();
+      await view.updateComplete;
+      expect(!!link()).to.be.false;
+      expect(view.rows[0].name).to.equal('Example');
+    });
+
+    it(`${frame} ignores stale samples when the summary withholds history`, async () => {
+      total = 2;
+      page = async () =>
+        reply(
+          [
+            {
+              ...summary({}),
+              execution_stats: null,
+              trigger_event_source: null,
+            },
+            {
+              ...summary({ runs: 0, failed: 0, total_execs: 0 }),
+              id: 'flow-2',
+              name: 'Idle',
+            },
+          ],
+          200,
+          total
+        );
+      const view = await mount(frame);
+      await waitUntil(() => view.rows.length === 2);
+      view['executions'] = [
+        {
+          id: 'old-run',
+          flow_id: 'flow-1',
+          start_time: new Date().toISOString(),
+          status: 'FAILED',
+        },
+      ];
+      view['activeExecutions'] = [
+        {
+          id: 'hidden-active',
+          flow_id: 'flow-1',
+          start_time: new Date().toISOString(),
+          status: 'RUNNING',
+        },
+      ];
+      await view.updateComplete;
+      await nextFrame();
+      expect(!!view.shadowRoot!.querySelector('a[href*="hidden-active"]')).to.be
+        .false;
+      const root =
+        view.shadowRoot!.querySelector('flow-windowed-list')?.shadowRoot ??
+        view.shadowRoot!;
+      const hidden = view.rows.find((row) => row.id === 'flow-1')!;
+      expect(hidden.lastRun).to.equal(null);
+      expect(hidden.runs).to.equal(null);
+      expect(hidden.failed).to.equal(null);
+      for (const order of ['asc', 'desc'] as const) {
+        expect(sortFlowListRows(view.rows, 'runs', order)[0].id).to.equal(
+          'flow-2'
+        );
+      }
+      expect(hidden.status).to.equal('enabled');
+      expect(root.textContent).to.include('Last run unavailable');
+      expect(root.querySelector('a[href*="old-run"]')).to.equal(null);
+      expect(view.rows.find((row) => row.id === 'flow-2')!.runs).to.equal(0);
+    });
+
+    it(`${frame} ignores an older active page after a refusal`, async () => {
+      const view = await mount(frame);
+      await waitUntil(() => view.rows.length === 1);
+      await nextFrame();
+      // Return the headers so the next GET is independent. Delay only the
+      // body of the older response until the newer refusal has been handled.
+      let finish!: () => void;
+      active = new Response(
+        new ReadableStream({
+          start(controller) {
+            finish = () => {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  JSON.stringify([
+                    {
+                      id: 'old-active',
+                      flow_id: 'flow-1',
+                      status: 'RUNNING',
+                      start_time: new Date().toISOString(),
+                    },
+                  ])
+                )
+              );
+              controller.close();
+            };
+          },
+        })
+      );
+      const pending = view.refreshExecutions();
+      await nextFrame();
+      active = reply({}, 403);
+      try {
+        await view.refreshExecutions();
+      } finally {
+        finish();
+      }
+      await pending;
+      await view.updateComplete;
+      expect(view['activeExecutions']).to.be.empty;
+      expect(!!view.shadowRoot!.querySelector('a[href*="old-active"]')).to.be
+        .false;
+    });
+
+    it(`${frame} keeps an empty foreign projection out of Draft`, async () => {
+      page = async () =>
+        reply([
+          {
+            ...summary({ runs: 0, failed: 0, total_execs: 0 }),
+            account_id: 'other',
+            trigger_event_source: null,
+          },
+        ]);
+      const view = await mount(frame);
+      await waitUntil(() => view.rows.length === 1);
+      expect(view.rows[0]).to.include({
+        runs: null,
+        failed: null,
+        lastRun: null,
+        status: 'enabled',
+      });
+    });
+
     it(`${frame} preserves missing fields, withheld usage and approved zero`, async () => {
       permissions = null;
       page = async () =>
@@ -207,6 +368,31 @@ describe('Flow list usage', () => {
       expect(view.rows[0].tokenUsage).to.deep.equal(usage);
     });
   }
+
+  it('keeps the Classic sample fallback only for legacy omissions', async () => {
+    localStorage.setItem('preloop.flows.view_mode', 'cards');
+    page = async () =>
+      reply([
+        { id: 'flow-1', name: 'Private', execution_stats: null },
+        { id: 'flow-2', name: 'Legacy' },
+      ]);
+    const view = await mount('Classic');
+    await waitUntil(() => view.rows.length === 2);
+    view['executions'] = ['flow-1', 'flow-2'].map((flow_id) => ({
+      id: 'sample-' + flow_id,
+      flow_id,
+      start_time: new Date().toISOString(),
+      status: 'FAILED',
+    }));
+    await view.updateComplete;
+    expect(view.rows[0].lastRun).to.equal(null);
+    expect(view.rows[1].lastRun?.id).to.equal('sample-flow-2');
+    expect(view.shadowRoot!.textContent).to.include('Last run unavailable');
+    expect(view.shadowRoot!.querySelector('a[href*="sample-flow-1"]')).to.equal(
+      null
+    );
+    expect(view.shadowRoot!.querySelector('a[href*="sample-flow-2"]')).to.exist;
+  });
 
   it('restores only counts from a Classic snapshot predating usage checks', async () => {
     const scope = await getConsoleSnapshotScope(['view_flows']);
