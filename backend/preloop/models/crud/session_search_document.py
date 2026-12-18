@@ -73,6 +73,7 @@ from ..models.session_search_document import (
 )
 from .base import CRUDBase
 from .gateway_usage_search_document import _CHARGE_LINE
+from .session_supervision import _owned_sessions
 from preloop.models.crud.flow_visibility import ordinary_session_id
 
 #: Text search configuration. This has to be the configuration the corpus is
@@ -274,6 +275,7 @@ class SessionSearchFilters:
 
     session_ids: Optional[List[Any]] = None
     session_principals: Optional[List[tuple[str, str]]] = None
+    owner_user_id: UUID | None = None
     session_source_types: Optional[List[str]] = None
     session_source_type: Optional[str] = None
     session_status: Optional[str] = None
@@ -1939,6 +1941,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         account_id: Any,
         probes: Sequence[ProbeChunk],
         exclude_session_id: Any,
+        owner_user_id: UUID | None = None,
         neighbours_per_probe: int = SIMILAR_NEIGHBOURS_PER_PROBE,
         min_similarity: float = MIN_SIMILAR_SIMILARITY,
         start_date: Optional[datetime] = None,
@@ -1974,6 +1977,12 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         floor = float(min_similarity)
 
         scope_conditions = search_document_conditions(db, account_id)
+        if owner_user_id is not None:
+            scope_conditions.append(
+                SessionSearchDocument.runtime_session_id.in_(
+                    _owned_sessions(str(account_id), owner_user_id)
+                )
+            )
         branches = []
         for probe in usable:
             distance = SessionSearchDocument.embedding.cosine_distance(

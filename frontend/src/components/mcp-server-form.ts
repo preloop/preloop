@@ -1321,13 +1321,40 @@ export class MCPServerForm extends LitElement {
       tool_prefix: prefix || null,
     };
 
+    const urlChanged = target && target.url !== serverData.url;
+    const transportChanged =
+      target && (target.transport || 'http-streaming') !== serverData.transport;
+    const destinationChanged =
+      target &&
+      (target.auth_type !== serverData.auth_type ||
+        urlChanged ||
+        transportChanged);
+    const configChanged =
+      target &&
+      ['issuer', 'client_id', 'scope', 'scopes', 'key_name'].some(
+        (key) =>
+          JSON.stringify(target.auth_config?.[key]) !==
+          JSON.stringify(authConfigObj?.[key])
+      );
+
     const settingsMatch = (saved: Partial<MCPServer> | undefined) => {
+      // Compare the submitted mode. A switch to shared OAuth is deferred
+      // until sign-in, so that edit alone does not rotate the revision.
+      const rotates =
+        headerChanged ||
+        destinationChanged ||
+        (authConfigObj !== null && configChanged) ||
+        (target?.connection_mode || 'shared') !== serverData.connection_mode;
       const confirmed =
         !!saved?.id &&
         (!target || saved.id === target.id) &&
         !saved.read_only &&
         !saved.is_shared &&
-        (!target?.grant_revision || !!saved.grant_revision) &&
+        (!target?.grant_revision ||
+          (!!saved.grant_revision &&
+            (!rotates || saved.grant_revision !== target.grant_revision) &&
+            (!urlChanged || saved.url === serverData.url) &&
+            (!transportChanged || saved.transport === serverData.transport))) &&
         ((!target?.grant_revision && saved.auth_type === undefined) ||
           saved.auth_type === serverData.auth_type) &&
         ((!target?.grant_revision && saved.connection_mode === undefined) ||
@@ -1336,9 +1363,7 @@ export class MCPServerForm extends LitElement {
           (saved.auth_type === serverData.auth_type &&
             saved.connection_mode === serverData.connection_mode &&
             saved.agent_key_header === header &&
-            !!saved.grant_revision &&
-            (!headerChanged ||
-              saved.grant_revision !== target?.grant_revision)));
+            !!saved.grant_revision));
       // A successful write can return an incompatible receipt. Never submit it twice.
       if (!confirmed) this.unverifiedSave = true;
       return confirmed;
@@ -1352,22 +1377,11 @@ export class MCPServerForm extends LitElement {
         const reset =
           server.connection_mode === 'per_member' &&
           (server.status === 'disabled' ||
-            server.auth_type !== this.authType ||
-            server.url !== this.serverUrl ||
-            (server.transport || 'http-streaming') !== this.transport ||
-            [
-              'issuer',
-              'client_id',
-              'client_secret',
-              'scope',
-              'scopes',
-              'key_name',
-            ].some(
-              (key) =>
-                JSON.stringify(server.auth_config?.[key]) !==
-                JSON.stringify(authConfigObj?.[key])
-            ));
-        const switchWithOAuth =
+            destinationChanged ||
+            configChanged ||
+            JSON.stringify(server.auth_config?.client_secret) !==
+              JSON.stringify(authConfigObj?.client_secret));
+        switchWithOAuth =
           this.server.connection_mode === 'per_member' &&
           this.connectionMode === 'shared' &&
           this.authType === 'oauth';

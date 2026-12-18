@@ -29,6 +29,7 @@ from preloop.api.endpoints import console_rules
 from preloop.api.heavy_routes import heavy_route
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_api_usage
+from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud.report_visibility import report_scope
 from preloop.models.db.session import get_db_session
 from preloop.schemas.cost_analytics import (
@@ -446,9 +447,65 @@ def _cached_cost_summary(
     # Normalization supplies a lower bound even for an omitted start date.
     assert restricted_start is not None and restricted_end is not None
     start, end = restricted_start, restricted_end
-    named = projection in ("sections", "attribution") or (
-        projection == "full" and include_breakdown
-    )
+    # Attribution has no reader-independent portion. Resolve names against
+    # current ownership and ordinary work before grouping the ledger.
+    if projection == "attribution":
+        rows = crud_api_usage.get_cost_attribution(
+            db,
+            account_id=str(account.id),
+            start_date=start,
+            end_date=end,
+            runtime_principal_id=runtime_principal_id,
+            exclude_retries=exclude_retries,
+            session_scope=session_scope,
+        )
+        return CostSections(
+            period_start=start,
+            period_end=end,
+            total_sessions=None,
+            attribution=[
+                CostAttribution(**row, token_usage=GatewayTokenUsage.from_row(row))
+                for row in rows
+            ],
+        )
+
+    def for_reader(aggregate: CostResult) -> CostResult:
+        """Attach current links only to this reader's copy of the aggregate."""
+        result = aggregate.model_copy(deep=True)
+        if not isinstance(result, CostSections):
+            return result
+        selected = _cost_breakdowns(projection, include_breakdown, breakdown)
+        linked = selected & {"sessions", "tools"}
+        if linked:
+            page = ModelGatewayUsageService(db).get_account_breakdowns(
+                account=account,
+                start_date=result.period_start,
+                end_date=result.period_end,
+                runtime_principal_id=runtime_principal_id,
+                include_breakdown=True,
+                breakdowns=linked,
+                session_limit=session_limit,
+                session_offset=session_offset,
+                session_scope=session_scope,
+            )
+            result.usage_by_session = page["usage_by_session"]
+            result.total_sessions = page["total_sessions"]
+            result.usage_by_tool = page["usage_by_tool"]
+        if "imported" in selected and result.imported_usage:
+            result.imported_usage.usage_by_conversation = [
+                ImportedUsageByConversation(**row)
+                for row in crud_api_usage.get_imported_usage_by_conversation(
+                    db,
+                    account_id=str(account.id),
+                    start_date=result.period_start,
+                    end_date=result.period_end,
+                    runtime_principal_id=runtime_principal_id,
+                    session_scope=session_scope,
+                )
+            ]
+        return result
+
+    named = projection == "sections" or (projection == "full" and include_breakdown)
     key = (
         str(account.id),
         json.dumps(account.meta_data or {}, sort_keys=True),
@@ -461,7 +518,7 @@ def _cached_cost_summary(
         session_limit,
         session_offset,
         projection,
-        "ordinary-links-v1",
+        "session-links-v2",
         report_scope(db, account.id) if named else (),
     )
     ttl = summary_cache_ttl(end)
@@ -760,6 +817,9 @@ def get_spend_groups(
     window = _spend_window(db, account, range_, month)
     return work_cost.list_groups(
         db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=dimension == "agent"
+        ),
         account_id=str(account.id),
         dimension=dimension,
         window=window,
@@ -788,6 +848,9 @@ def count_spend_groups(
     window = _spend_window(db, account, range_, month)
     return work_cost.count_groups(
         db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=dimension == "agent"
+        ),
         account_id=str(account.id),
         dimension=dimension,
         window=window,
@@ -817,6 +880,9 @@ def get_spend_work(
     window = _spend_window(db, account, range_, month)
     return work_cost.list_work(
         db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=True
+        ),
         account_id=str(account.id),
         dimension=dimension,
         key=key,

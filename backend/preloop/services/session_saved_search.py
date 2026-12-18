@@ -255,8 +255,9 @@ def run_saved_search(
     db: Session,
     *,
     account_id: Any,
-    caller_user_id: Any,
-    saved: models.SessionSavedSearch,
+    actor: session_search_audit.SearchActor,
+    withhold_gateway_cost: bool,
+    saved: SessionSavedSearch,
     paging: SessionSavedSearchRunRequest,
     provider: Optional[EmbeddingProvider] = None,
     now: Optional[datetime] = None,
@@ -300,19 +301,30 @@ def run_saved_search(
         from preloop.services.member_scope import narrow_search_filters
 
         narrow_search_filters(request.filters, visible_principals)
-    with crud_session_saved_search.run_reader(db) as reader:
-        response = session_search.search_sessions(
-            reader,
-            account_id=account_id,
-            request=request,
-            provider=provider,
-            now=now,
-        )
-    # The run is recorded whatever came back. An empty or degraded answer is
-    # still somebody asking the question, which is what these counters are
-    # for.
-    crud_session_saved_search.record_run(db, saved=saved, now=now)
-    read = to_read(saved, caller_user_id=caller_user_id)
+
+    read: SessionSavedSearchRead
+
+    def run() -> SessionSearchResponse:
+        """Snapshot even empty or degraded runs before the audit commits."""
+        nonlocal read
+        with crud_session_saved_search.run_reader(db) as reader:
+            found = session_search.search_sessions(
+                reader,
+                account_id=account_id,
+                request=request,
+                owner_user_id=actor.user_id if visible_principals is not None else None,
+                withhold_gateway_cost=withhold_gateway_cost,
+                provider=provider,
+                now=now,
+            )
+        crud_session_saved_search.record_run(db, saved=saved, now=now)
+        read = to_read(saved, caller_user_id=actor.user_id)
+        crud_session_saved_search.commit(db)
+        return found
+
+    response = session_search_audit.audited_search(
+        db, account_id=account_id, request=request, actor=actor, run=run
+    )
     return SessionSavedSearchRunResponse(
         saved_search=read,
         unresolved_filters=unresolved,

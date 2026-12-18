@@ -41,6 +41,7 @@ from .api_usage import (
 )
 from .base import CRUDBase
 from .name_search import NameSearch
+from .session_supervision import _owned_sessions
 
 ApiUsage = models.ApiUsage
 Flow = models.Flow
@@ -1549,6 +1550,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         session_ids: Optional[list[str]] = None,
         prompt_since: Optional[datetime] = None,
         include_opening_prompts: bool = True,
+        owner_user_id: uuid.UUID | None = None,
         usage_start_date: Optional[datetime] = None,
         usage_end_date: Optional[datetime] = None,
         workspace_id: Optional[str] = None,
@@ -1587,6 +1589,12 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             self.model.account_id == account_id,
             ordinary_session_id(self.model.id, account_id),
         )
+        if owner_user_id is not None:
+            # Source ownership wins over a conflicting principal before a
+            # prompt lookup, count or page can include that session.
+            session_query = session_query.filter(
+                self.model.id.in_(_owned_sessions(account_id, owner_user_id))
+            )
         if session_ids is not None:
             session_query = session_query.filter(self.model.id.in_(session_ids))
 
@@ -1655,6 +1663,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         use_model_page = (
             limit != 0
             and workspace_id is None
+            and owner_user_id is None
             and sort == "last_activity"
             and bool(ai_model_id)
             and self._model_page_is_bounded(

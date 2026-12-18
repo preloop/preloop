@@ -1,5 +1,7 @@
 """Session selection combines cheap identity reads with ranked content search."""
 
+from uuid import UUID
+
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -27,6 +29,7 @@ def _content_page(
     query: str,
     filters: SessionSearchFilters,
     withhold_gateway_cost: bool,
+    owner_user_id: str | None,
     limit: int,
     offset: int,
 ) -> SessionSearchResponse:
@@ -50,6 +53,7 @@ def _content_page(
                     db,
                     account_id=account.id,
                     request=request,
+                    owner_user_id=UUID(owner_user_id) if owner_user_id else None,
                     withhold_gateway_cost=withhold_gateway_cost,
                 )
 
@@ -175,7 +179,7 @@ def find_sessions(
                 account=account,
                 actor=actor,
                 query=query,
-                owner_user_id=owner,
+                owner_user_id=owner_user_id,
                 limit=payload.limit,
                 offset=payload.offset,
                 withhold_gateway_cost=withhold_gateway_cost,
@@ -251,7 +255,7 @@ def find_sessions(
     page.related_sessions, page.related_truncated = explorer.session_family(
         account=account,
         items=page.items,
-        owner_user_id=owner,
+        owner_user_id=UUID(owner_user_id) if owner_user_id else None,
         start_date=page.period_start,
         end_date=page.period_end,
     )

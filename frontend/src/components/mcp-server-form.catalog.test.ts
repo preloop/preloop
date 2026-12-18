@@ -452,6 +452,81 @@ describe('MCPServerForm catalog', () => {
     expect(el['errorMessage']).to.equal('');
   });
 
+  for (const guided of [false, true]) {
+    for (const stale of [false, true]) {
+      it(`${stale ? 'rejects a stale' : 'accepts a fresh'} mode receipt without replay in the ${guided ? 'guided' : 'classic'} form`, async () => {
+        const server = { ...oauthServer, connection_mode: 'shared' };
+        const el = guided
+          ? await fixture<MCPServerForm>(
+              html`<connect-server
+                .canManageDiscovery=${true}
+                .server=${server}
+              ></connect-server>`
+            )
+          : await edit(server);
+        Object.assign(el, {
+          step: 2,
+          connectionMode: 'per_member',
+          impact: { can_manage: true, revision: 'inventory', sets: [] },
+        });
+        const update = fetchStub.withArgs(
+          '/api/v1/mcp-servers/reports/reviewed' +
+            (guided ? '?impact_revision=inventory' : '')
+        );
+        update.resolves(
+          Response.json({
+            ...oauthServer,
+            grant_revision: stale ? oauthServer.grant_revision : 'next',
+          })
+        );
+        const saved = sinon.spy();
+        el.addEventListener(
+          guided ? 'inventory-change' : 'server-updated',
+          saved
+        );
+        const saving = el.handleSave();
+        await answerConfirmDialog(true);
+        await saving;
+        expect(JSON.parse(update.firstCall.args[1].body)).to.include({
+          expected_grant_revision: 'reviewed',
+          expected_connection_review: 'a'.repeat(64),
+          connection_mode: 'per_member',
+        });
+        expect(saved.callCount).to.equal(stale ? 0 : 1);
+        if (stale) {
+          expect(el['errorMessage']).to.include('Refresh');
+          expect(el['connectionMode']).to.equal('per_member');
+          await el.handleSave();
+        } else {
+          expect(el['errorMessage']).to.equal('');
+        }
+        expect(update.calledOnce).to.be.true;
+        expect(requests.every((r) => r.method === 'GET')).to.be.true;
+      });
+    }
+  }
+
+  for (const change of ['method', 'scope', 'destination', 'transport']) {
+    it(`requires a new revision for a changed ${change}`, async () => {
+      const el = await edit(change === 'method' ? { auth_type: 'bearer' } : {});
+      el['authType'] = 'oauth';
+      if (change === 'scope') el['oauthScope'] = 'read write';
+      if (change === 'destination') el['serverUrl'] = 'https://example.com/new';
+      if (change === 'transport') el['transport'] = 'sse';
+      const update = fetchStub.withArgs('/api/v1/mcp-servers/reports/reviewed');
+      update.callsFake(async (_, init) =>
+        Response.json({ ...oauthServer, ...JSON.parse(init.body) })
+      );
+      const saving = el.handleSave(true);
+      await answerConfirmDialog(true);
+      await saving;
+      expect(el['errorMessage']).to.include('Refresh');
+      await el.handleSave();
+      expect(update.calledOnce).to.be.true;
+      expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    });
+  }
+
   it('binds both guided reviews before a deferred switch and retries only sign-in', async () => {
     const el = await fixture<MCPServerForm>(
       html`<connect-server
@@ -632,12 +707,19 @@ describe('MCPServerForm catalog', () => {
           .querySelector('confirm-dialog')
           ?.shadowRoot?.querySelector('sl-dialog[open]')
     );
+    const closed = oneEvent(
+      document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelector('sl-dialog')!,
+      'sl-after-hide'
+    );
     el['agentKeyHeader'] = 'X-Changed';
     expect(await answerConfirmDialog(true)).to.include(
       'Reset individual connections'
     );
     await saving;
     expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    await closed;
     const valid = el.handleSave();
     await answerConfirmDialog(true);
     await valid;
