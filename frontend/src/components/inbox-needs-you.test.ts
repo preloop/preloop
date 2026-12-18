@@ -316,6 +316,116 @@ describe('Needs you and the Inbox badge', () => {
     expect(el.shadowRoot!.querySelectorAll('article.notice')).to.have.length(1);
   });
 
+  for (const width of [320, 390])
+    it(`keeps the late queue count and scroll boundary clear at ${width}`, async () => {
+      await setViewport({ width, height: 844 });
+      await loadShoelaceTokens();
+      const counts = {
+        waiting: 3,
+        by_kind: { limits: 1, approvals: 1, failures: 1 },
+      };
+      const page = Promise.withResolvers<Response>();
+      (window.fetch as sinon.SinonStub).callsFake((input) =>
+        String(input).includes('/inbox/count')
+          ? Promise.resolve(json(counts))
+          : page.promise
+      );
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you
+          style="width:calc(100vw - 2rem);font:14px system-ui"
+        ></inbox-needs-you>`
+      );
+      await waitUntil(() => badge === 3);
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      const height = el.getBoundingClientRect().height;
+      const header = root
+        .querySelector('header')!
+        .getBoundingClientRect().height;
+      el.holdPlace();
+      page.resolve(
+        json({
+          items: [
+            {
+              ...row(1),
+              id: 'limit:price:example-model',
+              kind: 'limits',
+              title: 'Small model needs a price',
+              evidence: { price_gap: true, requests: 34 },
+            },
+            {
+              ...row(2),
+              id: 'approval:r1',
+              kind: 'approvals',
+              title: 'Review worker asks to publish a change',
+              deadline: new Date(Date.now() + 360000).toISOString(),
+              evidence: {
+                request_id: 'r1',
+                status: 'pending',
+                agent: 'Review worker',
+                tool: 'publish_change',
+                server: 'Example tools',
+                rule: 'Review before publication',
+                can_approve: true,
+                arguments_complete: true,
+                arguments: {
+                  project: 'Example project '.repeat(10),
+                  revision: 42,
+                },
+              },
+            },
+            row(3),
+          ],
+          next_cursor: null,
+        })
+      );
+      await waitUntil(() => root.querySelector('button.full'));
+      const body = root.querySelector<HTMLElement>('.kept-body')!;
+      const count = root.querySelector<HTMLElement>('.count')!;
+      const full = root.querySelector<HTMLButtonElement>('button.full')!;
+      const all = root.querySelector<HTMLAnchorElement>('header a')!;
+      const explanation = root
+        .querySelector('inbox-decision')!
+        .shadowRoot!.querySelector('.consequence')!;
+      expect(explanation.textContent).to.include('Example project '.repeat(10));
+      expect(label(el)).to.equal('3 waiting');
+      expect(count.scrollWidth).to.equal(count.clientWidth);
+      expect(all.getAttribute('href')).to.equal('/console/inbox');
+      expect(all.getBoundingClientRect().right).to.be.at.most(
+        el.getBoundingClientRect().right
+      );
+      expect(full.getBoundingClientRect().right).to.be.at.most(
+        all.getBoundingClientRect().left
+      );
+      expect(
+        root.querySelector('header')!.getBoundingClientRect().height
+      ).to.equal(header);
+      expect(el.getBoundingClientRect().height).to.equal(height);
+      expect(body.tabIndex).to.equal(0);
+      const cue = root.querySelector<HTMLElement>('.scroll-cue')!;
+      expect(!!cue).to.equal(true);
+      expect(cue.getBoundingClientRect().height).to.be.at.least(
+        parseFloat(getComputedStyle(explanation).fontSize)
+      );
+      expect(cue.getBoundingClientRect().top).to.be.at.least(
+        body.getBoundingClientRect().bottom
+      );
+      expect(getComputedStyle(cue).visibility).to.equal('visible');
+      body.focus();
+      body.scrollTop = body.scrollHeight;
+      await waitUntil(() => getComputedStyle(cue).visibility === 'hidden');
+      expect(root.activeElement === body).to.equal(true);
+      body.scrollTop = 0;
+      await waitUntil(() => getComputedStyle(cue).visibility === 'visible');
+      expect(el.getBoundingClientRect().height).to.equal(height);
+      full.click();
+      await waitUntil(
+        () => root.activeElement === root.querySelector('article')
+      );
+      expect(root.querySelector('.scroll-cue')).to.equal(null);
+      expect(root.querySelectorAll('article[data-id]')).to.have.length(3);
+    });
+
   for (const width of [358, 680, 1100])
     it(`reserves three discovery rows at their arrived height at ${width} px`, async () => {
       const discovery = (i: number): InboxRow =>
