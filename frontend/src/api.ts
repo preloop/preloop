@@ -7669,11 +7669,13 @@ export async function sendCommandToExecution(
 }
 
 export async function recoverNativeReview(
-  executionId: string
-): Promise<{ id: string }> {
+  executionId: string,
+  signal: AbortSignal,
+  isCurrent: () => boolean
+): Promise<{ id: string; flow_id: string }> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/recover-native-review`,
-    { method: 'POST' }
+    { method: 'POST', signal, retryAuth: false, isCurrent }
   );
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
