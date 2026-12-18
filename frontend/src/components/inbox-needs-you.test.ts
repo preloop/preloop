@@ -46,6 +46,11 @@ function json(body: unknown): Response {
 }
 
 describe('Needs you and the Inbox badge', () => {
+  const initialViewport = {
+    width: window.innerWidth,
+    height: window.innerHeight,
+  };
+  const bodyMargin = document.body.style.margin;
   let badge: number | undefined;
   const onBadge = (event: Event) => {
     badge = (event as CustomEvent<number>).detail;
@@ -78,12 +83,18 @@ describe('Needs you and the Inbox badge', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     window.removeEventListener(INBOX_COUNT_EVENT, onBadge);
     setConsoleSession(null);
     resetInboxCountForTest();
     sinon.restore();
     localStorage.clear();
+    document.body.style.margin = bodyMargin;
+    if (
+      window.innerWidth !== initialViewport.width ||
+      window.innerHeight !== initialViewport.height
+    )
+      await setViewport(initialViewport);
   });
 
   const label = (el: InboxNeedsYou) =>
@@ -426,6 +437,30 @@ describe('Needs you and the Inbox badge', () => {
       expect(root.querySelectorAll('article[data-id]')).to.have.length(3);
     });
 
+  const reserveDiscoveries = async (width: number, waiting: number) => {
+    // The viewport sizes the targets and the container positions them.
+    // A wide host in the previous phone viewport still gets 44px targets.
+    await setViewport({ width, height: 844 });
+    await loadShoelaceTokens();
+    document.body.style.margin = '0';
+    const counts = { waiting, by_kind: { discoveries: waiting } };
+    (window.fetch as sinon.SinonStub).callsFake(async () => json(counts));
+    await readInboxCounts({});
+    const page = Promise.withResolvers<Response>();
+    (window.fetch as sinon.SinonStub).callsFake((input) =>
+      String(input).includes('/inbox/count')
+        ? Promise.resolve(json(counts))
+        : page.promise
+    );
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await el.updateComplete;
+    expect(window.innerWidth).to.equal(width);
+    expect(el.getBoundingClientRect().width).to.equal(width);
+    return { el, page };
+  };
+
   for (const width of [358, 680, 1100])
     it(`reserves three discovery rows at their arrived height at ${width} px`, async () => {
       const discovery = (i: number): InboxRow =>
@@ -450,23 +485,10 @@ describe('Needs you and the Inbox badge', () => {
             last_seen_at: new Date().toISOString(),
           },
         }) as InboxRow;
-      const counts = { waiting: 3, by_kind: { discoveries: 3 } };
-      (window.fetch as sinon.SinonStub).callsFake(async () => json(counts));
-      await readInboxCounts({});
-      const page = Promise.withResolvers<Response>();
-      (window.fetch as sinon.SinonStub).callsFake((input) =>
-        String(input).includes('/inbox/count')
-          ? Promise.resolve(json(counts))
-          : page.promise
-      );
-      const el = fixtureSync<InboxNeedsYou>(
-        html`<inbox-needs-you
-          style=${`display:block;width:${width}px`}
-        ></inbox-needs-you>`
-      );
-      await el.updateComplete;
+      const { el, page } = await reserveDiscoveries(width, 3);
       const rows = () => [...el.shadowRoot!.querySelectorAll('article')];
       const reserved = rows().map((a) => a.getBoundingClientRect().height);
+      expect(reserved).to.have.length(3);
       expect(rows().every((a) => a.classList.contains('discovery'))).to.equal(
         true
       );
@@ -475,6 +497,7 @@ describe('Needs you and the Inbox badge', () => {
       );
       await waitUntil(() => label(el) === '3 waiting');
       await new Promise(requestAnimationFrame);
+      expect(el.getBoundingClientRect().width).to.equal(width);
       const arrived = rows().map((a) => a.getBoundingClientRect().height);
       expect(arrived).to.have.length(3);
       arrived.forEach((h, i) => {
@@ -486,21 +509,7 @@ describe('Needs you and the Inbox badge', () => {
 
   for (const width of [358, 680, 1100])
     it(`stacks a discovery placeholder's fact lines like one paragraph at ${width} px`, async () => {
-      const counts = { waiting: 1, by_kind: { discoveries: 1 } };
-      (window.fetch as sinon.SinonStub).callsFake(async () => json(counts));
-      await readInboxCounts({});
-      const page = Promise.withResolvers<Response>();
-      (window.fetch as sinon.SinonStub).callsFake((input) =>
-        String(input).includes('/inbox/count')
-          ? Promise.resolve(json(counts))
-          : page.promise
-      );
-      const el = fixtureSync<InboxNeedsYou>(
-        html`<inbox-needs-you
-          style=${`display:block;width:${width}px`}
-        ></inbox-needs-you>`
-      );
-      await el.updateComplete;
+      const { el, page } = await reserveDiscoveries(width, 1);
       // The facts arrive as one wrapping line of text, with no space
       // between its lines: the bars that stand for them leave none either.
       const lines = [
