@@ -203,6 +203,7 @@ from preloop.services.model_credentials import (
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 from preloop.services.runtime_session_visibility import (
+    can_search_session_content,
     gateway_metadata,
     private_session_response,
     project_session_list,
@@ -4258,6 +4259,11 @@ async def merge_account_managed_agents(
     )
 
 
+def _include_opening_prompts(db: Session, user: UserModel, query: str | None) -> bool:
+    """Keep ordinary previews, but gate both prompt matching and previews on search."""
+    return not (query or "").strip() or can_search_session_content(db, user)
+
+
 @router.get("/runtime-sessions", response_model=AccountRuntimeSessionListResponse)
 @require_permission("view_runtime_sessions")
 async def list_account_runtime_sessions(
@@ -4343,6 +4349,7 @@ async def list_account_runtime_sessions(
         listed = RuntimeSessionExplorerService(db).list_account_sessions(
             account=account,
             query=query,
+            include_opening_prompts=_include_opening_prompts(db, current_user, query),
             include_related=include_related,
             session_source_type=session_source_type,
             status=status,
@@ -4449,6 +4456,7 @@ def search_account_runtime_session_identity(
     listed = RuntimeSessionExplorerService(db).list_account_sessions(
         account=account,
         query=query,
+        include_opening_prompts=_include_opening_prompts(db, current_user, query),
         sort="title_match" if name_only else "last_activity",
         session_source_type=session_source_type,
         status=status,
