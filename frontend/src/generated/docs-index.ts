@@ -3343,6 +3343,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'What the hook does',
       'Defaults',
       'How data backfills run after the deploy',
+      'Recover hosted sessions after a mixed controller upgrade',
       'Application sessions must not idle in a transaction',
       'idleintransactionsessiontimeout as a backstop',
       'Decide when to drain the API first',
