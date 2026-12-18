@@ -546,3 +546,146 @@ def test_mode_preview_before_discovery(
         result = connections.mode_change(f.db, f.server.id, f.a)
         ids = {caller["principal_id"] for caller in result["callers"]}
         assert (f.scoped.id in ids) is affected
+
+
+def test_rebound_key_is_not_an_independent_assignment(fixture: SimpleNamespace) -> None:
+    """A managed runtime cannot retain the previous key's setup or dedicated use."""
+    f = fixture
+    uid = f.scoped.id
+    connections.assign(
+        f.db,
+        f.server,
+        agent_id=None,
+        key_id=uid,
+        mode="service",
+        user_id=None,
+        token="restricted",
+    )
+    f.db.flush()
+    grant = connections.owned(f.db, f.server, {"api_key_id": uid})
+    assert grant and connections.service_assignment_id(f.db, f.server, grant)
+    crud.crud_api_key.update(
+        f.db,
+        db_obj=f.scoped,
+        obj_in={
+            "context_data": {
+                "runtime_principal": {"type": "managed_agent", "id": str(uuid4())}
+            }
+        },
+    )
+    assert connections.service_assignment_id(f.db, f.server, grant) is None
+    assert not connections.machine_roster(
+        f.db, f.server, f.a, kind="key", principal_id=uid
+    )
+    assert refusal(f, caller(f.b, api_key_id=uid)).reason == "assignment_required"
+
+
+@pytest.mark.parametrize(
+    ("scopes", "context", "allowed"),
+    [
+        (["mcp:read"], {}, False),
+        (["mcp:write"], {"read_only_review": True}, False),
+        (["view_mcp_servers"], {}, False),
+        (["mcp:write"], {}, True),
+        ([], {}, True),
+    ],
+)
+def test_machine_eligibility_stays_consistent(
+    fixture: SimpleNamespace, scopes: list[str], context: dict[str, bool], allowed: bool
+) -> None:
+    """A read-only key cannot keep, display or acquire dedicated authority."""
+    f = fixture
+    uid = f.scoped.id
+    selector = {"api_key_id": uid}
+    worker = caller(f.b, **selector)
+
+    def assign() -> None:
+        connections.assign(
+            f.db,
+            f.server,
+            agent_id=None,
+            key_id=uid,
+            mode="service",
+            user_id=None,
+            token="restricted",
+        )
+
+    assign()
+    grant = connections.owned(f.db, f.server, selector)
+    assert grant
+    f.scoped.scopes = scopes
+    f.scoped.context_data = context
+    f.db.flush()
+    roster = connections.machine_roster(
+        f.db, f.server, f.a, kind="key", principal_id=uid
+    )
+    assert bool(roster) is allowed
+    assert bool(connections.service_assignment_id(f.db, f.server, grant)) is allowed
+    if allowed:
+        assert token(f, worker) == "restricted"
+        assign()
+    else:
+        assert refusal(f, worker).reason == "assignment_required"
+        with pytest.raises(connections.ConnectionUnavailableError):
+            assign()
+
+
+def test_service_key_held_dispatch_and_stale_rejection(
+    fixture: SimpleNamespace,
+) -> None:
+    """A header change invalidates a held call and a late 401 cannot reject its replacement."""
+    f = fixture
+    f.server.auth_type = "oauth"
+    f.server.auth_config = {}
+    f.db.flush()
+    uid = f.scoped.id
+    worker = caller(f.b, api_key_id=uid)
+
+    def assign(value: str) -> None:
+        connections.assign(
+            f.db,
+            f.server,
+            agent_id=None,
+            key_id=uid,
+            mode="service",
+            user_id=None,
+            token=value,
+        )
+
+    assign("first")
+    auth, identity, version = select_connection(f.db, f.server, worker)
+    assert auth == {"token": "first"}
+    assert identity["credential_kind"] == "key"
+    held = SimpleNamespace(
+        account_id=f.server.account_id,
+        client_config={"server_id": str(f.server.id)},
+        grant_revision=str(f.server.grant_revision),
+        identity=identity,
+        connection_version=version,
+    )
+    assert check_dispatch(f.db, held, worker)
+    crud.crud_mcp_server.update(
+        f.db, db_obj=f.server, obj_in={"agent_key_header": "X-Example"}
+    )
+    assert not check_dispatch(f.db, held, worker)
+    connections.mark_rejected(
+        f.db,
+        f.server.id,
+        UUID(identity["connection_id"]),
+        version,
+        UUID(held.grant_revision),
+    )
+    auth, current, _ = select_connection(f.db, f.server, worker)
+    assert current == identity
+    assert auth == {"api_key": "first", "key_name": "X-Example"}
+    held.grant_revision = str(f.server.grant_revision)
+    assert check_dispatch(f.db, held, worker)
+    assign("second")
+    connections.mark_rejected(
+        f.db, f.server.id, UUID(identity["connection_id"]), version
+    )
+    assert not check_dispatch(f.db, held, worker)
+    assert select_connection(f.db, f.server, worker)[0] == {
+        "api_key": "second",
+        "key_name": "X-Example",
+    }

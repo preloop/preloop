@@ -35,11 +35,23 @@ members and machines for that server.
   any dedicated credential from Preloop. Revoke reusable credentials at the
   provider too. A member’s own sign-in remains available to that member.
 
+Starting a replacement sign-in immediately removes the old assignment, even
+if you cancel at the provider. To finish an interrupted sign-in for the same
+assignment, use its retry action. A rejected dedicated key shows **Needs
+replacement**. Choose **Replace** and enter a fresh key or explicitly choose
+a dedicated account. If a save fails without a clear result, refresh and check
+the assignment before taking another action.
+
 For OAuth servers in **Each member signs in** mode, set **Agent key header**
 under **Connection mode** in the server form. The default `Authorization`
 sends `Authorization: Bearer <key>`. Enter a custom header name such as
 `X-API-Key` to send `X-API-Key: <key>`. This setting applies to all dedicated
 keys on that server. Discovery and member calls continue to use OAuth.
+Clearing the field restores the default. Changing only this header preserves
+existing grants and sign-ins in progress. Servers configured with **API key
+header** as their authentication method still use the raw key in
+`auth_config.key_name` (default `X-API-Key`), even if that name is
+`Authorization`.
 
 Anyone who can run the caller can exercise the selected provider permissions.
 An unassigned agent or ordinary key cannot use its creator’s sign-in or the
@@ -51,4 +63,14 @@ Policy exports carry the mode and agent key header. Provider credentials and
 consent stay local to the instance. Before switching modes, review the affected callers.
 Changing modes removes individual grants, assignments and pending sign-ins.
 Switching to **Shared connection** requires a new shared credential or a fresh
-administrator OAuth sign-in.
+administrator OAuth sign-in. A switch to shared OAuth takes effect only
+after successful sign-in. Other saved edits survive cancellation. Changes to
+the provider URL, authentication method, client or scopes can remove individual
+connections even when the mode stays the same. Review these changes separately.
+
+## Upgrading an instance
+
+Apply migrations before starting readers that use the new columns. Upgrade
+the console, API, gateway and workers together before assigning dedicated keys
+on OAuth servers. Older readers can mistake a key for a provider sign-in.
+Changing a console preference cannot make mixed versions compatible.
