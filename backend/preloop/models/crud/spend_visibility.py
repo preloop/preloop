@@ -85,12 +85,18 @@ def _direct(
 
 
 def ordinary_sessions(
-    account_id: UUID | str, candidates: Select[tuple[UUID | None]]
+    account_id: UUID | str,
+    candidates: Select[tuple[UUID | None]],
+    *,
+    per_request: bool = False,
+    scope_history: bool = False,
 ) -> Select[tuple[UUID]]:
     """Resolve only candidate aliases and ancestors, including older evidence.
 
     UNION deduplicates common paths and terminates cycles. A binding must agree
     with both its thread and run. A missing or foreign ancestor fails closed.
+    For a bounded selection, check each distinct node once and apply the
+    result to every origin that reaches it.
     """
     session, binding = models.RuntimeSession, models.SessionBinding
     thread, run, flow = models.FlowConversation, models.FlowExecution, models.Flow
@@ -125,8 +131,27 @@ def ordinary_sessions(
         .correlate(binding)
         .exists()
     )
+    from .flow_visibility import ordinary_session_id
+
+    ancestor_ids = None
+    if scope_history:
+        nodes = select(tree.c.id).where(tree.c.id.is_not(None)).distinct().cte()
+        ancestor_ids = select(nodes.c.id)
+    conflict = (
+        select(history.id)
+        .where(
+            history.account_id == account_id,
+            history.runtime_session_id == session.id,
+            ~_direct(account_id, history),
+        )
+        .correlate(session)
+    )
+    if per_request or scope_history:
+        # Keep this a lookup by session, not a hash of the account's history.
+        conflict = conflict.offset(0)
     ordinary = and_(
         session.id.is_not(None),
+        ordinary_session_id(session.id, account_id, ancestor_ids=ancestor_ids),
         _ordinary_source(
             account_id, session.session_source_type, session.session_source_id
         ),
@@ -159,16 +184,22 @@ def ordinary_sessions(
         .correlate(session)
         .exists(),
     )
-    return (
+    origins = (
         select(tree.c.origin)
-        .outerjoin(
-            session, and_(session.id == tree.c.id, session.account_id == account_id)
-        )
         .where(tree.c.id.is_not(None))
         .group_by(tree.c.origin)
-        .having(func.bool_and(ordinary))
         .correlate(None)
     )
+    if scope_history:
+        visible = (
+            select(session.id)
+            .where(session.account_id == account_id, ordinary)
+            .correlate(None)
+        )
+        return origins.having(func.bool_and(tree.c.id.in_(visible)))
+    return origins.outerjoin(
+        session, and_(session.id == tree.c.id, session.account_id == account_id)
+    ).having(func.bool_and(ordinary))
 
 
 def ordinary_usage(
@@ -179,6 +210,7 @@ def ordinary_usage(
 ) -> ColumnElement[bool]:
     """Restrict identifiable rows, resolving each selected session in bulk."""
     usage = models.ApiUsage
+    scope_history = candidates is not None
     if candidates is None:
         candidates = select(usage.runtime_session_id).where(
             usage.account_id == account_id,
@@ -189,6 +221,8 @@ def ordinary_usage(
         _direct(account_id, usage),
         or_(
             usage.runtime_session_id.is_(None),
-            usage.runtime_session_id.in_(ordinary_sessions(account_id, candidates)),
+            usage.runtime_session_id.in_(
+                ordinary_sessions(account_id, candidates, scope_history=scope_history)
+            ),
         ),
     )

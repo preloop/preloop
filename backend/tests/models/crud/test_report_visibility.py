@@ -7,11 +7,11 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from sqlalchemy import and_
+from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from preloop.models import crud, models
-from preloop.models.crud import fleet_activity
+from preloop.models.crud import fleet_activity, spend_visibility
 from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud.base import CRUDBase
 from preloop.services.fleet_code_activity import build_code_activity
@@ -359,6 +359,132 @@ def test_customer_window_checks_keys_and_earlier_session_conflicts(
         str(history["first"].id),
     ]
     assert not page.has_more and page.total == 2
+
+
+def test_cost_visibility_candidates_follow_filters(
+    db_session: Session,
+    history: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only matching sessions enter the history walk for each projection."""
+    db = db_session
+    account_id = history["account"].id
+    selected = history["plain"].id
+    old = _session(
+        db,
+        account_id=account_id,
+        session_source_type="custom",
+        session_source_id="older",
+        started_at=START - timedelta(days=30),
+    )
+    for session_id, minutes in ((old.id, 120), (selected, 2), (selected, 3)):
+        _usage(
+            db,
+            account_id,
+            minutes,
+            runtime_session_id=session_id,
+            runtime_principal_id="selected",
+        )
+    resolve = spend_visibility.ordinary_sessions
+
+    def only_selected(
+        account_id: UUID | str, candidates: Select[tuple[UUID | None]], **options: Any
+    ) -> Select[tuple[UUID]]:
+        """Reject the entire projection if it sends extra sessions to resolve."""
+        ids = candidates.subquery()
+        unexpected = select(ids.c[0]).where(ids.c[0].is_distinct_from(selected))
+        return resolve(account_id, candidates, **options).where(~unexpected.exists())
+
+    monkeypatch.setattr(spend_visibility, "ordinary_sessions", only_selected)
+    window: dict[str, Any] = dict(
+        account_id=str(account_id),
+        start_date=START,
+        end_date=END,
+        runtime_principal_id="selected",
+    )
+    usage = crud.crud_api_usage
+    assert usage.count_gateway_sessions(db, **window) == 1
+    (row,) = usage.get_gateway_usage_by_session(db, **window, session_offset=0, limit=1)
+    assert row["runtime_session_id"] == str(selected) and row["request_count"] == 2
+    (group,) = usage.get_cost_attribution(db, **window, exclude_retries=False)
+    assert group["key"] != "other" and group["request_count"] == 2
+
+
+@pytest.mark.parametrize("evidence", ["receipt", "history_alias"])
+def test_cost_visibility_keeps_older_ancestor_evidence(
+    db_session: Session, history: dict[str, Any], evidence: str
+) -> None:
+    """A competing historical reference can hide a whole branch after a read."""
+    db = db_session
+    account_id = history["account"].id
+    ancestor = history["plain"]
+    parent = _session(
+        db,
+        account_id=account_id,
+        session_source_type="custom",
+        session_source_id="parent",
+        root_session_id=ancestor.id,
+        started_at=START,
+    )
+    child = _session(
+        db,
+        account_id=account_id,
+        session_source_type="custom",
+        session_source_id="child",
+        parent_session_id=parent.id,
+        started_at=START,
+    )
+    _usage(
+        db,
+        account_id,
+        1,
+        runtime_session_id=child.id,
+        flow_id=history["visible"].flow_id,
+        runtime_principal_id="selected",
+    )
+    window: dict[str, Any] = dict(
+        account_id=str(account_id),
+        start_date=START,
+        end_date=END,
+        runtime_principal_id="selected",
+    )
+    usage = crud.crud_api_usage
+
+    def check(visible: bool) -> None:
+        """Page, count and named attribution must all follow the current links."""
+        assert usage.count_gateway_sessions(db, **window) == int(visible)
+        page = usage.get_gateway_usage_by_session(db, **window, session_offset=0)
+        assert [row["runtime_session_id"] for row in page] == (
+            [str(child.id)] if visible else []
+        )
+        (group,) = usage.get_cost_attribution(db, **window, exclude_retries=True)
+        assert group["key"] == (
+            f"flow:{history['visible'].flow_id}" if visible else "other"
+        )
+        assert group["estimated_cost"] == 1.25
+
+    check(True)
+    if evidence == "receipt":
+        _usage(
+            db,
+            account_id,
+            90 * 1440,
+            runtime_session_id=ancestor.id,
+            flow_id=history["visible"].flow_id,
+            runtime_principal_type="flow_execution",
+            runtime_principal_id=f"{str(history['hidden'].id).upper()}:client",
+        )
+    else:
+        CRUDBase(models.FlowExecution).update(
+            db,
+            db_obj=history["hidden"],
+            obj_in={
+                "trigger_event_details": {
+                    "_agent_control": {"history_session_id": str(ancestor.id)}
+                }
+            },
+        )
+    check(False)
 
 
 def test_cost_and_rate_limit_breakdowns(

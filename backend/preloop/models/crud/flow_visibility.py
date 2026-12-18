@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy import (
     ColumnElement,
     SQLColumnExpression,
-    Table,
+    Select,
     String,
     and_,
     cast,
@@ -86,6 +86,7 @@ def ordinary_session_id(
     *,
     target_id: Any = None,
     agent_id: Any = None,
+    ancestor_ids: Select[tuple[UUID]] | None = None,
 ) -> ColumnElement[bool]:
     """Exclude reserved runtimes before paging, enrichment or content reads.
 
@@ -94,6 +95,8 @@ def ordinary_session_id(
     and principal (including client and idle suffixes), plus independently
     recorded activity and usage. A conflicting ordinary link cannot grant
     access. Follow descendants without looping on malformed parent cycles.
+    A bulk reader checking every ancestor itself can supply that complete set
+    to bound direct evidence and skip the second traversal.
     """
     flow = models.Flow
     run = models.FlowExecution
@@ -183,12 +186,23 @@ def ordinary_session_id(
             )
             .where(scoped(session.account_id))
         )
-        ids = select(ancestors.c.id)
-        candidates = candidates.where(session.id.in_(ids))
-        linked = linked.where(usage.runtime_session_id.in_(ids))
-        recorded = recorded.where(activity.runtime_session_id.in_(ids))
-        controlled = controlled.where(command.runtime_session_id.in_(ids))
+        ancestor_ids = select(ancestors.c.id)
+    if ancestor_ids is not None:
+        candidates = candidates.where(session.id.in_(ancestor_ids))
+        linked = linked.where(usage.runtime_session_id.in_(ancestor_ids))
+        recorded = recorded.where(activity.runtime_session_id.in_(ancestor_ids))
+        controlled = controlled.where(command.runtime_session_id.in_(ancestor_ids))
 
+    binding_row, thread = models.SessionBinding, models.FlowConversation
+    bound_sessions = (
+        select(binding_row.runtime_session_id)
+        .join(thread, binding_row.conversation_id == thread.id)
+        .where(scoped(binding_row.account_id), thread.flow_id.in_(flow_ids))
+    )
+    if ancestor_ids is not None:
+        bound_sessions = bound_sessions.where(
+            binding_row.runtime_session_id.in_(ancestor_ids)
+        )
     direct = candidates.where(
         or_(
             bound(session.session_source_type, session.session_source_id),
@@ -203,6 +217,11 @@ def ordinary_session_id(
         return and_(
             session_id == target_id,
             or_(~flow_ids.exists(), ~direct.correlate(None).exists()),
+        )
+    if ancestor_ids is not None:
+        return and_(
+            session_id.in_(ancestor_ids),
+            or_(~flow_ids.exists(), session_id.not_in(direct.correlate(None))),
         )
 
     hidden = direct.cte(recursive=True)
