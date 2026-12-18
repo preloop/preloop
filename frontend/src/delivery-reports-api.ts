@@ -169,10 +169,10 @@ export async function getReviewerWeek(
     reviewer_flow_id: ref.reviewer_flow_id,
     as_of: ref.as_of,
   });
-  const result = await getJson<{ cost_withheld?: boolean }>(
+  const result = await readJson<{ cost_withheld?: boolean }>(
     `${REST_API_PREFIX}/projects/${encodeURIComponent(ref.project_id)}/reviewer-week?${query}`
   );
-  if (result.cost_withheld)
+  if (!result || result.cost_withheld)
     throw new PermissionError('Spend is restricted.', 'view_cost');
   return result;
 }
@@ -242,30 +242,65 @@ export interface ExecutionPullRequest {
   purpose_verdict: PurposeVerdict | null;
 }
 
-async function getJson<T>(url: string): Promise<T> {
-  const response = await fetchWithAuth(url, { cache: 'no-store' });
+async function readJson<T>(
+  url: string,
+  signal?: AbortSignal,
+  body?: unknown
+): Promise<T> {
+  const response = await fetchWithAuth(url, {
+    signal,
+    ...(body === undefined
+      ? {}
+      : {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+    cache: 'no-store',
+    retryAuth: false,
+  });
+  if (response.status === 401)
+    throw new PermissionError('Report access changed.', 'view_flows');
   if (response.status === 403)
     throw await permissionErrorFromResponse(response);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok)
+    throw Object.assign(new Error(`HTTP ${response.status}`), {
+      status: response.status,
+    });
   return (await response.json()) as T;
 }
 
-export function listDeliveryReports(params: {
-  limit: number;
-  offset: number;
-  since?: string | null;
-}): Promise<DeliveryReportList> {
+/** Exports must check each work page and the final summary independently. */
+export function readDeliveryExport<T>(
+  path: string,
+  body?: unknown
+): Promise<T> {
+  return readJson(REST_API_PREFIX + path, undefined, body);
+}
+
+export function listDeliveryReports(
+  params: {
+    limit: number;
+    offset: number;
+    since?: string | null;
+  },
+  signal?: AbortSignal
+): Promise<DeliveryReportList> {
   const query = new URLSearchParams({
     limit: String(params.limit),
     offset: String(params.offset),
   });
   if (params.since) query.set('since', params.since);
-  return getJson(`${REST_API_PREFIX}/delivery-reports?${query}`);
+  return readJson(`${REST_API_PREFIX}/delivery-reports?${query}`, signal);
 }
 
-export function getDeliveryReport(id: string): Promise<DeliveryReportDetail> {
-  return getJson(
-    `${REST_API_PREFIX}/delivery-reports/${encodeURIComponent(id)}`
+export function getDeliveryReport(
+  id: string,
+  signal?: AbortSignal
+): Promise<DeliveryReportDetail> {
+  return readJson(
+    `${REST_API_PREFIX}/delivery-reports/${encodeURIComponent(id)}`,
+    signal
   );
 }
 
@@ -297,6 +332,7 @@ export async function actOnDeliveryReport(
     `${REST_API_PREFIX}/delivery-reports/${encodeURIComponent(id)}/actions`,
     {
       method: 'POST',
+      retryAuth: false,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(action),
     }

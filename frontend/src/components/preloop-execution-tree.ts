@@ -74,8 +74,7 @@ function indexByParent(
  * total (adding the two would hide exactly the number people come here for),
  * and links every row to its own page.
  *
- * It asks the server once per execution. Most runs delegate nothing, so the
- * usual answer is an empty tree and the usual rendering is one quiet line.
+ * It reads once per execution and again if usage permissions change.
  */
 @customElement('preloop-execution-tree')
 export class PreloopExecutionTree extends LitElement {
@@ -187,6 +186,8 @@ export class PreloopExecutionTree extends LitElement {
 
   @property() flowId?: string;
   @property({ type: Boolean }) hideCost = false;
+  @property({ attribute: false }) usageRevision = 0;
+  @property({ attribute: false }) measuredZeroTokens?: number;
 
   @state() private tree: ExecutionTree | null = null;
   @state() private loading = false;
@@ -196,6 +197,7 @@ export class PreloopExecutionTree extends LitElement {
   /** Guards against a slow answer for a run the user has already left. */
   private generation = 0;
   private request?: AbortController;
+  private loadedRevision = 0;
 
   /**
    * Children by parent id, built once per answer.
@@ -211,6 +213,9 @@ export class PreloopExecutionTree extends LitElement {
       this.tree = null;
       this.error = '';
       this.expanded = new Set();
+      void this.load();
+    } else if (changes.has('usageRevision')) {
+      // Keep the delegation and expansion state while replacing its figures.
       void this.load();
     }
   }
@@ -229,12 +234,17 @@ export class PreloopExecutionTree extends LitElement {
       return;
     }
     const generation = ++this.generation;
+    const revision = this.usageRevision;
     this.request?.abort();
     const request = (this.request = new AbortController());
     this.loading = true;
     try {
       const tree = await getExecutionTree(executionId, request.signal);
-      if (generation !== this.generation || executionId !== this.executionId)
+      if (
+        generation !== this.generation ||
+        executionId !== this.executionId ||
+        revision !== this.usageRevision
+      )
         return;
       if (
         tree.execution_id !== executionId ||
@@ -244,6 +254,7 @@ export class PreloopExecutionTree extends LitElement {
       )
         throw new Error('Unexpected execution tree');
       this.childIndex = indexByParent(tree.executions);
+      this.loadedRevision = revision;
       this.tree = tree;
       this.error = '';
       // The tree can be the first read to see a change in access.
@@ -252,29 +263,47 @@ export class PreloopExecutionTree extends LitElement {
           new CustomEvent('execution-cost-withheld', {
             detail: {
               executionId,
+              revision,
               flowId: tree.execution.flow_id,
             },
           })
         );
       }
     } catch (error) {
-      if (generation !== this.generation || executionId !== this.executionId)
+      if (
+        generation !== this.generation ||
+        executionId !== this.executionId ||
+        revision !== this.usageRevision
+      )
         return;
       this.childIndex = new Map();
       this.tree = null;
       this.error =
         error instanceof Error ? error.message : 'Could not load the tree';
     } finally {
-      if (generation === this.generation) this.loading = false;
+      if (generation === this.generation) {
+        this.request = undefined;
+        this.loading = false;
+      }
     }
   }
 
   private get usageVisible(): boolean {
     return (
+      this.loadedRevision === this.usageRevision &&
       !this.hideCost &&
       !this.tree?.execution.cost_withheld &&
-      this.tree?.rollup.total_tokens != null
+      Number.isFinite(this.tree?.rollup.total_tokens)
     );
+  }
+
+  /** The parent's metrics say nothing about the pricing of its children. */
+  private ownCost(row: ExecutionTreeNode): string {
+    return row.estimated_cost === 0 &&
+      this.measuredZeroTokens !== undefined &&
+      row.total_tokens === this.measuredZeroTokens
+      ? '$0.00'
+      : formatEstimatedCost(row.estimated_cost);
   }
 
   private childrenOf(parentId: string): ExecutionTreeNode[] {
@@ -445,10 +474,8 @@ export class PreloopExecutionTree extends LitElement {
                     <span
                       class="figure own-cost"
                       data-testid="execution-tree-own-cost"
-                      ><b
-                        >${formatEstimatedCost(this.tree.execution.estimated_cost)}</b
-                      >
-                      this run</span
+                      ><b>${this.ownCost(this.tree.execution)}</b> this
+                      run</span
                     >`
                 : nothing
             }

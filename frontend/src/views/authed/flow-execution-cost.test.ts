@@ -1,7 +1,11 @@
 import { expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
-import { invalidateApiCaches } from '../../api';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  onUserProfileRead,
+} from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import {
@@ -48,6 +52,7 @@ describe('execution cost access', () => {
   let detail: () => Promise<Response>;
   let lifecycle: () => Promise<Response>;
   let treeWithheld: boolean;
+  let caseRead: (() => Promise<Response>) | undefined;
   let profile: () => Promise<Response>;
   let element: FlowExecutionView | FlowExecutionsView;
 
@@ -77,6 +82,7 @@ describe('execution cost access', () => {
     invalidateApiCaches();
     row = { ...run };
     treeWithheld = false;
+    caseRead = undefined;
     lifecycle = async () => Response.json({}, { status: 404 });
     detail = async () => Response.json(row);
     gateway = async () =>
@@ -109,6 +115,21 @@ describe('execution cost access', () => {
       if (refusedPath && path.endsWith(refusedPath))
         return Response.json({}, { status: 403 });
       if (path.endsWith('/users/me')) return profile();
+      if (path.endsWith('/runtime-sessions')) {
+        const first = reads.filter((p) => p === path).length === 1;
+        return Response.json({
+          items: [
+            {
+              id: 'session',
+              flow_execution_id: run.id,
+              cost_is_known: true,
+              estimated_cost: first ? 2.45 : 3.67,
+            },
+          ],
+          total: 1,
+        });
+      }
+      if (path.endsWith('/cases/run/run') && caseRead) return caseRead();
       if (path.endsWith('/cases/run/run'))
         return Response.json({
           kind: 'run',
@@ -178,7 +199,7 @@ describe('execution cost access', () => {
   const text = (): string => element.shadowRoot!.textContent ?? '';
   const count = (): number =>
     reads.filter((path) => path.endsWith('/metrics')).length;
-  async function mount(list = false): Promise<void> {
+  async function mount(list = false, modern = false): Promise<void> {
     if (list) {
       element = document.createElement(
         'flow-executions-view'
@@ -192,7 +213,11 @@ describe('execution cost access', () => {
     document.body.append(element);
     await waitUntil(
       () =>
-        !!element.shadowRoot!.querySelector('[data-testid="resume-of-link"]')
+        !!element.shadowRoot!.querySelector(
+          modern
+            ? 'work-case preloop-execution-tree'
+            : '[data-testid="resume-of-link"]'
+        )
     );
     await element.updateComplete;
   }
@@ -406,14 +431,21 @@ describe('execution cost access', () => {
   const strip = (field: string): HTMLElement | null =>
     element.shadowRoot!.querySelector(`[data-testid="strip-${field}"]`);
 
-  function expectWithdrawn(): void {
+  function expectWithdrawn(modern = false): void {
     expect(strip('cost')).not.to.exist;
     expect(strip('token-figures')).not.to.exist;
     expect(strip('tokens')?.title ?? '').not.to.match(/\d/);
     expect(strip('tools')?.textContent?.trim()).to.equal('3');
     expect(text()).not.to.match(/\$0\.42|\$0\.68|220/);
-    expect(element.shadowRoot!.querySelector('[data-testid="resume-of-link"]'))
-      .to.exist;
+    if (modern) {
+      expect(
+        element.shadowRoot!.querySelector('work-case')?.shadowRoot?.textContent
+      ).not.to.match(/Open Spend|\$0\.42/);
+    } else {
+      expect(
+        element.shadowRoot!.querySelector('[data-testid="resume-of-link"]')
+      ).to.exist;
+    }
     const tree = element.shadowRoot!.querySelector(
       'preloop-execution-tree'
     )!.shadowRoot!;
@@ -425,6 +457,405 @@ describe('execution cost access', () => {
       expect(card.shadowRoot!.textContent).not.to.match(/\d+ tokens|\$/);
     }
   }
+
+  const member = { id: 'member', account_id: 'account', person_id: 'person' };
+  const flowOnly = ['view_flows'];
+  const treeText = (): string =>
+    element.shadowRoot!.querySelector('preloop-execution-tree')?.shadowRoot
+      ?.textContent ?? '';
+  const details = (): number =>
+    reads.filter((path) => path.endsWith('/executions/run')).length;
+
+  async function settledDetails(total: number): Promise<void> {
+    const view = element as FlowExecutionView;
+    await waitUntil(
+      () => details() === total && !view['metadataRefreshRunning']
+    );
+    await view.updateComplete;
+  }
+
+  async function renew(
+    permissions: string[] | null | undefined,
+    identity = member
+  ): Promise<void> {
+    profile = async () => Response.json({ ...identity, permissions });
+    invalidateApiCaches('refresh');
+    await getUserProfile();
+    await element.updateComplete;
+  }
+
+  it('keeps the active run on matching renewal and clears spend before a restricted read returns', async () => {
+    row = { ...run, status: 'RUNNING', end_time: null, token_usage: split };
+    gateway = async () => Response.json({ logs: [] });
+    profile = async () => Response.json({ ...member, permissions: full });
+    lifecycle = async () =>
+      Response.json({ execution_id: run.id, seq: 1, status: 'RUNNING' });
+    await mount();
+    await settledDetails(2);
+    const tools = strip('tools');
+    await renew(full);
+    expect(strip('cost')?.textContent).to.include('$0.42');
+    expect(treeText()).to.include('$0.36');
+    expect(details()).to.equal(2);
+    let release!: (response: Response) => void;
+    detail = () => new Promise((resolve) => (release = resolve));
+    await renew(flowOnly);
+    expect(strip('tools') === tools).to.equal(true);
+    expectWithdrawn();
+    await waitUntil(() => !!release);
+    release(
+      Response.json({ ...row, estimated_cost: null, cost_withheld: true })
+    );
+    await settledDetails(3);
+    expectWithdrawn();
+    expect(count()).to.equal(1);
+  });
+
+  it('renews a scoped reader on verified role changes and requires fresh figures after a grant', async () => {
+    session(full);
+    await mount();
+    const stop = onUserProfileRead((next) => session(next.permissions ?? null));
+    try {
+      const tools = strip('tools');
+      let release!: (response: Response) => void;
+      metrics = async () => Response.json({}, { status: 503 });
+      row = {
+        ...run,
+        estimated_cost: null,
+        total_tokens: null,
+        cost_withheld: true,
+      };
+      await renew(flowOnly);
+      await settledDetails(2);
+      expect(strip('tools') === tools).to.equal(true);
+      expectWithdrawn();
+      detail = () => new Promise((resolve) => (release = resolve));
+      await renew([...full, 'edit_flows']);
+      await waitUntil(() => !!release);
+      expectWithdrawn();
+      release(Response.json({ ...run, estimated_cost: 0.81 }));
+      await waitUntil(() => !!strip('cost'));
+      expect(strip('cost')?.textContent).to.include('$0.81');
+      expect(strip('tools') === tools).to.equal(true);
+      expect((element as FlowExecutionView)['canEditFlows']).to.equal(true);
+      await renew(flowOnly);
+      expect(strip('cost')).not.to.exist;
+      expect((element as FlowExecutionView)['canEditFlows']).to.equal(false);
+    } finally {
+      stop();
+    }
+  });
+
+  it('keeps explicit OSS access until an allow-list narrows the run', async () => {
+    profile = async () => Response.json({ ...member, permissions: null });
+    await mount();
+    const tools = strip('tools');
+    await renew(null);
+    expect(strip('cost')?.textContent).to.include('$0.42');
+    expect(details()).to.equal(1);
+    // An older server still returns the unmarked, priced detail.
+    await renew(flowOnly);
+    await settledDetails(2);
+    expect(strip('tools') === tools).to.equal(true);
+    expectWithdrawn();
+    expect(count()).to.equal(1);
+    await renew(null);
+    expect(text()).to.include('Your access changed');
+  });
+
+  for (const scoped of [false, true]) {
+    it(`rejects missing permissions after a known reduction (scoped=${scoped})`, async () => {
+      if (scoped) session(full);
+      profile = async () => Response.json({ ...member, permissions: full });
+      await mount();
+      const stop = onUserProfileRead((next) => {
+        if (scoped && next.permissions) session(next.permissions);
+      });
+      try {
+        await renew(flowOnly);
+        await settledDetails(2);
+        expectWithdrawn();
+        await renew(undefined);
+        expect(text()).to.include('Your access changed');
+        expect(count()).to.equal(1);
+      } finally {
+        stop();
+      }
+    });
+  }
+
+  for (const source of ['tree', 'status', 'case']) {
+    it(`keeps a ${source} veto ahead of a delayed grant detail`, async () => {
+      const modern = source === 'case';
+      setNewConsoleForTest(modern);
+      session(flowOnly, modern);
+      await mount(false, modern);
+      const view = element as FlowExecutionView;
+      const tree = view.shadowRoot!.querySelector('preloop-execution-tree');
+      const stop = onUserProfileRead((next) =>
+        session(next.permissions!, modern)
+      );
+      try {
+        let release!: (response: Response) => void;
+        detail = () => new Promise((resolve) => (release = resolve));
+        treeWithheld = source === 'tree';
+        caseRead = async () =>
+          Response.json({
+            kind: 'run',
+            id: run.id,
+            flow_id: run.flow_id,
+            status: run.status,
+            attempts: [],
+            links: [],
+            publications: [],
+            cost: null,
+          });
+        await renew(full);
+        await waitUntil(() => !!release);
+        if (source === 'status')
+          view['handleWebSocketMessage']({
+            type: 'status_update',
+            execution_id: run.id,
+            payload: { cost_withheld: true },
+          });
+        release(Response.json(run));
+        await settledDetails(2);
+        expect(
+          view.shadowRoot!.querySelector('preloop-execution-tree') === tree
+        ).to.equal(true);
+        expectWithdrawn(modern);
+        expect(count()).to.equal(0);
+        if (modern) expect(view['runCase']?.cost).to.equal(null);
+      } finally {
+        stop();
+      }
+    });
+  }
+
+  it('restores session prices only from a new investigation read', async () => {
+    const allowed = [...full, 'view_runtime_sessions'];
+    profile = async () => Response.json({ ...member, permissions: allowed });
+    await mount();
+    const investigation = (): string =>
+      element.shadowRoot!.querySelector('run-investigation')?.shadowRoot
+        ?.textContent ?? '';
+    await waitUntil(() => investigation().includes('$2.45'));
+    const tree = element.shadowRoot!.querySelector('preloop-execution-tree');
+    await renew([...flowOnly, 'view_runtime_sessions']);
+    await settledDetails(2);
+    expect(investigation()).not.to.include('$2.45');
+    await renew(allowed);
+    await settledDetails(3);
+    expect(investigation()).not.to.include('$2.45');
+    await waitUntil(() => investigation().includes('$3.67'));
+    expect(
+      element.shadowRoot!.querySelector('preloop-execution-tree') === tree
+    ).to.equal(true);
+  });
+
+  it('projects a held gateway page across reduction and recovery', async () => {
+    profile = async () => Response.json({ ...member, permissions: full });
+    let finish!: (response: Response) => void;
+    const previous = gateway;
+    gateway = () => new Promise((resolve) => (finish = resolve));
+    await mount();
+    await waitUntil(() => !!finish);
+    await renew(flowOnly);
+    await settledDetails(2);
+    await renew(full);
+    await settledDetails(3);
+    finish(await previous());
+    const view = element as FlowExecutionView;
+    await waitUntil(() => view['gatewayEvents'].length === 1);
+    expect(JSON.stringify(view['gatewayEvents'])).not.to.match(
+      /0\.31|total_tokens/
+    );
+    expect(strip('cost')?.textContent).to.include('$0.42');
+  });
+
+  it('does not paint an initial price received after an unscoped permission change', async () => {
+    profile = async () => Response.json({ ...member, permissions: full });
+    let release!: (response: Response) => void;
+    detail = () => new Promise((resolve) => (release = resolve));
+    const mounted = mount();
+    await waitUntil(() => !!release);
+    detail = async () =>
+      Response.json({ ...run, cost_withheld: true, total_tokens: null });
+    await renew(flowOnly);
+    release(Response.json(run));
+    await mounted;
+    expectWithdrawn();
+    expect(count()).to.equal(0);
+  });
+
+  it('ignores old metrics and live detail across loss and restoration', async () => {
+    profile = async () => Response.json({ ...member, permissions: full });
+    gateway = async () => Response.json({ logs: [] });
+    row.status = 'RUNNING';
+    let finishMetrics!: (response: Response) => void;
+    metrics = () => new Promise((resolve) => (finishMetrics = resolve));
+    lifecycle = () => new Promise(() => {});
+    await mount();
+    const view = element as FlowExecutionView;
+    let release!: (response: Response) => void;
+    detail = () => new Promise((resolve) => (release = resolve));
+    const pending = view['refreshExecutionMetadata']();
+    await waitUntil(() => !!release && !!finishMetrics);
+    detail = async () =>
+      Response.json({ ...row, cost_withheld: true, total_tokens: null });
+    await renew(flowOnly);
+    await settledDetails(3);
+    detail = async () => Response.json({ ...row, estimated_cost: 0.81 });
+    metrics = async () => Response.json({}, { status: 503 });
+    await renew(full);
+    await waitUntil(() => !!strip('cost'));
+    release(Response.json({ ...row, estimated_cost: 8 }));
+    finishMetrics(
+      Response.json({
+        estimated_cost: 9,
+        has_pricing: true,
+        token_usage: split,
+      })
+    );
+    await pending;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(strip('cost')?.textContent).to.include('$0.81');
+  });
+
+  for (const change of ['flows', 'person', 'account', 'member', 'login']) {
+    it(`retires an unscoped run on a change of ${change}`, async () => {
+      profile = async () => Response.json({ ...member, permissions: full });
+      await mount();
+      const next = { ...member };
+      if (change === 'member') next.id = 'other';
+      if (change === 'person') next.person_id = 'other';
+      if (change === 'account') next.account_id = 'other';
+      if (change === 'login')
+        localStorage.setItem('accessToken', 'another-inert-marker');
+      await renew(change === 'flows' ? ['view_cost'] : full, next);
+      expect(strip('tools')?.textContent).to.be.undefined;
+      expect(text()).to.include('Your access changed');
+      expect(details()).to.equal(1);
+    });
+  }
+
+  it('keeps a server refusal through a matching profile and unmounts without reloading', async () => {
+    profile = async () => Response.json({ ...member, permissions: full });
+    row.cost_withheld = true;
+    await mount();
+    await renew(full);
+    expect(strip('cost')).not.to.exist;
+    expect(strip('tools')).to.exist;
+    element.remove();
+    await renew(flowOnly);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(details()).to.equal(1);
+    expect(count()).to.equal(0);
+  });
+
+  it('respects a fresh server veto even after the profile grants cost access', async () => {
+    profile = async () => Response.json({ ...member, permissions: flowOnly });
+    row = { ...run, cost_withheld: true, token_usage: split };
+    await mount();
+    await renew(full);
+    await settledDetails(2);
+    expectWithdrawn();
+    expect(strip('cost')).not.to.exist;
+    expect(treeText()).not.to.include('$');
+    expect(count()).to.equal(0);
+    row = { ...run };
+    await (element as FlowExecutionView)['refreshExecutionMetadata']();
+    await element.updateComplete;
+    expect(strip('cost')).not.to.exist;
+    expect(treeText()).not.to.include('$');
+  });
+
+  for (const kind of ['measured', 'unpriced', 'partial', 'missing']) {
+    it(`keeps ${kind} usage distinct on automatic metadata refresh`, async () => {
+      session(full);
+      row = {
+        ...run,
+        status: 'RUNNING',
+        end_time: null,
+        estimated_cost: 0,
+        token_usage: split,
+      };
+      gateway = async () => Response.json({ logs: [] });
+      metrics = async () =>
+        Response.json({
+          estimated_cost: kind === 'missing' ? null : 0,
+          has_pricing: kind !== 'unpriced',
+          cost_is_partial: kind === 'partial',
+          token_usage: split,
+        });
+      let release!: (response: Response) => void;
+      lifecycle = () => new Promise((resolve) => (release = resolve));
+      await mount();
+      await waitUntil(() => !!release);
+      const check = (): void => {
+        if (kind === 'measured')
+          expect(strip('cost')?.textContent).to.include('$0.00');
+        else if (kind === 'partial')
+          expect(strip('cost')?.textContent)
+            .to.include('(partial)')
+            .and.not.to.include('$0.00');
+        else expect(strip('cost')?.textContent).to.include('Not priced');
+        expect(strip('tokens')?.title).to.include('80 input');
+      };
+      check();
+      release(
+        Response.json({ execution_id: run.id, seq: 1, status: 'RUNNING' })
+      );
+      await settledDetails(2);
+      check();
+      row = { ...row, estimated_cost: null, total_tokens: 123 };
+      await (element as FlowExecutionView)['refreshExecutionMetadata']();
+      await element.updateComplete;
+      expect(strip('cost')?.textContent).to.include('Not priced');
+    });
+  }
+
+  it('keeps a metrics-only partial subtotal on the same detail snapshot', async () => {
+    session(full);
+    gateway = async () => Response.json({ logs: [] });
+    metrics = async () =>
+      Response.json({
+        estimated_cost: 0.42,
+        has_pricing: true,
+        cost_is_partial: true,
+        token_usage: split,
+      });
+    await mount();
+    expect(strip('cost')?.textContent).to.include('$0.42 (partial)');
+    await (element as FlowExecutionView)['refreshExecutionMetadata']();
+    await element.updateComplete;
+    expect(strip('cost')?.textContent).to.include('$0.42 (partial)');
+  });
+
+  it('discards zero evidence when the token count changes before new metrics', async () => {
+    session(full);
+    row = { ...run, estimated_cost: 0, token_usage: split };
+    gateway = async () => Response.json({ logs: [] });
+    metrics = async () =>
+      Response.json({
+        estimated_cost: 0,
+        has_pricing: true,
+        token_usage: split,
+      });
+    await mount();
+    expect(strip('cost')?.textContent).to.include('$0.00');
+    row = { ...row, total_tokens: 111, token_usage: null };
+    metrics = async () =>
+      Response.json({
+        estimated_cost: 0,
+        has_pricing: false,
+        token_usage: { total_tokens: 111 },
+      });
+    await (element as FlowExecutionView)['refreshExecutionMetadata']();
+    await element.updateComplete;
+    expect(strip('cost')?.textContent).to.include('Not priced');
+    expect(count()).to.equal(2);
+  });
 
   it('withdraws the mounted tree and strip on automatic lifecycle recovery', async () => {
     session(full);

@@ -40,6 +40,7 @@ import { hasCapability } from '../../capabilities';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
   ApiError,
+  currentUserProfile,
   getPlanChoice,
   getUserProfile,
   hasConsoleIdentity,
@@ -62,10 +63,14 @@ import {
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { SessionReads } from '../../session-reader-data';
 import {
+  acceptsConsoleProfile,
   beginConsoleSession,
   currentConsoleSession,
+  endConsoleSession,
+  hasCurrentConsoleLogin,
   matchesConsoleReader,
   markHistoryTraversal,
+  setConsoleReader,
   setConsoleSession,
   settleConsoleSession,
 } from '../../console-session';
@@ -130,6 +135,7 @@ import {
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
 import { personalAccessRequest } from '../../access-request-route';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { pageTitle } from '../../utils/page-title';
 import { clearPendingAsk } from '../../components/agent-ask';
 import {
@@ -358,6 +364,7 @@ export class ConsoleShell extends LitElement {
 
   private _drawerTrigger: HTMLElement | null = null;
   private _unsubscribePreferences?: () => void;
+  private _unsubscribeProfile?: () => void;
   private _profile: UserProfile | null = null;
   /** The account's name for the new top bar (a single membership). */
   @state() private _accountName = '';
@@ -945,14 +952,15 @@ export class ConsoleShell extends LitElement {
   private _identityChanged = (event: Event): void => {
     if (isTokenRefresh(event)) {
       // Recheck access without tearing down the current page or its cache.
-      if (this._permissionsLoaded) void this._recheckPermissions();
+      if (this._unsubscribeProfile) void this._recheckPermissions();
       return;
     }
     // The outlet can disappear before its page gets a chance to retitle
     // the tab. This runs in every window, even while the next profile waits.
     document.title = pageTitle('Console');
     this._identityVersion++;
-    this._cancelPermissionCheck();
+    this._stopProfileReads();
+    setConsoleReader(null);
     this._forgetEntryOffsets();
     // Words asked under the previous identity never reach a later panel.
     clearPendingAsk();
@@ -968,6 +976,7 @@ export class ConsoleShell extends LitElement {
     this._scope = this._accountName = '';
     this._memberships = null;
     this._pendingApprovalsCount = 0;
+    this._partialInbox = false;
     this._ciSetupAvailable = false;
     this._drawerOpen = false;
     // A hidden child can keep polling with the replacement credentials.
@@ -983,6 +992,12 @@ export class ConsoleShell extends LitElement {
     }
   };
 
+  private _stopProfileReads(): void {
+    this._cancelPermissionCheck();
+    this._unsubscribeProfile?.();
+    this._unsubscribeProfile = undefined;
+  }
+
   private _cancelPermissionCheck(): void {
     window.clearTimeout(this._permissionRetry);
     this._permissionCheck++;
@@ -994,11 +1009,17 @@ export class ConsoleShell extends LitElement {
     const current = (): boolean =>
       check === this._permissionCheck && this.isConnected;
     const previous = this._profile;
-    let profile: UserProfile | null = null;
     try {
-      profile = await getUserProfile();
-    } catch (error) {
+      // Accepted reads go through the same observer as ordinary profile
+      // refreshes. The API can also resolve a GET it has since invalidated.
+      const profile = await getUserProfile();
       if (!current()) return;
+      const accepted = currentUserProfile();
+      if (!accepted) this._reconcileProfile(null);
+      else if (profile === accepted && this._newFrame && this._profile)
+        this._loadNavigation();
+    } catch (error) {
+      if (!current() || currentUserProfile()) return;
       this._profileDenied = error instanceof ApiError && error.status === 403;
       // Only a verified session can survive a temporary read failure. A
       // permission revision or scope reset has already withdrawn that trust.
@@ -1010,7 +1031,7 @@ export class ConsoleShell extends LitElement {
         previous?.id &&
         previous.account_id &&
         !this._profileUnavailable &&
-        localStorage.getItem('accessToken')
+        hasCurrentConsoleLogin()
       ) {
         if (canRetry) {
           this._permissionRetry = window.setTimeout(() => {
@@ -1019,34 +1040,37 @@ export class ConsoleShell extends LitElement {
         }
         return;
       }
+      this._reconcileProfile(null);
     }
-    if (!current()) return;
-    if (
-      !hasConsoleIdentity(profile) ||
-      profile.enroll_only ||
-      (currentConsoleSession() && !matchesConsoleReader(profile)) ||
-      profile.id !== previous?.id ||
-      profile.account_id !== previous.account_id ||
-      (profile.person_id ?? profile.id) !== (previous.person_id ?? previous.id)
-    ) {
+  }
+
+  private _reconcileProfile = (profile: UserProfile | null): void => {
+    const previousCache = currentConsoleSession()?.cache;
+    if (hasConsoleIdentity(profile) && matchesConsoleReader(profile)) {
+      this._profileDenied = false;
+      this._applyProfile(profile);
+    } else {
       this.replaceChildren();
       this._applyProfile(null);
-      this._accountName = '';
-      this._memberships = null;
-    } else {
-      this._applyProfile(profile);
     }
-    const previousCache = currentConsoleSession()?.cache;
     this._refreshSession();
     if (
       previousCache !== currentConsoleSession()?.cache &&
       this.firstElementChild instanceof LitElement
     )
       this.firstElementChild.requestUpdate();
-    if (this._newFrame && this._profile) this._loadNavigation();
-  }
+  };
 
   private _applyProfile(profile: UserProfile | null): void {
+    if (profile) {
+      setConsoleReader(profile);
+    } else {
+      this._accountName = '';
+      this._memberships = null;
+      this._pendingApprovalsCount = 0;
+      this._partialInbox = false;
+      this._findTarget = undefined;
+    }
     this._profile = profile;
     this._profileUnavailable = !profile;
     this._fleetAllowed =
@@ -1069,7 +1093,7 @@ export class ConsoleShell extends LitElement {
       !this._profileUnavailable
     )
       return;
-    this._cancelPermissionCheck();
+    this._stopProfileReads();
     this._permissionsLoaded = this._featuresLoaded = false;
     this.replaceChildren();
     closeOverviewShell();
@@ -1081,17 +1105,39 @@ export class ConsoleShell extends LitElement {
 
   private async _resolveIdentity(): Promise<void> {
     const version = ++this._identityVersion;
+    const login = getConsoleReaderIdentity();
     const current = (): boolean =>
       version === this._identityVersion && this.isConnected;
     const data = preparedConsoleFrame() ?? (await prepareConsoleFrame());
     if (!data || !current()) return;
-    const { profile, features, accountName } = data;
+    const { features, accountName } = data;
+    let { profile } = data;
+    // A replacement login can have the same member and account. Its frame
+    // must not inherit the previous login's pending choice or account label.
+    if (login !== getConsoleReaderIdentity()) profile = null;
     if (profile?.enroll_only) {
       Router.go('/enroll-sign-in');
       return;
     }
+    if (profile && !acceptsConsoleProfile(profile)) profile = null;
+    if (profile && profile !== currentUserProfile()) {
+      // A renewal during the optional choice read must respect any list
+      // already seen for this login. Never publish the superseded profile.
+      setConsoleReader(profile);
+      profile = await getUserProfile().catch(() => null);
+      if (!current()) return;
+      if (!hasConsoleIdentity(profile) || !matchesConsoleReader(profile))
+        profile = null;
+    }
     const recovering = this._profileUnavailable && !this.firstElementChild;
     this._profileDenied = data.profileDenied;
+    // The verified reader outlives a missing choice or a disposed cache.
+    // Each attempt owns its callback, so an earlier read cannot reattach.
+    if (profile || hasCurrentConsoleLogin()) {
+      this._unsubscribeProfile = onUserProfileRead((next) => {
+        if (current()) this._reconcileProfile(next);
+      });
+    }
     if (!profile) {
       this.replaceChildren();
       this._applyProfile(null);
@@ -1114,6 +1160,7 @@ export class ConsoleShell extends LitElement {
     const membership = JSON.stringify([
       profile.id,
       profile.account_id,
+      profile.person_id ?? profile.id,
       getConsolePreferences().scope,
     ]);
     const changed = this._membership && membership !== this._membership;
@@ -1194,25 +1241,6 @@ export class ConsoleShell extends LitElement {
           : undefined,
       cache,
     });
-    if (cache !== session?.cache) {
-      // Ordinary reads can refresh the profile after its TTL without an auth
-      // or preference event. Only this live frame may adopt that revision.
-      const reconcile = (next: UserProfile): void => {
-        const choice = getConsolePreferences();
-        if (
-          currentConsoleSession()?.cache !== cache ||
-          choice.scope !== preferences.scope ||
-          choice.impersonating !== preferences.impersonating ||
-          !matchesConsoleReader(next) ||
-          !Array.isArray(next.permissions) ||
-          [...next.permissions].sort().join(',') === scope.accessRevision
-        )
-          return;
-        this._applyProfile(next);
-        this._refreshSession();
-      };
-      cache.onDispose(onUserProfileRead(reconcile));
-    }
     // The classic bell may have finished its preview before the person's
     // frame was known. Even someone with only advisories needs a cold count.
     if (
@@ -1855,31 +1883,21 @@ export class ConsoleShell extends LitElement {
     const preferences = getConsolePreferences();
     // Classic access comes from the verified profile. An unavailable choice
     // drops the scoped cache without withdrawing that profile or its guards.
-    if (
-      !preferences.scope &&
-      change === 'preferences' &&
-      !this._newFrame &&
-      this._profile
-    ) {
+    if (!preferences.scope && change === 'preferences' && !this._newFrame) {
       this._refreshSession();
       return;
     }
     // Reset belongs to an identity change or a revocation. Neither is
     // a request to switch frames or pin a Sessions URL.
     if (!preferences.scope) {
-      this._cancelPermissionCheck();
-      // Another tab can change the scope without an identity change. The
-      // reset lands first; the next valid scope reloads access from scratch.
+      this._stopProfileReads();
+      // Another tab can change scope without changing the login.
       this._scopeReset = true;
       this._forgetEntryOffsets();
       clearPendingAsk();
-      this._profile = null;
-      setConsoleSession(null);
-      this._permissions = [];
-      this._profileUnavailable = true;
-      this._fleetAllowed = this._isSuperuser = this._ciSetupAvailable = false;
-      this._scope = this._accountName = '';
-      this._memberships = null;
+      this._applyProfile(null);
+      this._refreshSession();
+      this._ciSetupAvailable = false;
       return;
     }
     if (this._scopeReset) {
@@ -1898,9 +1916,7 @@ export class ConsoleShell extends LitElement {
       this._accessRevision = revision;
       if (recheck) {
         unifiedWebSocketManager.refreshPermissions();
-        this._permissions = [];
-        this._profileUnavailable = true;
-        this._scope = '';
+        this._applyProfile(null);
         setConsoleSession(null);
         invalidateUserProfileCache();
         void this._recheckPermissions();
@@ -2073,7 +2089,7 @@ export class ConsoleShell extends LitElement {
         ),
       fleetAllowed: this._fleetAllowed,
       superuser: this._isSuperuser,
-      ciSetup: this._ciSetupAvailable,
+      ciSetup: this._ciSetupAvailable && !this._profileUnavailable,
     };
   }
 
@@ -2689,13 +2705,12 @@ export class ConsoleShell extends LitElement {
     window.removeEventListener('resize', this._onResize);
     this._phoneMap.removeEventListener('change', this._mapWidthChanged);
     this._identityVersion++;
-    this._cancelPermissionCheck();
+    this._stopProfileReads();
     window.removeEventListener('auth-change', this._identityChanged);
     this._unsubscribePreferences?.();
     this._cancelOutletMotion?.();
-    setConsoleSession(null);
+    endConsoleSession();
     void setConsoleFramesAvailable(false);
-    settleConsoleSession();
     window.removeEventListener(
       PENDING_APPROVALS_EVENT,
       this._handlePendingApprovals
@@ -3171,7 +3186,8 @@ export class ConsoleShell extends LitElement {
                               ),
                             ])}
                             ${this._renderNavGroup('Developers', [
-                              this._ciSetupAvailable
+                              this._ciSetupAvailable &&
+                              !this._profileUnavailable
                                 ? this._renderNavLink(
                                     '/console/settings/ci-identities',
                                     html`<span class="nav-row"

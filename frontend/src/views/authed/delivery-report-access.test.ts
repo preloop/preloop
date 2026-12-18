@@ -1,10 +1,28 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
+import type { LitElement } from 'lit';
 import sinon from 'sinon';
 
-import { invalidateApiCaches } from '../../api';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+  onUserProfileRead,
+  type UserProfile,
+} from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
-import { setConsoleSession, type ConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  setConsoleSession,
+  type ConsoleSession,
+} from '../../console-session';
+import { memberToken, renewMember } from '../../test-helpers/member-token';
+import {
+  getConsolePreferences,
+  prepareConsoleFrame,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
+import type { DeliveryReportsView } from './delivery-reports-view';
 import { detail, row } from './test-delivery-report';
 import type { DeliveryReportView } from './delivery-report-view';
 import './delivery-report-view';
@@ -134,11 +152,16 @@ describe('Delivery report access boundaries', () => {
     block = async () => undefined;
     blob = sinon.stub(URL, 'createObjectURL').returns('blob:report');
     sinon.stub(HTMLAnchorElement.prototype, 'click');
-    sinon.stub(window, 'fetch').callsFake(async (input) => {
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(String(input), location.origin);
       const path = url.pathname;
       if (!path.startsWith('/api/')) return new Response('', { status: 404 });
       calls.push(path);
+      if (
+        path === assessment ||
+        (path === work && url.searchParams.has('cursor'))
+      )
+        expect(init?.cache).to.equal('no-store');
       const custom = await block(path, url);
       if (custom) return custom;
       if (path === profile)
@@ -287,8 +310,8 @@ describe('Delivery report access boundaries', () => {
       async () => {
         frame(enabled);
         const pending = deferred();
-        block = async () => {
-          await pending.wait;
+        block = async (path) => {
+          if (path !== profile) await pending.wait;
           return undefined;
         };
         const root = (await mount()).shadowRoot!;
@@ -372,6 +395,244 @@ describe('Delivery report access boundaries', () => {
       }
     );
   }
+
+  it('retains the native list and week across a verified same-cache renewal', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    permissions = ['view_flows', 'view_cost', 'view_projects'];
+    const session = frame(true, permissions);
+    await getUserProfile();
+    const root = await ready();
+    const list = (
+      await fixture(html`<delivery-reports-view></delivery-reports-view>`)
+    ).shadowRoot!;
+    await waitUntil(() => content(list).includes('$4.12'));
+    const search = list.querySelector<HTMLInputElement>('input[type=search]')!;
+    search.focus();
+    button(root, 'Download report').click();
+    await waitUntil(() => root.querySelector('dialog[open]'));
+    const dialog = root.querySelector('dialog');
+    const before = calls.length;
+    const pending = deferred();
+    block = async (path) => {
+      if (path === profile) await pending.wait;
+      return undefined;
+    };
+    renewMember(memberToken(2));
+    const checking = getUserProfile();
+    await waitUntil(() => calls.length > before);
+    for (const view of [list, root])
+      expect(content(view)).not.to.match(/\$|8\.75|USD est/);
+    pending.release();
+    await checking;
+    setConsoleSession({ ...session, permissions: [...permissions] });
+    for (const view of [list, root]) (view.host as LitElement).requestUpdate();
+    await waitUntil(() =>
+      [list, root].every((view) => content(view).includes('$4.12'))
+    );
+    expect(root.querySelector('dialog[open]') === dialog).to.equal(true);
+    expect(list.querySelector('input[type=search]') === search).to.equal(true);
+    expect(calls.slice(before)).to.deep.equal([profile]);
+    expect(blob.called).to.equal(false);
+  });
+
+  for (const change of [
+    'cost',
+    'missing',
+    'null',
+    'principal',
+    'flow',
+  ] as const) {
+    it(
+      'withdraws native amounts on a profile change before frame replacement: ' +
+        change,
+      async () => {
+        localStorage.setItem('accessToken', memberToken(1));
+        permissions = ['view_flows', 'view_cost', 'view_projects'];
+        frame(true, permissions);
+        await getUserProfile();
+        const root = await ready();
+        const list = (
+          await fixture(html`<delivery-reports-view></delivery-reports-view>`)
+        ).shadowRoot!;
+        await waitUntil(() => content(list).includes('$4.12'));
+        const before = calls.length;
+        if (change === 'principal') {
+          block = async (path) =>
+            path === profile
+              ? Response.json({
+                  id: 'member',
+                  account_id: 'account',
+                  person_id: 'other',
+                  permissions,
+                })
+              : undefined;
+        } else {
+          const grants = {
+            cost: ['view_flows'],
+            flow: ['view_cost'],
+            missing: undefined,
+            null: null,
+          };
+          permissions = grants[change];
+        }
+        invalidateUserProfileCache();
+        await getUserProfile();
+        await Promise.all(
+          [root, list].map((view) => (view.host as LitElement).updateComplete)
+        );
+        for (const view of [root, list]) {
+          expect(content(view)).not.to.match(
+            /\$|8\.75|reviewer assessment|USD est/
+          );
+          expect(content(view)).to.include(
+            change === 'cost' ? 'Withheld' : 'An admin'
+          );
+        }
+        expect(calls.slice(before)).to.deep.equal([profile]);
+      }
+    );
+  }
+
+  it('keeps a native OSS grant on explicit null but retires an omitted decision', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const session = frame();
+    await getUserProfile();
+    const root = await ready();
+    renewMember(memberToken(2));
+    await getUserProfile();
+    setConsoleSession({ ...session });
+    const host = root.host as LitElement;
+    host.requestUpdate();
+    await host.updateComplete;
+    expect(content(root)).to.include('$4.12');
+    permissions = undefined;
+    renewMember(memberToken(3));
+    await getUserProfile();
+    await host.updateComplete;
+    expect(content(root)).to.include('An admin');
+    expect(content(root)).not.to.match(/\$|Visible work|reviewer assessment/);
+    expect(calls.filter((path) => path === work)).to.have.length(1);
+  });
+
+  it('preserves a native Dismiss draft and focus until the reader changes', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    permissions = ['view_flows', 'edit_issues', 'view_cost'];
+    const session = frame(true, permissions);
+    await getUserProfile();
+    data.actions.dismiss = true;
+    data.sections.follow_ups = 1;
+    history.replaceState({}, '', '/console/reports/delivery/run-1#follow-ups');
+    const root = await ready();
+    rows(root)!.querySelector<HTMLButtonElement>('td.action button')!.click();
+    await waitUntil(() => content(root).includes('Dismiss'));
+    button(rows(root)!, 'Dismiss').click();
+    await waitUntil(() => root.querySelector('dialog[open] textarea'));
+    const draft = root.querySelector<HTMLTextAreaElement>('textarea')!;
+    draft.value = 'Keep this draft';
+    draft.dispatchEvent(new Event('input'));
+    draft.focus();
+    draft.setSelectionRange(2, 6);
+    const before = calls.length;
+    renewMember(memberToken(2));
+    await getUserProfile();
+    setConsoleSession({ ...session, permissions: [...permissions] });
+    const host = root.host as LitElement;
+    host.requestUpdate();
+    await host.updateComplete;
+    expect(root.activeElement === draft).to.equal(true);
+    expect([
+      draft.value,
+      draft.selectionStart,
+      draft.selectionEnd,
+    ]).to.deep.equal(['Keep this draft', 2, 6]);
+    expect(calls.slice(before)).to.deep.equal([profile]);
+    renewMember(memberToken(3, 'member', 'other'));
+    await host.updateComplete;
+    expect(root.querySelector('textarea')).to.equal(null);
+    expect(content(root)).not.to.match(/Keep this draft|Visible work|\$/);
+    expect(calls.slice(before)).to.deep.equal([profile]);
+  });
+
+  it('suppresses a delayed native page and summary across loss and regrant', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    permissions = null;
+    const session = frame(true);
+    await getUserProfile();
+    const held = deferred();
+    block = async (path) => {
+      if ([work, week + '/summary', base + '/page'].includes(path))
+        await held.wait;
+      return undefined;
+    };
+    const root = (await mount()).shadowRoot!;
+    const list = (
+      await fixture(html`<delivery-reports-view></delivery-reports-view>`)
+    ).shadowRoot!;
+    await waitUntil(() =>
+      [work, week + '/summary', base + '/page'].every((path) =>
+        calls.includes(path)
+      )
+    );
+    for (const [version, grants] of [
+      [2, null],
+      [3, ['view_flows']],
+      [4, ['view_cost', 'view_flows']],
+    ] as const) {
+      permissions = grants ? [...grants] : null;
+      renewMember(memberToken(version));
+      await getUserProfile();
+    }
+    held.release();
+    await waitUntil(
+      () =>
+        content(root).includes('Visible work') &&
+        content(list).includes('Withheld')
+    );
+    for (const view of [list, root]) {
+      expect(content(view)).to.include('Withheld');
+      expect(content(view)).not.to.match(
+        /\$|8\.75|USD est|tokens|reviewer assessment/
+      );
+    }
+    expect(calls.filter((path) => path === work)).to.have.length(1);
+    expect(session.cache.disposed).to.equal(false);
+  });
+
+  for (const kind of ['CSV', 'reviewer']) {
+    it('cancels a native ' + kind + ' read spanning renewal', async () => {
+      localStorage.setItem('accessToken', memberToken(1));
+      frame();
+      await getUserProfile();
+      const root = await ready();
+      const pending = deferred();
+      const path = kind === 'CSV' ? work : assessment;
+      block = async (input) => {
+        if (input === path) await pending.wait;
+        return undefined;
+      };
+      const count = calls.length;
+      await download(root, kind === 'reviewer');
+      await waitUntil(() => calls.slice(count).includes(path));
+      renewMember(memberToken(2));
+      await getUserProfile();
+      pending.release();
+      await waitUntil(() => blob.called || root.querySelector('[role=alert]'));
+      expect(blob.called).to.equal(false);
+      expect(calls.slice(count)).to.deep.equal([path, profile]);
+    });
+  }
+
+  it('does not replay a refused native export read', async () => {
+    frame();
+    const root = await ready();
+    const before = calls.length;
+    block = async (path) =>
+      path === work ? Response.json({}, { status: 401 }) : undefined;
+    await download(root);
+    await waitUntil(() => content(root).includes('An admin'));
+    expect(calls.slice(before)).to.deep.equal([work]);
+    expect(blob.called).to.equal(false);
+  });
 
   it('keeps partial zero, unpriced contributors and independently gated assessment', async () => {
     frame(true, ['view_cost', 'view_flows']);
@@ -794,5 +1055,659 @@ describe('Delivery report access boundaries', () => {
     expect(text).to.contain('1 proposal');
     expect(text).to.contain('1 unverified close');
     expect(text).not.to.match(/1 reports|1 proposals|1 unverified closes/);
+  });
+});
+
+function heldReply(): {
+  reply: Promise<Response>;
+  release: (response: Response) => void;
+} {
+  let release!: (response: Response) => void;
+  const reply = new Promise<Response>((resolve) => (release = resolve));
+  return { reply, release };
+}
+
+describe('Classic report access', () => {
+  const full = ['view_flows', 'view_cost', 'view_projects', 'edit_issues'];
+  const member = { id: 'member', account_id: 'account', person_id: 'person' };
+  const withoutCost = full.filter((name) => name !== 'view_cost');
+  let profile: () => Promise<Response>;
+  let report: (list: boolean) => Promise<Response>;
+  let assessment: () => Promise<Response>;
+  let choice: 'missing' | null | false;
+  let reads: string[];
+  let stop: (() => void) | undefined;
+  let list: DeliveryReportsView;
+  let page: DeliveryReportView;
+  let roots: ShadowRoot[];
+
+  function answer(list: boolean, amount = 4.12, withheld = false): Response {
+    const price = {
+      cost_usd: amount,
+      ...(withheld && { cost_withheld: true }),
+    };
+    if (list) return Response.json({ items: [row('run-1', price)], total: 1 });
+    const data = detail(price);
+    data.actions.dismiss = true;
+    data.report.shipped![0].cost_usd = 1.25;
+    data.report.spend = { cost_usd: amount, total_tokens: 15, limit_usd: 7 };
+    data.report.reviewer_week = {
+      project_id: 'project',
+      reviewer_flow_id: 'reviewer',
+      as_of: '2026-10-24T00:00:00Z',
+    };
+    return Response.json(data);
+  }
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', memberToken(1));
+    choice = 'missing';
+    reads = [];
+    profile = async () => Response.json({ ...member, permissions: full });
+    report = async (list) => answer(list);
+    assessment = async () => Response.json({ cost_withheld: true });
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const path = new URL(String(input), location.origin).pathname;
+      if ((init?.method ?? 'GET') !== 'GET') {
+        reads.push('write');
+        throw new Error('Unexpected write');
+      }
+      if (!path.startsWith('/api/')) return new Response(null, { status: 404 });
+      reads.push(path);
+      if (path.endsWith('/auth/users/me')) return profile();
+      if (path.endsWith('/features')) return Response.json({ features: {} });
+      if (path.endsWith('/console/me'))
+        return choice === 'missing'
+          ? Response.json({}, { status: 404 })
+          : Response.json({
+              scope: 'frame',
+              revision: '1',
+              revealed: [],
+              new_console: choice,
+            });
+      if (path.includes('/delivery-reports') || path.endsWith('/reviewer-week'))
+        expect(init?.cache).to.equal('no-store');
+      if (path.endsWith('/delivery-reports')) return report(true);
+      if (path.endsWith('/delivery-reports/run-1')) return report(false);
+      if (path.endsWith('/delivery-reports/run-2'))
+        return Response.json(
+          detail({ id: 'run-2', cost_usd: 0, cost_withheld: false })
+        );
+      if (path.endsWith('/reviewer-week')) return assessment();
+      reads.push('unexpected');
+      throw new Error('Unexpected read');
+    });
+  });
+
+  afterEach(() => {
+    stop?.();
+    stop = undefined;
+    setConsoleSession(null);
+    resetConsolePreferencesForTest();
+    localStorage.removeItem('accessToken');
+    sinon.restore();
+    expect(reads).not.to.include('write');
+    expect(reads).not.to.include('unexpected');
+  });
+
+  // Like the shell, keep the same routed elements when a permission revision
+  // replaces the cache. A missing preference has no cache to dispose.
+  function publish(profile: Pick<UserProfile, 'permissions'>): void {
+    const permissions = profile.permissions ?? null;
+    const accessRevision = permissions?.slice().sort().join(',') ?? '*';
+    if (currentConsoleSession()?.cache.scope.accessRevision === accessRevision)
+      return;
+    setConsoleSession({
+      enabled: false,
+      permissions,
+      cache: new ConsoleReadCache({
+        account: member.account_id,
+        effectivePerson: member.id,
+        person: member.person_id,
+        scope: 'frame',
+        accessRevision,
+      }),
+    });
+  }
+
+  async function open(): Promise<void> {
+    const frame = await prepareConsoleFrame();
+    if (getConsolePreferences().scope) {
+      publish(frame!.profile!);
+      stop = onUserProfileRead(publish);
+    }
+    list = await fixture(html`<delivery-reports-view></delivery-reports-view>`);
+    page = await fixture(
+      html`<delivery-report-view reportId="run-1"></delivery-report-view>`
+    );
+    roots = [list.shadowRoot!, page.shadowRoot!];
+  }
+
+  async function mount(): Promise<void> {
+    await open();
+    await waitUntil(() =>
+      roots.every((root) => root.textContent!.includes('$4.12'))
+    );
+    expect(roots[1].textContent)
+      .to.include('$1.25')
+      .and.include('Ceiling $7.00');
+  }
+
+  function reportReads(): number {
+    return reads.filter((path) => path.includes('delivery-reports')).length;
+  }
+
+  function delayReports(amount = 4.12): () => void {
+    const held = heldReply();
+    report = async (list) => {
+      await held.reply;
+      return answer(list, amount);
+    };
+    return () => held.release(Response.json({}));
+  }
+
+  async function settled(): Promise<void> {
+    await Promise.all([list.updateComplete, page.updateComplete]);
+  }
+
+  async function renew(
+    version: number,
+    permissions: UserProfile['permissions']
+  ): Promise<void> {
+    profile = async () => Response.json({ ...member, permissions });
+    renewMember(memberToken(version));
+    await getUserProfile();
+    await settled();
+  }
+
+  function restricted(): void {
+    for (const root of roots) {
+      expect(root.textContent).to.include('Withheld');
+      const titles = [...root.querySelectorAll('[title]')].map((node) =>
+        node.getAttribute('title')
+      );
+      expect([root.textContent, ...titles].join(' ')).not.to.match(
+        /\$\d|Ceiling/
+      );
+    }
+    expect(roots[1].querySelector('#spend')?.textContent).not.to.include('15');
+
+    expect(roots[1].querySelector('#shipped')?.textContent).to.include(
+      'Add the export button'
+    );
+    expect(roots[1].querySelector('[data-testid="reviewer-week"]')).to.equal(
+      null
+    );
+  }
+
+  function denied(): void {
+    for (const root of roots) {
+      expect(root.querySelector('permission-denied')).to.exist;
+      expect(root.innerHTML).not.to.match(
+        /\$\d|example\/app|Add the export button/
+      );
+    }
+  }
+
+  for (const preference of ['missing', null, false] as const) {
+    it(`removes mounted prices without a report read, choice ${preference}`, async () => {
+      choice = preference;
+      await mount();
+      const input = roots[0].querySelector('sl-input')!;
+      input.value = 'example';
+      input.dispatchEvent(new Event('sl-input'));
+      roots[1]
+        .querySelector<HTMLElement>('[data-testid="action-dismiss"]')!
+        .click();
+      await settled();
+      const draft = roots[1].querySelector<HTMLInputElement>(
+        '.dismiss-form input'
+      )!;
+      draft.value = 'Keep this draft';
+      draft.dispatchEvent(new Event('input'));
+      await settled();
+      draft.focus();
+      draft.setSelectionRange(2, 6);
+      await renew(2, full);
+      for (const root of roots) expect(root.textContent).to.include('$4.12');
+      await renew(3, withoutCost);
+      restricted();
+      expect(roots[0].querySelector('sl-input')?.value).to.equal('example');
+      expect(roots[1].activeElement === draft).to.equal(true);
+      expect([
+        draft.value,
+        draft.selectionStart,
+        draft.selectionEnd,
+      ]).to.deep.equal(['Keep this draft', 2, 6]);
+      roots[1].querySelector<HTMLButtonElement>('#shipped .toggle')!.click();
+      await settled();
+      expect(
+        roots[1].querySelector('#shipped .detail')?.textContent
+      ).to.include('Export finishes');
+      restricted();
+      await renew(4, full);
+      restricted();
+      expect(
+        reads.filter((path) => path.includes('delivery-reports'))
+      ).to.have.length(2);
+      expect(
+        reads.filter((path) => path.endsWith('/auth/users/me'))
+      ).to.have.length(4);
+      expect(
+        reads.filter((path) => path.endsWith('/console/me'))
+      ).to.have.length(1);
+      report = async (list) => answer(list, 3.21);
+      await Promise.all([page.load(), list.load()]);
+      await settled();
+      for (const root of roots)
+        expect(root.textContent).to.include('$3.21 est.');
+      report = async (list) => answer(list, 0);
+      await Promise.all([page.load(), list.load()]);
+      await settled();
+      for (const root of roots)
+        expect(root.textContent).to.include('$0.00 est.');
+    });
+  }
+
+  for (const preference of ['missing', null, false] as const) {
+    it(`keeps explicit OSS null through renewal then pins RBAC, choice ${preference}`, async () => {
+      choice = preference;
+      profile = async () => Response.json({ ...member, permissions: null });
+      await mount();
+      await renew(2, null);
+      for (const root of roots) expect(root.textContent).to.include('$4.12');
+      await renew(3, withoutCost);
+      restricted();
+      expect(page['detail']?.report.spend).to.deep.equal({});
+      expect(page['detail']?.report).not.to.have.property('reviewer_week');
+      await renew(4, null);
+      denied();
+      expect(reportReads()).to.equal(2);
+    });
+
+    it(`retires a known RBAC reader on an omitted field, choice ${preference}`, async () => {
+      choice = preference;
+      await mount();
+      await renew(2, withoutCost);
+      restricted();
+      await renew(3, undefined);
+      denied();
+      expect(reportReads()).to.equal(2);
+    });
+  }
+
+  it('retains the approved work but removes tokens and nested attribution', async () => {
+    choice = false;
+    report = async (list) => {
+      if (list) return answer(true);
+      const data = await answer(false).json();
+      data.report.delta = {
+        previous_report: {
+          shipped: 3,
+          spend_usd: '8.75',
+          runs: [{ cost_usd: 2 }],
+        },
+      };
+      data.report.shipped[0].unpriced = 1;
+      data.cost_per_pr = 2;
+      return Response.json(data);
+    };
+    await mount();
+    await renew(2, withoutCost);
+    restricted();
+    const stored = page['detail']!;
+    expect(stored).not.to.have.property('cost_per_pr');
+    expect(stored.report.delta?.previous_report).to.deep.equal({ shipped: 3 });
+    expect(stored.report.shipped![0]).not.to.have.property('unpriced');
+    expect(stored.report.shipped![0]).not.to.have.property('cost_usd');
+    expect(stored.report.spend).to.deep.equal({});
+  });
+
+  it('follows a permission revision published after the reader observes the profile', async () => {
+    choice = false;
+    await mount();
+    // The shell resubscribes on each new cache. Its next listener can run last.
+    stop?.();
+    stop = onUserProfileRead(publish);
+    await renew(2, withoutCost);
+    restricted();
+    await renew(3, full);
+    restricted();
+    await Promise.all([page.load(), list.load()]);
+    await settled();
+    for (const root of roots) expect(root.textContent).to.include('$4.12');
+  });
+
+  it('projects an interrupted opening read before the first paint', async () => {
+    const release = delayReports();
+    await open();
+    await waitUntil(() => reportReads() === 2);
+    await renew(2, full);
+    await renew(3, withoutCost);
+    const paints: string[] = [];
+    const observer = new MutationObserver(() => {
+      for (const root of roots) paints.push(root.textContent!);
+    });
+    try {
+      for (const root of roots)
+        observer.observe(root, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+        });
+      release();
+      await waitUntil(
+        () =>
+          !!roots[1].querySelector('#spend') &&
+          !!roots[0].querySelector('[data-testid="report-row"]')
+      );
+      restricted();
+      expect(paints.join(' ')).not.to.match(/\$\d|Ceiling/);
+      expect(
+        reads.filter((p) => p.includes('delivery-reports'))
+      ).to.have.length(2);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it('requires a new report when access returns during a restricted read', async () => {
+    await mount();
+    await renew(2, withoutCost);
+    const release = delayReports();
+    const pending = [list.load(), page.load()];
+    await waitUntil(() => reportReads() === 4);
+    invalidateUserProfileCache();
+    profile = async () => Response.json({ ...member, permissions: full });
+    await getUserProfile();
+    release();
+    await Promise.all(pending);
+    await settled();
+    restricted();
+  });
+
+  it('honors a cached reduction even when the frame still allows cost', async () => {
+    await mount();
+    publish({ permissions: full });
+    await renew(2, withoutCost);
+    await Promise.all([list.load(), page.load()]);
+    await settled();
+    restricted();
+  });
+
+  it('rejects an interrupted profile after disconnect and reconnect', async () => {
+    await mount();
+    const held = heldReply();
+    profile = () => held.reply;
+    renewMember(memberToken(2));
+    const checking = getUserProfile();
+    const parents = [list.parentNode!, page.parentNode!];
+    list.remove();
+    page.remove();
+    profile = async () =>
+      Response.json({ ...member, permissions: withoutCost });
+    renewMember(memberToken(3));
+    await getUserProfile();
+    parents[0].appendChild(list);
+    parents[1].appendChild(page);
+    await waitUntil(() =>
+      roots.every((root) => root.textContent!.includes('Withheld'))
+    );
+    held.release(Response.json({ ...member, permissions: full }));
+    await checking;
+    await settled();
+    restricted();
+    list.remove();
+    page.remove();
+    const count = reads.length;
+    renewMember(memberToken(4));
+    await settled();
+    expect(reads).to.have.length(count);
+  });
+
+  it('never retries a refused report or restores a previous price', async () => {
+    await mount();
+    report = async () =>
+      Response.json({ detail: 'Required: view_cost' }, { status: 403 });
+    await Promise.all([list.load(), page.load()]);
+    await settled();
+    restricted();
+    report = async () => Response.json({}, { status: 401 });
+    await Promise.all([list.load(), page.load()]);
+    await settled();
+    denied();
+    expect(reads.filter((p) => p.includes('delivery-reports'))).to.have.length(
+      6
+    );
+    expect(reads.some((p) => p.includes('refresh'))).to.equal(false);
+  });
+
+  it('withdraws work and drafts if the scoped reader is disposed', async () => {
+    choice = false;
+    await mount();
+    roots[1]
+      .querySelector<HTMLElement>('[data-testid="action-dismiss"]')!
+      .click();
+    await settled();
+    expect(roots[1].querySelector('.dismiss-form')).to.exist;
+    currentConsoleSession()!.cache.dispose();
+    await Promise.resolve();
+    await settled();
+    denied();
+    expect(roots[1].querySelector('.dismiss-form')).to.equal(null);
+  });
+
+  it('stops a delayed opening read after losing the flow role', async () => {
+    const release = delayReports();
+    await open();
+    await waitUntil(() => reportReads() === 2);
+    await renew(2, ['view_cost']);
+    denied();
+    release();
+    await renew(3, full);
+    denied();
+  });
+
+  it('does not trust an incomplete profile even without a preference scope', async () => {
+    profile = async () => Response.json(member);
+    await open();
+    await waitUntil(() =>
+      roots.every((root) => root.querySelector('permission-denied'))
+    );
+    denied();
+    expect(reads.some((p) => p.includes('delivery-reports'))).to.equal(false);
+  });
+
+  it('retires old work on an unverified renewal without a retry', async () => {
+    await mount();
+    profile = async () => Response.json({}, { status: 403 });
+    renewMember(memberToken(2));
+    await waitUntil(() =>
+      roots.every((root) => root.querySelector('permission-denied'))
+    );
+    denied();
+    expect(reads.filter((p) => p.endsWith('/auth/users/me'))).to.have.length(2);
+  });
+
+  it('refuses a new login even with the same account and subject', async () => {
+    await mount();
+    renewMember(
+      'x.' +
+        btoa(
+          JSON.stringify({
+            sub: member.id,
+            account_id: member.account_id,
+            sid: 'other',
+          })
+        ) +
+        '.x'
+    );
+    await settled();
+    denied();
+  });
+
+  it('redacts an expired profile on expansion and shares one fresh check', async () => {
+    await mount();
+    const held = heldReply();
+    profile = () => held.reply;
+    const later = Date.now() + 60_000;
+    sinon.stub(Date, 'now').returns(later);
+    roots[1].querySelector<HTMLButtonElement>('#shipped .toggle')!.click();
+    list.requestUpdate();
+    await settled();
+    restricted();
+    held.release(Response.json({ ...member, permissions: withoutCost }));
+    await getUserProfile();
+    await settled();
+    restricted();
+    expect(reportReads()).to.equal(2);
+    expect(reads.filter((p) => p.endsWith('/auth/users/me'))).to.have.length(2);
+  });
+
+  it('uses the latest accepted profile without an auth event or frame', async () => {
+    await mount();
+    invalidateUserProfileCache();
+    profile = async () =>
+      Response.json({ ...member, permissions: withoutCost });
+    await getUserProfile();
+    await settled();
+    restricted();
+    await renew(2, []);
+    denied();
+  });
+
+  it('ignores a late grant after a second renewal and a cost veto after a newer read', async () => {
+    await mount();
+    const first = heldReply();
+    profile = () => first.reply;
+    renewMember(memberToken(2));
+    const checking = getUserProfile();
+    await settled();
+    restricted();
+    await renew(3, withoutCost);
+    first.release(Response.json({ ...member, permissions: full }));
+    await checking;
+    await settled();
+    restricted();
+    await renew(4, full);
+    const old = heldReply();
+    report = async () => (await old.reply).clone();
+    const pending = [list.load(), page.load()];
+    await waitUntil(() => reportReads() === 4);
+    report = async (list) => answer(list, 0);
+    await Promise.all([list.load(), page.load()]);
+    old.release(Response.json({}, { status: 403 }));
+    await Promise.all(pending);
+    await settled();
+    for (const root of roots) expect(root.textContent).to.include('$0.00 est.');
+  });
+
+  it('keeps an independent server refusal through renewal and rejects older prices', async () => {
+    await mount();
+    const release = delayReports(8);
+    const pending = [list.load(), page.load()];
+    await waitUntil(() => reportReads() === 4);
+    await renew(2, withoutCost);
+    restricted();
+    await renew(3, full);
+    report = async (list) => answer(list, 5, true);
+    await Promise.all([list.load(), page.load()]);
+    release();
+    await Promise.all(pending);
+    await renew(4, full);
+    restricted();
+  });
+
+  for (const field of ['id', 'person_id', 'account_id']) {
+    it(`retires the original report on a different profile ${field}`, async () => {
+      await mount();
+      profile = async () =>
+        Response.json({ ...member, [field]: 'other', permissions: full });
+      renewMember(memberToken(2));
+      await getUserProfile();
+      await settled();
+      denied();
+    });
+  }
+
+  it('discards a delayed detail and list after membership replacement', async () => {
+    await mount();
+    const release = delayReports();
+    const pending = [list.load(), page.load()];
+    await waitUntil(() => reportReads() === 4);
+    renewMember(memberToken(2, 'member', 'other'));
+    release();
+    await Promise.all(pending);
+    await settled();
+    denied();
+  });
+
+  it('keeps the newest routed detail when a superseded request ignores abort', async () => {
+    await mount();
+    const release = delayReports(8);
+    const pending = page.load();
+    await waitUntil(() => reportReads() === 3);
+    page.onBeforeEnter({ params: { reportId: 'run-2' } });
+    page.onAfterEnter();
+    await waitUntil(() => roots[1].textContent!.includes('$0.00'));
+    release();
+    await pending;
+    await settled();
+    expect(roots[1].textContent).to.include('$0.00').and.not.include('$8.00');
+    expect(roots[1].querySelector('#spend a')?.getAttribute('href')).to.equal(
+      '/console/flows/executions/run-2'
+    );
+  });
+
+  it('drops pending work if authentication is cleared during a check', async () => {
+    await mount();
+    const held = heldReply();
+    profile = () => held.reply;
+    renewMember(memberToken(2));
+    const checking = getUserProfile();
+    localStorage.removeItem('accessToken');
+    window.dispatchEvent(new CustomEvent('auth-change'));
+    await settled();
+    denied();
+    held.release(Response.json({ ...member, permissions: full }));
+    await checking;
+    await settled();
+    denied();
+  });
+
+  it('does not finish an interrupted reviewer download on a later grant', async () => {
+    await mount();
+    const held = heldReply();
+    assessment = () => held.reply;
+    const download = sinon.stub(URL, 'createObjectURL').returns('blob:inert');
+    roots[1]
+      .querySelector<HTMLElement>('[data-testid="reviewer-week"]')!
+      .click();
+    await waitUntil(() =>
+      reads.some((path) => path.endsWith('/reviewer-week'))
+    );
+    await renew(2, withoutCost);
+    await renew(3, full);
+    held.release(Response.json({ cost_withheld: false }));
+    await waitUntil(() => !page['downloadingAssessment']);
+    expect(download.called).to.equal(false);
+    restricted();
+  });
+
+  it('withdraws cost on reviewer refusal without downloading or losing work', async () => {
+    await mount();
+    const download = sinon.stub(URL, 'createObjectURL').returns('blob:inert');
+    roots[1]
+      .querySelector<HTMLElement>('[data-testid="reviewer-week"]')!
+      .click();
+    await waitUntil(() =>
+      reads.some((path) => path.endsWith('/reviewer-week'))
+    );
+    await waitUntil(() => roots[1].textContent!.includes('Withheld'));
+    expect(download.called).to.equal(false);
+    expect(roots[1].textContent)
+      .to.include('Withheld')
+      .and.include('Add the export button');
+    expect(roots[1].textContent).not.to.match(/\$\d|Ceiling/);
   });
 });

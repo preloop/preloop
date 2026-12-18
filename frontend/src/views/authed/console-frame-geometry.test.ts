@@ -2,7 +2,14 @@ import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 
-import { getUserProfile, invalidateApiCaches } from '../../api';
+import {
+  currentUserProfile,
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+  onApiCachesInvalidated,
+} from '../../api';
+import { CI_ACTIONS } from '../../ci-administration-api';
 import { router, LOCATION_CHANGED } from '../../router';
 import { SessionCostAccess } from '../../controllers/session-cost-access';
 import { memberToken, renewMember } from '../../test-helpers/member-token';
@@ -33,6 +40,7 @@ import { policyPreview } from '../../console-inbox-policy';
 import {
   consoleSessionReady,
   currentConsoleSession,
+  matchesConsoleReader,
 } from '../../console-session';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 
@@ -2790,6 +2798,500 @@ describe('console frame in the shell', () => {
       .false;
   });
 
+  describe('Classic frame renewal', () => {
+    const member = { id: 'member', account_id: 'account', person_id: 'person' };
+    const grant = ['view_flows', 'view_cost', 'view_projects'];
+    const reduced = ['view_flows', 'view_projects'];
+    const spend = '/console/cost/spend';
+    const gateway = '/console/cost/gateway';
+    let profileRead: sinon.SinonStub;
+    let shell: ConsoleShell;
+    let version: number;
+
+    async function openFrame(
+      permissions: unknown,
+      preference: 'missing' | null | boolean = 'missing'
+    ): Promise<void> {
+      version = 1;
+      localStorage.setItem('accessToken', memberToken(version));
+      history.replaceState({}, '', gateway);
+      if (preference === 'missing') {
+        fetchStub
+          .withArgs(sinon.match(/console\/me$/))
+          .callsFake(async () => new Response(null, { status: 404 }));
+      } else choice = preference;
+      profileRead = fetchStub.withArgs(sinon.match(/auth\/users\/me$/));
+      profileRead.callsFake(async () => json({ ...member, permissions }));
+      shell = await mount();
+      expect(!!currentConsoleSession()).to.equal(preference !== 'missing');
+    }
+
+    async function renew(permissions: unknown): Promise<void> {
+      const reads = profileRead.callCount;
+      profileRead.callsFake(async () => json({ ...member, permissions }));
+      renewMember(memberToken(++version));
+      await getUserProfile();
+      await shell.updateComplete;
+      expect(profileRead.callCount).to.equal(reads + 1);
+    }
+
+    function expectCost(allowed: boolean): void {
+      const root = shell.shadowRoot!;
+      for (const href of [spend, gateway]) {
+        expect(!!root.querySelector(`a[href="${href}"]`), href).to.equal(
+          allowed
+        );
+        expect(shell['_deniedPermissionForPath'](href)).to.equal(
+          allowed ? null : 'view_cost'
+        );
+      }
+      expect(!!root.querySelector('permission-denied')).to.equal(!allowed);
+      expect(!!root.querySelector('#console-main slot')).to.equal(allowed);
+    }
+
+    for (const [start, preference] of [
+      [null, 'missing'],
+      [grant, 'missing'],
+      [grant, false],
+      [grant, null],
+    ] as const) {
+      it(`keeps both Cost links and routes out after omission (boot ${start ? 'list' : 'OSS'}, choice ${preference})`, async () => {
+        await openFrame(start, preference);
+        expectCost(true);
+        const first = currentConsoleSession();
+        const draft = document.createElement('input');
+        shell.firstElementChild!.append(draft);
+        draft.value = 'unsaved';
+        draft.focus();
+        draft.setSelectionRange(2, 6);
+        await renew(start);
+        expectCost(true);
+        expect(currentConsoleSession()?.cache === first?.cache).to.be.true;
+        expect(document.activeElement === draft).to.be.true;
+        expect([draft.value, draft.selectionStart, draft.selectionEnd]).to.eql([
+          'unsaved',
+          2,
+          6,
+        ]);
+        const before = currentUserProfile();
+        let during: boolean | undefined;
+        const stop = onApiCachesInvalidated((reason) => {
+          during = reason === 'refresh' && currentUserProfile() === before;
+        });
+        try {
+          await renew(reduced);
+        } finally {
+          stop();
+        }
+        expect(during).to.be.true;
+        expect(currentUserProfile()?.permissions).to.eql(reduced);
+        expectCost(false);
+        const restricted = currentConsoleSession();
+        if (first) expect(first.cache.disposed).to.be.true;
+        await renew(undefined);
+        expect(profileRead.callCount).to.equal(4);
+        expectCost(false);
+        if (restricted) expect(restricted.cache.disposed).to.be.true;
+        expect(currentConsoleSession() === null).to.be.true;
+        expect(matchesConsoleReader(await getUserProfile())).to.be.false;
+      });
+    }
+
+    for (const [label, invalid] of [
+      ['null', null],
+      ['string', 'view_cost'],
+      ['object', {}],
+      ['mixed list', ['view_cost', false]],
+      ['empty name', ['view_cost', ' ']],
+    ] as const) {
+      it(`withdraws a grant on ${label} and needs a fresh list to recover`, async () => {
+        await openFrame(grant);
+        await renew(invalid);
+        expectCost(false);
+        expect(shell['_profileUnavailable']).to.be.true;
+        expect(shell['_scope']).to.equal('');
+        expect(shell['_profile']).to.equal(null);
+        await renew(undefined);
+        expectCost(false);
+        await renew([]);
+        expectCost(false);
+        expect(shell['_profileUnavailable']).to.be.false;
+        await renew(grant);
+        expectCost(true);
+      });
+    }
+
+    it('rejects historical omission even on the first Classic read', async () => {
+      localStorage.setItem('accessToken', memberToken(1));
+      fetchStub
+        .withArgs(sinon.match(/auth\/users\/me$/))
+        .callsFake(async () => json(member));
+      shell = await fixture<ConsoleShell>(
+        html`<console-shell><div></div></console-shell>`
+      );
+      await consoleSessionReady();
+      await shell.updateComplete;
+      expect(shell.canRenderChildren()).to.be.false;
+      expect(shell.firstElementChild).to.be.null;
+      expect(matchesConsoleReader(await getUserProfile())).to.be.false;
+      expect(currentConsoleSession()).to.be.null;
+    });
+
+    it('keeps explicit OSS null only until a list is established', async () => {
+      await openFrame(null);
+      expectCost(true);
+      await renew(null);
+      expectCost(true);
+      await renew([]);
+      expectCost(false);
+      await renew(null);
+      expectCost(false);
+    });
+
+    it('follows accepted reads without a choice cache and ignores an invalidated late grant', async () => {
+      await openFrame(grant);
+      const read = async (permissions: unknown): Promise<void> => {
+        profileRead.callsFake(async () => json({ ...member, permissions }));
+        invalidateUserProfileCache();
+        await getUserProfile();
+        await shell.updateComplete;
+      };
+      await read(reduced);
+      expectCost(false);
+      let finish!: (response: Response) => void;
+      profileRead.returns(
+        new Promise<Response>((resolve) => (finish = resolve))
+      );
+      renewMember(memberToken(++version));
+      const pending = getUserProfile();
+      await read(undefined);
+      expectCost(false);
+      finish(json({ ...member, permissions: grant }));
+      await pending;
+      await shell.updateComplete;
+      expectCost(false);
+      await read(grant);
+      expectCost(true);
+      expect(profileRead.callCount).to.equal(5);
+    });
+
+    it('never restores a scoped list as OSS when the choice endpoint disappears', async () => {
+      await openFrame(grant, null);
+      await renew(reduced);
+      const cache = currentConsoleSession()!.cache;
+      fetchStub
+        .withArgs(sinon.match(/console\/me$/))
+        .callsFake(async () => new Response(null, { status: 404 }));
+      await loadConsolePreferences();
+      expect(cache.disposed).to.be.true;
+      expect(currentConsoleSession() === null).to.be.true;
+      await renew(undefined);
+      expectCost(false);
+      await renew(grant);
+      expectCost(true);
+    });
+
+    it('discards a late refusal after a newer accepted read', async () => {
+      await openFrame(grant);
+      await renew(reduced);
+      let finish!: (response: Response) => void;
+      profileRead.returns(
+        new Promise<Response>((resolve) => (finish = resolve))
+      );
+      renewMember(memberToken(++version));
+      const pending = getUserProfile().catch(() => null);
+      invalidateUserProfileCache();
+      profileRead.callsFake(async () =>
+        json({ ...member, permissions: grant })
+      );
+      await getUserProfile();
+      await shell.updateComplete;
+      expectCost(true);
+      finish(new Response(null, { status: 403 }));
+      await pending;
+      await shell.updateComplete;
+      expectCost(true);
+    });
+
+    function changedLogin(): string {
+      return (
+        'x.' +
+        btoa(
+          JSON.stringify({
+            sub: member.id,
+            account_id: member.account_id,
+            sid: 'next',
+          })
+        ) +
+        '.x'
+      );
+    }
+
+    it('cannot keep the old grant on a failed renewal under another login', async () => {
+      await openFrame(grant);
+      profileRead.callsFake(async () => new Response(null, { status: 503 }));
+      renewMember(changedLogin());
+      await getUserProfile().catch(() => null);
+      await shell.updateComplete;
+      expectCost(false);
+    });
+
+    it('does not downgrade an accepted list if the login renews during the choice read', async () => {
+      localStorage.setItem('accessToken', memberToken(1));
+      history.replaceState({}, '', gateway);
+      let finish!: (response: Response) => void;
+      fetchStub
+        .withArgs(sinon.match(/console\/me$/))
+        .returns(new Promise<Response>((resolve) => (finish = resolve)));
+      profileRead = fetchStub.withArgs(sinon.match(/auth\/users\/me$/));
+      profileRead.callsFake(async () =>
+        json({ ...member, permissions: reduced })
+      );
+      shell = await fixture<ConsoleShell>(
+        html`<console-shell></console-shell>`
+      );
+      await getUserProfile();
+      profileRead.callsFake(async () => json(member));
+      renewMember(memberToken(2));
+      finish(new Response(null, { status: 404 }));
+      await consoleSessionReady();
+      await shell.updateComplete;
+      expectCost(false);
+      expect(profileRead.callCount).to.equal(2);
+    });
+
+    it('rejects a previous login’s pending choice even for the same member', async () => {
+      localStorage.setItem('accessToken', memberToken(1));
+      let finish!: (response: Response) => void;
+      const choiceRead = fetchStub
+        .withArgs(sinon.match(/console\/me$/))
+        .returns(new Promise<Response>((resolve) => (finish = resolve)));
+      profileRead = fetchStub.withArgs(sinon.match(/auth\/users\/me$/));
+      profileRead.callsFake(async () =>
+        json({ ...member, permissions: grant })
+      );
+      shell = await fixture<ConsoleShell>(
+        html`<console-shell><div></div></console-shell>`
+      );
+      await waitUntil(() => choiceRead.called);
+      renewMember(changedLogin());
+      finish(consoleApi('/api/v1/console/me')!);
+      await consoleSessionReady();
+      await shell.updateComplete;
+      expect(shell.canRenderChildren()).to.be.false;
+      expect(shell.firstElementChild).to.be.null;
+      expect(currentConsoleSession()).to.be.null;
+    });
+
+    it('keeps the RBAC boundary through a failed profile and replacement cache', async () => {
+      fetchStub
+        .withArgs(sinon.match(/ci-identities\/capabilities$/))
+        .callsFake(async () =>
+          json({
+            available: true,
+            can_view: true,
+            supported_actions: CI_ACTIONS,
+          })
+        );
+      await openFrame(grant, false);
+      const ciLink = () =>
+        shell.shadowRoot!.querySelector(
+          'a[href="/console/settings/ci-identities"]'
+        );
+      expect(ciLink()).to.exist;
+      const first = currentConsoleSession()!;
+      first.waiting = 3;
+      shell['_pendingApprovalsCount'] = 5;
+      shell['_partialInbox'] = true;
+      profileRead.callsFake(async () => new Response(null, { status: 403 }));
+      renewMember(memberToken(++version));
+      await getUserProfile().catch(() => null);
+      await shell.updateComplete;
+      expectCost(false);
+      expect(ciLink()).not.to.exist;
+      expect(first.cache.disposed).to.be.true;
+      expect(currentConsoleSession() === null).to.be.true;
+      await renew(null);
+      expectCost(false);
+      await renew(reduced);
+      expectCost(false);
+      const next = currentConsoleSession()!;
+      expect(next.permissions).to.eql(reduced);
+      expect(next.waiting).to.be.undefined;
+      expect(shell['_pendingApprovalsCount']).to.equal(0);
+      expect(shell['_partialInbox']).to.be.false;
+      await renew(grant);
+      expectCost(true);
+      expect(next.cache.disposed).to.be.true;
+    });
+
+    it('retires the New scope on omission and observes recovery once after retries', async () => {
+      await openFrame(null, true);
+      const initial = currentConsoleSession()!;
+      expect(initial.enabled).to.be.true;
+      const child = shell.firstElementChild!;
+      await renew(grant);
+      const granted = currentConsoleSession()!;
+      expect(initial.cache.disposed).to.be.true;
+      expect(shell['_deniedPermissionForPath']('/console/spend')).to.be.null;
+      await renew(grant);
+      expect(currentConsoleSession()?.cache === granted.cache).to.be.true;
+      expect(shell.firstElementChild === child).to.be.true;
+      granted.waiting = 3;
+      shell['_pendingApprovalsCount'] = 5;
+      shell['_partialInbox'] = true;
+      await renew(reduced);
+      const restricted = currentConsoleSession()!;
+      expect(granted.cache.disposed).to.be.true;
+      expect(restricted.waiting).not.to.equal(3);
+      expect(shell['_pendingApprovalsCount']).to.equal(0);
+      expect(shell['_partialInbox']).to.be.false;
+      expect(shell['_deniedPermissionForPath']('/console/spend')).to.equal(
+        'view_cost'
+      );
+      await renew(undefined);
+      expect(restricted.cache.disposed).to.be.true;
+      expect(child.isConnected).to.be.false;
+      expect(shell.canRenderChildren()).to.be.false;
+      expect(shell['_scope']).to.equal('');
+      expect(shell['_actionCache']).to.be.undefined;
+      expect(currentConsoleSession()).to.be.null;
+
+      for (const permissions of [null, reduced]) {
+        const before = profileRead.callCount;
+        profileRead.callsFake(async () => json({ ...member, permissions }));
+        shell['_retryProfile']();
+        await consoleSessionReady();
+        await shell.updateComplete;
+        expect(profileRead.callCount).to.equal(before + 1);
+        expect(shell.canRenderChildren()).to.equal(permissions !== null);
+      }
+      const next = currentConsoleSession()!;
+      expect(next.enabled).to.be.true;
+      expect(next.permissions).to.eql(reduced);
+      const reconcile = sinon.spy(
+        shell as unknown as { _reconcileProfile: () => void },
+        '_reconcileProfile'
+      );
+      try {
+        await renew(grant);
+        expect(reconcile.callCount).to.equal(1);
+        expect(next.cache.disposed).to.be.true;
+        expect(currentConsoleSession()?.permissions).to.eql(grant);
+      } finally {
+        reconcile.restore();
+      }
+    });
+
+    it('keeps a reduced Classic frame through a transient error and rejects omission on retry', async () => {
+      await openFrame(grant);
+      await renew(reduced);
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+        shouldClearNativeTimers: true,
+      });
+      try {
+        profileRead.onCall(2).resolves(new Response(null, { status: 503 }));
+        profileRead.onCall(3).resolves(json(member));
+        renewMember(memberToken(++version));
+        await getUserProfile().catch(() => null);
+        await clock.tickAsync(0);
+        expectCost(false);
+        expect(shell['_permissions']).to.eql(reduced);
+        await clock.tickAsync(1000);
+        expect(profileRead.callCount).to.equal(4);
+        await getUserProfile();
+        await shell.updateComplete;
+        expectCost(false);
+        expect(shell['_profileUnavailable']).to.be.true;
+        await renew(grant);
+        expectCost(true);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    for (const change of [
+      { id: 'different' },
+      { account_id: 'different' },
+      { person_id: 'different' },
+    ]) {
+      it(`rejects a changed ${Object.keys(change)[0]} during renewal even after withdrawal`, async () => {
+        await openFrame(grant);
+        await renew(undefined);
+        expectCost(false);
+        profileRead.callsFake(async () =>
+          json({ ...member, ...change, permissions: grant })
+        );
+        renewMember(memberToken(++version));
+        await getUserProfile();
+        await shell.updateComplete;
+        expectCost(false);
+        await renew(reduced);
+        expect(shell['_permissions']).to.eql(reduced);
+      });
+    }
+
+    it('does not reclassify the cached omission when the same login reopens Classic', async () => {
+      await openFrame(grant);
+      await renew(reduced);
+      await renew(undefined);
+      expectCost(false);
+      const reopen = async (): Promise<void> => {
+        shell = await fixture<ConsoleShell>(
+          html`<console-shell></console-shell>`
+        );
+        await consoleSessionReady();
+        await shell.updateComplete;
+      };
+      shell.remove();
+      await reopen();
+      expectCost(false);
+      await renew(grant);
+      expectCost(true);
+
+      shell.remove();
+      localStorage.removeItem('accessToken');
+      window.dispatchEvent(new Event('auth-change'));
+      profileRead.callsFake(async () => json({ ...member, permissions: null }));
+      renewMember(memberToken(++version));
+      await reopen();
+      expectCost(true);
+    });
+
+    it('clears the old page across account, person and sign-out boundaries', async () => {
+      await openFrame(grant);
+      await renew(reduced);
+      const old = shell.firstElementChild!;
+      const other = { ...member, account_id: 'other' };
+      profileRead.callsFake(async () => json({ ...other, permissions: null }));
+      renewMember(memberToken(++version, member.id, other.account_id));
+      await consoleSessionReady();
+      await shell.updateComplete;
+      expect(old.isConnected).to.be.false;
+      expectCost(true);
+      const draft = document.createElement('input');
+      shell.append(draft);
+      profileRead.callsFake(async () =>
+        json({ ...other, person_id: 'another', permissions: [] })
+      );
+      window.dispatchEvent(new Event('auth-change'));
+      await consoleSessionReady();
+      await shell.updateComplete;
+      expect(draft.isConnected).to.be.false;
+      expectCost(false);
+      localStorage.removeItem('accessToken');
+      window.dispatchEvent(new Event('auth-change'));
+      await shell.updateComplete;
+      expect(shell.shadowRoot!.querySelector('console-header')).not.to.exist;
+      profileRead.callsFake(async () => json({ ...member, permissions: null }));
+      renewMember(memberToken(++version));
+      await consoleSessionReady();
+      await shell.updateComplete;
+      expectCost(true);
+    });
+  });
+
   describe('warm Classic cost permissions', () => {
     const viewer = {
       id: 'member',
@@ -2903,10 +3405,10 @@ describe('console frame in the shell', () => {
       it(`rejects an incompatible fresh profile (${Object.keys(change)[0]} ${Object.values(change)[0]})`, async () => {
         clock.tick(46000);
         profileRead.callsFake(async () => json({ ...team, ...change }));
+        const previous = currentConsoleSession()!;
         expect((await readAgentAccess()).canSpend).to.be.false;
-        expect(currentConsoleSession()?.permissions).not.to.include(
-          'view_cost'
-        );
+        expect(previous.cache.disposed).to.be.true;
+        expect(currentConsoleSession() === null).to.be.true;
       });
     }
 
@@ -2939,10 +3441,10 @@ describe('console frame in the shell', () => {
           'x.' + btoa(JSON.stringify(payload)) + '.x'
         );
         profileRead.callsFake(async () => json(team));
+        const previous = currentConsoleSession()!;
         expect((await readAgentAccess()).canSpend).to.be.false;
-        expect(currentConsoleSession()?.permissions).not.to.include(
-          'view_cost'
-        );
+        expect(previous.cache.disposed).to.be.true;
+        expect(currentConsoleSession() === null).to.be.true;
         const costs = new SessionCostAccess(shell);
         await getUserProfile();
         await shell.updateComplete;
