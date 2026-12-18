@@ -3103,6 +3103,7 @@ async def update_pull_request(
         UpdatePullRequestResponse with update status.
     """
     from preloop.schemas.mcp import UpdatePullRequestResponse
+    from preloop.services.review_publication import is_review_start_notice
 
     db, current_user = await _get_authenticated_user(get_http_request().headers)
 
@@ -3249,6 +3250,20 @@ async def update_pull_request(
                         status_code=400,
                         detail=f"Invalid review_action: {review_action}. "
                         "Must be 'approve', 'request_changes', or 'comment'.",
+                    )
+
+                # A progress message must never create a publication receipt or
+                # wake a second flow. Reject the entire write before any mutation.
+                if (
+                    receipt_execution_id
+                    and event == "COMMENT"
+                    and not review_comments
+                    and is_review_start_notice(review_body)
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Do not submit a progress review. Skip the announcement "
+                        "and continue with get_pull_request. Submit findings only after review.",
                     )
 
                 # Validate that comment reviews have content

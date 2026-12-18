@@ -1,4 +1,5 @@
 import { isNewConsole } from './console-preferences';
+import { pendingPolicyProposals } from '../policy-proposals-api';
 import { loadExtensionAttentionItems } from './attention-extension';
 import { loadMCPFindings } from '../mcp-findings-api';
 import {
@@ -152,6 +153,7 @@ export async function loadAttentionInputs(
   ).toISOString();
   const prefetched = options.prefetched || {};
   // Started alongside the others; never rejects (see loadPolicyNoticeData).
+  const policyProposals = pendingPolicyProposals().catch(() => []);
   const policyNoticeData = loadPolicyNoticeData();
   const classifierStatus = loadClassifierStatus();
   // The governor's active holds (#2542). Fails soft: an older server, or an
@@ -328,6 +330,7 @@ export async function loadAttentionInputs(
       answeredItems.status === 'fulfilled' && Array.isArray(answeredItems.value)
         ? (answeredItems.value as AttentionApproval[])
         : [],
+    policyProposals: await policyProposals,
     policyNotices: (await policyNoticeData).notices,
     classifierStatus: await classifierStatus,
     policyBlocks: (await policyNoticeData).blocks,

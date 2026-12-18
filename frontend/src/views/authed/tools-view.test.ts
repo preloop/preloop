@@ -4416,9 +4416,9 @@ describe('ToolsView – suggested rules', () => {
       },
     ];
     tools = [
-      ...Array.from({ length: 95 }, (_, i) => ({
+      ...Array.from({ length: 91 }, (_, i) => ({
         ...makeTool('srv-1', 'records_' + i),
-        read_only_hint: i < 41,
+        read_only_hint: i < 43 ? true : i < 67 ? false : null,
       })),
       makeTool('srv-1', 'get_unknown'),
       { ...makeTool('srv-1', 'disabled'), is_enabled: false },
@@ -4432,9 +4432,18 @@ describe('ToolsView – suggested rules', () => {
     const dialog = accessDialog(el)!;
     expect(dialog.textContent).to.contain('Reads run, writes need approval');
     const groups = dialog.querySelectorAll('details');
-    expect(groups[0].textContent).to.contain('Run without approval (41)');
-    expect(groups[1].textContent).to.contain('Need approval (55)');
-    expect(groups[1].textContent).to.contain('get_unknown');
+    expect(groups[0].textContent).to.contain('Run without approval (43)');
+    expect(groups[1].textContent).to.contain('Need approval (49)');
+    const names = (group: Element): string[] =>
+      Array.from(group.querySelectorAll('li'), (item) =>
+        item.textContent!.trim()
+      );
+    expect(names(groups[0])).to.have.members(
+      tools.slice(0, 43).map((tool) => tool.name)
+    );
+    expect(names(groups[1])).to.have.members(
+      tools.slice(43, 92).map((tool) => tool.name)
+    );
     expect(suggestionCalls()).to.be.empty;
     accessButton(dialog, 'Apply preset').click();
     await waitUntil(() => !accessDialog(el));
@@ -4443,9 +4452,9 @@ describe('ToolsView – suggested rules', () => {
     const body = JSON.parse(String(save.args[1].body));
     expect(body.read_only_preset).to.equal(true);
     expect(body.rules).to.deep.equal(
-      tools.slice(0, 96).map(({ name }, i) => ({
+      tools.slice(0, 92).map(({ name }, i) => ({
         tool: name,
-        action: i < 41 ? 'allow' : 'require_approval',
+        action: i < 43 ? 'allow' : 'require_approval',
       }))
     );
     expect(body.expected_rules.get_unknown).to.equal(null);

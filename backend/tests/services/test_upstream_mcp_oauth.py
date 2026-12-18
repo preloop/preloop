@@ -3,7 +3,9 @@
 from fastapi.testclient import TestClient
 import httpx
 import pytest
+from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.services.upstream_mcp_oauth import OAuthError, OAuthHTTP, discover
 
 ORIGIN = "https://resource.example.com"
@@ -874,56 +876,97 @@ def test_auth_probe_requires_create_permission(client: TestClient) -> None:
     discover_metadata.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_catalog_discovery_reaches_authorization_redirect() -> None:
-    """Replay Inngest discovery and redacted 2026-12-17 authorization results."""
+def test_catalog_oauth_discovers_tools(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replay the catalog challenge, then exchange a code and scan a local MCP peer."""
+    import base64
+    import hashlib
     import json
+    from contextlib import nullcontext
     from pathlib import Path
     from urllib.parse import parse_qs, urlsplit
 
-    from preloop.services.upstream_mcp_oauth import (
-        authorization_url,
-        client_metadata_url,
-        configure_client,
-    )
+    from preloop.api.auth.jwt import create_access_token, user_auth_generation
+    from preloop.api.endpoints import mcp_servers
+    from tests.services.test_mcp_outbound_protocol import Peer, install_peer
 
     fixture = Path(__file__).parent / "fixtures" / "inngest_mcp_discovery.json"
     responses = json.loads(fixture.read_text())
     origin = "https://api.inngest.com"
     resource = origin + "/mcp"
-    client_id = client_metadata_url(CALLBACK)
+    challenge = responses[resource]["headers"]["www-authenticate"]
+    expected = challenge.split('scope="')[1].removesuffix('"')
     seen: list[str] = []
+    exchanges: list[dict[str, list[str]]] = []
 
     async def resolve(host: str, port: int) -> list[str]:
+        """Keep discovery entirely on the mock transport."""
         return ["93.184.216.34"]
 
     def handle(request: httpx.Request) -> httpx.Response:
-        assert request.method == "GET" and "authorization" not in request.headers
+        """Serve the recorded metadata and a synthetic public-client token."""
+        assert "authorization" not in request.headers
         url = str(request.url.copy_with(host=request.headers["host"]))
-        seen.append(url)
-        if url == client_id:
+        if url == origin + "/oauth/token":
+            assert request.method == "POST"
+            exchanges.append(parse_qs(request.content.decode()))
             return httpx.Response(
                 200,
                 json={
-                    "client_id": client_id,
-                    "client_name": "Example",
-                    "token_endpoint_auth_method": "none",
-                    "redirect_uris": [CALLBACK],
+                    "access_token": "fixture-grant",
+                    "token_type": "Bearer",
+                    "scope": expected,
+                    "expires_in": 3600,
                 },
             )
+        assert request.method == "GET"
+        seen.append(url)
+        if url == CLIENT_URL:
+            return httpx.Response(200, json=mcp_servers.mcp_oauth_client_metadata())
         r = responses[url]
         return httpx.Response(r["status"], headers=r["headers"], content=r["body"])
 
+    monkeypatch.setenv("PRELOOP_URL", "https://console.example.com")
     http = OAuthHTTP(transport=httpx.MockTransport(handle), resolver=resolve)
-    metadata = await discover(resource, {}, http)
-    config = await configure_client({}, metadata, CALLBACK, http)
-    redirect = urlsplit(authorization_url(config, "state", "verifier"))
+    monkeypatch.setattr(mcp_servers, "OAuthHTTP", lambda: http)
+    # Runtime credential lookup must see the callback's uncommitted test transaction.
+    monkeypatch.setattr(
+        "preloop.models.db.session.get_session_factory",
+        lambda: lambda: nullcontext(db_session),
+    )
+    peer = Peer()
+    install_peer(monkeypatch, peer)
+    client.headers["Authorization"] = "Bearer " + create_access_token(
+        {"sub": str(test_user.id)},
+        auth_generation=user_auth_generation(test_user),
+        auth_context={
+            "amr": ["password"],
+            "auth_account_id": str(test_user.account_id),
+            "nsg": 0,
+        },
+    )
+    created = client.post(
+        "/api/v1/mcp-servers",
+        json={"name": "Example", "url": resource, "auth_type": "oauth"},
+    )
+    assert created.status_code == 201
+    server = "/api/v1/mcp-servers/" + created.json()["id"]
+    ticket = client.post(server + "/oauth/authorize-token").json()["authorize_token"]
+    consent = client.get(
+        server + "/oauth/authorize", params={"code": ticket}, follow_redirects=False
+    )
+    assert consent.status_code == 302
+    redirect = urlsplit(consent.headers["location"])
     assert redirect._replace(query="").geturl() == origin + "/oauth/authorize"
     query = parse_qs(redirect.query)
     assert query["resource"] == [resource]
-    assert query["client_id"] == [client_id]
-    challenge = responses[resource]["headers"]["www-authenticate"]
-    expected = challenge.split('scope="')[1].removesuffix('"')
+    assert query["client_id"] == [CLIENT_URL]
+    assert query["redirect_uri"] == [CALLBACK]
+    assert query["code_challenge_method"] == ["S256"]
     outcomes = responses[origin + "/oauth/authorize"]
     result = outcomes["with_challenge_scope" if "scope" in query else "without_scope"]
     assert result["status"] == 302, result
@@ -932,8 +975,33 @@ async def test_catalog_discovery_reaches_authorization_redirect() -> None:
         resource,
         origin + "/.well-known/oauth-protected-resource/mcp",
         origin + "/.well-known/oauth-authorization-server",
-        client_id,
+        CLIENT_URL,
     ]
+
+    callback = client.get(
+        "https://testserver/api/v1/mcp-servers/oauth/callback",
+        params={"code": "fixture-code", "state": query["state"][0], "iss": origin},
+        follow_redirects=False,
+    )
+    assert callback.status_code == 302
+    assert callback.headers["location"].endswith("setup_mcp=success")
+    [form] = exchanges
+    assert form["grant_type"] == ["authorization_code"]
+    assert form["code"] == ["fixture-code"]
+    for key in ("client_id", "redirect_uri", "resource"):
+        assert form[key] == query[key]
+    digest = hashlib.sha256(form["code_verifier"][0].encode()).digest()
+    assert query["code_challenge"] == [
+        base64.urlsafe_b64encode(digest).decode().rstrip("=")
+    ]
+    assert client.get(server).json()["connection_state"] == "connected"
+    assert "tools/list" in peer.methods
+    assert all(
+        headers.get("authorization") == "Bearer fixture-grant"
+        for method, _, headers in peer.calls
+        if method == "tools/list"
+    )
+    assert [tool["name"] for tool in client.get(server + "/tools").json()] == ["echo"]
 
 
 @pytest.mark.asyncio

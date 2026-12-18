@@ -1,3 +1,4 @@
+import type { PolicyProposal } from '../policy-proposals-api';
 import type { FleetFinding } from '../device-fleet-api';
 import type { PreparedExtensionAttentionItem } from './attention-extension';
 import type { DeliveryReportAttention } from '../delivery-reports-api';
@@ -201,6 +202,8 @@ export interface AttentionItem {
    * operator to the detail page, and so a deadline can be shown and sorted on.
    */
   approval?: AttentionApprovalRef;
+  /** A separate review protocol, never a tool-call approval. */
+  policyProposal?: PolicyProposal;
 }
 
 /** What an attention row needs to approve or deny an approval in place. */
@@ -341,6 +344,7 @@ export interface AttentionFlowExecution {
 }
 
 export interface AttentionInputs {
+  policyProposals?: PolicyProposal[];
   deliveryReports?: DeliveryReportAttention[];
   approvals?: AttentionApproval[];
   agents?: ManagedAgentSummary[];
@@ -670,6 +674,7 @@ export interface NeedsYouSection {
 
 /** Which open lane an attention item belongs to; null for non-approvals. */
 export function needsYouLaneOf(item: AttentionItem): NeedsYouLaneKey | null {
+  if (item.policyProposal) return 'decisions';
   if (item.kind !== 'approval' || !item.approval) return null;
   const human = item.approval.humanItem;
   if (!human || human.effectiveUrgency === 'now') return 'waiting';
@@ -1812,6 +1817,20 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
   const now = inputs.now || new Date();
   const dismissals = inputs.dismissals || [];
   const derived: AttentionItem[] = [
+    ...(inputs.policyProposals || []).map((proposal): AttentionItem => ({
+      id: `approval:policy:${proposal.id}`,
+      kind: 'approval',
+      severity: 'warning',
+      title: 'Policy change',
+      detail: proposal.summary.loosens
+        ? 'May loosen access'
+        : 'Review proposed rules',
+      href: '/console/policies?proposal=' + encodeURIComponent(proposal.id),
+      at: null,
+      fingerprint: proposal.id,
+      dismissable: false,
+      policyProposal: proposal,
+    })),
     ...(inputs.deliveryReports || [])
       .filter((report) => report.proposals.length > 0)
       .map((report): AttentionItem => ({

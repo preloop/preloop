@@ -2559,3 +2559,63 @@ async def test_recover_disabled_native_thread_reconciles_without_manufacturing_w
             db.query(models.FlowExecution).filter_by(flow_id=thread.flow_id).count()
             == 1
         )
+
+
+@pytest.mark.asyncio
+async def test_started_repair_without_checkpoint_does_not_repeat_same_review(
+    database: Engine,
+) -> None:
+    """A runtime can fail at checkout before it has a native session."""
+    from preloop.services.flow_feedback import run_feedback_tick
+
+    review = event("human-review")
+    provider = SimpleNamespace(
+        read=AsyncMock(
+            return_value=FeedbackState(
+                "head", checks_passed=True, reviews_passed=True, feedback=[review]
+            )
+        )
+    )
+    with (
+        Session(database) as db,
+        patch(
+            "preloop.services.flow_feedback.FeedbackProvider.for_thread",
+            AsyncMock(return_value=provider),
+        ),
+        patch(
+            "preloop.services.flow_execution_dispatcher.flow_execution_worker_enabled",
+            return_value=True,
+        ),
+        patch(
+            "preloop.services.flow_execution_dispatcher.dispatch_execute",
+            AsyncMock(return_value=True),
+        ) as dispatch,
+    ):
+        thread = create_thread(db)
+        await run_feedback_tick(db, now=NOW)
+        db.refresh(thread)
+        repair = db.get(models.FlowExecution, thread.active_execution_id)
+        assert repair is not None
+        details = repair.trigger_event_details
+        assert details["_resume"]["source_branch"] == thread.branch
+        assert details["_resume"]["pr_url"] == thread.pr_url
+        assert details["_feedback"]["items"] == [{"kind": "review", "body": "fix test"}]
+        repair.status = "FAILED"
+        repair.agent_session_reference = "agent-runtime"
+        repair.cli_session = None
+        repair.error_message = "FATAL ERROR: Could not create target branch"
+        db.commit()
+        for seconds in (31, 62, 600):
+            await run_feedback_tick(db, now=NOW + timedelta(seconds=seconds))
+        db.refresh(thread)
+        assert thread.active_execution_id is None
+        assert thread.turns == 1
+        assert thread.state == "stopped"
+        assert thread.stop_reason == "repair_runtime_failed"
+        assert [r.event_key for r in crud_flow_feedback.pending(db, thread.id)] == [
+            "human-review"
+        ]
+        db.refresh(repair)
+        assert repair.result["continuation"]["stop_reason"] == "repair_runtime_failed"
+        assert repair.result["continuation"]["pending_feedback"] == 1
+        dispatch.assert_awaited_once()

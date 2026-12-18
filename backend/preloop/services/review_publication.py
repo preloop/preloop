@@ -76,6 +76,14 @@ def _config_block(git_clone_config: Any) -> Optional[Mapping[str, Any]]:
     return block if isinstance(block, Mapping) else None
 
 
+def is_review_start_notice(body: str | None) -> bool:
+    """Recognize a standalone progress notice, never a review with findings."""
+    return (body or "").strip().rstrip(".!…").casefold() in {
+        "starting review",
+        "review in progress",
+    }
+
+
 def review_publication_required(git_clone_config: Any) -> bool:
     """Whether the flow requires a delivered review.
 
