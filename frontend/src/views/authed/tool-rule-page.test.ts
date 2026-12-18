@@ -86,6 +86,7 @@ describe('Shared rule page', () => {
           'view_tools',
           'manage_policies',
           'view_policies',
+          'view_approvals',
         ],
       },
       features: { features: { policy_simulation: true } },
@@ -134,7 +135,7 @@ describe('Shared rule page', () => {
           overrides['auth/users/me'] = {
             id: 'viewer',
             account_id: 'account',
-            permissions: ['manage_tools', 'manage_policies'],
+            permissions: ['manage_tools', 'manage_policies', 'view_approvals'],
           };
         const page = await mount('from_approval=call&step=check');
         const root = page.shadowRoot!;
@@ -272,6 +273,7 @@ describe('Shared rule page', () => {
             'manage_tools',
             'view_tools',
             'manage_policies',
+            'view_approvals',
             ...(allowed ? ['manage_approval_workflows'] : []),
           ],
         };
