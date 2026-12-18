@@ -1418,19 +1418,38 @@ def read_flow_summaries(
     Asking for the ``retired`` status lists retired flows without
     ``include_retired``; every other status leaves them out by default.
     """
-    if statuses and "retired" in statuses:
-        include_retired = True
     usage_sort = any(key.removeprefix("-") in {"cost", "tokens"} for key in sort or [])
-    cost_visible = (include_stats or usage_sort) and work_selection.holds_permission(
-        db, current_user, "view_cost"
+    cost_visible = (include_stats or usage_sort) and can_view_execution_cost(
+        db, current_user
     )
     if usage_sort and not cost_visible:
         raise HTTPException(403, "Cost access required")
-    catalogue = flow_catalogue(
-        db, current_user, search, types or [], statuses or [], stats_since, sort or []
-    )
-    if catalogue:
-        stats_since = catalogue.since
+    catalogue = None
+    if search.strip() or types or statuses or sort:
+        if stats_since is None:
+            stats_since = datetime.now(UTC) - timedelta(days=30)
+        triggers: dict[uuid.UUID, str] = {}
+        presets: dict[uuid.UUID, str] = {}
+        if search.strip() or any(key.lstrip("-") == "trigger" for key in sort or []):
+            triggers = _trigger_labels(db, current_user)
+        if search.strip():
+            presets = {
+                row.id: str(row.name)
+                for row in crud_flow.get_presets_for_account(
+                    db, account_id=current_user.account_id, summary=True
+                )
+            }
+        catalogue = FlowListQuery(
+            account_id=current_user.account_id,
+            owner_user_id=own_work_user_id(db, current_user),
+            since=stats_since,
+            search=search.strip(),
+            types=[str(value) for value in types or []],
+            statuses=list(statuses or []),
+            sort=sort or [],
+            triggers=triggers,
+            presets=presets,
+        )
     rows = _page_viewable_flows(
         db,
         current_user,
@@ -1510,9 +1529,7 @@ def _attach_flow_stats(
         flows = visible
     if flows:
         if cost_visible is None:
-            cost_visible = work_selection.holds_permission(
-                db, current_user, "view_cost"
-            )
+            cost_visible = can_view_execution_cost(db, current_user)
         # Execution stats cover own flows only: the runs of a flow another
         # account shares here (account hook H3) belong to that account.
         flow_ids = [f.id for f in flows if f.account_id == current_user.account_id]
@@ -1536,7 +1553,10 @@ def _attach_flow_stats(
                 "since": stats_since.isoformat(),
                 "runs": int(getattr(stat, "runs", 0) or 0) if stat else 0,
                 "failed": int(getattr(stat, "failed", 0) or 0) if stat else 0,
-                "cost": float(getattr(stat, "cost", 0.0) or 0.0)
+                "cost": float(cost) if cost is not None else None,
+                "window_unpriced_requests": getattr(
+                    stat, "window_unpriced_requests", None
+                )
                 if cost_visible
                 else None,
                 # Tokens before cost: null when no run fell in the window,
@@ -1565,8 +1585,8 @@ def _attach_flow_stats(
                 "running_execs": int(s.running_execs or 0),
                 "last_seen_at": s.last_seen_at.isoformat() if s.last_seen_at else None,
                 "estimated_cost": (
-                    float(s.estimated_cost or 0.0)
-                    if cost_visible and s.estimated_cost is not None
+                    float(s.estimated_cost)
+                    if cost_visible and lifetime_usage and s.estimated_cost is not None
                     else None
                 ),
                 "unpriced_requests": getattr(s, "unpriced_requests", None)
@@ -1590,7 +1610,8 @@ def _attach_flow_stats(
                     "total_execs": 0,
                     "running_execs": 0,
                     "last_seen_at": None,
-                    "estimated_cost": 0.0 if cost_visible else None,
+                    "estimated_cost": None,
+                    "unpriced_requests": None,
                     "token_usage": None,
                     **_window_fields(),
                     "last_run": None,
@@ -6055,6 +6076,8 @@ def _retry_trigger_data(original: Any) -> Dict[str, Any]:
         HTTPException: 409 for a continuation that cannot be replayed alone.
     """
     from preloop.models.models.flow_execution import ROUTING_RECORD_KEY
+    from preloop.models.crud.flow_feedback import RepairRetryConflictError
+    from preloop.services.flow_trigger_service import FlowTriggerService
 
     trigger_data = dict(original.trigger_event_details or {})
     resume = trigger_data.get("_resume")
@@ -6819,130 +6842,47 @@ def read_flow(
     flow = crud_flow.get(db=db, id=flow_id, account_id=current_user.account_id)
     if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
         raise HTTPException(status_code=404, detail="Flow not found")
-    from preloop.models.crud import flow_state
-    from preloop.services.ci_health.ledger import LEDGER_KEY
+    owner = own_work_user_id(db, current_user)
+    if owner is not None and flow.created_by_user_id != owner:
+        _clear_flow_history(flow)
+    else:
+        _attach_flow_detail_history(db, flow, current_user)
+    set_flow_etag(response, getattr(flow, "config_revision", None))
+    return _with_config_warnings(db, flow, account_id=current_user.account_id)
 
+
+def _attach_flow_detail_history(db: Session, flow: Any, current_user: User) -> None:
+    """Attach counts and duplicate-commit links for a visible execution history."""
     # The same lifetime counts the list carries. The detail page shows ten
     # recent runs and has to be able to say how many there are in total; a
     # link that reads "View all executions" over 95 of them tells the operator
     # nothing about whether it is worth the click.
-    owner = own_work_user_id(db, current_user)
-    visible_runs = owner is None or bool(flow.created_by_user_id == owner)
-    cost_visible = visible_runs and work_selection.holds_permission(
-        db, current_user, "view_cost"
-    )
-    stats = (
-        crud_flow_execution.get_execution_stats_for_flows(
-            db, [flow.id], include_lifetime_usage=cost_visible
-        )
-        if visible_runs
-        else []
+    cost_visible = can_view_execution_cost(db, current_user)
+    stats = crud_flow_execution.get_execution_stats_for_flows(
+        db, [flow.id], include_lifetime_usage=cost_visible
     )
     stat = stats[0] if stats else None
-    flow.execution_stats = (
-        {
-            "total_execs": int(getattr(stat, "total_execs", 0) or 0),
-            "running_execs": int(getattr(stat, "running_execs", 0) or 0),
-            "last_seen_at": (
-                stat.last_seen_at.isoformat()
-                if stat and getattr(stat, "last_seen_at", None)
-                else None
-            ),
-            "runs": int(getattr(stat, "lifetime_runs", 0) or 0),
-            "failed": int(getattr(stat, "lifetime_failed", 0) or 0),
-            "has_ci_health": flow_state.has_state(
-                db, account_id=current_user.account_id, flow_id=flow.id, key=LEDGER_KEY
-            ),
-            "first_execution_id": crud_flow_execution.first_run_id(db, flow_id=flow.id)
-            if stat and getattr(stat, "lifetime_runs", 0)
-            else None,
-            "estimated_cost": float(stat.estimated_cost)
-            if cost_visible and stat and getattr(stat, "has_priced_usage", False)
-            else None,
-            "unpriced_requests": getattr(stat, "lifetime_unpriced", 0)
-            if cost_visible
-            else None,
-            "token_usage": getattr(stat, "token_usage", None) if cost_visible else None,
-        }
-        if visible_runs
-        else None
-    )
+    cost = getattr(stat, "estimated_cost", None) if cost_visible else None
+    flow.execution_stats = {
+        "total_execs": int(getattr(stat, "total_execs", 0) or 0),
+        "running_execs": int(getattr(stat, "running_execs", 0) or 0),
+        "last_seen_at": (
+            stat.last_seen_at.isoformat()
+            if stat and getattr(stat, "last_seen_at", None)
+            else None
+        ),
+        "estimated_cost": float(cost) if cost is not None else None,
+        "unpriced_requests": getattr(stat, "unpriced_requests", None)
+        if cost_visible
+        else None,
+        "token_usage": getattr(stat, "token_usage", None) if cost_visible else None,
+    }
     flow.recent_commit_trigger_skips = [
         {**event.event_data, "timestamp": event.timestamp}
         for event in crud.crud_event.recent_flow_commit_skips(
             db, account_id=current_user.account_id, flow_id=flow.id
         )
     ]
-
-
-@router.get("/flows/{flow_id}/review-cost")
-@require_permission("view_flows")
-def read_flow_review_cost(
-    *,
-    db: Session = Depends(get_db),
-    flow_id: uuid.UUID,
-    days: int = Query(default=30, ge=1, le=365),
-    tz: str | None = Query(default=None, max_length=64),
-    current_user: User = Depends(get_current_active_user),
-) -> Dict[str, Any]:
-    """Cost per posted review over a range, with its numerator and denominator.
-
-    ``per_review`` is given only when every attempt request was priced and at
-    least one review was posted; otherwise the subtotal is labelled partial
-    and no exact average is returned.
-
-    Args:
-        db: Database session.
-        flow_id: Reviewer flow.
-        days: Range in days, ending now.
-        tz: IANA zone of the reader. When given, attempts and priced cost are
-            also returned per local calendar day, with the exact range.
-        current_user: Caller.
-
-    Returns:
-        Range, cost, attempts, posted reviews, unpriced requests, completeness,
-        ``per_review`` and the first and latest posted receipts in range.
-
-    Raises:
-        HTTPException: 404 for an unseen flow, 403 without cost access, 422
-            for an unknown time zone.
-    """
-    from preloop.models.crud import crud_tracker
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
-    from preloop.services.flow_cost import review_cost
-
-    if tz is not None:
-        try:
-            ZoneInfo(tz)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise HTTPException(422, "Unknown time zone") from None
-    flow = crud_flow.get(db, id=flow_id, account_id=current_user.account_id)
-    if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
-        raise HTTPException(status_code=404, detail="Flow not found")
-    owner = own_work_user_id(db, current_user)
-    if owner is not None and flow.created_by_user_id != owner:
-        raise HTTPException(404, "Flow not found")
-    if not work_selection.holds_permission(db, current_user, "view_cost"):
-        raise HTTPException(403, "Cost access required")
-    tracker = None
-    if flow.trigger_event_source and _is_uuid(flow.trigger_event_source):
-        tracker = crud_tracker.get(
-            db,
-            id=uuid.UUID(str(flow.trigger_event_source)),
-            account_id=str(current_user.account_id),
-        )
-    return review_cost(
-        db,
-        account_id=current_user.account_id,
-        flow_id=flow_id,
-        tracker=tracker,
-        can_view_projects=work_selection.holds_permission(
-            db, current_user, "view_projects"
-        ),
-        days=days,
-        timezone=tz,
-    )
 
 
 @router.post(

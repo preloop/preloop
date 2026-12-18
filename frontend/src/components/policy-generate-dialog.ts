@@ -1261,7 +1261,14 @@ export class PolicyGenerateDialog extends LitElement {
     throw new Error(message);
   }
 
-  private async _generate(): Promise<void> {
+  private _publishPreview(result: GeneratedPolicy): void {
+    this._matches = result.tool_matches ?? [];
+    this._warnings = result.warnings || [];
+    this._deviations = result.deviations ?? [];
+    this._requestedDraft = result.requested_draft;
+  }
+
+  private async _generate(revision?: GeneratedPolicy): Promise<void> {
     this._checkIdentity();
     if (!this.isConnected || !this.open || this._loading || this._saving)
       return;
@@ -1275,8 +1282,7 @@ export class PolicyGenerateDialog extends LitElement {
       const result = revision ?? (await this._requestPolicy(review.signal));
       if (!this._isCurrent(review)) return;
       if (result.already) {
-        this._matches = result.tool_matches ?? [];
-        this._warnings = result.warnings || [];
+        this._publishPreview(result);
         // The server compared the proposal with the current rules: nothing
         // changes, so there is nothing to save.
         this._already = result.already;
@@ -1308,7 +1314,6 @@ export class PolicyGenerateDialog extends LitElement {
       if (!this._isCurrent(review)) return;
       this._checks = result.checks || [];
       this._unchangedElsewhere = Boolean(result.unchanged_elsewhere);
-      this._matches = result.tool_matches ?? [];
       this._changes = withWorkflowRules(
         result.changes || [],
         prior.tools,

@@ -33,6 +33,7 @@ export function flowsRoute({
   tabs.push({ label: 'Runners', href: '/console/settings/runners' });
   return {
     heading: 'Flows',
+    singularNoun: 'flow',
     state: 'Choose what runs and when.',
     action: hasPermission(permissions, 'create_flows')
       ? { label: 'New flow', href: '/console/flows/new' }

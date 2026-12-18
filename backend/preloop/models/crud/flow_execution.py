@@ -955,6 +955,23 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         )
 
     @staticmethod
+    def _repair_stop_projection() -> Any:
+        """Only controller repairs can supply a reason on lightweight rows."""
+        details = FlowExecution.trigger_event_details
+        return with_expression(
+            FlowExecution.repair_stop_reason,
+            case(
+                (
+                    and_(
+                        details["type"].astext == "implementation_feedback",
+                        details["_resume"]["thread_id"].astext != "",
+                    ),
+                    FlowExecution.result["continuation"]["stop_reason"].astext,
+                )
+            ),
+        )
+
+    @staticmethod
     def _park_resume_projection() -> Any:
         """Project park lineage without reading the full trigger payload."""
         details = FlowExecution.trigger_event_details
@@ -4508,26 +4525,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         cost_stats = []
         if include_lifetime_usage:
             cost_stats = (
-                db.query(
-                    ApiUsage.flow_id,
-                    func.count(ApiUsage.estimated_cost).label("priced"),
-                    func.count(ApiUsage.id)
-                    .filter(unpriced_execution_condition())
-                    .label("unpriced"),
-                    func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                        "estimated_cost"
-                    ),
-                    func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label(
-                        "prompt_tokens"
-                    ),
-                    func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
-                        "completion_tokens"
-                    ),
-                    func.coalesce(func.sum(ApiUsage.total_tokens), 0).label(
-                        "total_tokens"
-                    ),
-                    *cache_split_columns(),
-                )
+                db.query(receipt.flow_id, *usage_columns)
                 .filter(
                     receipt.flow_id.in_(flow_ids),
                     receipt.action_type == "model_gateway",
@@ -4541,22 +4539,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 .all()
             )
 
-        priced = {str(row.flow_id) for row in cost_stats if row.priced}
-        unpriced = {str(row.flow_id): row.unpriced for row in cost_stats}
-        cost_map = {str(row.flow_id): row.estimated_cost for row in cost_stats}
-        # Lifetime tokens, split the same way the windowed figures are, so a
-        # caller that asks for no window still gets volume before price.
-        token_map = {
-            str(row.flow_id): GatewayTokenUsage.from_row(
-                {
-                    "prompt_tokens": int(row.prompt_tokens or 0),
-                    "completion_tokens": int(row.completion_tokens or 0),
-                    "total_tokens": int(row.total_tokens or 0),
-                    **cache_split_from_row(row),
-                }
-            ).model_dump()
-            for row in cost_stats
-        }
+        lifetime = {str(row.flow_id): row for row in cost_stats}
+        window_usage: Dict[str, Any] = {}
 
         window_map: Dict[str, Dict[str, Any]] = {}
         if start_date is not None:

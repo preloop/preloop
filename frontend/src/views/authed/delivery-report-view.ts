@@ -400,7 +400,8 @@ export class DeliveryReportView extends LitElement {
       (error) => {
         this.clearReport();
         this.permissionError = error;
-      }
+      },
+      () => this.checkActionPermissions()
     );
     void this.load();
   }
@@ -434,12 +435,9 @@ export class DeliveryReportView extends LitElement {
     this.expanded = new Set();
     this.dismissReason = '';
     this.dismissKey = null;
-    this.busyKey = null;
-    this.actionError = null;
+    this.submitting = undefined;
+    this.outcomes.clear();
     this.rerunProject = '';
-    this.rerunError = null;
-    this.rerunExecution = null;
-    this.rerunning = false;
     this.assessmentError = '';
     this.downloadingAssessment = false;
     this.loading = false;
@@ -464,6 +462,7 @@ export class DeliveryReportView extends LitElement {
         if (id !== this.reportId) return;
         if (detail.id !== id) throw new Error('Unexpected delivery report.');
         this.detail = projectReport(detail, priced);
+        this.reconcileSubmission(this.detail);
         if (!this.detail.rerun_projects?.includes(this.rerunProject))
           this.rerunProject = this.detail.rerun_projects?.[0] ?? '';
         this.loading = false;
@@ -480,6 +479,16 @@ export class DeliveryReportView extends LitElement {
           this.detail
         ) {
           this.withhold();
+          if (this.submitting?.outcome)
+            this.error = 'Could not refresh the report.';
+          return;
+        }
+        if (
+          !(error instanceof PermissionError) &&
+          this.detail &&
+          (this.submitting?.outcome || this.outcomes.size)
+        ) {
+          this.error = 'Could not refresh the report.';
           return;
         }
         this.clearReport();
@@ -492,6 +501,7 @@ export class DeliveryReportView extends LitElement {
   private get mayDownload(): boolean {
     return (
       !this.loading &&
+      !this.error &&
       !!this.detail &&
       !this.detail.cost_withheld &&
       !!this.access?.can('view_cost') &&
@@ -618,60 +628,51 @@ export class DeliveryReportView extends LitElement {
   }
 
   private async rerun(): Promise<void> {
-    const access = this.access;
-    if (
-      !this.detail ||
-      !this.rerunProject ||
-      this.rerunning ||
-      !access?.can('view_flows') ||
-      !access.can('execute_flows')
-    )
-      return;
-    const current = access.checkpoint();
-    this.rerunning = true;
-    this.rerunError = null;
-    this.rerunExecution = null;
-    try {
-      const execution = await triggerFlowExecution(this.detail.flow_id, {
-        delivery_report_project: this.rerunProject,
-        payload: { window: this.detail.window },
-      });
-      if (current()) this.rerunExecution = execution.id;
-    } catch (error) {
-      if (!current()) return;
-      this.rerunError =
-        error instanceof Error ? error.message : 'Could not start the report.';
-    } finally {
-      if (access === this.access) this.rerunning = false;
-    }
+    const detail = this.detail;
+    const project = this.rerunProject;
+    if (!project || !detail?.rerun_projects?.includes(project)) return;
+    await this.submit(this.rerunKey, 'execute_flows', async () => {
+      // The shared manual trigger retries a POST on 401. This report must
+      // never start a second execution while reconciling the first.
+      const response = await fetchWithAuth(
+        `${REST_API_PREFIX}/flows/${encodeURIComponent(detail.flow_id)}/trigger`,
+        {
+          method: 'POST',
+          retryAuth: false,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            delivery_report_project: project,
+            payload: { window: detail.window },
+          }),
+        }
+      );
+      if (!response.ok) {
+        return response.status >= 500
+          ? { status: 'uncertain' }
+          : { status: 'refused', message: 'Could not start the report.' };
+      }
+      const execution = (await response.json()).id;
+      return typeof execution === 'string' && execution
+        ? { status: 'confirmed', execution }
+        : { status: 'uncertain' };
+    });
   }
 
   private async act(key: string, action: DeliveryReportAction): Promise<void> {
-    const access = this.access;
+    if (!this.detail?.actions[action.kind]) return;
+    const decision = this.detail.report.proposal_actions?.[key];
+    if (
+      decision &&
+      (action.kind !== 'dismiss' ||
+        (decision.status !== 'pending' && decision.status !== 'unconfirmed'))
+    )
+      return;
     const permission =
       action.kind === 'open_issue' ? 'create_issues' : 'edit_issues';
-    if (!this.detail || !access?.can('view_flows') || !access.can(permission))
-      return;
-    const current = access.checkpoint();
-    this.busyKey = key;
-    this.actionError = null;
-    try {
+    await this.submit(key, permission, async () => {
       await actOnDeliveryReport(this.reportId, action);
-      if (!current()) return;
-      this.dismissKey = null;
-      this.dismissReason = '';
-    } catch (error) {
-      if (!current()) return;
-      this.actionError = {
-        key,
-        message: error instanceof Error ? error.message : String(error),
-      };
-    } finally {
-      if (access === this.access) this.busyKey = null;
-    }
-    // Reload either way: a refusal (stale, already decided) is shown from
-    // the current state of the report.
-    await this.load();
+      return { status: 'confirmed' };
+    });
   }
 
   private toggle(key: string): void {
@@ -809,7 +810,7 @@ export class DeliveryReportView extends LitElement {
         }
         ${
           unconfirmed || decision.status === 'pending'
-            ? this.actionButton('Dismiss', dismiss, 'default', () => {
+            ? this.actionButton(key, 'Dismiss', dismiss, 'default', () => {
                 this.dismissKey = key;
                 this.dismissReason = '';
               })
@@ -826,7 +827,7 @@ export class DeliveryReportView extends LitElement {
         primary.run,
         primary.title
       )}
-      ${this.actionButton('Dismiss', dismiss, 'default', () => {
+      ${this.actionButton(key, 'Dismiss', dismiss, 'default', () => {
         this.dismissKey = key;
         this.dismissReason = '';
       })}
@@ -912,7 +913,7 @@ export class DeliveryReportView extends LitElement {
         <sl-button
           size="small"
           type="submit"
-          ?disabled=${!this.dismissReason.trim() || this.busyKey !== null || !this.access?.can('edit_issues')}
+          ?disabled=${!this.dismissReason.trim() || this.locked(key) || !this.detail?.actions.dismiss || !this.access?.can('edit_issues')}
           data-testid="dismiss-confirm"
           >Dismiss</sl-button
         >
@@ -1448,7 +1449,8 @@ export class DeliveryReportView extends LitElement {
         </div>`;
     }
     const detail =
-      this.detail && (this.loading || !this.access?.can('view_cost'))
+      this.detail &&
+      (this.loading || this.error || !this.access?.can('view_cost'))
         ? projectReport(this.detail, false)
         : this.detail;
     if (!detail) {
@@ -1514,8 +1516,25 @@ export class DeliveryReportView extends LitElement {
                 `
               : nothing
           }
-          ${this.rerunExecution ? html`<a data-testid="rerun-execution" href=${consoleHref(`/console/flows/executions/${encodeURIComponent(this.rerunExecution)}`)}>Open new execution</a>` : nothing}
-          ${this.rerunError ? html`<span role="alert">${this.rerunError}</span>` : nothing}
+          ${
+            rerun?.status === 'confirmed' && rerun.execution
+              ? html`<a
+                  data-testid="rerun-execution"
+                  href=${consoleHref(`/console/flows/executions/${encodeURIComponent(rerun.execution)}`)}
+                  >Open new execution</a
+                >`
+              : nothing
+          }
+          ${
+            rerun?.status === 'refused'
+              ? html`<span role="alert">${rerun.message}</span>`
+              : rerun?.status === 'uncertain'
+                ? html`<span role="alert"
+                    >Could not confirm the run. Check the flow’s
+                    executions.</span
+                  >`
+                : nothing
+          }
           <sl-button size="small" href="/console/flows/${detail.flow_id}"
             >Open flow</sl-button
           >

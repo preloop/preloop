@@ -1,3 +1,4 @@
+import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -1804,115 +1805,7 @@ export class FlowExecutionView extends LitElement {
   @state() private canViewSessions = false;
   /** Whether the viewer may edit flows, which "Publish again" requires. */
   @state() private canEditFlows = false;
-  @state() private canEditTrackers = false;
-  @state() private canEditRules = false;
-
-  @state() private canViewCost = false;
-  @state() private canCheckSavedAnswer = false;
-  @state() private canViewApprovals = false;
-  private accessWithdrawn = false;
-  private accessReady?: Promise<void>;
-  private scope = currentConsoleSession()?.cache;
-  private removeScopeListener?: () => void;
-
-  private resolveAccess(): void {
-    const session = currentConsoleSession();
-    const scope = (this.scope = session?.cache);
-    const frame = preparedConsoleFrame();
-    const member = frame?.profile;
-    this.accessWithdrawn = false;
-    this.removeScopeListener?.();
-    const withdraw = (): void => {
-      this.accessWithdrawn = true;
-      this.invalidateExecutionRequests();
-      this.runCaseAbort?.abort();
-      this.runCase = null;
-      this.runCaseKey = '';
-      this.runCaseError = false;
-      this.execution = null;
-      this.flow = null;
-      this.hostSessions = null;
-      this.gatewayEvents = [];
-      this.transcriptEvents = [];
-      this.tokenUsage = null;
-      this.totalTokens = this.budgetUsed = 0;
-      this.hasPricing = this.canViewCost = this.canViewApprovals = false;
-      this.canCheckSavedAnswer = false;
-      this.canViewSessions =
-        this.canEditFlows =
-        this.canEditTrackers =
-        this.canEditRules =
-          false;
-      this.unsubscribe?.();
-      this.unsubscribe = undefined;
-      this.unsubscribeState?.();
-      this.unsubscribeState = undefined;
-      this.requestUpdate();
-    };
-    this.removeScopeListener = scope
-      ? scope.onDispose(withdraw)
-      : subscribeConsolePreferences((change) => {
-          if (change === 'reset') withdraw();
-        });
-    const access = session ?? member;
-    if (
-      !isNewConsole() &&
-      ((frame && !access) ||
-        member?.enroll_only ||
-        (access && !hasPermission(access.permissions, 'view_flows')))
-    ) {
-      withdraw();
-      this.loadingError = 'You cannot see runs in this scope.';
-      return;
-    }
-    const profile = access ? Promise.resolve(access) : getUserProfile();
-    this.accessReady = profile
-      .then((user) => {
-        if (
-          !this.isConnected ||
-          this.accessWithdrawn ||
-          scope?.disposed ||
-          this.scope !== scope ||
-          !user ||
-          (user.permissions !== null && !Array.isArray(user.permissions))
-        )
-          return;
-        this.canViewSessions = hasPermission(
-          user.permissions,
-          'view_runtime_sessions'
-        );
-        this.canEditFlows = hasPermission(user.permissions, 'edit_flows');
-        // The session has permissions but no role. Only use an owner flag
-        // from the same membership. The server verifies the actual role.
-        const membership = scope?.scope;
-        const owner = membership
-          ? member?.id === membership.effectivePerson &&
-            member.account_id === membership.account &&
-            member.is_account_owner
-          : 'is_account_owner' in user && user.is_account_owner;
-        this.canCheckSavedAnswer =
-          owner === true ||
-          user.permissions?.includes('manage_account') === true ||
-          user.permissions === null;
-        this.canEditRules = hasPermission(user.permissions, 'manage_policies');
-        this.canEditTrackers = hasPermission(user.permissions, 'edit_trackers');
-        this.canViewCost = hasPermission(user.permissions, 'view_cost');
-        this.canViewApprovals = hasPermission(
-          user.permissions,
-          'view_approvals'
-        );
-      })
-      .catch(() => {
-        this.canCheckSavedAnswer = false;
-        this.canEditFlows =
-          this.canViewCost =
-          this.canViewApprovals =
-          this.canEditRules =
-          this.canEditTrackers =
-          this.canViewSessions =
-            false;
-      });
-  }
+  @state() private retryAllowed = () => false;
 
   private canViewCost = false;
   private accessReady?: Promise<void>;
@@ -2036,6 +1929,7 @@ export class FlowExecutionView extends LitElement {
   };
 
   private applyPermissions(permissions: UserPermissions): void {
+    this.retryAllowed = bindRetryAccess(permissions);
     this.canViewCost = canReadCost(permissions);
     this.canViewSessions =
       permissions !== undefined &&
@@ -7020,68 +6914,26 @@ ${log.payload.content}</pre>
     }
   }
 
-  private hasRecoveryProfile(): boolean {
-    return !!currentConsoleSession() || !!currentUserProfile();
-  }
-
-  private async renewRecoveryAccess(): Promise<boolean> {
-    if (this.hasRecoveryProfile()) return true;
-    try {
-      await getUserProfile();
-    } catch {
-      // Only a newer, accepted profile can supersede a failed read.
-      return !!currentUserProfile();
-    }
-    // A superseded response can resolve without updating the cache.
-    return this.hasRecoveryProfile();
-  }
-
-      // Navigate to the new execution
-      // Backend returns { id, status, flow_id }
-      if (result.id) {
-        window.location.href = consoleHref(
-          `/console/flows/executions/${result.id}`
-        );
-      }
-
-      if ('child' in outcome) {
-        this.openRecoveredRun(outcome.child);
-      } else {
-        showToast(
-          'refusal' in outcome
-            ? outcome.refusal
-            : 'Could not confirm the recovery result. Check All executions before starting another review.',
-          'danger'
-        );
-      }
-    } finally {
-      if (this.pendingAction === checking) this.pendingAction = undefined;
-    }
-  }
-
   async retryExecution(execution = this.execution): Promise<void> {
-    if (!execution || !this.access || this.pendingAction) return;
+    if (!execution || !this.access || this.isRetrying) return;
     const { signal } = this.access;
     const generation = this.executionGeneration;
     const flow = this.flow;
     const allowed = this.retryAllowed;
-    const controller = new AbortController();
-    const current = () =>
-      !signal.aborted &&
-      this.isConnected &&
-      this.executionGeneration === generation &&
-      this.executionId === execution.id &&
-      this.execution === execution &&
-      this.flow === flow &&
-      this.retryAllowed === allowed &&
-      allowed();
-    this.pendingAction = { controller, current };
+    this.isRetrying = true;
     try {
       await retryDisplayedRun(
         execution,
         flow ?? undefined,
-        controller.signal,
-        current,
+        signal,
+        () =>
+          this.isConnected &&
+          this.executionGeneration === generation &&
+          this.executionId === execution.id &&
+          this.execution === execution &&
+          this.flow === flow &&
+          this.retryAllowed === allowed &&
+          allowed(),
         () => flow?.git_clone_config?.publication_mode === 'read_only',
         (id) => {
           window.location.href = consoleHref(`/console/flows/executions/${id}`);

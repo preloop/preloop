@@ -282,6 +282,7 @@ class SessionSearchFilters:
     session_has_artifacts: Optional[str] = None
     session_workspace_id: Optional[str] = None
     withhold_gateway_cost: bool = False
+    owner_user_id: UUID | None = None
 
 
 def _gateway_text() -> Any:

@@ -194,21 +194,21 @@ def family_ids(
     if not session_ids:
         return [], False
     session = models.RuntimeSession
-    visible = [session.id.notin_(hidden) for hidden in private_aliases(db, account_id)]
+    visible = [session.account_id == account_id]
     if owner_user_id is not None:
         visible.append(session.id.in_(_owned_sessions(account_id, owner_user_id)))
     ancestors = (
         select(session.id, session.parent_session_id)
-        .where(session.account_id == account_id, session.id.in_(session_ids), *visible)
+        .where(*visible, session.id.in_(session_ids))
         .cte("session_ancestors", recursive=True)
     )
     ancestors = ancestors.union(
         select(session.id, session.parent_session_id)
         .join(ancestors, session.id == ancestors.c.parent_session_id)
-        .where(session.account_id == account_id, *visible)
+        .where(*visible)
     )
     query = db.query(session.id).filter(
-        session.account_id == account_id,
+        *visible,
         ordinary_session_id(session.id, account_id),
         or_(
             session.id.in_(select(ancestors.c.id)),

@@ -42,7 +42,8 @@ from .api_usage import (
     cache_split_columns,
     cache_split_from_row,
     gateway_action_condition,
-    unpriced_execution_condition,
+    exclude_customer_overhead_condition,
+    zero_price_alert_condition,
 )
 from .base import CRUDBase
 from .name_search import NameSearch
@@ -3131,6 +3132,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
             func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
             _unpriced_requests().label("unpriced_request_count"),
+            func.count()
+            .filter(exclude_customer_overhead_condition(), zero_price_alert_condition())
+            .label("zero_priced_request_count"),
             func.max(ApiUsage.timestamp).label("last_request_at"),
         ).filter(
             ApiUsage.account_id == account_id,
@@ -3195,6 +3199,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 if row.estimated_cost is not None
                 else None,
                 "unpriced_request_count": int(row.unpriced_request_count),
+                "zero_priced_request_count": int(row.zero_priced_request_count),
                 "last_request_at": row.last_request_at,
             }
             for row in rows

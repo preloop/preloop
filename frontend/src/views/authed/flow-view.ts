@@ -27,14 +27,7 @@ import { formatUsd, formatUsdExact } from '../../utils/money';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
-import {
-  LitElement,
-  html,
-  css,
-  nothing,
-  unsafeCSS,
-  type TemplateResult,
-} from 'lit';
+import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { guard } from 'lit/directives/guard.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -838,16 +831,7 @@ export class FlowView extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    this.removeCostListener?.();
-    this.caseScroller?.removeEventListener('scroll', this.measureCases);
-    window.removeEventListener('scroll', this.measureCases);
-    this.caseResize?.disconnect();
-    cancelAnimationFrame(this.caseFrame);
-    this.headingAnnounced = false;
-    if (this.consolePage && document.title === this.flowDocumentTitle)
-      document.title = pageTitle('Console');
-    this.costScope = undefined;
-    this.profileCostAccess = false;
+    this.stopSummaryAccess?.();
     this.newWebhookSecret = null;
     ++this.flowLoadGeneration;
     // Disconnect from WebSocket
@@ -858,12 +842,22 @@ export class FlowView extends LitElement {
     super.connectedCallback();
     this.stopSummaryAccess = this.watchSummaryAccess();
 
-    if (this.consolePage) {
-      this.caseResize = new ResizeObserver(this.measureCases);
-      this.caseResize.observe(this);
-      window.addEventListener('scroll', this.measureCases, { passive: true });
-    }
-    this.readPermissions();
+    void (async () => {
+      try {
+        const currentUser = await getUserProfile();
+        if (!this.isConnected || currentUser !== currentUserProfile()) return;
+        this.verificationReader ??= currentUser;
+        this.requestUpdate();
+        this.isAdmin = currentUser.is_superuser || false;
+        this.canEditFlows = hasPermission(
+          currentUser.permissions,
+          'edit_flows'
+        );
+      } catch (error) {
+        console.error('Failed to get current user:', error);
+        this.isAdmin = false;
+      }
+    })();
 
     if (!this.initialized) {
       this.initialized = true;
@@ -1016,12 +1010,9 @@ export class FlowView extends LitElement {
         return;
       }
       if (generation !== this.flowLoadGeneration) return;
-      if (this.consolePage && this.isEditing) {
-        // The form binds to a mutable object. Keep both the cache and the
-        // comparison base independent of that working copy.
-        this.editOriginal = flow;
-        this.flow = structuredClone(flow);
-      } else this.flow = flow;
+      this.summaryReadRevision = summaryRevision;
+      this.historyUnavailable = flow.execution_stats === null;
+      this.flow = flow;
       if (!this.isEditing) this.flowReady = true;
 
       this.triggerType =
@@ -1033,22 +1024,23 @@ export class FlowView extends LitElement {
 
       if (!this.isEditing) {
         void this.loadScheduleNextRuns();
-        // Page one already contains the last ten runs. A filtered or deeper
-        // link needs the same unfiltered sample as the classic summary.
-        if (!this.consolePage || this.casesPage || this.casesFilter !== 'all')
-          void getFlowExecutions({
-            flowId: this.flowId,
-            limit: 10,
-            part: this.consolePage ? 'page' : undefined,
-          })
+        if (!this.historyUnavailable) {
+          void getFlowExecutions({ flowId: this.flowId, limit: 10 })
             .then((executions) => {
               if (generation !== this.flowLoadGeneration) return;
-              this.setRecentExecutions(executions);
+              this.recentExecutions = executions
+                .sort(
+                  (a: any, b: any) =>
+                    parseUTCDate(b.start_time).getTime() -
+                    parseUTCDate(a.start_time).getTime()
+                )
+                .slice(0, 10);
             })
             .catch((error) =>
               console.error('Failed to load recent flow executions:', error)
             );
-        void this.loadExecutionConversations(generation);
+          void this.loadExecutionConversations(generation);
+        }
 
         this._loadingReferenceData = true;
         try {
@@ -1079,14 +1071,7 @@ export class FlowView extends LitElement {
           this._loadingReferenceData = false;
         }
 
-        if (generation === this.flowLoadGeneration) this.connectToFlowUpdates();
-      }
-
-      if (
-        !this.consolePage &&
-        !this.flow.allowed_mcp_servers?.includes('preloop-mcp')
-      ) {
-        this.flow.allowed_mcp_servers = ['preloop-mcp'];
+        if (!this.historyUnavailable) this.connectToFlowUpdates();
       }
     } else {
       this.isNew = true;
@@ -3756,21 +3741,136 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           }
           ${this.renderFailingSince()}
           ${
-            this.canViewCost &&
-            isNewConsole() &&
-            (
-              this.flow.git_clone_config as
-                { review_publication?: { required?: boolean } } | undefined
-            )?.review_publication?.required
-              ? html`<review-cost .flowId=${this.flowId || ''}></review-cost>`
-              : nothing
+            this.historyUnavailable
+              ? nothing
+              : html`<flow-ci-health-card
+                  .flowId=${this.flowId || ''}
+                ></flow-ci-health-card>`
           }
-          <flow-ci-health-card
-            .flowId=${this.flowId || ''}
-          ></flow-ci-health-card>
           <!-- Recent executions come before the prompt (#1692): the runs are
                why the page is opened, the prompt is reference. -->
-          ${this.renderRecentExecutionsCard()} ${this.renderSkippedTriggers()}
+          <sl-card data-recent-executions>
+            <div slot="header">
+              <sl-icon name="clock-history"></sl-icon>
+              Recent executions
+            </div>
+            ${
+              this.recentExecutions.length === 0
+                ? this.renderEmptyHistory()
+                : html`
+                    <div class="table-scroll">
+                      <table class="styled-table executions-table">
+                        <thead>
+                          <tr>
+                            <th>Subject</th>
+                            <th class="col-status">Status</th>
+                            <th class="col-started">Started</th>
+                            <th class="col-duration">Duration</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          ${this.recentExecutions.map(
+                            (exec) => html`
+                              <!-- The Started cell is the anchor to the run and
+                                 the whole row is a convenience on top of it,
+                                 as on the executions list, so the keyboard
+                                 and cmd-click keep a route the View column
+                                 used to provide. -->
+                              <tr
+                                class="execution-row"
+                                @click=${(event: MouseEvent) =>
+                                  this.openExecution(event, exec.id)}
+                              >
+                                <!-- Every row on this page is the same flow, so
+                                   the subject is the only column that says
+                                   which run is which; it keeps its link to
+                                   the pull request or issue it came from. -->
+                                <td class="subject-cell">
+                                  ${renderExecutionSubject(exec)}
+                                  ${renderPrecheckSkipLine(exec)}
+                                </td>
+                                ${
+                                  this.liveConversation(exec)
+                                    ? html`<td>
+                                        <sl-badge
+                                          class="chip"
+                                          pill
+                                          variant="neutral"
+                                          data-testid="conversation-chip"
+                                          >${`Conversation · ${conversationLabel(this.liveConversation(exec)!)}`}</sl-badge
+                                        >
+                                      </td>`
+                                    : html`<td>
+                                        <sl-badge
+                                          class="chip ${
+                                            this.getStatusVariant(
+                                              exec.status
+                                            ) === 'danger'
+                                              ? 'solid'
+                                              : ''
+                                          }"
+                                          pill
+                                          variant=${this.getStatusVariant(exec.status)}
+                                        >
+                                          ${executionStatusLabel(exec.status)}
+                                        </sl-badge>
+                                      </td>`
+                                }
+                                <!-- Relative, absolute in the title, as every
+                                   other list in the console states a time. -->
+                                <td
+                                  title=${formatLocalDateTime(exec.start_time)}
+                                >
+                                  <a
+                                    class="row-link"
+                                    href=${consoleHref(`/console/flows/executions/${exec.id}`)}
+                                    >${formatRelativeTime(exec.start_time)}</a
+                                  >
+                                </td>
+                                <td>
+                                  ${
+                                    this.liveConversation(exec)
+                                      ? html`<a
+                                          href=${`/console/flow-conversations/${this.liveConversation(exec)!.id}/talk`}
+                                          >Open Talk</a
+                                        >`
+                                      : executionDurationText(exec) || 'n/a'
+                                  }
+                                </td>
+                              </tr>
+                            `
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                    ${this.renderAllExecutionsLink()}
+                  `
+            }
+          </sl-card>
+
+          ${
+            !this.historyUnavailable &&
+            this.flow.recent_commit_trigger_skips?.length
+              ? html`<sl-card>
+                  <div slot="header">Skipped triggers</div>
+                  <ul>
+                    ${this.flow.recent_commit_trigger_skips.map(
+                      (skip) => html`
+                        <li title=${formatLocalDateTime(skip.timestamp)}>
+                          A run already exists for commit
+                          <code>${skip.commit_sha.slice(0, 8)}</code>.
+                          <a
+                            href=${consoleHref(`/console/flows/executions/${encodeURIComponent(skip.existing_execution_id)}`)}
+                            >Open existing run</a
+                          >
+                        </li>
+                      `
+                    )}
+                  </ul>
+                </sl-card>`
+              : nothing
+          }
+
           <!-- #1692: the definition follows the runs. -->
           <!-- Flow Info Card -->
           ${this.renderDetailsCard()} ${this.renderPromptCards()}
@@ -3839,8 +3939,36 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     if (!stats) return nothing;
     const total = Number(stats.total_execs || 0);
     const running = Number(stats.running_execs || 0);
-    const cost = stats.estimated_cost;
-    const { finished, failed, average, lastSuccess } = this.recentFacts();
+    const cost =
+      this.summaryReadRevision === this.summaryRevision &&
+      this.canReadSummaryCost(this.flow.account_id)
+        ? flowPrice(stats.estimated_cost, stats.unpriced_requests)
+        : nothing;
+    const finished = this.recentExecutions.filter((exec: any) =>
+      ['SUCCEEDED', 'FAILED', 'STOPPED', 'CANCELLED', 'TIMEOUT'].includes(
+        String(exec.status || '').toUpperCase()
+      )
+    );
+    const failed = finished.filter((exec: any) =>
+      ['FAILED', 'TIMEOUT'].includes(String(exec.status || '').toUpperCase())
+    ).length;
+    // Only runs that recorded both ends have a duration: parseUTCDate reads
+    // a missing end as now, which would turn a legacy row into days.
+    const durations = finished
+      .filter((exec: any) => exec.start_time && exec.end_time)
+      .map(
+        (exec: any) =>
+          parseUTCDate(exec.end_time).getTime() -
+          parseUTCDate(exec.start_time).getTime()
+      )
+      .filter((ms: number) => Number.isFinite(ms) && ms > 0);
+    const average = durations.length
+      ? durations.reduce((sum: number, ms: number) => sum + ms, 0) /
+        durations.length
+      : null;
+    const lastSuccess = finished.find(
+      (exec: any) => String(exec.status || '').toUpperCase() === 'SUCCEEDED'
+    );
     const sep = html`<span class="strip-sep" aria-hidden="true">·</span>`;
     return html`
       <div class="flow-summary-strip" data-testid="flow-summary-strip">
@@ -3862,7 +3990,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
                 >`
             : nothing
         }
-        ${this.canViewCost && cost != null ? html`${sep}<span title=${formatUsdExact(cost)}>${formatUsd(cost)} est.</span>` : nothing}
+        ${cost === nothing ? nothing : html`${sep}${cost}`}
         ${
           finished.length
             ? html`${sep}<span
@@ -4429,17 +4557,14 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   }
 
   renderForm() {
-    // Review rerenders the parent. Let the mounted editor keep its working
-    // copy until a new flow is loaded, including when returning with Back.
-    const editable = this.consolePage && !this.isNew;
+    // The form edits its own copy. A profile update must not reassign the
+    // same loaded definition over that draft.
     return repeat(
       this.flowReady ? [this._formInstanceId] : [],
       (instanceId) => instanceId,
       () => html`
         <preloop-flow-form
           .flow=${guard([this.flow], () => this.flow)}
-          .reviewChanges=${editable}
-          submitLabel=${editable ? 'Continue' : ''}
           .loadFlows=${this.loadEditorFlows}
           .prefetchedAgents=${this.agentsLoaded ? this.longRunningAgents : null}
           @flow-submit=${(e: CustomEvent) => {

@@ -56,16 +56,8 @@ import {
 } from '../../utils/console-snapshot';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
-import { formatUsd, formatUsdExact } from '../../utils/money';
-import {
-  LitElement,
-  html,
-  css,
-  nothing,
-  unsafeCSS,
-  type PropertyValues,
-} from 'lit';
-import { replaceListFilters } from '../../utils/list-filter-url';
+import { flowAmount, flowPrice } from './flow-price';
+import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { ListTable, dataTableStyles, listTableStyles } from '../../table';
@@ -376,6 +368,7 @@ export interface FlowListRow {
    */
   tokenUsage: GatewayTokenUsage | null;
   cost: number | null;
+  unpricedRequests?: number | null;
   /** True when runs, failed and cost all come from the server's window. */
   countsFromServer: boolean;
   source: FlowListItem;
@@ -1250,118 +1243,39 @@ export class FlowsView extends LitElement {
     const connection = ++this.connection;
     this.injected = !!this.consoleSession;
     const session = this.consoleSession ?? (await resolvedFlowListSession());
+    if (!session && !currentUserProfile())
+      await getUserProfile().catch(() => null);
     if (!this.isConnected || connection !== this.connection) return;
-    this.attached = true;
-    this.startList(session);
-  }
-
-  private get canViewCost(): boolean {
-    return (
-      !this.consoleSession?.cache.disposed &&
-      hasPermission(this.consoleSession?.permissions, 'view_cost')
-    );
-  }
-
-  private get availableColumns(): Array<ListColumn<FlowListRow>> {
-    return this.table.columns.filter((column) => column.available?.() ?? true);
-  }
-
-  private get allowedSorting() {
-    const columns = this.availableColumns;
-    return this.table.sorting.filter(({ id }) =>
-      columns.some((column) => column.id === id)
-    );
-  }
-
-  private get query(): FlowQuery {
-    return {
-      filters: this.filters,
-      range: this.range,
-      sort: this.allowedSorting.map(({ id, desc }) => (desc ? '-' : '') + id),
-    };
-  }
-
-  private startList(session?: FlowListSession): void {
-    this.consoleSession = session;
-    if (!this.canViewCost) {
-      this.table.setSorting(this.allowedSorting);
-    }
-    for (const column of this.table.columns)
-      column.headerTitle = session?.enabled
-        ? 'Sort all matching flows. Shift-click to add a secondary sort.'
-        : undefined;
-    this.currentView = loadInitialFlowsViewMode();
-    window.addEventListener('focus', this.refreshOnReturn);
-    window.addEventListener('popstate', this.onGroupingPop);
-    document.addEventListener('visibilitychange', this.handleVisibilityChange);
-    if (session?.enabled) {
-      this.isLoading = false;
-      const paged = (this.paged = new PagedFlows(this, session, (busy) => {
-        this.isLoading = busy;
+    this.stopProfile = onUserProfileRead((profile) => {
+      if (!this.attached) return;
+      // The shell replaces a scoped cache before notifying the mounted leaf.
+      // Let willUpdate start the replacement once, with its own grants.
+      if (this.consoleSession?.cache.disposed && !this.injected) {
         this.requestUpdate();
-      }));
-      const options = readPinOptions('flows');
-      if (options.group)
-        this.groupBy =
-          options.group === 'none' ? '' : (options.group as FlowGroupBy);
-      if (options.view === 'cards' || options.view === 'list')
-        this.currentView = options.view;
-      const back =
-        paged.backQuery ??
-        (Object.keys(options).length
-          ? {
-              range: (options.range || 'month') as FlowRange,
-              sort: options.sort?.split(',') || ['-last_run'],
-              filters: {
-                query: '',
-                statuses: (options.status?.split(',') ||
-                  []) as FlowStatusFilter[],
-                presets: options.preset?.split(',') || [],
-              },
-            }
-          : undefined);
-      if (back) {
-        this.filters = back.filters;
-        this.range = back.range;
-        this.table.setSorting(
-          back.sort.map((key) => ({
-            id: key.replace(/^-/, ''),
-            desc: key.startsWith('-'),
-          }))
-        );
+        return;
       }
-      // The address wins over the restored visit for whatever it names, so a
-      // shared or reloaded link shows the same status, type and range.
-      const named = addressFilters();
-      this.filters = {
-        ...this.filters,
-        statuses: named.statuses ?? this.filters.statuses,
-        presets: named.presets ?? this.filters.presets,
-      };
-      if (named.range) this.range = named.range;
-      this.paneWidth = this.clientWidth || innerWidth;
-      this.observer = new ResizeObserver(([entry]) => {
-        if (entry.contentRect.width) this.paneWidth = entry.contentRect.width;
-      });
-      this.observer.observe(this);
-      paged.connect(this.query, () => void this.loadInFlight(), !!this.groupBy);
-      if (paged.allowed) {
-        void this.loadInFlight();
-        if (paged.can('view_trackers')) void this.loadTrackerNames();
-        void this.ensurePresetsLoaded();
-      }
+      const denied = this.denied;
+      this.updateAccess(profile);
+      if (this.denied) {
+        this.stopList();
+        this.resetList();
+      } else if (denied) this.startList(this.consoleSession);
+    });
+    const login = getConsoleReaderIdentity();
+    this.unsubscribeCacheReset = onApiCachesInvalidated((reason) => {
+      this.attached = false;
+      this.isLoading = false;
+      this.canViewCost = false;
+      this.denied = true;
+      this.consoleSession?.cache.invalidate('flows');
+      this.stopList();
+      const renewing =
+        !!login &&
+        login === getConsoleReaderIdentity() &&
+        (reason === 'refresh' || !this.consoleSession);
+      this.resetList(renewing);
       this.requestUpdate();
-      return;
-    }
-    this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
-      const generation = ++this.flowsLoadGeneration;
-      ++this.statsLoadGeneration;
-      this.flows = [];
-      this.executions = [];
-      this.activeExecutions = [];
-      this.flowSnapshotTotal = null;
-      this.flowRowsRange = null;
-      this.loadError = null;
+      if (!renewing) return;
       this.isLoading = true;
       // The API clears the old profile after notifying its listeners.
       const current = this.connection;
@@ -1377,6 +1291,122 @@ export class FlowsView extends LitElement {
         }
       });
     });
+    this.attached = true;
+    this.startList(session);
+  }
+
+  private canViewCost = false;
+  private denied = false;
+  private usageRevision = 0;
+  private stopProfile?: () => void;
+  private unsubscribeCacheReset?: () => void;
+
+  private get availableColumns(): Array<ListColumn<FlowListRow>> {
+    return this.table.columns.filter((column) => column.available?.() ?? true);
+  }
+
+  private removeUsageSort(): void {
+    if (!this.attached || this.canViewCost) return;
+    const sorting = this.table.sorting;
+    const allowed = sorting.filter(
+      ({ id }) => id !== 'cost' && id !== 'tokens'
+    );
+    if (allowed.length !== sorting.length)
+      this.table.setSorting(
+        allowed.length ? allowed : [{ id: 'last_run', desc: true }]
+      );
+  }
+
+  private updateAccess(profile: UserProfile | null): void {
+    const session = this.consoleSession;
+    const verified = !!profile?.account_id && matchesConsoleReader(profile);
+    this.denied =
+      !!session?.cache.disposed ||
+      !hasPermission(session?.permissions, 'view_flows') ||
+      !hasPermission(profile?.permissions, 'view_flows') ||
+      !!profile?.enroll_only ||
+      (!!profile?.id && !verified);
+    const usage =
+      !this.denied &&
+      (profile ? verified : !!session) &&
+      hasPermission(session?.permissions, 'view_cost') &&
+      hasPermission(profile?.permissions, 'view_cost');
+    if (this.canViewCost !== usage) {
+      this.canViewCost = usage;
+      this.usageRevision++;
+      if (!usage) {
+        this.flows = this.flows.map(withoutUsage);
+        session?.cache.invalidate('flows');
+      }
+    }
+    this.removeUsageSort();
+    this.requestUpdate();
+  }
+
+  private get query(): FlowQuery {
+    return {
+      filters: this.filters,
+      range: this.range,
+      sort: this.allowedSorting.map(({ id, desc }) => (desc ? '-' : '') + id),
+    };
+  }
+
+  private startList(session?: FlowListSession): void {
+    this.consoleSession = session;
+    this.updateAccess(currentUserProfile());
+    if (this.denied) {
+      this.isLoading = false;
+      return;
+    }
+    for (const column of this.table.columns)
+      column.headerTitle = session?.enabled
+        ? 'Sort all matching flows. Shift-click to add a secondary sort.'
+        : undefined;
+    this.currentView = loadInitialFlowsViewMode();
+    window.addEventListener('focus', this.refreshOnReturn);
+    window.addEventListener('popstate', this.onGroupingPop);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    if (session?.enabled) {
+      this.isLoading = false;
+      const paged = (this.paged = new PagedFlows(
+        this,
+        session,
+        (busy) => {
+          this.isLoading = busy;
+          this.requestUpdate();
+        },
+        () => this.canViewCost,
+        () => {
+          this.canViewCost = false;
+          this.removeUsageSort();
+        }
+      ));
+      const back = paged.backQuery;
+      if (back) {
+        this.filters = back.filters;
+        this.range = back.range;
+        this.table.setSorting(
+          back.sort.map((key) => ({
+            id: key.replace(/^-/, ''),
+            desc: key.startsWith('-'),
+          }))
+        );
+      }
+      this.removeUsageSort();
+      this.paneWidth = this.clientWidth || innerWidth;
+      this.observer = new ResizeObserver(([entry]) => {
+        if (entry.contentRect.width) this.paneWidth = entry.contentRect.width;
+      });
+      this.observer.observe(this);
+      paged.connect(this.query, () => void this.loadInFlight(), !!this.groupBy);
+      if (paged.allowed) {
+        void this.loadInFlight();
+        if (paged.can('view_trackers')) void this.loadTrackerNames();
+        void this.ensurePresetsLoaded();
+      }
+      this.requestUpdate();
+      return;
+    }
     this.narrowViewportSubscription = subscribeNarrowViewport((narrow) => {
       this.narrowViewport = narrow;
     });
@@ -1391,16 +1421,7 @@ export class FlowsView extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.attached = false;
-    this.stopList();
-    if (!this.injected) this.consoleSession = undefined;
-  }
-
-  private stopList(): void {
-    ++this.connection;
-    clearTimeout(this.searchTimer);
-    this.observer?.disconnect();
-    this.paged?.disconnect();
-    this.paged = undefined;
+    this.stopProfile?.();
     this.unsubscribeCacheReset?.();
     this.stopList();
     this.resetList();
@@ -1431,7 +1452,7 @@ export class FlowsView extends LitElement {
     this.narrowViewportSubscription = null;
   }
 
-  private resetList(): void {
+  private resetList(keepQuery = false): void {
     this.flows = [];
     this.pageRows = [];
     this.selectionQuery = undefined;
@@ -1448,8 +1469,10 @@ export class FlowsView extends LitElement {
     this.detailId = undefined;
     this.expandedDescription = null;
     this.hasInitializedPresetVisibility = false;
-    this.filters = { ...EMPTY_FLOW_FILTERS };
-    this.range = 'month';
+    if (!keepQuery) {
+      this.filters = { ...EMPTY_FLOW_FILTERS };
+      this.range = 'month';
+    }
     this.selection.setItems([]);
   }
 
@@ -2013,20 +2036,8 @@ export class FlowsView extends LitElement {
       const rowFailed = countsFromServer
         ? Number(stats?.failed || 0)
         : entry?.failed || 0;
-      // Zero runs in the window means zero spend in the window. Printing a
-      // figure next to "No run in the last 30d" is how the list came to
-      // contradict itself.
-      const rowCost =
-        !this.canViewCost || stats?.cost === null
-          ? null
-          : countsFromServer && rowRuns > 0
-            ? (stats?.cost ?? null)
-            : 0;
-      // The same rule for tokens: only a measured window can state them.
-      const rowTokens =
-        this.canViewCost && countsFromServer && rowRuns > 0
-          ? stats?.token_usage || null
-          : null;
+      // Never use a lifetime figure or a sample to fill a missing window.
+      const showUsage = this.canViewCost && countsFromServer && rowRuns > 0;
       const trigger =
         this.paged && flow.trigger_event_source === 'manual'
           ? { label: 'Manual', title: 'This flow runs when someone starts it.' }
@@ -2098,6 +2109,8 @@ export class FlowsView extends LitElement {
         this.startList(current);
       }
     }
+    if (this.denied) return;
+    this.removeUsageSort();
     if (this.paged) {
       if (!this.paged.allowed) {
         this.resetList();
@@ -3180,9 +3193,11 @@ export class FlowsView extends LitElement {
   // --- Rendering ---
 
   render() {
-    // The routed leaf awaits the shell session. Lit can render in that gap,
-    // building a classic toolbar only to discard it on the next microtask.
-    if (!this.attached && flowListSession()?.enabled) return nothing;
+    if (!this.attached && this.denied && this.isLoading) return nothing;
+    if (this.denied || this.consoleSession?.cache.disposed)
+      return html`<p role="alert">
+        Access to flows is unavailable. Ask an admin for access.
+      </p>`;
     if (this.paged) return this.renderPaged(this.paged);
     // Every run in flight, queued ones included: a run waiting for a worker
     // is the one an operator most often wants to see and stop, and it used
@@ -3654,14 +3669,16 @@ export class FlowsView extends LitElement {
         searchText: () => '',
         cellTitle: rangeNote,
         cell: (row) =>
-          row.runs > 0
-            ? html`<a
-                class="row-link"
-                style="display: inline;"
-                href=${consoleHref(`/console/flows/executions?flow_id=${row.id}`)}
-                >${row.runs.toLocaleString()}</a
-              >`
-            : html`<span class="muted-cell">0</span>`,
+          row.runs === null
+            ? '—'
+            : row.runs > 0
+              ? html`<a
+                  class="row-link"
+                  style="display: inline;"
+                  href=${consoleHref(`/console/flows/executions?flow_id=${row.id}`)}
+                  >${row.runs.toLocaleString()}</a
+                >`
+              : html`<span class="muted-cell">0</span>`,
       },
       {
         id: 'failed',
@@ -3713,13 +3730,8 @@ export class FlowsView extends LitElement {
         searchText: () => '',
         cellTitle: () => `Estimated spend, last ${this.rangeLabel}`,
         cell: (row) =>
-          this.canViewCost &&
-          row.cost != null &&
-          row.countsFromServer &&
-          row.runs > 0
-            ? html`<span title=${formatUsdExact(row.cost)}
-                >${formatUsd(row.cost)}</span
-              >`
+          row.cost !== null || row.unpricedRequests
+            ? flowPrice(row.cost, row.unpricedRequests, true)
             : html`<span class="muted-cell">-</span>`,
       },
     ];
@@ -3881,10 +3893,18 @@ export class FlowsView extends LitElement {
           ${this.renderScheduleStat(row.source)}
           ${modelHealthMarker(row.source)}
           ${
-            this.canViewCost &&
-            row.cost != null &&
-            row.countsFromServer &&
-            row.runs > 0
+            row.runs === null
+              ? nothing
+              : html`<span
+                  class="stat-item"
+                  title=${`In the last ${this.rangeLabel}${this.sampleNote}`}
+                >
+                  <sl-icon name="play-circle"></sl-icon>${row.runs}
+                  runs${row.failed ? `, ${row.failed} failed` : ''}
+                </span>`
+          }
+          ${
+            row.cost !== null || row.unpricedRequests
               ? html`<span class="stat-item"
                   >${flowPrice(row.cost, row.unpricedRequests)}</span
                 >`
@@ -4180,7 +4200,11 @@ export class FlowsView extends LitElement {
    * be seen from this page but only stopped from another one.
    */
   private executionActions(exec: FlowExecution): ResourceAction[] {
-    if (this.paged && !this.paged.can('execute_flows')) return [];
+    if (
+      !this.historyVisible(exec) ||
+      (this.paged && !this.paged.can('execute_flows'))
+    )
+      return [];
     return actionsFor('flow-execution', exec, {
       onCancel: () => void this.stopExecution(exec),
     });
@@ -4195,11 +4219,13 @@ export class FlowsView extends LitElement {
    * before it was ever dispatched has no runtime to publish one.
    */
   private async stopExecution(exec: FlowExecution): Promise<void> {
+    if (!this.historyVisible(exec)) return;
     const connection = this.connection;
     const confirmed = await confirmStopExecution(exec);
     if (
       !confirmed ||
       connection !== this.connection ||
+      !this.historyVisible(exec) ||
       (this.paged && !this.paged.can('execute_flows'))
     )
       return;
