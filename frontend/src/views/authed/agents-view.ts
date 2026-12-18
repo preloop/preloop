@@ -4,9 +4,11 @@ import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
 import {
+  FLOW_SNAPSHOT_PREFIX,
   getConsoleSnapshotScope,
   readConsoleSnapshot,
   removeConsoleSnapshot,
+  removeConsoleSnapshots,
   writeConsoleSnapshot,
 } from '../../utils/console-snapshot';
 import { clearOnboardingStep } from '../../utils/cli-install';
@@ -1795,7 +1797,7 @@ export class AgentsView extends LitElement {
     }
     // We handle the 'flows' display separately in frontend
     const includeFlows = this.agentKinds.includes('flows');
-    const previousCanvasItems = this.getCanvasItems({ includeExiting: false });
+    let previousCanvasItems = this.getCanvasItems({ includeExiting: false });
 
     if (this.lastSeenAfter !== 'all') {
       const now = Date.now();
@@ -1877,8 +1879,34 @@ export class AgentsView extends LitElement {
         ? params.agentKind || 'all'
         : null;
     const snapshotKey = filter && AGENT_SNAPSHOT_PREFIX + filter;
+    const previousScope = this.access?.scope;
     const access = this.checkAccess(generation);
     const isCurrent = () => generation === this.agentsLoadGeneration;
+
+    const onFlowError = async (error: unknown): Promise<FlowSummary[]> => {
+      if (!isCurrent()) return [];
+      if (!(error instanceof ApiError) || ![401, 403].includes(error.status))
+        return this.flows;
+
+      // The managed page may still be pending. Drop refused Flows from both
+      // the running exits and the items that could start exiting on its return.
+      this.flows = [];
+      previousCanvasItems = previousCanvasItems.filter(
+        (item) => 'display_name' in item
+      );
+      for (const [id, item] of this.exitingCanvasItems) {
+        if (!('display_name' in item)) this.exitingCanvasItems.delete(id);
+      }
+      this.agentTable.data = this.agentTable.data.filter((row) => !row.isFlow);
+      this.initializeNodePositions(false);
+
+      // A verified scope can retire saved ranges during a profile refresh.
+      // On first load wait for the scope of this read and recheck its generation.
+      const scope = previousScope ?? (await access).scope;
+      if (isCurrent()) removeConsoleSnapshots(scope, FLOW_SNAPSHOT_PREFIX);
+      return [];
+    };
+
     let received = false;
     if (snapshotKey)
       void access.then(({ scope, canList, canSpend }) => {
@@ -1974,7 +2002,7 @@ export class AgentsView extends LitElement {
           return data;
         }),
         includeFlows
-          ? getFlowSummaries({ includeStats: true }).catch(() => this.flows)
+          ? getFlowSummaries({ includeStats: true }).catch(onFlowError)
           : Promise.resolve([]),
       ]);
       if (generation !== this.agentsLoadGeneration) return;

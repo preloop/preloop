@@ -15,6 +15,7 @@ import { hasPermission } from '../../permissions';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import {
+  FLOW_SNAPSHOT_PREFIX,
   getConsoleSnapshotScope,
   readConsoleSnapshot,
   removeConsoleSnapshot,
@@ -174,7 +175,6 @@ function withoutUsage(row: FlowListItem): FlowListItem {
 }
 
 const FLOW_SNAPSHOT_LIMIT = 30;
-const FLOW_SNAPSHOT_PREFIX = 'flows-summary-v1:';
 
 interface FlowSnapshot {
   rows: FlowListItem[];
