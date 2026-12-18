@@ -134,15 +134,20 @@ preloop agents starter-policy github --apply --dry-run # validate only
 7. Click **Save**. The rule applies to the next call, and the confirmation
    repeats where approvals go
 
-For a request such as "Allow reads and require approval for writes", Preloop
-checks the current inventory. A destructive hint or an explicit writable hint
-identifies a write. Otherwise a read-only hint identifies a read. When those
-hints are absent, Preloop checks verbs in the tool name. Write verbs take
-priority over read verbs. Unknown tools are included for write approval and
-excluded from read grants.
+For a request such as "Allow read-only tools on Demo MCP, require approval
+for anything that changes data", Preloop uses the server's read-only preset
+when the server supplies read-only hints. Only tools explicitly marked
+read-only can run without approval. Destructive tools and tools with missing
+hints require approval. On servers without read-only hints, Preloop checks
+destructive hints and tool names. Write verbs take priority over read verbs,
+and unknown tools require approval.
 
-Review **Matched tools** before saving. The list shows the server, tool and
-action. **May change data** flags an allow when the server reports a write or
+Review the tool list before saving. It includes every tool on each targeted
+server, with the configured server name and any tool prefix. **Disabled**
+tools stay disabled. The decision shown applies when you enable them.
+**Name conflict** marks tools hidden by another server with the same tool name.
+**No matching rule** means the draft leaves that tool without an explicit
+rule. **May change data** flags an allow when the server reports a write or
 the name contains a write verb, even when the server labels the tool read-only.
 Conditions can further limit which calls match. Newly discovered tools need
 a fresh review.

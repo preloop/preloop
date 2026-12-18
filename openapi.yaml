@@ -71976,6 +71976,18 @@ components:
         action:
           type: string
           title: Action
+        enabled:
+          type: boolean
+          title: Enabled
+          default: true
+        shadowed:
+          type: boolean
+          title: Shadowed
+          default: false
+        conditional:
+          type: boolean
+          title: Conditional
+          default: false
         write_warning:
           anyOf:
           - type: string
@@ -71992,7 +72004,8 @@ components:
       - tool
       - action
       title: PolicyToolMatch
-      description: One tool targeted by a generated rule in the current inventory.
+      description: One preview outcome, or unmatched when no explicit rule covers
+        the tool.
     PolicyUpdate:
       properties:
         marketplaces:

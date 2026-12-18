@@ -64,7 +64,6 @@ from preloop.services.policy_references import (
 )
 from preloop.services.tool_access_intent import (
     Action,
-    class_action,
     class_actions,
     intent_problem,
 )
@@ -983,13 +982,10 @@ class RuleSuggestionService:
         """Build the complete preview for explicit, unconditional tool classes."""
         assert plan.server is not None
         candidates = []
-        for tool in plan.server.tools.values():
-            action = class_action(actions, tool.access.kind)
+        for name, action in plan.server.class_decisions(actions).items():
             if action:
                 candidates.append(
-                    self._suggested(
-                        plan, DraftRule(tool=tool.name, action=action), True
-                    )
+                    self._suggested(plan, DraftRule(tool=name, action=action), True)
                 )
         result = self._finish(
             plan,

@@ -664,10 +664,6 @@ export class FlowView extends LitElement {
 
         this.connectToFlowUpdates();
       }
-
-      if (!this.flow.allowed_mcp_servers?.includes('preloop-mcp')) {
-        this.flow.allowed_mcp_servers = ['preloop-mcp'];
-      }
     } else {
       this.isNew = true;
       this.flow = {
