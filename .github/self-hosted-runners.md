@@ -478,8 +478,8 @@ for settled main CI.
 
 The selector diffs the entire batch against the last successful main push
 in its ancestry. It selects the full inventory when no green ancestor can be
-verified. Approval still requests a full backend run on the PR merge
-candidate. Main can reuse its backend results when the GitHub job history
+verified. Approval requests a full backend run on the PR merge
+candidate unless a maintainer has opted in to automatic merge below. Main can reuse its backend results when the GitHub job history
 proves every shard passed on the same merged tree. When the input
 tree differs, main uses transitive backend impact, including all direct PR
 matches. Changes to migrations keep whole-inventory selection because the test
@@ -647,19 +647,31 @@ for startup speed. No EE image has to be rebuilt to validate the OSS canary.
 
 ## Optional automatic merge
 
-The `Merge opted-in green PRs` workflow runs after CI follow-up, or by manual
-dispatch on main. It is disabled until a maintainer sets the repository
-variable `CI_AUTOMERGE=1` and configures `CI_AUTOMERGE_TOKEN` for a dedicated
-non-bypass identity with read access to Actions, checks, commit statuses,
-issues (including label events), metadata and pull requests, plus contents
-write access. Merging workflow changes also requires Workflows write access.
-Use the `ci-automerge` environment restricted to main for the token. A separate identity lets the resulting main push trigger CI.
+A collaborator with write, maintain or admin access can apply `ci:automerge`
+to a trusted same-repository PR targeting main. Remove it to withdraw consent.
+The controller checks the most recent label event, current collaborator
+permission, approval on the exact head, resolved review threads, successful
+PR CI and GitHub's live check rollup and mergeability. Drafts, holds, forks
+and conflicts block the merge. Each dispatch merges at most one PR.
 
-A collaborator with write, maintain or admin access must apply `ci:automerge`.
-The controller checks the most recent label event and current permission.
-Remove the label to withdraw it. The controller checks the tested head and base, full backend
-selection when applicable, current approval, green checks, and resolved
-threads. It skips drafts, forks, held changes and non-main targets. A run
-merges at most one candidate. If the base advances, a new receipt is needed.
-Manually dispatch after late approvals or checks if no further CI follow-up
-will run. Unset the variable to disable automatic merging.
+Opt in before approval to avoid the approval-time backend rerun. Adding the
+label leaves checks already in progress alone. Once the head is green, moving
+main only triggers a fresh mergeability check. The new combined tree can
+therefore reach main before its own tests have run. Main push CI still applies.
+Use `ci:full` explicitly when you need full PR coverage.
+
+CI follow-up listens for the label workflow completing, reviews, CI and
+CodeQL completion, and pushes to main. It dispatches the main-only
+`Merge opted-in green PRs` workflow when the queue has candidates. Look for
+the neutral `Auto-merge #N` check or the workflow summary for a waiting
+reason. If the last blocker clears without one of these events, run that
+workflow on main to check the queue without running tests.
+
+Install a dedicated GitHub App on this repository only, without ruleset
+bypass. Grant Contents write plus read access to Actions, checks, commit
+statuses, issues, metadata and pull requests. Leave workflow changes for
+manual merge. Store its private key in `CI_AUTOMERGE_APP_PRIVATE_KEY` in
+the `ci-automerge` environment restricted to main. Set the repository
+variable `CI_AUTOMERGE_APP_CLIENT_ID` to the App client ID to enable it.
+Remove the variable to disable it. The workflow token writes informational
+checks and the short-lived App token performs the merge.

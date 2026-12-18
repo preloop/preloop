@@ -2,8 +2,7 @@ name: Merge opted-in green PRs
 on:
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ci-automerge
@@ -14,7 +13,10 @@ jobs:
     if: >-
       github.repository == 'preloop/preloop' &&
       github.ref == 'refs/heads/main' &&
-      vars.CI_AUTOMERGE == '1'
+      vars.CI_AUTOMERGE_APP_CLIENT_ID != ''
+    permissions:
+      contents: read
+      checks: write
     environment: ci-automerge
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -25,8 +27,20 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/ci_control.py
           sparse-checkout-cone-mode: false
-      # Use a non-bypass identity so the merge still generates a main push event.
+      # A repository-scoped installation token preserves normal main push events.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.CI_AUTOMERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_AUTOMERGE_APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: write
+          permission-issues: read
+          permission-pull-requests: read
+          permission-statuses: read
       - name: Check opt-in and merge at most one approved candidate
         env:
-          GH_TOKEN: ${{ secrets.CI_AUTOMERGE_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPORT_TOKEN: ${{ github.token }}
         run: python3 scripts/ci_control.py merge

@@ -493,8 +493,20 @@ def test_automerge_checks_current_approval_and_exact_head(
         return original(path, data, method=method)
 
     monkeypatch.setattr(forge, "request", request)
-    assert "waiting for full" in approve_full(forge, 1, merge=True)
-    forge.planner = "skipped"
+    monkeypatch.setenv("CI_AUTOMERGE", "1")
+    assert "existing PR checks" in approve_full(forge, 1)
+    assert not forge.dispatches
+    # Main moved after CI. Merging must not load artifacts or rerun shards.
+    monkeypatch.setattr("ci_control.read_selection", lambda *_: pytest.fail("artifact"))
+    forge.parents = ["e" * 40, HEAD]
+    forge.status = "in_progress"
+    assert "waiting" in approve_full(forge, 1, merge=True)
+    forge.status = "completed"
+    forge.aggregate = "failure"
+    assert "not green" in approve_full(forge, 1, merge=True)
+    forge.aggregate = "success"
+    assert "head changed" in approve_full(forge, 1, merge=True, expected_head=BASE)
+    assert not forge.dispatches
     for overrides in (
         {"draft": True},
         {"labels": []},
@@ -542,7 +554,13 @@ def test_merge_workflow_uses_only_trusted_dispatch() -> None:
     assert "github.ref == 'refs/heads/main'" in merge
     assert "ref: ${{ github.sha }}" in merge
     assert "environment: ci-automerge" in merge
-    assert "CI_AUTOMERGE_TOKEN" not in follow
+    assert "CI_AUTOMERGE_APP_PRIVATE_KEY" not in follow
+    assert "secrets.CI_AUTOMERGE_APP_PRIVATE_KEY" in merge
+    assert "permission-contents: write" in merge
+    assert "permission-actions: read" in merge
+    assert "permission-checks: read" in merge
+    assert "workflows: [CI, CI full label, CodeQL]" in follow
+    assert "branches: [main]" in follow
     assert (
         'gh workflow run ci-automerge.yml --repo "$GITHUB_REPOSITORY" --ref main'
         in follow
@@ -561,6 +579,7 @@ def test_merge_operation_stops_after_first_success(
         {"number": 1},
         *({"pull_request": {}, "number": n} for n in (2, 3, 4)),
     ]
+    api.request.return_value = {"head": {"sha": HEAD}}
     evaluate = Mock(side_effect=["waiting", "merged approved commit " + HEAD])
     monkeypatch.setattr(ci_control, "GitHub", lambda repo: api)
     monkeypatch.setattr(ci_control, "approve_full", evaluate)
@@ -569,6 +588,26 @@ def test_merge_operation_stops_after_first_success(
     ci_control.main()
     api.pages.assert_called_once_with("issues?labels=ci%3Aautomerge&state=open")
     assert evaluate.call_args_list == [
-        call(api, 2, merge=True),
-        call(api, 3, merge=True),
+        call(api, 2, merge=True, expected_head=HEAD),
+        call(api, 3, merge=True, expected_head=HEAD),
     ]
+
+
+def test_merge_reason_is_informational(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the checks token can publish the neutral result for this head."""
+    import json
+    from unittest.mock import Mock
+    import ci_control
+
+    run = Mock()
+    run.return_value.returncode = 0
+    monkeypatch.setattr(ci_control.subprocess, "run", run)
+    monkeypatch.setenv("REPORT_TOKEN", "report")
+    monkeypatch.setenv("GH_TOKEN", "merge")
+    ci_control.report_merge(Forge(), 1, HEAD, "waiting for approval")
+    args = run.call_args.kwargs
+    assert args["env"]["GH_TOKEN"] == "report"
+    check = json.loads(args["input"])
+    assert check["head_sha"] == HEAD
+    assert check["conclusion"] == "neutral"
+    assert check["output"]["title"] == "waiting for approval"
