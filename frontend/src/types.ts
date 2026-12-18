@@ -127,7 +127,7 @@ export interface FlowExecutionStats {
   since?: string;
   runs?: number;
   failed?: number;
-  cost?: number;
+  cost?: number | null;
   last_run_at?: string | null;
 }
 
