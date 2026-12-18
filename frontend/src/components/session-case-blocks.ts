@@ -72,6 +72,7 @@ export function costText(cost: SessionCase['cost']): string {
   if (!cost.visible) return 'Spend needs permission to view cost.';
   if (!cost.metered) return 'Not metered: no model requests were recorded.';
   const requests = plural(cost.requests, 'model request', 'model requests');
+  if (cost.currency === 'MIXED') return requests + ' · Multiple currencies';
   if (cost.estimated_cost === null)
     return requests + ' · No price is known for them.';
   const amount = 'Est. ' + formatEstimate(cost.estimated_cost, cost.currency);
@@ -271,10 +272,16 @@ export class SessionCaseBlocks extends LitElement {
         'Cost',
         html`<p>${costText(cost)}</p>
           ${
-            cost.visible && cost.unpriced_requests
+            cost.visible &&
+            cost.unpriced_requests &&
+            cost.unpriced_requests < cost.requests
               ? html`<p class="meta">
                   ${plural(cost.unpriced_requests, 'request has', 'requests have')}
-                  no price, so the estimate is a lower bound.
+                  ${
+                    cost.estimated_cost == null
+                      ? 'no price.'
+                      : 'no price, so the estimate is a lower bound.'
+                  }
                 </p>`
               : nothing
           }

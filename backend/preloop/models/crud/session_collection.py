@@ -17,7 +17,7 @@ from sqlalchemy import (
     tuple_,
     union_all,
 )
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
 from preloop.schemas.session_reader import SessionQuery
@@ -433,33 +433,106 @@ def _metered(
 ) -> Any:
     """Map each receipt once, including execution-only usage before binding."""
     message = models.FlowConversationMessage
+    run = models.FlowExecution
+    # Multiple turns can name one execution. A second thread claiming the
+    # same run is different: do not infer an owner from the visible page.
+    other, claim = aliased(Thread), aliased(message)
+    ambiguous = (
+        select(claim.id)
+        .join(other, other.id == claim.conversation_id)
+        .where(
+            other.flow_id == Thread.flow_id,
+            other.id != Thread.id,
+            claim.execution_id == message.execution_id,
+        )
+        .exists()
+    )
     runs = (
-        select(message.execution_id, message.conversation_id)
+        select(
+            message.execution_id,
+            message.conversation_id,
+            Thread.owner_user_id,
+            Thread.flow_id,
+        )
         .join(Thread, Thread.id == message.conversation_id)
-        .where(Thread.account_id == scope.account, message.execution_id.is_not(None))
+        .join(run, run.id == message.execution_id)
+        .where(
+            Thread.account_id == scope.account,
+            run.flow_id == Thread.flow_id,
+            ~ambiguous,
+        )
     )
     if threads is not None:
         runs = runs.where(message.conversation_id.in_(threads))
     executions = runs.distinct().subquery()
-    fields = (Usage.id, Usage.timestamp, Usage.model_alias, Usage.estimated_cost)
+    # A missing price has no unit to contribute. Older priced receipts
+    # without a currency use the same USD default as the session case.
+    currency = case(
+        (
+            Usage.estimated_cost.is_not(None),
+            func.upper(func.coalesce(Usage.currency, "USD")),
+        )
+    ).label("currency")
+    fields = (
+        Usage.id,
+        Usage.timestamp,
+        Usage.model_alias,
+        Usage.estimated_cost,
+        currency,
+    )
     criteria = (
         Usage.account_id == scope.account,
         Usage.action_type == "model_gateway",
         _exclude_internal_usage_condition(),
     )
+    # Older receipts need not carry every reference. Populated references
+    # must agree with the thread, just as they must for binding repair.
+    bound = (
+        select(Thread.id)
+        .join(run, run.flow_id == Thread.flow_id)
+        .where(
+            Thread.account_id == scope.account,
+            Thread.id == Binding.conversation_id,
+            run.id == Binding.execution_id,
+            or_(Usage.flow_execution_id.is_(None), Usage.flow_execution_id == run.id),
+            or_(Usage.flow_id.is_(None), Usage.flow_id == Thread.flow_id),
+            or_(Usage.user_id.is_(None), Usage.user_id == Thread.owner_user_id),
+        )
+        .correlate(Binding, Usage)
+        .exists()
+    )
     runtime = (
         select(_identity(Usage.runtime_session_id).label("target"), *fields)
         .select_from(Usage)
         .outerjoin(Binding, _routed(scope.account, Usage.runtime_session_id))
-        .where(*criteria, Usage.runtime_session_id.is_not(None))
+        .where(
+            *criteria,
+            Usage.runtime_session_id.is_not(None),
+            or_(Binding.id.is_(None), bound),
+        )
     )
-    if runtime_ids is not None:
+    if runtime_ids is not None and threads:
+        # Keep long histories in the database. A single set of candidate
+        # ids lets the usage lookup probe the runtime index for each id.
+        aliases = select(Binding.runtime_session_id).where(
+            Binding.account_id == scope.account, Binding.conversation_id.in_(threads)
+        )
+        direct = select(Runtime.id).where(
+            Runtime.account_id == scope.account, Runtime.id.in_(runtime_ids)
+        )
+        runtime = runtime.where(Usage.runtime_session_id.in_(direct.union_all(aliases)))
+    elif runtime_ids is not None:
         runtime = runtime.where(Usage.runtime_session_id.in_(runtime_ids))
     hosted = (
         select("thread-" + cast(executions.c.conversation_id, String), *fields)
         .select_from(Usage)
         .join(executions, executions.c.execution_id == Usage.flow_execution_id)
-        .where(*criteria, Usage.runtime_session_id.is_(None))
+        .where(
+            *criteria,
+            Usage.runtime_session_id.is_(None),
+            or_(Usage.flow_id.is_(None), Usage.flow_id == executions.c.flow_id),
+            or_(Usage.user_id.is_(None), Usage.user_id == executions.c.owner_user_id),
+        )
     )
     return union_all(runtime, hosted).subquery()
 
@@ -623,6 +696,16 @@ def agent_sessions(scope: ReaderScope, agent_id: UUID, snapshot: datetime) -> An
     return query.subquery()
 
 
+def _single_currency_total(receipts: Any) -> Any:
+    """Return no amount when the priced receipts use different currencies."""
+    return case(
+        (
+            func.min(receipts.currency) == func.max(receipts.currency),
+            func.sum(receipts.estimated_cost),
+        )
+    )
+
+
 def agent_range_cost(
     db: Session, scope: ReaderScope, agent_id: UUID, since: datetime, until: datetime
 ) -> float | None:
@@ -633,7 +716,7 @@ def agent_range_cost(
     receipts = _metered(scope).c
     row = db.execute(
         select(
-            func.sum(receipts.estimated_cost),
+            _single_currency_total(receipts),
             func.count().filter(receipts.estimated_cost.is_(None)),
         ).where(
             receipts.target.in_(select(visible.c.target)),
@@ -666,7 +749,7 @@ def collection(
             select(
                 receipts.target,
                 func.count().label("requests"),
-                func.sum(receipts.estimated_cost).label("cost"),
+                _single_currency_total(receipts).label("cost"),
             )
             .group_by(receipts.target)
             .subquery()
@@ -753,22 +836,15 @@ def page_facts(
         return facts
     # Only the cost and request sorts aggregate an entire account. Everything
     # else, including a direct deep link, probes usage by the page's run ids.
-    page_ids = list(runtime_ids)
-    if threads:
-        page_ids.extend(
-            db.scalars(
-                select(Binding.runtime_session_id).where(
-                    Binding.account_id == scope.account,
-                    Binding.conversation_id.in_(threads),
-                )
-            )
-        )
-    receipts = _metered(scope, page_ids, threads).c
+    receipts = _metered(scope, runtime_ids, threads).c
     latest = (
         select(
             receipts.target,
             receipts.model_alias,
             func.count().over(partition_by=receipts.target).label("requests"),
+            func.count(receipts.estimated_cost).over(partition_by=receipts.target),
+            func.min(receipts.currency).over(partition_by=receipts.target),
+            func.max(receipts.currency).over(partition_by=receipts.target),
             func.sum(receipts.estimated_cost)
             .over(partition_by=receipts.target)
             .label("cost"),
@@ -777,8 +853,14 @@ def page_facts(
         .distinct(receipts.target)
         .order_by(receipts.target, receipts.timestamp.desc(), receipts.id.desc())
     )
-    for key, model, requests, cost in db.execute(latest):
-        facts[key].update(model=model, requests=requests, cost=cost)
+    for key, model, requests, priced, low, high, cost in db.execute(latest):
+        facts[key].update(
+            model=model,
+            requests=requests,
+            priced=priced,
+            currency=low if low == high else "MIXED",
+            cost=cost if low == high else None,
+        )
     untitled = [row.runtime_id for row in rows if row.runtime_id and not row.title]
     if untitled and include_opening:
         opening = (
