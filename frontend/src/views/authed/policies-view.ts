@@ -3973,7 +3973,7 @@ defaults:
           </div>
           <div class="actions">
             ${rulesMore(session.permissions, capabilitiesOf(this._features), this._features.preloop_agent === true, actions)}
-            ${this._canManagePolicies ? html`<sl-button size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
+            ${this._canManagePolicies ? html`<sl-button id="generate-policy" size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
           </div>
         </header>
         ${rulesTabs('Rules', session.permissions)}

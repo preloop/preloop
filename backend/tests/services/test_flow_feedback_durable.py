@@ -286,6 +286,7 @@ def database() -> Generator[Engine, None, None]:
         models.AIModel.__table__.create(conn)
         models.Flow.__table__.create(conn)
         models.FlowExecution.__table__.create(conn)
+        models.ReviewPublicationReceipt.__table__.create(conn)
         models.FlowThread.__table__.create(conn)
         models.FlowFeedback.__table__.create(conn)
         models.FlowArtifact.__table__.create(conn)
@@ -2814,3 +2815,57 @@ async def test_manual_retry_reserves_once_and_preserves_automatic_turns(
         assert thread.stop_reason == "repair_runtime_failed"
         assert len(crud_flow_feedback.pending(db, thread.id)) == 2
         dispatch.assert_awaited_once()
+
+
+def test_github_review_requires_success_and_matching_receipt(database: Engine) -> None:
+    from preloop.models.crud import crud_flow_execution, crud_review_publication_receipt
+
+    with Session(database) as db:
+        thread = create_thread(db)
+        execution = crud_flow_execution.get(db, id=thread.latest_execution_id)
+        execution.status = "SUCCEEDED"
+        execution.trigger_event_details = {
+            "source": "github",
+            "payload": {
+                "repository": {"full_name": "Org/Repo"},
+                "pull_request": {
+                    "number": 7,
+                    "head": {"sha": "abc"},
+                    "base": {"ref": "main"},
+                },
+            },
+        }
+        db.commit()
+        target = dict(
+            flow_id=thread.flow_id,
+            account_id=thread.account_id,
+            tracker_object_key="github:Org/Repo:pr:7",
+            head_sha="abc",
+            base_ref="main",
+        )
+        lookup = crud_flow_execution.get_reviewed_github_head
+        assert lookup(db, **target) is None
+        for sha in ("old", "abc"):
+            crud_review_publication_receipt.record(
+                db,
+                account_id=thread.account_id,
+                execution_id=execution.id,
+                repository="Org/Repo",
+                provider="github",
+                pull_request=7,
+                head_sha=sha,
+                review_action="approve",
+            )
+            assert (lookup(db, **target) is not None) == (sha == "abc")
+        for field, value in (
+            ("base_ref", "other"),
+            ("account_id", uuid.uuid4()),
+            ("flow_id", uuid.uuid4()),
+            ("head_sha", "old"),
+            ("tracker_object_key", "github:Org/Repo:pr:8"),
+            ("tracker_object_key", "github:Org/Other:pr:7"),
+        ):
+            assert lookup(db, **{**target, field: value}) is None
+        execution.status = "FAILED"
+        db.commit()
+        assert lookup(db, **target) is None

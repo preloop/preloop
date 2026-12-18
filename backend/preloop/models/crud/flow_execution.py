@@ -2058,6 +2058,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         sha: str,
         context: str,
         refname: str | None,
+        eyes: dict[str, Any] | None = None,
     ) -> None:
         """Record that a pending commit status was set for this execution.
 
@@ -2067,6 +2068,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             sha: Commit the pending status was set on.
             context: Status context.
             refname: Source branch, when the provider needs one.
+            eyes: GitHub reaction created by this execution, if any.
         """
         execution = self._locked(db, execution_id)
         if execution is None:
@@ -2078,6 +2080,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             "refname": refname,
             "at": datetime.now(timezone.utc).isoformat(),
         }
+        if eyes:
+            record["pending"]["eyes"] = eyes
         self._write_commit_status(db, execution, record)
 
     def claim_final_commit_status(
@@ -3541,6 +3545,52 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             )
             .limit(max(1, int(limit)))
             .all()
+        )
+
+    def get_reviewed_github_head(
+        self,
+        db: Session,
+        *,
+        flow_id: uuid.UUID,
+        account_id: uuid.UUID,
+        tracker_object_key: str,
+        head_sha: str,
+        base_ref: str,
+    ) -> Optional[FlowExecution]:
+        """Require a successful run and its own GitHub receipt for this PR head."""
+        match = tracker_object_payload_match(tracker_object_key)
+        if (
+            match is None
+            or not tracker_object_key.startswith("github:")
+            or ":pr:" not in tracker_object_key
+            or not base_ref
+        ):
+            return None
+        repository, number = tracker_object_key.removeprefix("github:").rsplit(
+            ":pr:", 1
+        )
+        pr = FlowExecution.trigger_event_details["payload"]["pull_request"]
+        receipt = models.ReviewPublicationReceipt
+        return (
+            db.query(FlowExecution)
+            .options(load_only(FlowExecution.id, FlowExecution.status))
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .join(receipt, receipt.execution_id == FlowExecution.id)
+            .filter(
+                FlowExecution.flow_id == flow_id,
+                Flow.account_id == account_id,
+                FlowExecution.status == "SUCCEEDED",
+                match,
+                pr["head"]["sha"].astext == head_sha,
+                pr["base"]["ref"].astext == base_ref,
+                receipt.account_id == account_id,
+                receipt.provider == "github",
+                receipt.repository == repository.lower(),
+                receipt.pull_request == number,
+                receipt.head_sha == head_sha.lower(),
+            )
+            .order_by(FlowExecution.start_time.desc())
+            .first()
         )
 
     def get_successful_for_bitbucket_head(

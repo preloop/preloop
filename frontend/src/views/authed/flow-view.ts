@@ -41,6 +41,7 @@ import { Router, type RouterCommands, type RouterLocation } from '../../router';
 import type { PreloopFlowForm } from '../../components/preloop-flow-form';
 import {
   currentUserProfile,
+  getUserProfile,
   onApiCachesInvalidated,
   onUserProfileRead,
   getFlow,
@@ -93,6 +94,7 @@ import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
 import '@shoelace-style/shoelace/dist/components/radio/radio.js';
 import '../../components/flow-governance-card';
 import '../../components/flow-platform-review-card';
+import { matchesVerificationUpdate } from '../../components/flow-verification-profile';
 import { statusBadge } from '../../utils/status-badge';
 import { hasPermission } from '../../permissions';
 import '../../components/preloop-flow-form';
@@ -609,6 +611,16 @@ export class FlowView extends LitElement {
   private stopProfile?: () => void;
   private stopReset?: () => void;
   private flowLogin = getConsoleReaderIdentity();
+  private verificationRead?: {
+    id: string;
+    cache?: ConsoleReadCache;
+    reader: ReturnType<typeof currentUserProfile>;
+    confirmed: boolean;
+  };
+  private verificationReceipt?: Pick<
+    Flow,
+    'revision' | 'git_clone_config' | 'effective_publication_policy'
+  >;
   private costRevision = 0;
   private flowCostRevision: number | undefined = 0;
 
@@ -645,14 +657,22 @@ export class FlowView extends LitElement {
   /** Editors must drop the previous session's writable draft in either frame. */
   private get sessionBoundFlow(): boolean {
     return (
-      this.consolePage || (!isNewConsole() && (this.isEditing || this.isNew))
+      this.consolePage ||
+      (!isNewConsole() &&
+        (this.isEditing ||
+          this.isNew ||
+          !!this.flow.git_clone_config?.verification))
     );
   }
 
   protected willUpdate(): void {
     const scope = currentConsoleSession()?.cache;
     if (scope && this.costScope !== scope) {
-      const replaced = this.costScope?.disposed && this.sessionBoundFlow;
+      // Disposal clears the Classic verification profile along with its draft.
+      // The resulting access error still needs a read in the replacement scope.
+      const replaced =
+        this.costScope?.disposed &&
+        (this.sessionBoundFlow || this.loadProblem === 'no-access');
       if (replaced) {
         this.permissionsKnown = false;
         this.readPermissions();
@@ -664,6 +684,8 @@ export class FlowView extends LitElement {
         this.withdrawCost();
         if (this.sessionBoundFlow) {
           this.flowLoadGeneration++;
+          this.verificationRead = undefined;
+          this.verificationReceipt = undefined;
           this.casesRead?.abort();
           this.resetEdit();
           this.unsubscribe?.();
@@ -827,6 +849,8 @@ export class FlowView extends LitElement {
     if (this.consolePage && document.title === this.flowDocumentTitle)
       document.title = pageTitle('Console');
     this.costScope = undefined;
+    this.verificationRead = undefined;
+    this.verificationReceipt = undefined;
     this.newWebhookSecret = null;
     ++this.flowLoadGeneration;
     this.casesRead?.abort();
@@ -837,11 +861,18 @@ export class FlowView extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
-    this.stopProfile = onUserProfileRead(() => {
+    this.stopProfile = onUserProfileRead((profile) => {
+      if (this.verificationRead) this.verificationRead.reader ??= profile;
       if (!this.costPermitted()) this.withdrawCost();
       else this.requestUpdate();
     });
-    this.stopReset = onApiCachesInvalidated(this.withdrawCost);
+    this.stopReset = onApiCachesInvalidated((reason) => {
+      if (reason !== 'refresh') {
+        this.verificationRead = undefined;
+        this.verificationReceipt = undefined;
+      }
+      this.withdrawCost();
+    });
 
     if (this.consolePage) {
       this.caseResize = new ResizeObserver(this.measureCases);
@@ -867,9 +898,9 @@ export class FlowView extends LitElement {
       scope === currentConsoleSession()?.cache;
     void (async () => {
       try {
-        const { getUserProfile } = await import('../../api');
         const currentUser = await getUserProfile();
-        if (!active()) return;
+        if (!active() || currentUser !== currentUserProfile()) return;
+        if (this.verificationRead) this.verificationRead.reader ??= currentUser;
         this.isAdmin = currentUser.is_superuser || false;
         const permissions =
           currentConsoleSession()?.permissions ?? currentUser.permissions;
@@ -917,6 +948,14 @@ export class FlowView extends LitElement {
   private async loadFlowData() {
     this.editorFlows = undefined;
     const generation = ++this.flowLoadGeneration;
+    const cache = currentConsoleSession()?.cache;
+    if (
+      this.verificationRead?.id !== this.flowId ||
+      this.verificationRead?.cache !== cache ||
+      this.flowLogin !== getConsoleReaderIdentity()
+    )
+      this.verificationReceipt = undefined;
+    this.verificationRead = undefined;
     this.runsRefused = false;
     this.newWebhookSecret = null;
     this.agentsLoaded = false;
@@ -939,6 +978,12 @@ export class FlowView extends LitElement {
     if (this.flowId) {
       this.isNew = false;
       this.flowLogin = getConsoleReaderIdentity();
+      this.verificationRead = {
+        id: this.flowId,
+        cache,
+        reader: currentUserProfile(),
+        confirmed: false,
+      };
       const costRevision =
         currentUserProfile() && !this.costPermitted()
           ? undefined
@@ -996,6 +1041,7 @@ export class FlowView extends LitElement {
         return;
       }
       if (generation !== this.flowLoadGeneration) return;
+      if (this.verificationRead) this.verificationRead.confirmed = true;
       this.flowCostRevision = costRevision;
       if (this.consolePage && this.isEditing) {
         // The form binds to a mutable object. Keep both the cache and the
@@ -1123,7 +1169,7 @@ export class FlowView extends LitElement {
     costRevision: number | undefined
   ): Promise<Flow> {
     const cache = this.consolePage ? currentConsoleSession()?.cache : null;
-    if (!cache) return getFlow(flowId);
+    if (!cache) return this.currentConfiguration(await getFlow(flowId));
     const { hit, refresh } = cache.read<Flow>(
       { resource: 'flow', filters: { id: flowId } },
       async () => {
@@ -1138,12 +1184,12 @@ export class FlowView extends LitElement {
             unpriced_requests: null,
           };
         }
-        return flow;
+        return this.currentConfiguration(flow);
       }
     );
     if (hit && !this.isEditing && generation === this.flowLoadGeneration) {
       // A cache hit cannot reauthorize a price withdrawn on this mount.
-      this.flow = hit.value;
+      this.flow = this.currentConfiguration(hit.value);
       this.flowReady = true;
     }
     return refresh;
@@ -1351,6 +1397,11 @@ export class FlowView extends LitElement {
   private headingAnnounced = false;
 
   protected updated(): void {
+    if (
+      this.flow.git_clone_config?.verification?.profile?.version === 'v1' &&
+      this.verificationAccess() === undefined
+    )
+      void getUserProfile().catch(() => null);
     if (!this.consolePage || !this.isConnected) return;
     const label = this.flowReady && !this.loadError ? this.flow.name : '';
     this.flowDocumentTitle = pageTitle(
@@ -1547,7 +1598,7 @@ export class FlowView extends LitElement {
       // Re-read so the revision and schedule state match the server.
       const fresh = await getFlow(id).catch(() => null);
       if (fresh && id === this.flowId) {
-        this.flow = fresh;
+        this.flow = this.currentConfiguration(fresh);
         if (this.runsRefused || fresh.execution_stats === null)
           this.withholdRunHistory();
       }
@@ -1652,6 +1703,89 @@ export class FlowView extends LitElement {
     `;
   }
 
+  /** A delayed detail read may refresh history but never undo a confirmed edit. */
+  private currentConfiguration(flow: Flow): Flow {
+    const saved = this.verificationReceipt;
+    return saved?.revision &&
+      flow.id === this.flowId &&
+      flow.account_id === this.flow.account_id &&
+      typeof flow.revision === 'number' &&
+      flow.revision > 0 &&
+      flow.revision < saved.revision
+      ? { ...flow, ...saved }
+      : flow;
+  }
+
+  /** Keep a draft during a same-reader profile refresh, without granting a write. */
+  private verificationAccess(): boolean | undefined {
+    const session = currentConsoleSession();
+    const read = this.verificationRead;
+    const reader = read?.reader;
+    if (
+      !this.isConnected ||
+      !this.flowReady ||
+      !this.permissionsKnown ||
+      !read?.confirmed ||
+      this.flow.retired_at ||
+      this.flow.is_preset ||
+      this.isEditing ||
+      read.id !== this.flowId ||
+      this.flowId !== this.flow.id ||
+      this.flowLogin !== getConsoleReaderIdentity() ||
+      read.cache?.disposed ||
+      session?.cache !== read.cache ||
+      !hasPermission(session?.permissions, 'view_flows') ||
+      !hasPermission(session?.permissions, 'edit_flows')
+    )
+      return false;
+    const profile = currentUserProfile();
+    if (!profile) return undefined;
+    return (
+      !!reader?.account_id &&
+      reader.account_id === this.flow.account_id &&
+      matchesConsoleReader(profile) &&
+      profile.id === reader.id &&
+      profile.account_id === reader.account_id &&
+      profile.person_id === reader.person_id &&
+      !(reader.permissions && !profile.permissions) &&
+      hasPermission(profile.permissions, 'view_flows') &&
+      hasPermission(profile.permissions, 'edit_flows')
+    );
+  }
+
+  // The profile can expire between a render and a click. Recheck on activity
+  // without dispatching the write or closing the draft during the read.
+  private checkVerificationAccess = (flow: Flow): boolean => {
+    if (
+      flow.id !== this.flow.id ||
+      flow.account_id !== this.flow.account_id ||
+      flow.revision !== this.flow.revision
+    )
+      return false;
+    const allowed = this.verificationAccess();
+    if (!allowed) this.requestUpdate();
+    return allowed === true;
+  };
+
+  private applyVerification(event: CustomEvent<{ flow: Flow }>): void {
+    const saved = event.detail.flow;
+    if (
+      !this.verificationAccess() ||
+      !matchesVerificationUpdate(this.flow, saved)
+    )
+      return;
+    // Only the detail read supplies activity, skip links and scoped spend.
+    this.verificationReceipt = {
+      revision: saved.revision,
+      git_clone_config: saved.git_clone_config,
+      effective_publication_policy:
+        saved.effective_publication_policy ??
+        this.flow.effective_publication_policy,
+    };
+    this.applyConfiguration(this.verificationReceipt);
+    currentConsoleSession()?.cache.invalidate('flow', 'flows');
+  }
+
   private renderPublicationPolicy() {
     const policy = this.flow?.effective_publication_policy;
     if (!policy || policy.mode === 'disabled') return '';
@@ -1685,6 +1819,16 @@ export class FlowView extends LitElement {
                 its final commit.
               </p>`
             : ''
+        }
+        ${
+          this.flow.git_clone_config?.verification?.profile?.version === 'v1'
+            ? html`<flow-verification-profile
+                .flow=${this.flow}
+                .editable=${this.verificationAccess()}
+                .checkAccess=${this.checkVerificationAccess}
+                @flow-updated=${this.applyVerification}
+              ></flow-verification-profile>`
+            : nothing
         }
       </sl-card>
     `;

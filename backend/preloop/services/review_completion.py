@@ -74,7 +74,7 @@ def _has_value(summary: dict[str, Any], key: str) -> bool:
 
 
 def summarize_review_progress(
-    activities: Iterable[Any], *, result_confirmed: bool
+    activities: Iterable[Any], *, result_confirmed: bool, managed_reaction: bool = False
 ) -> Optional[ReviewProgress]:
     """Find the last submitted review and what the run did after it.
 
@@ -82,6 +82,7 @@ def summarize_review_progress(
         activities: The execution's recorded tool calls, oldest first. Each
             has ``tool_name``, ``status`` and ``metadata_`` (with
             ``work_ref`` and ``arguments_summary``).
+        managed_reaction: Whether the control plane handles reaction cleanup.
         result_confirmed: Whether the agent delivered its completion result.
 
     Returns:
@@ -115,7 +116,7 @@ def summarize_review_progress(
         return None
     if not progress.description_updated:
         progress.remaining.append(STEP_DESCRIPTION)
-    if not progress.reaction_removed:
+    if not managed_reaction and not progress.reaction_removed:
         progress.remaining.append(STEP_REACTION)
     if not result_confirmed:
         progress.remaining.append(STEP_RESULT)

@@ -427,6 +427,8 @@ def test_receipt_repository_keeps_numeric_id_without_resolved_path():
         "Review in progress…",
         "Review started.",
         "👀 Preloop review started.",
+        "👀",
+        "👀️",
     ],
 )
 async def test_progress_review_cannot_publish_or_edit_pr(body: str) -> None:

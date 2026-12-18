@@ -6,14 +6,18 @@ import {
 } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import type { FlowVerificationProfile } from '../../components/flow-verification-profile';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
-import { loadConsolePreferences } from '../../utils/console-preferences';
+import {
+  loadConsolePreferences,
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { resetTalkWindowsForTests } from '../../utils/talk-window';
 import { Router } from '../../router';
 import sinon from 'sinon';
 
 import './flow-view';
-import { setNewConsoleForTest } from '../../utils/console-preferences';
 import type { FlowView } from './flow-view';
 import { flowRuntimeLabel, referenceListsSentence } from './flow-view';
 
@@ -468,6 +472,10 @@ describe('FlowView summary strip (F-02)', () => {
   let profileDelay: Promise<void> | undefined;
   let flowDelay: Promise<void> | undefined;
   let privateHistory: boolean;
+  let verification: boolean;
+  let retired: boolean;
+  let writeDelay: Promise<void> | undefined;
+  let conflict: boolean;
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-only');
@@ -476,11 +484,32 @@ describe('FlowView summary strip (F-02)', () => {
     account = 'account';
     profileStatus = 200;
     privateHistory = false;
+    verification = retired = conflict = false;
+    writeDelay = undefined;
     profileDelay = flowDelay = undefined;
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
-      expect(init?.method || 'GET').to.equal('GET');
       const path = new URL(String(input), location.origin).pathname;
+      if (
+        verification &&
+        init?.method === 'PUT' &&
+        path.endsWith('/flows/flow-1')
+      ) {
+        expect(new Headers(init.headers).get('If-Match')).to.equal('"3"');
+        await writeDelay;
+        if (conflict) return Response.json({}, { status: 412 });
+        return Response.json({
+          ...JSON.parse(String(init.body)),
+          id: 'flow-1',
+          account_id: 'account',
+          revision: 4,
+          execution_stats: privateHistory
+            ? { total_execs: 23, estimated_cost: 9 }
+            : null,
+          recent_commit_trigger_skips: [],
+        });
+      }
+      expect(init?.method || 'GET').to.equal('GET');
       if (path.endsWith('/console/me'))
         return Response.json({}, { status: 404 });
       if (path.endsWith('/auth/users/me')) {
@@ -500,6 +529,37 @@ describe('FlowView summary strip (F-02)', () => {
           account_id: account,
           name: 'Example',
           trigger_event_source: 'webhook',
+          ...(verification && {
+            revision: 3,
+            is_enabled: false,
+            retired_at: retired ? '2026-01-01T00:00:00Z' : null,
+            git_clone_config: {
+              enabled: true,
+              verification: {
+                mode: 'gate',
+                profile: {
+                  version: 'v1',
+                  profile_id: 'web',
+                  always: [],
+                  rules: [],
+                  unknown_default: [
+                    {
+                      id: 'web',
+                      command: 'npm test',
+                      reason: 'Run tests',
+                      scope: 'web',
+                      timeout_seconds: 300,
+                    },
+                  ],
+                },
+              },
+            },
+            effective_publication_policy: {
+              mode: 'sandbox_gated',
+              configured_check_ids: ['web'],
+              blockers: [],
+            },
+          }),
           execution_stats: privateHistory ? null : stats,
           recent_commit_trigger_skips: privateHistory
             ? [
@@ -559,6 +619,327 @@ describe('FlowView summary strip (F-02)', () => {
     expect(link.textContent).to.include('View all 17 executions');
     expect(link.getAttribute('href')).to.include('flow_id=flow-1');
   }
+
+  describe('verification commands', () => {
+    const editorGrants = ['view_flows', 'edit_flows'];
+    const session = () => ({
+      enabled: false,
+      permissions: editorGrants,
+      cache: new ConsoleReadCache({
+        account: 'account',
+        person: 'member',
+        effectivePerson: 'member',
+        scope: 'example',
+        accessRevision: 'editor',
+      }),
+    });
+
+    const initialUrl = location.href;
+    afterEach(() => {
+      resetConsolePreferencesForTest();
+      history.replaceState(null, '', initialUrl);
+    });
+
+    async function openHost(setup = false) {
+      verification = true;
+      if (setup) {
+        setNewConsoleForTest(true);
+        history.replaceState(null, '', '/console/flows/flow-1?tab=setup');
+      }
+      await getUserProfile();
+      const view = await fixture<FlowView>(
+        html`<flow-view flowId="flow-1"></flow-view>`
+      );
+      const find = () =>
+        view.shadowRoot!.querySelector<FlowVerificationProfile>(
+          'flow-verification-profile'
+        );
+      await waitUntil(() => !!find());
+      const editor = find()!;
+      expect(
+        view.shadowRoot!.querySelectorAll('flow-verification-profile')
+      ).to.have.length(1);
+      await editor.updateComplete;
+      const button = (label: string) =>
+        Array.from(editor.shadowRoot!.querySelectorAll('sl-button')).find(
+          (b) => b.textContent?.trim() === label
+        );
+      const command = () =>
+        editor.shadowRoot!.querySelector<HTMLInputElement>('[label="Command"]');
+      async function change() {
+        button('Edit commands')!.click();
+        await editor.updateComplete;
+        command()!.value = 'npm run check';
+        command()!.dispatchEvent(new Event('sl-input'));
+        await editor.updateComplete;
+      }
+      return { view, editor, button, command, change };
+    }
+
+    it('keeps a Setup draft through renewal and invalidates only definition and list reads', async () => {
+      permissions = editorGrants;
+      const frame = { ...session(), enabled: true };
+      setConsoleSession(frame);
+      const { view, editor, button, command, change } = await openHost(true);
+      await change();
+      let release!: () => void;
+      profileDelay = new Promise((resolve) => (release = resolve));
+      invalidateApiCaches('refresh');
+      await view.updateComplete;
+      await editor.updateComplete;
+      expect(button('Save commands')!.disabled).to.be.true;
+      setConsoleSession({ ...frame });
+      release();
+      await getUserProfile();
+      await view.updateComplete;
+      await editor.updateComplete;
+      expect(command()?.value).to.equal('npm run check');
+      const invalidate = sinon.spy(frame.cache, 'invalidate');
+      const cases = view['cases'];
+      const subscription = view['unsubscribe'];
+      button('Save commands')!.click();
+      await waitUntil(() => editor.flow.revision === 4);
+      expect(invalidate.calledOnceWithExactly('flow', 'flows')).to.be.true;
+      expect(view['cases'] === cases && !!cases?.length).to.be.true;
+      expect(view['unsubscribe'] === subscription && !!subscription).to.be.true;
+      expect(view['canViewCost']).to.be.false;
+      expect(editor.flow.execution_stats?.total_execs).to.equal(17);
+      expect(editor.flow.is_enabled).to.be.false;
+      // A late, older GET may refresh activity only.
+      await view['loadFlowData']();
+      expect(view['flow'].revision).to.equal(4);
+      expect(
+        view['flow'].git_clone_config?.verification?.profile.unknown_default[0]
+          .command
+      ).to.equal('npm run check');
+    });
+
+    it('shows cached Setup commands but waits for a confirmed revision to edit', async () => {
+      permissions = editorGrants;
+      privateHistory = true;
+      const frame = { ...session(), enabled: true };
+      setConsoleSession(frame);
+      const first = await openHost(true);
+      first.view.remove();
+      let release!: () => void;
+      flowDelay = new Promise((resolve) => (release = resolve));
+      const { view, editor, button, change } = await openHost(true);
+      expect(editor.shadowRoot!.textContent).to.contain('npm test');
+      expect(!!button('Edit commands')).to.be.false;
+      release();
+      await waitUntil(() => !!button('Edit commands'));
+      await change();
+      button('Save commands')!.click();
+      await waitUntil(() => editor.flow.revision === 4);
+      expect(editor.flow.execution_stats).to.be.null;
+      expect(view['cases']).to.be.null;
+      expect(view['casesTotal']).to.be.null;
+      expect(view['recentExecutions']).to.be.empty;
+      expect(view['unsubscribe']).to.be.undefined;
+      expect(view['flow'].recent_commit_trigger_skips).to.be.empty;
+    });
+
+    it('keeps Setup read-only under either edit veto or retirement', async () => {
+      permissions = editorGrants;
+      const frame = { ...session(), enabled: true };
+      setConsoleSession({ ...frame, permissions: granted });
+      const { view, editor, button } = await openHost(true);
+      expect(!!button('Edit commands')).to.be.false;
+      permissions = granted;
+      setConsoleSession(frame);
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await view.updateComplete;
+      await editor.updateComplete;
+      expect(!!button('Edit commands')).to.be.false;
+      view.remove();
+      retired = true;
+      permissions = editorGrants;
+      invalidateUserProfileCache();
+      frame.cache.invalidate('flow');
+      const other = await openHost(true);
+      expect(!!other.button('Edit commands')).to.be.false;
+    });
+
+    it('keeps the refused Setup draft and its original revision for recovery', async () => {
+      permissions = editorGrants;
+      conflict = true;
+      setConsoleSession({ ...session(), enabled: true });
+      const { editor, button, command, change } = await openHost(true);
+      await change();
+      button('Save commands')!.click();
+      await waitUntil(() => !!editor.shadowRoot!.querySelector('[role=alert]'));
+      expect(command()?.value).to.equal('npm run check');
+      expect(button('Save commands')!.disabled).to.be.true;
+      expect(editor.flow.revision).to.equal(3);
+    });
+
+    it('discards an in-flight reply when Setup changes reader scope', async () => {
+      permissions = editorGrants;
+      setConsoleSession({ ...session(), enabled: true });
+      const { editor, button, change } = await openHost(true);
+      await change();
+      let release!: () => void;
+      writeDelay = new Promise((resolve) => (release = resolve));
+      const updated = sinon.spy();
+      editor.addEventListener('flow-updated', updated);
+      button('Save commands')!.click();
+      await waitUntil(() =>
+        (window.fetch as sinon.SinonStub)
+          .getCalls()
+          .some((c) => c.args[1]?.method === 'PUT')
+      );
+      setConsoleSession({ ...session(), enabled: true });
+      release();
+      await waitUntil(() => !editor['saving']);
+      expect(updated.called).to.be.false;
+      expect(editor.flow.revision).to.equal(3);
+    });
+
+    it('loads the replacement Classic scope without transferring the open draft', async () => {
+      permissions = editorGrants;
+      setConsoleSession(session());
+      const { view, editor, change } = await openHost();
+      await change();
+      setConsoleSession(session());
+      const replacement = () =>
+        view.shadowRoot!.querySelector<FlowVerificationProfile>(
+          'flow-verification-profile'
+        );
+      await waitUntil(() => !!replacement() && replacement() !== editor);
+      const next = replacement()!;
+      await next.updateComplete;
+      expect(next.editable).to.be.true;
+      expect(next.shadowRoot!.querySelector('[label="Command"]')).to.be.null;
+      expect(next.shadowRoot!.textContent).to.contain('npm test');
+      expect(editor.isConnected).to.be.false;
+    });
+
+    it('preserves a priced Classic read when the write omits activity', async () => {
+      permissions = [...editorGrants, 'view_cost'];
+      setConsoleSession({ ...session(), permissions });
+      const { view, editor, change, button } = await openHost();
+      await waitForLink(view);
+      const before = strip(view);
+      expect(before).to.include('$1.25 est.');
+      await change();
+      button('Save commands')!.click();
+      await waitUntil(() => editor.flow.revision === 4);
+      expect(strip(view)).to.equal(before);
+      permissions = editorGrants;
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await view.updateComplete;
+      expectCountsOnly(view);
+      expect(editor.editable).to.be.true;
+    });
+
+    it('keeps verification writes out of private history', async () => {
+      privateHistory = true;
+      permissions = [...editorGrants, 'view_cost'];
+      const { view, editor, button, change } = await openHost();
+      await change();
+      button('Save commands')!.click();
+      await waitUntil(() => editor.flow.revision === 4);
+      expect(strip(view)).to.equal('');
+      expect(editor.flow.execution_stats).to.be.null;
+      expect(
+        view.shadowRoot!.querySelector('[data-recent-executions]')!.textContent
+      ).to.include('Execution history unavailable');
+      expect(
+        view.shadowRoot!.querySelectorAll('[href*="private-run"]').length
+      ).to.equal(0);
+    });
+
+    it('keeps the verification draft through renewal and preserves visible activity on save', async () => {
+      permissions = editorGrants;
+      const frame = session();
+      setConsoleSession(frame);
+      const { view, editor, button, command, change } = await openHost();
+      await change();
+      let release!: () => void;
+      profileDelay = new Promise((resolve) => (release = resolve));
+      invalidateApiCaches('refresh');
+      await view.updateComplete;
+      await editor.updateComplete;
+      expect(command()?.value).to.equal('npm run check');
+      expect(button('Save commands')!.disabled).to.be.true;
+      setConsoleSession({ ...frame });
+      release();
+      await getUserProfile();
+      await view.updateComplete;
+      await editor.updateComplete;
+      expect(command()?.value).to.equal('npm run check');
+      button('Save commands')!.click();
+      await waitUntil(() => editor.flow.revision === 4);
+      expectCountsOnly(view);
+      expect(
+        editor.flow.git_clone_config!.verification!.profile.unknown_default[0]
+          .command
+      ).to.equal('npm run check');
+    });
+
+    it('requires both verification edit grants and drops a revoked draft', async () => {
+      const frame = session();
+      setConsoleSession({ ...frame, permissions: granted });
+      permissions = editorGrants;
+      const { view, editor, button, change, command } = await openHost();
+      expect(!!button('Edit commands')).to.be.false;
+      setConsoleSession(frame);
+      view.requestUpdate();
+      await view.updateComplete;
+      await editor.updateComplete;
+      await change();
+      permissions = granted;
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await view.updateComplete;
+      await editor.updateComplete;
+      expect(!!button('Edit commands')).to.be.false;
+      expect(!!command()).to.be.false;
+    });
+
+    it('rechecks verification access at the click when the profile expired', async () => {
+      permissions = editorGrants;
+      const { view, editor, button, change } = await openHost();
+      await change();
+      invalidateUserProfileCache();
+      permissions = granted;
+      button('Save commands')!.click();
+      await getUserProfile();
+      await view.updateComplete;
+      await editor.updateComplete;
+      expect(!!button('Edit commands')).to.be.false;
+      expect(editor.flow.revision).to.equal(3);
+      expect(
+        (window.fetch as sinon.SinonStub)
+          .getCalls()
+          .some((call) => call.args[1]?.method === 'PUT')
+      ).to.be.false;
+    });
+
+    it('ignores stale, foreign and out-of-scope verification replies', async () => {
+      permissions = editorGrants;
+      setConsoleSession(session());
+      const { view, editor } = await openHost();
+      const original = editor.flow;
+      async function reply(patch: Record<string, unknown>) {
+        editor.dispatchEvent(
+          new CustomEvent('flow-updated', {
+            detail: { flow: { ...original, revision: 4, ...patch } },
+          })
+        );
+        await view.updateComplete;
+        expect(editor.flow === original).to.be.true;
+      }
+      await reply({ id: 'different' });
+      await reply({ account_id: 'another' });
+      await reply({ revision: 2 });
+      await reply({ revision: undefined });
+      setConsoleSession(session());
+      await reply({});
+    });
+  });
 
   it('keeps private history distinct from an empty flow', async () => {
     privateHistory = true;
@@ -1021,6 +1402,46 @@ describe('FlowView detail page language', () => {
       expect(card.textContent).to.include('lint, unit-tests');
       expect(card.textContent).to.include('Each execution must validate');
       expect(card.textContent).not.to.include('Verification passed');
+    } finally {
+      element.remove();
+    }
+  });
+
+  it('shows the saved verification commands on a disabled implementation flow', async () => {
+    const element = await renderDetail({
+      is_enabled: false,
+      revision: 3,
+      git_clone_config: {
+        enabled: true,
+        verification: {
+          mode: 'gate',
+          profile: {
+            version: 'v1',
+            profile_id: 'web',
+            always: [],
+            rules: [],
+            unknown_default: [
+              { id: 'web-tests', command: 'npm test', reason: 'Run tests' },
+            ],
+          },
+        },
+      },
+      effective_publication_policy: {
+        mode: 'sandbox_gated',
+        reason: 'Checks run inside the sandbox.',
+        configured_check_ids: ['web-tests'],
+        blockers: [],
+        runtime_validation_required: false,
+      },
+    });
+    try {
+      const editor = element.shadowRoot.querySelector(
+        '[data-publication-policy] flow-verification-profile'
+      );
+      expect(editor).to.exist;
+      await editor.updateComplete;
+      expect(editor.shadowRoot.textContent).to.include('npm test');
+      expect(editor.flow.revision).to.equal(3);
     } finally {
       element.remove();
     }

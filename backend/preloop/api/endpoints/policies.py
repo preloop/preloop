@@ -2704,14 +2704,15 @@ class PolicyToolMatch(BaseModel):
     allow_warning: str | None = None
 
 
-class GeneratePolicyResponse(BaseModel):
-    """Response from a policy generation endpoint."""
+class PolicyDraft(BaseModel):
+    """A policy and its review before saving."""
 
     yaml: str = Field(..., description="Generated policy YAML")
     warnings: List[str] = Field(
         default_factory=list, description="Non-fatal warnings from validation"
     )
     tool_matches: list[PolicyToolMatch] = Field(default_factory=list)
+    deviations: list[str] = Field(default_factory=list)
     changes: List[PolicyToolChange] = Field(
         default_factory=list,
         description="MCP tools the proposal adds or edits, in plain words",
@@ -2741,6 +2742,12 @@ class GeneratePolicyResponse(BaseModel):
         default_factory=list,
         description="Unrelated rules the model rewrote that were put back",
     )
+
+
+class GeneratePolicyResponse(PolicyDraft):
+    """Generated draft and optional alternative for explicit tool decisions."""
+
+    requested_draft: PolicyDraft | None = None
 
 
 @router.post(
@@ -2967,4 +2974,4 @@ async def generate_policy_from_audit(
         )
 
     logger.info("Generated policy from audit logs for account %s", account.id)
-    return GeneratePolicyResponse(**result)
+    return GeneratePolicyResponse.model_validate(result)
