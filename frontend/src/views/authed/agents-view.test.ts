@@ -462,6 +462,35 @@ describe('AgentsView', () => {
       return el;
     }
 
+    it('requires complete metered spend for a list subscription estimate', async () => {
+      const el = await mount();
+      const row = (): AgentListRow => el['getListRows']()[0];
+      expect(row().withoutSubscriptions?.value).to.be.closeTo(19.12, 0.001);
+      for (const [amount, coverage, expected] of [
+        [null, 0, null],
+        [0, null, null],
+        [0.25, null, null],
+        [0.25, 1, null],
+        [0, 0, 6.78],
+      ] as const) {
+        Object.assign(agentItems[0], {
+          estimated_cost: amount,
+          cost_unpriced_requests: coverage,
+        });
+        await el['loadAgents']();
+        expect(row().withoutSubscriptions?.value ?? null).to.equal(expected);
+      }
+      for (const fields of [{ cost_withheld: true }, { estimated_cost: 7 }]) {
+        el['handleGatewayActivity']({
+          type: 'model_gateway_call',
+          payload: { managed_agent_id: 'agent-1', ...fields },
+        });
+        expect(row().spend).to.equal(null);
+        expect(row().withoutSubscriptions).to.equal(null);
+        expect(el['subscriptionEstimates'].size).to.equal(0);
+      }
+    });
+
     it('prevents an old reader from recovering a vetoed price on 503', async () => {
       const scope = await getConsoleSnapshotScope(['view_agents']);
       const old = { items: agentItems };
